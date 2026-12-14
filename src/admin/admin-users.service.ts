@@ -10,6 +10,7 @@ import type { Prisma, User } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../saas/entitlements.js';
+import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
 import { interimLevelSource } from '../saas/usage.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
@@ -27,6 +28,7 @@ export class AdminUsersService {
     private readonly entitlements: EntitlementService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly quotaAlerts: QuotaAlertsService,
   ) {}
 
   private async rows(tx: Tx, users: User[]) {
@@ -93,8 +95,9 @@ export class AdminUsersService {
         upgradeHint: true,
       });
     }
+    let created;
     try {
-      return await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      created = await this.prisma.withTenant(auth.tenantId, async (tx) => {
         // Serialize user creation per organization so two parallel requests cannot both take the last seat.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
         const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
@@ -170,5 +173,8 @@ export class AdminUsersService {
       if (isUniqueViolation(e)) throw new AppError('DUPLICATE', 'A user with this employee code already exists');
       throw e;
     }
+    // Quota threshold alerts (close-out E7) after commit; never fails the creation.
+    await this.quotaAlerts.check(auth.tenantId);
+    return created;
   }
 }

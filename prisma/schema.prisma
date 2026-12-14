@@ -1207,3 +1207,39 @@ model NotificationTemplate {
   @@id([key, locale])
   @@map("notification_templates")
 }
+
+/// Platform role catalogue (E1; data, seeded by migration 20261214170000_phase3_closeout). platform_users.role_keys
+/// hold these keys. Read-only for the API role (INSERT / UPDATE / DELETE revoked).
+model PlatformRole {
+  key         String   @id
+  name        String
+  description String   @default("")
+  sortOrder   Int      @default(0) @map("sort_order")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_roles")
+}
+
+/// Quota threshold crossing (E7): one row per (organization, metric, threshold %, period) — the unique index makes a
+/// crossing fire once. RLS (tenant_isolation_policy) + platform_access. DELETE revoked; resolved_at closes an alert
+/// when usage falls back below its threshold.
+model QuotaAlert {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  /// LIMIT key measured: max_users | max_hierarchy_levels | storage_gb
+  metric       String
+  thresholdPct Int       @map("threshold_pct")
+  usage        Int       @map("usage_value")
+  limit        Int       @map("limit_value")
+  /// Subscription period start (YYYY-MM-DD) the crossing belongs to, or the calendar month without a subscription
+  periodKey    String    @map("period_key")
+  resolvedAt   DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, metric, thresholdPct, periodKey], map: "quota_alerts_tenant_metric_threshold_period_uq")
+  @@index([tenantId, createdAt])
+  @@index([createdAt])
+  @@map("quota_alerts")
+}

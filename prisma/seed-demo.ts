@@ -135,6 +135,21 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     };
     await prisma.tenantSubscription.upsert({ where: { id: subId }, create: { id: subId, ...subData }, update: {} });
   }
+  // The effective device limit is min(policy, plan max_devices_per_user) (close-out E6): an explicit policy value is
+  // mirrored as an entitlement override so a seeded tenant really gets the device limit it asks for.
+  if (input.security?.maxDevicesPerUser !== undefined) {
+    const data = {
+      enabled: null,
+      limitValue: input.security.maxDevicesPerUser,
+      unlimited: false,
+      reason: 'Seed: device limit of the seeded security policy',
+    };
+    await prisma.tenantEntitlementOverride.upsert({
+      where: { tenantId_featureKey: { tenantId, featureKey: 'max_devices_per_user' } },
+      create: { tenantId, featureKey: 'max_devices_per_user', ...data },
+      update: data,
+    });
+  }
 
   const roleIds: Record<string, string> = {};
   for (const r of SYSTEM_ROLES) {

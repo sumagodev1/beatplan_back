@@ -59,6 +59,10 @@ export const ConfigSchema = z
     PLATFORM_JWT_ACCESS_SECRET: secret,
     PLATFORM_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
     PLATFORM_RESET_TOKEN_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
+    /** Validity of the set-password link sent when a Super Admin creates a platform user (close-out E1). */
+    PLATFORM_INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+    /** Maximum rows of one CSV export (close-out E8); above → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
+    EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Base URL of the admin web used in password-reset e-mails. */
     PLATFORM_WEB_URL: z.url().default('http://localhost:5173'),
     EMAIL_PROVIDER: z.enum(['console']).default('console'),

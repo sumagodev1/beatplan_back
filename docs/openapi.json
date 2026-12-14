@@ -3811,7 +3811,44 @@
     "/api/v1/platform/dashboard": {
       "get": {
         "operationId": "PlatformQuotasController_dashboard",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "country",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "industry",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -3858,7 +3895,223 @@
             "bearer": []
           }
         ],
-        "summary": "Platform dashboard: organizations, subscriptions, renewals due, billable users, builds",
+        "summary": "Platform dashboard: organizations, subscriptions, renewals due, users, utilization, module adoption, force-update compliance, recent activity / security alerts (not for PLATFORM_SUPPORT). Filters: plan, status, industry, country; from / to bound activity and alerts",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/usage": {
+      "get": {
+        "operationId": "PlatformQuotasController_usageReport",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "asOf",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/UsageReport"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Usage and licence report per organization from the latest usage_daily row on or before asOf",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/usage/export.csv": {
+      "get": {
+        "operationId": "PlatformQuotasController_usageExport",
+        "parameters": [
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "asOf",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "CSV export of the usage report (same filters; row cap; audited platform.export)",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/quota-alerts": {
+      "get": {
+        "operationId": "PlatformQuotasController_quotaAlerts",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "tenantId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/QuotaAlertList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Quota threshold alerts (all organizations or one), newest first",
         "tags": [
           "platform-quotas"
         ]
@@ -4507,6 +4760,57 @@
         ]
       }
     },
+    "/api/v1/platform/tenants/export.csv": {
+      "get": {
+        "operationId": "PlatformTenantsController_exportCsv",
+        "parameters": [
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "country",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "industry",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "CSV export of the organization list with the list filters (UTF-8 BOM; > EXPORT_MAX_ROWS rows → 400 VALIDATION_FAILED TOO_MANY_ROWS); audited platform.export",
+        "tags": [
+          "platform-tenants"
+        ]
+      }
+    },
     "/api/v1/platform/tenants/{id}": {
       "get": {
         "operationId": "PlatformTenantsController_detail",
@@ -4870,6 +5174,323 @@
           }
         ],
         "summary": "Re-send the Org Admin invitation (reason required; target must hold an admin role; default: the first admin)",
+        "tags": [
+          "platform-tenants"
+        ]
+      }
+    },
+    "/api/v1/platform/tenants/{id}/users": {
+      "get": {
+        "operationId": "PlatformTenantsController_tenantUsers",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TenantUserViewList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Users of the organization (mobile / e-mail always masked), paged",
+        "tags": [
+          "platform-tenants"
+        ]
+      }
+    },
+    "/api/v1/platform/tenants/{id}/devices": {
+      "get": {
+        "operationId": "PlatformTenantsController_tenantDevices",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TenantDeviceViewList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Devices of the organization (platform, build, status, last seen), paged",
+        "tags": [
+          "platform-tenants"
+        ]
+      }
+    },
+    "/api/v1/platform/tenants/{id}/audit": {
+      "get": {
+        "operationId": "PlatformTenantsController_tenantAudit",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "action",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TenantAuditViewList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The organization's own audit trail (action prefix filter), newest first",
+        "tags": [
+          "platform-tenants"
+        ]
+      }
+    },
+    "/api/v1/platform/tenants/{id}/hierarchy-summary": {
+      "get": {
+        "operationId": "PlatformTenantsController_hierarchySummary",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HierarchySummary"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Users per hierarchy tree and level (interim level source until Phase 5)",
         "tags": [
           "platform-tenants"
         ]
@@ -6795,6 +7416,505 @@
         ]
       }
     },
+    "/api/v1/platform/roles": {
+      "get": {
+        "operationId": "PlatformConsoleController_roles",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformRoleList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Platform role catalogue (data)",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
+    "/api/v1/platform/users": {
+      "get": {
+        "operationId": "PlatformConsoleController_listUsers",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "ACTIVE",
+                "DISABLED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformUserList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Platform users: search (e-mail / name), role and status filters, paged",
+        "tags": [
+          "platform-console"
+        ]
+      },
+      "post": {
+        "operationId": "PlatformConsoleController_createUser",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Replays the first response for 24 h",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformUserCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformUserCreateResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create a platform user and e-mail a set-password invitation; 409 DUPLICATE on e-mail",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
+    "/api/v1/platform/users/{id}": {
+      "patch": {
+        "operationId": "PlatformConsoleController_updateUser",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformUserUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformUserRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change roles / status. Self-disable or dropping your own SUPER_ADMIN, and disabling / demoting the last active SUPER_ADMIN → 409 INVALID_TRANSITION (details.reason SELF | LAST_SUPER_ADMIN). Disabling revokes sessions",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
+    "/api/v1/platform/settings": {
+      "get": {
+        "operationId": "PlatformConsoleController_systemSettings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SystemSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Platform system settings (billing.policy, platform.security, quota.alerts) + version",
+        "tags": [
+          "platform-console"
+        ]
+      },
+      "patch": {
+        "operationId": "PlatformConsoleController_updateSystemSetting",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SystemSettingUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SystemSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change one setting key (validated per key); `version` must be the current one (else 409 CONFLICT VERSION_CONFLICT); audited, history kept",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
+    "/api/v1/platform/settings/history": {
+      "get": {
+        "operationId": "PlatformConsoleController_settingsHistory",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "key",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SystemSettingHistoryList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Settings change history (before / after / reason / actor), newest first",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
     "/api/v1/mobile/bootstrap": {
       "get": {
         "operationId": "BootstrapController_get",
@@ -7451,6 +8571,69 @@
           }
         ],
         "summary": "Read-only organization audit log under a support grant",
+        "tags": [
+          "platform-support"
+        ]
+      }
+    },
+    "/api/v1/platform/audit/export.csv": {
+      "get": {
+        "operationId": "PlatformSupportController_auditExport",
+        "parameters": [
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "actorPlatformUserId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "tenantId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entityId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entity",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "action",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "CSV export of the platform audit log with the list filters (UTF-8 BOM; > EXPORT_MAX_ROWS rows → 400 VALIDATION_FAILED TOO_MANY_ROWS); audited platform.export",
         "tags": [
           "platform-support"
         ]
@@ -10996,7 +12179,6 @@
             "maximum": 1000
           },
           "trialDays": {
-            "default": 14,
             "type": "integer",
             "minimum": 0,
             "maximum": 180
@@ -12581,6 +13763,39 @@
           "storageGb"
         ]
       },
+      "EntitlementAlert": {
+        "type": "object",
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "thresholdPct": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usage": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "thresholdPct",
+          "usage",
+          "limit",
+          "createdAt"
+        ]
+      },
       "TenantEntitlements": {
         "type": "object",
         "properties": {
@@ -12631,6 +13846,12 @@
           },
           "usage": {
             "$ref": "#/components/schemas/UsageNow"
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntitlementAlert"
+            }
           }
         },
         "required": [
@@ -12643,7 +13864,8 @@
           "items",
           "overrides",
           "levelQuotas",
-          "usage"
+          "usage",
+          "alerts"
         ]
       },
       "OverrideInput": {
@@ -13107,6 +14329,194 @@
           },
           "generatedAt": {
             "type": "string"
+          },
+          "users": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "active": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "total",
+              "active"
+            ]
+          },
+          "activeSessions": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "utilization": {
+            "type": "object",
+            "properties": {
+              "usersPct": {
+                "nullable": true,
+                "type": "number"
+              },
+              "hierarchyPct": {
+                "nullable": true,
+                "type": "number"
+              },
+              "storagePct": {
+                "nullable": true,
+                "type": "number"
+              }
+            },
+            "required": [
+              "usersPct",
+              "hierarchyPct",
+              "storagePct"
+            ]
+          },
+          "moduleAdoption": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "moduleKey": {
+                  "type": "string"
+                },
+                "organizations": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "moduleKey",
+                "organizations"
+              ]
+            }
+          },
+          "recentActivity": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "entity": {
+                  "type": "string"
+                },
+                "entityId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "tenantId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "actorPlatformUserId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "actorName": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "reason": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "action",
+                "entity",
+                "entityId",
+                "tenantId",
+                "actorPlatformUserId",
+                "actorName",
+                "reason",
+                "createdAt"
+              ]
+            }
+          },
+          "securityAlerts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "platformUserId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "platformUserName": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "ip": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "type",
+                "platformUserId",
+                "platformUserName",
+                "ip",
+                "createdAt"
+              ]
+            }
+          },
+          "forceUpdateCompliance": {
+            "type": "object",
+            "properties": {
+              "devices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "onSupportedBuild": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "pct": {
+                "nullable": true,
+                "type": "number"
+              }
+            },
+            "required": [
+              "devices",
+              "onSupportedBuild",
+              "pct"
+            ]
           }
         },
         "required": [
@@ -13116,7 +14526,14 @@
           "paymentsOverdue",
           "usage",
           "openMaintenanceWindows",
-          "generatedAt"
+          "generatedAt",
+          "users",
+          "activeSessions",
+          "utilization",
+          "moduleAdoption",
+          "recentActivity",
+          "securityAlerts",
+          "forceUpdateCompliance"
         ]
       },
       "AdminUserCreateRequest": {
@@ -13254,6 +14671,856 @@
         "type": "array",
         "items": {
           "$ref": "#/components/schemas/AdminUserRow"
+        }
+      },
+      "PlatformRoleRow": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "description"
+        ]
+      },
+      "PlatformRoleList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PlatformRoleRow"
+        }
+      },
+      "PlatformUserRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "DISABLED"
+            ]
+          },
+          "lastLoginAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "name",
+          "roles",
+          "status",
+          "lastLoginAt",
+          "createdAt"
+        ]
+      },
+      "PlatformUserList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PlatformUserRow"
+        }
+      },
+      "PlatformUserCreateRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "roles": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "email",
+          "name",
+          "roles",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "PlatformUserCreateResponse": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/PlatformUserRow"
+          },
+          "invitation": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "SENT",
+                  "FAILED"
+                ]
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "EMAIL"
+                ]
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "channel",
+              "expiresAt"
+            ]
+          }
+        },
+        "required": [
+          "user",
+          "invitation"
+        ]
+      },
+      "PlatformUserUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "DISABLED"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "UsageReportRow": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "orgCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "TRIAL",
+              "ACTIVE",
+              "SUSPENDED",
+              "EXPIRED",
+              "ARCHIVED"
+            ]
+          },
+          "planKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "planName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "activeUsers": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "totalUsers": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "maxUsers": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "utilizationPct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "devices": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "hierarchyDepthUsed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "maxHierarchyLevels": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "modulesEnabled": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "storageGb": {
+            "type": "number"
+          },
+          "measuredOn": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "required": [
+          "tenantId",
+          "orgCode",
+          "name",
+          "status",
+          "planKey",
+          "planName",
+          "activeUsers",
+          "totalUsers",
+          "maxUsers",
+          "utilizationPct",
+          "devices",
+          "hierarchyDepthUsed",
+          "maxHierarchyLevels",
+          "modulesEnabled",
+          "storageGb",
+          "measuredOn"
+        ]
+      },
+      "UsageReport": {
+        "type": "object",
+        "properties": {
+          "totals": {
+            "type": "object",
+            "properties": {
+              "organizations": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "activeUsers": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "totalUsers": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "licensedUsers": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "devices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "storageGb": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "organizations",
+              "activeUsers",
+              "totalUsers",
+              "licensedUsers",
+              "devices",
+              "storageGb"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageReportRow"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "asOf": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "required": [
+          "totals",
+          "rows",
+          "page",
+          "pageSize",
+          "total",
+          "hasMore",
+          "asOf"
+        ]
+      },
+      "BillingPolicySetting": {
+        "type": "object",
+        "properties": {
+          "reminderDays": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            }
+          },
+          "graceDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 90
+          },
+          "trialDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          }
+        },
+        "required": [
+          "reminderDays",
+          "graceDays",
+          "trialDays"
+        ],
+        "additionalProperties": false
+      },
+      "PlatformSecuritySetting": {
+        "type": "object",
+        "properties": {
+          "passwordMinLength": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 128
+          },
+          "lockoutThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "lockoutMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "sessionIdleMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 1440
+          }
+        },
+        "required": [
+          "passwordMinLength",
+          "lockoutThreshold",
+          "lockoutMinutes",
+          "sessionIdleMinutes"
+        ],
+        "additionalProperties": false
+      },
+      "QuotaAlertsSetting": {
+        "type": "object",
+        "properties": {
+          "thresholdsPct": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        },
+        "required": [
+          "thresholdsPct"
+        ],
+        "additionalProperties": false
+      },
+      "SystemSettings": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "billing.policy": {
+                "$ref": "#/components/schemas/BillingPolicySetting"
+              },
+              "platform.security": {
+                "$ref": "#/components/schemas/PlatformSecuritySetting"
+              },
+              "quota.alerts": {
+                "$ref": "#/components/schemas/QuotaAlertsSetting"
+              }
+            },
+            "required": [
+              "billing.policy",
+              "platform.security",
+              "quota.alerts"
+            ]
+          },
+          "updatedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updatedBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "version",
+          "settings",
+          "updatedAt",
+          "updatedBy"
+        ]
+      },
+      "SystemSettingUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "billing.policy",
+              "platform.security",
+              "quota.alerts"
+            ]
+          },
+          "value": {},
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 500
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "reason",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "SystemSettingHistoryRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "before": {
+            "nullable": true
+          },
+          "after": {
+            "nullable": true
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actorPlatformUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "version",
+          "before",
+          "after",
+          "reason",
+          "actorPlatformUserId",
+          "actorName",
+          "createdAt"
+        ]
+      },
+      "SystemSettingHistoryList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/SystemSettingHistoryRow"
+        }
+      },
+      "TenantUserViewRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "employeeCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          },
+          "mobileMasked": {
+            "type": "string"
+          },
+          "emailMasked": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastLoginAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "employeeCode",
+          "name",
+          "roles",
+          "status",
+          "mobileMasked",
+          "emailMasked",
+          "lastLoginAt"
+        ]
+      },
+      "TenantUserViewList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TenantUserViewRow"
+        }
+      },
+      "TenantDeviceViewRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "appBuild": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "userName",
+          "platform",
+          "appBuild",
+          "status",
+          "lastSeenAt"
+        ]
+      },
+      "TenantDeviceViewList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TenantDeviceViewRow"
+        }
+      },
+      "TenantAuditViewRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "action": {
+            "type": "string"
+          },
+          "entity": {
+            "type": "string"
+          },
+          "entityId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actorUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "channel": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "entity",
+          "entityId",
+          "actorUserId",
+          "actorName",
+          "channel",
+          "reason",
+          "createdAt"
+        ]
+      },
+      "TenantAuditViewList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TenantAuditViewRow"
+        }
+      },
+      "HierarchySummaryRow": {
+        "type": "object",
+        "properties": {
+          "treeKey": {
+            "type": "string"
+          },
+          "levelOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "levelName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "users": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "treeKey",
+          "levelOrder",
+          "levelName",
+          "users"
+        ]
+      },
+      "HierarchySummary": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/HierarchySummaryRow"
+        }
+      },
+      "QuotaAlertRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "orgCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "thresholdPct": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usage": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "periodKey": {
+            "type": "string"
+          },
+          "resolvedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenantId",
+          "orgCode",
+          "name",
+          "metric",
+          "thresholdPct",
+          "usage",
+          "limit",
+          "periodKey",
+          "resolvedAt",
+          "createdAt"
+        ]
+      },
+      "QuotaAlertList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/QuotaAlertRow"
         }
       },
       "AppConfigResponse": {
@@ -14035,7 +16302,7 @@
           },
           "reason": {
             "type": "string",
-            "minLength": 1,
+            "minLength": 5,
             "maxLength": 500
           }
         },
@@ -14043,7 +16310,8 @@
           "platform",
           "versionName",
           "buildNumber",
-          "storeUrl"
+          "storeUrl",
+          "reason"
         ],
         "additionalProperties": false
       },
@@ -14095,10 +16363,13 @@
           },
           "reason": {
             "type": "string",
-            "minLength": 1,
+            "minLength": 5,
             "maxLength": 500
           }
         },
+        "required": [
+          "reason"
+        ],
         "additionalProperties": false
       },
       "AppVersionRow": {
@@ -14242,7 +16513,7 @@
           },
           "reason": {
             "type": "string",
-            "minLength": 1,
+            "minLength": 5,
             "maxLength": 500
           }
         },
@@ -14251,7 +16522,8 @@
           "platforms",
           "message",
           "startsAt",
-          "allowLogin"
+          "allowLogin",
+          "reason"
         ],
         "additionalProperties": false
       },
@@ -14265,12 +16537,13 @@
           },
           "reason": {
             "type": "string",
-            "minLength": 1,
+            "minLength": 5,
             "maxLength": 500
           }
         },
         "required": [
-          "id"
+          "id",
+          "reason"
         ]
       },
       "MaintenanceWindowRow": {

@@ -8,6 +8,7 @@ import { CatalogueService } from './catalogue.service.js';
 import { ManualPaymentGateway, PaymentGateway } from './payment-gateway.js';
 import { PlatformBillingController } from './platform-billing.controller.js';
 import { PlatformQuotasController } from './platform-quotas.controller.js';
+import { PlatformReportsService } from './platform-reports.service.js';
 import { QuotasService } from './quotas.service.js';
 import { RenewalRemindersService } from './reminders.service.js';
 import { SubscriptionsService } from './subscriptions.service.js';
@@ -20,6 +21,7 @@ import { SubscriptionsService } from './subscriptions.service.js';
     CatalogueService,
     SubscriptionsService,
     QuotasService,
+    PlatformReportsService,
     { provide: PaymentGateway, useClass: ManualPaymentGateway },
     RenewalRemindersService,
     NotificationTemplateService,

@@ -98,7 +98,8 @@ export const PlanCreateRequest = z
     name: z.string().trim().min(1).max(100),
     description: z.string().trim().max(1000).optional(),
     tierOrder: z.number().int().min(0).max(1000),
-    trialDays: z.number().int().min(0).max(180).default(14),
+    /** Omitted = the platform default billing.policy.trialDays (system settings, close-out E3) */
+    trialDays: z.number().int().min(0).max(180).optional(),
     entitlements: z.array(PlanEntitlementInput).max(500),
     prices: z.array(PlanPriceInput).max(200),
     reason: Reason,

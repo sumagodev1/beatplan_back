@@ -19,13 +19,11 @@ import { loadAddonGrants, loadEntitlements } from './entitlement-loader.js';
 import { EntitlementSyncService } from './entitlement-sync.service.js';
 import { EntitlementService } from './entitlement.service.js';
 import { type EffectiveEntitlements, enabledModules, resolveEntitlements } from './entitlements.js';
+import { QuotaAlertsService } from './quota-alerts.service.js';
 import { loadCurrentSubscription } from './subscription-view.js';
 import { currentUsage, interimLevelSource, type TenantUsage, usedFor } from './usage.js';
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
-
-/** A latest usage row older than this is stale (metering stopped) and not summed on the dashboard. */
-const USAGE_STALE_DAYS = 3;
 
 const usageNow = (u: TenantUsage) => ({
   activeUsers: u.activeUsers,
@@ -59,6 +57,7 @@ export class QuotasService {
     private readonly config: TenantConfigService,
     private readonly platformAudit: PlatformAuditService,
     private readonly audit: AuditService,
+    private readonly quotaAlerts: QuotaAlertsService,
     @Inject(APP_CONFIG) private readonly appConfig: AppConfig,
   ) {}
 
@@ -93,12 +92,13 @@ export class QuotasService {
     const tenant = await this.tenant(tenantId);
     const snap = await this.entitlementService.snapshot(tenant);
     return this.prisma.withTenant(tenantId, async (tx) => {
-      const [catalogue, sub, overrides, usage, levelQuotas] = await Promise.all([
+      const [catalogue, sub, overrides, usage, levelQuotas, alerts] = await Promise.all([
         tx.featureCatalogue.findMany({ where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] }),
         loadCurrentSubscription(tx, tenantId),
         tx.tenantEntitlementOverride.findMany({ orderBy: { featureKey: 'asc' } }),
         currentUsage(tx),
         this.levelQuotaRows(tx),
+        this.quotaAlerts.open(tx),
       ]);
       const plan = sub
         ? await tx.planEntitlement.findMany({
@@ -154,6 +154,7 @@ export class QuotasService {
         })),
         levelQuotas,
         usage: usageNow(usage),
+        alerts,
       };
     });
   }
@@ -436,92 +437,6 @@ export class QuotasService {
           periodStart: dateToDay(d.periodStart),
           computedAt: d.computedAt.toISOString(),
         })),
-      };
-    });
-  }
-
-  /**
-   * Super Admin dashboard (SA-01): organizations, subscriptions, renewals due, billable users, device builds. "Today"
-   * is the platform business day (JOBS_TIMEZONE). Usage sums take the latest usage_daily row of each organization that
-   * is not ARCHIVED and whose row is recent (≤ USAGE_STALE_DAYS old) — archived / long-unmetered organizations are not
-   * billed (C-L8).
-   */
-  async dashboard() {
-    const today = todayIn(this.appConfig.JOBS_TIMEZONE);
-    const usageFrom = dayToDate(addDays(today, -USAGE_STALE_DAYS));
-    const horizon = addDays(today, 30);
-    const [byStatus, plans, maintenance] = await Promise.all([
-      this.prisma.client.tenant.groupBy({ by: ['status'], _count: { _all: true } }),
-      this.prisma.client.subscriptionPlan.findMany({ select: { id: true, key: true } }),
-      this.prisma.client.maintenanceWindow.count({
-        where: { disabledAt: null, OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
-      }),
-    ]);
-    const planKey = new Map(plans.map((p) => [p.id, p.key]));
-    return this.prisma.withPlatform(async (tx) => {
-      const [subs, expiring, overdue, latest] = await Promise.all([
-        tx.tenantSubscription.groupBy({ by: ['planId', 'status'], _count: { _all: true } }),
-        tx.tenantSubscription.findMany({
-          where: { status: { in: ['TRIAL', 'ACTIVE'] }, endDate: { lte: dayToDate(horizon) } },
-          orderBy: { endDate: 'asc' },
-          take: 100,
-        }),
-        tx.tenantSubscription.count({ where: { paymentStatus: 'OVERDUE' } }),
-        tx.$queryRaw<
-          {
-            date: Date;
-            active_users_period: number;
-            active_users_day: number;
-            active_devices: number;
-            device_builds: Record<string, Record<string, number>>;
-          }[]
-        >`SELECT DISTINCT ON (u.tenant_id) u.date, u.active_users_period, u.active_users_day, u.active_devices,
-                  u.device_builds
-             FROM usage_daily u JOIN tenants t ON t.id = u.tenant_id
-            WHERE t.status <> 'ARCHIVED' AND u.date >= ${usageFrom}::date
-            ORDER BY u.tenant_id, u.date DESC`,
-      ]);
-      const tenants = new Map(
-        (
-          await tx.tenant.findMany({
-            where: { id: { in: expiring.map((s) => s.tenantId) } },
-            select: { id: true, code: true, name: true },
-          })
-        ).map((t) => [t.id, t]),
-      );
-      const builds: Record<string, Record<string, number>> = {};
-      for (const row of latest) {
-        for (const [platform, byBuild] of Object.entries(row.device_builds ?? {})) {
-          builds[platform] ??= {};
-          for (const [b, n] of Object.entries(byBuild)) builds[platform][b] = (builds[platform][b] ?? 0) + n;
-        }
-      }
-      const lastDate = latest.reduce<Date | null>((m, r) => (!m || r.date > m ? r.date : m), null);
-      return {
-        tenantsByStatus: Object.fromEntries(byStatus.map((s) => [s.status, s._count._all])),
-        subscriptionsByPlan: subs
-          .map((s) => ({ planKey: planKey.get(s.planId) ?? 'UNKNOWN', status: s.status, count: s._count._all }))
-          .sort((a, b) => a.planKey.localeCompare(b.planKey) || a.status.localeCompare(b.status)),
-        expiringIn30Days: expiring.map((s) => ({
-          tenantId: s.tenantId,
-          code: tenants.get(s.tenantId)?.code ?? '',
-          name: tenants.get(s.tenantId)?.name ?? '',
-          planKey: planKey.get(s.planId) ?? 'UNKNOWN',
-          status: s.status,
-          endDate: dateToDay(s.endDate),
-          autoRenew: s.autoRenew,
-          paymentStatus: s.paymentStatus,
-        })),
-        paymentsOverdue: overdue,
-        usage: {
-          date: lastDate ? dateToDay(lastDate) : null,
-          billableActiveUsers: latest.reduce((n, r) => n + Number(r.active_users_period), 0),
-          activeUsersDay: latest.reduce((n, r) => n + Number(r.active_users_day), 0),
-          activeDevices: latest.reduce((n, r) => n + Number(r.active_devices), 0),
-          deviceBuilds: builds,
-        },
-        openMaintenanceWindows: maintenance,
-        generatedAt: new Date().toISOString(),
       };
     });
   }

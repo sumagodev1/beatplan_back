@@ -212,9 +212,10 @@ export class PlatformAuthService {
   async refresh(refreshToken: string): Promise<PlatformTokenResponse> {
     const parsed = parsePlatformRefreshToken(refreshToken);
     if (!parsed) throw unauthenticated('TOKEN_INVALID', 'Invalid refresh token');
+    const idleMs = (await this.settings.security()).sessionIdleMinutes * 60_000;
     const outcome = await retryOnSerializationFailure(() =>
       this.prisma.client.$transaction<Outcome<{ user: PlatformUser; sessionId: string; refresh: string }>>((tx) =>
-        this.rotate(tx, parsed.tokenId, parsed.secret, new Date()),
+        this.rotate(tx, parsed.tokenId, parsed.secret, new Date(), idleMs),
       ),
     );
     if (!outcome.ok) throw outcome.error;
@@ -226,6 +227,7 @@ export class PlatformAuthService {
     tokenId: string,
     secret: string,
     now: Date,
+    idleMs: number,
   ): Promise<Outcome<{ user: PlatformUser; sessionId: string; refresh: string }>> {
     const invalid = unauthenticated('TOKEN_INVALID', 'Invalid refresh token');
     const expired = unauthenticated('SESSION_EXPIRED', 'Session expired. Please sign in again.');
@@ -244,6 +246,12 @@ export class PlatformAuthService {
       );
     }
     if (session.expiresAt <= now) return fail(expired);
+    // Idle timeout (platform.security.sessionIdleMinutes): a session not refreshed for that long is closed.
+    const lastActive = session.lastSeenAt ?? session.createdAt;
+    if (now.getTime() - lastActive.getTime() > idleMs) {
+      await this.revokeSessions(tx, [session.id], 'IDLE_TIMEOUT');
+      return fail(expired);
+    }
 
     let graceChildren: string[] | null = null;
     if (token.usedAt || token.revokedAt) {

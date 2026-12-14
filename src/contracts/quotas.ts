@@ -62,6 +62,17 @@ export const UsageNow = z
   })
   .meta({ id: 'UsageNow' });
 
+/** E7: open quota threshold alert on GET /admin/entitlements (and the platform entitlements view) */
+export const EntitlementAlert = z
+  .object({
+    metric: z.string(),
+    thresholdPct: z.number().int(),
+    usage: z.number().int(),
+    limit: z.number().int(),
+    createdAt: z.string(),
+  })
+  .meta({ id: 'EntitlementAlert' });
+
 export const TenantEntitlements = z
   .object({
     tenantId: z.uuid(),
@@ -75,6 +86,8 @@ export const TenantEntitlements = z
     overrides: z.array(OverrideRow),
     levelQuotas: z.array(LevelQuotaRow),
     usage: UsageNow,
+    /** Open quota threshold alerts (E7), newest first */
+    alerts: z.array(EntitlementAlert),
   })
   .meta({ id: 'TenantEntitlements' });
 
@@ -194,6 +207,47 @@ export const PlatformDashboard = z
     }),
     openMaintenanceWindows: z.number().int(),
     generatedAt: z.string(),
+    // ── E4 (close-out): figures over the filtered organizations, from their latest usage row (≤ 3 days old) ──
+    users: z.object({ total: z.number().int(), active: z.number().int() }),
+    activeSessions: z.number().int(),
+    /** Averages over the filtered organizations with a finite, positive limit (null = none) */
+    utilization: z.object({
+      usersPct: z.number().nullable(),
+      hierarchyPct: z.number().nullable(),
+      storagePct: z.number().nullable(),
+    }),
+    moduleAdoption: z.array(z.object({ moduleKey: z.string(), organizations: z.number().int() })),
+    /** Last 10 platform audit rows (from / to); empty for PLATFORM_SUPPORT (aggregates only) */
+    recentActivity: z.array(
+      z.object({
+        id: z.uuid(),
+        action: z.string(),
+        entity: z.string(),
+        entityId: z.string().nullable(),
+        tenantId: z.uuid().nullable(),
+        actorPlatformUserId: z.uuid().nullable(),
+        actorName: z.string().nullable(),
+        reason: z.string().nullable(),
+        createdAt: z.string(),
+      }),
+    ),
+    /** Last 10 platform security events (from / to); empty for PLATFORM_SUPPORT */
+    securityAlerts: z.array(
+      z.object({
+        id: z.uuid(),
+        type: z.string(),
+        platformUserId: z.uuid().nullable(),
+        platformUserName: z.string().nullable(),
+        ip: z.string().nullable(),
+        createdAt: z.string(),
+      }),
+    ),
+    /** Active devices (latest usage rows) on a build ≥ the platform minimum and not blocked */
+    forceUpdateCompliance: z.object({
+      devices: z.number().int(),
+      onSupportedBuild: z.number().int(),
+      pct: z.number().nullable(),
+    }),
   })
   .meta({ id: 'PlatformDashboard' });
 

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   EntitlementHistoryQuery,
@@ -6,12 +7,16 @@ import {
   OverridesUpdateRequest,
   UsageQuery,
 } from '../contracts/quotas.js';
+import { DashboardQuery, QuotaAlertQuery, UsageReportQuery } from '../contracts/platform-admin.js';
 import { PlatformRoles, PlatformRoute } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
 import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformExportService } from '../platform/platform-export.service.js';
+import { PlatformReportsService } from './platform-reports.service.js';
+import { QuotaAlertsService } from './quota-alerts.service.js';
 import { QuotasService } from './quotas.service.js';
 
 /** Super Admin: effective entitlements, overrides, level quotas, entitlement history, usage, dashboard. */
@@ -21,14 +26,96 @@ import { QuotasService } from './quotas.service.js';
 @PlatformRoute()
 @PlatformRoles(SUPER_ADMIN)
 export class PlatformQuotasController {
-  constructor(private readonly quotas: QuotasService) {}
+  constructor(
+    private readonly quotas: QuotasService,
+    private readonly reports: PlatformReportsService,
+    private readonly alerts: QuotaAlertsService,
+    private readonly exporter: PlatformExportService,
+  ) {}
 
   @Get('dashboard')
   @PlatformRead()
-  @ApiOperation({ summary: 'Platform dashboard: organizations, subscriptions, renewals due, billable users, builds' })
+  @ApiOperation({
+    summary:
+      'Platform dashboard: organizations, subscriptions, renewals due, users, utilization, module adoption, ' +
+      'force-update compliance, recent activity / security alerts (not for PLATFORM_SUPPORT). Filters: plan, status, ' +
+      'industry, country; from / to bound activity and alerts',
+  })
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
+  @ApiQuery({ name: 'planKey', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'industry', required: false })
+  @ApiQuery({ name: 'country', required: false })
   @ApiEnvelope('PlatformDashboard')
-  dashboard() {
-    return this.quotas.dashboard();
+  dashboard(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown) {
+    return this.reports.dashboard(parseOrThrow(DashboardQuery, query), ctx.roles);
+  }
+
+  @Get('usage')
+  @PlatformTenantRead()
+  @ApiOperation({
+    summary: 'Usage and licence report per organization from the latest usage_daily row on or before asOf',
+  })
+  @ApiQuery({ name: 'asOf', required: false })
+  @ApiQuery({ name: 'planKey', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('UsageReport')
+  usageReport(@Query() query: unknown) {
+    return this.reports.usageReport(parseOrThrow(UsageReportQuery, query));
+  }
+
+  @Get('usage/export.csv')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'CSV export of the usage report (same filters; row cap; audited platform.export)' })
+  @ApiQuery({ name: 'asOf', required: false })
+  @ApiQuery({ name: 'planKey', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'q', required: false })
+  async usageExport(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(UsageReportQuery, query);
+    const r = await this.reports.usageReport(q, { exportMax: this.exporter.maxRows });
+    const headers = [
+      'tenantId',
+      'orgCode',
+      'name',
+      'status',
+      'planKey',
+      'planName',
+      'activeUsers',
+      'totalUsers',
+      'maxUsers',
+      'utilizationPct',
+      'devices',
+      'hierarchyDepthUsed',
+      'maxHierarchyLevels',
+      'modulesEnabled',
+      'storageGb',
+      'measuredOn',
+    ] as const;
+    await this.exporter.send(res, {
+      actorId: ctx.platformUserId,
+      export: 'usage',
+      filters: { asOf: r.asOf, planKey: q.planKey, status: q.status, q: q.q },
+      headers: [...headers],
+      rows: r.rows.map((row) => headers.map((h) => row[h])),
+    });
+  }
+
+  @Get('quota-alerts')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'Quota threshold alerts (all organizations or one), newest first' })
+  @ApiQuery({ name: 'tenantId', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('QuotaAlertList', { paginated: true })
+  async quotaAlerts(@Query() query: unknown) {
+    const q = parseOrThrow(QuotaAlertQuery, query);
+    const r = await this.alerts.list(q);
+    return paged(r.items, q.page, q.pageSize, r.total);
   }
 
   @Get('tenants/:id/entitlements')

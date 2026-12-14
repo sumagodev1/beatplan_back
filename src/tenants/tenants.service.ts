@@ -4,6 +4,7 @@ import type { TenantDetail, TenantListQuery, TenantUpdateRequest } from '../cont
 import { AuditService } from '../common/audit/audit.service.js';
 import { dateToDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
+import { assertExportSize } from '../common/export/csv.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { Prisma, Tenant } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
@@ -65,7 +66,11 @@ export class TenantsService {
   }
 
   /** Search / filter / sort / paginate (S04-089). Plan filter reads subscriptions through the platform policy. */
-  async list(q: z.infer<typeof TenantListQuery>) {
+  /**
+   * `exportMax` (close-out E8): every matching row instead of one page; more than `exportMax` rows → 400
+   * VALIDATION_FAILED TOO_MANY_ROWS.
+   */
+  async list(q: z.infer<typeof TenantListQuery>, opts: { exportMax?: number } = {}) {
     return this.prisma.withPlatform(async (tx) => {
       const where: Prisma.TenantWhereInput = {
         ...(q.status ? { status: q.status } : {}),
@@ -92,15 +97,13 @@ export class TenantsService {
           : [];
         where.id = { in: subs.map((s) => s.tenantId) };
       }
-      const [rows, total] = await Promise.all([
-        tx.tenant.findMany({
-          where,
-          orderBy: [{ [q.sort]: q.order }, { id: 'asc' }],
-          skip: (q.page - 1) * q.pageSize,
-          take: q.pageSize,
-        }),
-        tx.tenant.count({ where }),
-      ]);
+      const total = await tx.tenant.count({ where });
+      if (opts.exportMax !== undefined) assertExportSize(total, opts.exportMax);
+      const rows = await tx.tenant.findMany({
+        where,
+        orderBy: [{ [q.sort]: q.order }, { id: 'asc' }],
+        ...(opts.exportMax !== undefined ? {} : { skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+      });
       const subs = rows.length
         ? await tx.tenantSubscription.findMany({
             where: { tenantId: { in: rows.map((r) => r.id) } },

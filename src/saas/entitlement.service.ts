@@ -1,15 +1,17 @@
 import { Injectable } from '@nestjs/common';
-import { BillingPolicy } from '../contracts/billing.js';
+import type { BillingPolicy } from '../contracts/billing.js';
 import { addDays, dateToDay, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { ErrorCode } from '../contracts/error-codes.js';
 import type { Tenant } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { tenantSecurityPolicy } from '../security/security-policy.js';
 import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
 import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
 
-export const BILLING_POLICY_KEY = 'billing.policy';
-export const DEFAULT_BILLING_POLICY: BillingPolicy = { renewalReminderDays: [30, 15, 7, 1], graceDays: 0 };
+import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY, parseBillingPolicy } from './billing-policy.js';
+
+export { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY };
 
 type TenantRef = Pick<Tenant, 'id' | 'entitlementVersion' | 'timezone'>;
 type Cached = { version: number; loadedAt: number; snapshot: EntitlementSnapshot; policy: BillingPolicy };
@@ -47,12 +49,11 @@ export class EntitlementService {
       this.prisma.withTenant(tenant.id, (tx) => loadEntitlements(tx, tenant.id)),
       this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }),
     ]);
-    const parsed = BillingPolicy.safeParse(policyRow?.value ?? DEFAULT_BILLING_POLICY);
     const entry: Cached = {
       version: tenant.entitlementVersion,
       loadedAt: Date.now(),
       snapshot,
-      policy: parsed.success ? parsed.data : DEFAULT_BILLING_POLICY,
+      policy: parseBillingPolicy(policyRow?.value ?? DEFAULT_BILLING_POLICY),
     };
     this.cache.set(tenant.id, entry);
     if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value as string);
@@ -62,6 +63,11 @@ export class EntitlementService {
   /** Drops the cached entry (the version check makes this optional; used right after a local change). */
   invalidate(tenantId: string): void {
     this.cache.delete(tenantId);
+  }
+
+  /** Drops every cached entry (platform billing policy changed, close-out E3). */
+  invalidateAll(): void {
+    this.cache.clear();
   }
 
   private async ref(tenant: TenantRef | string): Promise<TenantRef> {
@@ -91,6 +97,24 @@ export class EntitlementService {
     if (!sub || (sub.status !== 'ACTIVE' && sub.status !== 'TRIAL')) return false;
     const lastDay = addDays(dateToDay(sub.endDate), c.policy.graceDays);
     return todayIn(timezone) <= lastDay;
+  }
+
+  /**
+   * Effective device limit per user (close-out E6, P3-B5): min(tenant policy `device.maxPerUser`, entitlement
+   * `max_devices_per_user` when it is not null / unlimited). Used by mobile device registration and admin reactivation.
+   */
+  async maxDevicesPerUser(
+    tenant: TenantRef & Pick<Tenant, 'policyDefaults'>,
+  ): Promise<{ maxDevices: number; policyLimit: number; entitlementLimit: number | null }> {
+    const policyLimit = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
+    const c = await this.load(tenant);
+    const v = c.snapshot.entitlements.limits[LIMIT_KEYS.maxDevicesPerUser];
+    const entitlementLimit = v === undefined ? null : v;
+    return {
+      maxDevices: entitlementLimit === null ? policyLimit : Math.min(policyLimit, entitlementLimit),
+      policyLimit,
+      entitlementLimit,
+    };
   }
 
   /** checkEntitlement(tenant, featureKey) — the reusable service of S04-124. */

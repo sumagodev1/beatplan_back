@@ -1,6 +1,8 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PageQuery } from '../contracts/common.js';
+import { TenantAuditQuery, TenantUserQuery } from '../contracts/platform-admin.js';
 import { TenantStatusChangeRequest } from '../contracts/platform.js';
 import {
   OnboardTenantRequest,
@@ -17,7 +19,9 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
 import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformExportService } from '../platform/platform-export.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { PlatformTenantViewsService } from './platform-tenant-views.service.js';
 import { TenantLifecycleService } from './tenant-lifecycle.service.js';
 import { TenantOnboardingService } from './tenant-onboarding.service.js';
 import { TenantsService } from './tenants.service.js';
@@ -39,6 +43,8 @@ export class PlatformTenantsController {
     private readonly lifecycle: TenantLifecycleService,
     private readonly templates: TemplatesService,
     private readonly prisma: PrismaService,
+    private readonly views: PlatformTenantViewsService,
+    private readonly exporter: PlatformExportService,
   ) {}
 
   @Get('tenants')
@@ -73,6 +79,65 @@ export class PlatformTenantsController {
   @ApiEnvelope('OnboardTenantResponse')
   onboard(@PlatformAuth() ctx: PlatformAuthContext, @Body() body: unknown) {
     return this.onboarding.onboard(parseOrThrow(OnboardTenantRequest, body), ctx.platformUserId);
+  }
+
+  // Declared before `tenants/:id` so the literal path wins.
+  @Get('tenants/export.csv')
+  @PlatformTenantRead()
+  @ApiOperation({
+    summary:
+      'CSV export of the organization list with the list filters (UTF-8 BOM; > EXPORT_MAX_ROWS rows → 400 ' +
+      'VALIDATION_FAILED TOO_MANY_ROWS); audited platform.export',
+  })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'industry', required: false })
+  @ApiQuery({ name: 'country', required: false })
+  @ApiQuery({ name: 'planKey', required: false })
+  async exportCsv(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(TenantListQuery, query);
+    const r = await this.tenants.list(q, { exportMax: this.exporter.maxRows });
+    await this.exporter.send(res, {
+      actorId: ctx.platformUserId,
+      export: 'organizations',
+      filters: { search: q.search, status: q.status, industry: q.industry, country: q.country, planKey: q.planKey },
+      headers: [
+        'id',
+        'code',
+        'name',
+        'legalName',
+        'industry',
+        'country',
+        'status',
+        'planKey',
+        'planName',
+        'subscriptionStatus',
+        'billingCycle',
+        'endDate',
+        'paymentStatus',
+        'maxHierarchyLevels',
+        'activatedAt',
+        'createdAt',
+      ],
+      rows: r.items.map((t) => [
+        t.id,
+        t.code,
+        t.name,
+        t.legalName,
+        t.industry,
+        t.country,
+        t.status,
+        t.subscription?.planKey,
+        t.subscription?.planName,
+        t.subscription?.status,
+        t.subscription?.billingCycle,
+        t.subscription?.endDate,
+        t.subscription?.paymentStatus,
+        t.maxHierarchyLevels,
+        t.activatedAt,
+        t.createdAt,
+      ]),
+    });
   }
 
   @Get('tenants/:id')
@@ -136,6 +201,53 @@ export class PlatformTenantsController {
     const tenantId = uuidParam(id);
     const { userId, reason } = parseOrThrow(ResendInviteRequest, body ?? {});
     return this.onboarding.resendInvitation(tenantId, userId, reason, ctx.platformUserId);
+  }
+
+  // ── Organization detail views (close-out E5): masked, read-only, each read audited as a platform view ──
+  @Get('tenants/:id/users')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'Users of the organization (mobile / e-mail always masked), paged' })
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('TenantUserViewList', { paginated: true })
+  async tenantUsers(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Query() query: unknown) {
+    const q = parseOrThrow(TenantUserQuery, query);
+    const r = await this.views.users(uuidParam(id), ctx.platformUserId, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Get('tenants/:id/devices')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'Devices of the organization (platform, build, status, last seen), paged' })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('TenantDeviceViewList', { paginated: true })
+  async tenantDevices(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Query() query: unknown) {
+    const q = parseOrThrow(PageQuery, query);
+    const r = await this.views.devices(uuidParam(id), ctx.platformUserId, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Get('tenants/:id/audit')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: "The organization's own audit trail (action prefix filter), newest first" })
+  @ApiQuery({ name: 'action', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('TenantAuditViewList', { paginated: true })
+  async tenantAudit(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Query() query: unknown) {
+    const q = parseOrThrow(TenantAuditQuery, query);
+    const r = await this.views.audit(uuidParam(id), ctx.platformUserId, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Get('tenants/:id/hierarchy-summary')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'Users per hierarchy tree and level (interim level source until Phase 5)' })
+  @ApiEnvelope('HierarchySummary')
+  hierarchySummary(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string) {
+    return this.views.hierarchySummary(uuidParam(id), ctx.platformUserId);
   }
 
   @Get('tenant-status-transitions')

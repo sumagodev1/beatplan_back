@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import type { PlatformAuditQuery, SecurityEventQuery } from '../contracts/support.js';
 import { addDays, dayToDate } from '../common/dates.js';
+import { assertExportSize } from '../common/export/csv.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -25,7 +26,8 @@ export class PlatformLogsService {
     return new Map(rows.map((u) => [u.id, u.fullName]));
   }
 
-  async audit(q: z.infer<typeof PlatformAuditQuery>, entities?: string[]) {
+  /** `exportMax` (close-out E8): every matching row; more than that → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
+  async audit(q: z.infer<typeof PlatformAuditQuery>, entities?: string[], opts: { exportMax?: number } = {}) {
     const where: Prisma.PlatformAuditLogWhereInput = {
       ...(q.action ? { action: { startsWith: q.action } } : {}),
       ...(entities ? { entity: { in: entities } } : q.entity ? { entity: q.entity } : {}),
@@ -34,15 +36,13 @@ export class PlatformLogsService {
       ...(q.actorPlatformUserId ? { actorPlatformUserId: q.actorPlatformUserId } : {}),
       ...range(q.from, q.to),
     };
-    const [rows, total] = await Promise.all([
-      this.prisma.client.platformAuditLog.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
-      }),
-      this.prisma.client.platformAuditLog.count({ where }),
-    ]);
+    const total = await this.prisma.client.platformAuditLog.count({ where });
+    if (opts.exportMax !== undefined) assertExportSize(total, opts.exportMax);
+    const rows = await this.prisma.client.platformAuditLog.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      ...(opts.exportMax !== undefined ? {} : { skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    });
     const names = await this.names(rows.map((r) => r.actorPlatformUserId));
     return {
       total,

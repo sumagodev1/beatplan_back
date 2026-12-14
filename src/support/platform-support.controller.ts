@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PageQuery } from '../contracts/common.js';
 import {
@@ -13,6 +14,7 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
 import { PLATFORM_SUPPORT, PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformExportService } from '../platform/platform-export.service.js';
 import { PlatformLogsService } from './platform-logs.service.js';
 import { SupportAccessService } from './support-access.service.js';
 
@@ -37,6 +39,7 @@ export class PlatformSupportController {
   constructor(
     private readonly support: SupportAccessService,
     private readonly logs: PlatformLogsService,
+    private readonly exporter: PlatformExportService,
   ) {}
 
   // ── grants ──
@@ -116,6 +119,65 @@ export class PlatformSupportController {
   }
 
   // ── logs ──
+  @Get('audit/export.csv')
+  @PlatformTenantRead()
+  @ApiOperation({
+    summary:
+      'CSV export of the platform audit log with the list filters (UTF-8 BOM; > EXPORT_MAX_ROWS rows → 400 ' +
+      'VALIDATION_FAILED TOO_MANY_ROWS); audited platform.export',
+  })
+  @ApiQuery({ name: 'action', required: false })
+  @ApiQuery({ name: 'entity', required: false })
+  @ApiQuery({ name: 'entityId', required: false })
+  @ApiQuery({ name: 'tenantId', required: false })
+  @ApiQuery({ name: 'actorPlatformUserId', required: false })
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
+  async auditExport(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(PlatformAuditQuery, query);
+    const r = await this.logs.audit(q, undefined, { exportMax: this.exporter.maxRows });
+    const json = (v: unknown) => (v === null || v === undefined ? null : JSON.stringify(v));
+    await this.exporter.send(res, {
+      actorId: ctx.platformUserId,
+      export: 'platform-audit',
+      filters: {
+        action: q.action,
+        entity: q.entity,
+        entityId: q.entityId,
+        tenantId: q.tenantId,
+        actorPlatformUserId: q.actorPlatformUserId,
+        from: q.from,
+        to: q.to,
+      },
+      headers: [
+        'createdAt',
+        'action',
+        'entity',
+        'entityId',
+        'tenantId',
+        'actorPlatformUserId',
+        'actorName',
+        'reason',
+        'ip',
+        'requestId',
+        'metadata',
+      ],
+      rows: r.items.map((a) => [
+        a.createdAt,
+        a.action,
+        a.entity,
+        a.entityId,
+        a.tenantId,
+        a.actorPlatformUserId,
+        a.actorName,
+        a.reason,
+        a.ip,
+        a.requestId,
+        json(a.metadata),
+      ]),
+    });
+  }
+
   @Get('audit-logs')
   @PlatformTenantRead()
   @ApiOperation({

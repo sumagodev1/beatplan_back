@@ -11,6 +11,7 @@ import type {
   PlanUpdateRequest,
 } from '../contracts/billing.js';
 import { AppError } from '../common/errors/app-error.js';
+import { BILLING_POLICY_KEY, trialDaysOf } from './billing-policy.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type {
   Addon,
@@ -397,6 +398,9 @@ export class CatalogueService {
   async createPlan(input: z.infer<typeof PlanCreateRequest>) {
     await this.validateEntitlements(input.entitlements);
     this.validatePrices(input.prices);
+    const trialDays =
+      input.trialDays ??
+      trialDaysOf((await this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }))?.value);
     try {
       const id = await this.prisma.client.$transaction(async (tx) => {
         const p = await tx.subscriptionPlan.create({
@@ -405,7 +409,7 @@ export class CatalogueService {
             name: input.name,
             description: input.description ?? null,
             tierOrder: input.tierOrder,
-            trialDays: input.trialDays,
+            trialDays,
           },
         });
         await this.writeChildren(tx, p.id, input.entitlements, input.prices);

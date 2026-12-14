@@ -23,7 +23,7 @@ import { TenantLifecycleService } from '../tenants/tenant-lifecycle.service.js';
 import { loadEntitlements } from './entitlement-loader.js';
 import { depthOf, type EntitlementChange, EntitlementSyncService } from './entitlement-sync.service.js';
 import { LIMIT_KEYS } from './entitlements.js';
-import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY } from './entitlement.service.js';
+import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY, parseBillingPolicy } from './billing-policy.js';
 import { PaymentGateway } from './payment-gateway.js';
 import { findPrice } from './pricing.js';
 import { nextReminderOn } from './reminders.js';
@@ -128,8 +128,7 @@ export class SubscriptionsService {
 
   async billingPolicy(): Promise<BillingPolicy> {
     const row = await this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } });
-    const p = BillingPolicy.safeParse(row?.value ?? DEFAULT_BILLING_POLICY);
-    return p.success ? p.data : DEFAULT_BILLING_POLICY;
+    return parseBillingPolicy(row?.value ?? DEFAULT_BILLING_POLICY);
   }
 
   private async tenant(tenantId: string): Promise<Tenant> {

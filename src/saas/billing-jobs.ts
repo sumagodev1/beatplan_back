@@ -15,6 +15,7 @@ import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantLifecycleService } from '../tenants/tenant-lifecycle.service.js';
 import { EntitlementService } from './entitlement.service.js';
+import { QuotaAlertsService } from './quota-alerts.service.js';
 import { remindersDue } from './reminders.js';
 import { SubscriptionsService } from './subscriptions.service.js';
 import { interimLevelSource } from './usage.js';
@@ -337,6 +338,7 @@ export class UsageMeteringJob implements ScheduledJob {
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementService,
+    private readonly quotaAlerts: QuotaAlertsService,
   ) {}
 
   /** The day a run measures: SCHEDULE → yesterday (local), explicit asOf → that day. */
@@ -353,6 +355,8 @@ export class UsageMeteringJob implements ScheduledJob {
     for (const tenant of tenants) {
       try {
         await this.measure(tenant, UsageMeteringJob.dayMeasured(ctx, tenant));
+        // Quota threshold alerts (close-out E7) on current usage; check() logs and swallows its own failures.
+        await this.quotaAlerts.check(tenant.id);
         done++;
       } catch (err) {
         failed++;

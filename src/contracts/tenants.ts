@@ -39,7 +39,7 @@ const TimeZone = z
       return false;
     }
   }, 'Unknown IANA time zone');
-const Country = z
+export const Country = z
   .string()
   .trim()
   .regex(/^[A-Za-z]{2}$/, 'ISO 3166-1 alpha-2 country code')
