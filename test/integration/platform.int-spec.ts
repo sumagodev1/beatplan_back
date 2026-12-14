@@ -107,6 +107,18 @@ describeDb('Platform (Super Admin) boundary', () => {
     expect(r.body.error.code).toBe('FORBIDDEN');
   });
 
+  it('a deactivated Super Admin with a live session is refused on every request and on refresh (S04-060)', async () => {
+    const sa = await platformLogin(h);
+    await h.http().get(`${api}/platform/auth/me`).set(sa.headers).expect(200);
+    await h.owner.platformUser.update({ where: { id: sa.id }, data: { status: 'INACTIVE' } });
+    const me = await h.http().get(`${api}/platform/auth/me`).set(sa.headers);
+    expect([401, 403]).toContain(me.status);
+    await h.http().get(`${api}/platform/app-versions`).set(sa.headers).expect(me.status);
+    const refresh = await h.http().post(`${api}/platform/auth/refresh`).send({ refreshToken: sa.refreshToken });
+    expect([401, 403]).toContain(refresh.status);
+    expect(refresh.body.data).toBeUndefined();
+  });
+
   it('refresh rotates; reuse revokes the whole family (security event + platform audit)', async () => {
     const sa = await platformLogin(h);
     const r1 = await h.http().post(`${api}/platform/auth/refresh`).send({ refreshToken: sa.refreshToken }).expect(200);
