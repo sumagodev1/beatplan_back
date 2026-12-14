@@ -29,6 +29,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
 import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
 import { EntitlementGuard } from './saas/entitlement.guard.js';
+import { SupportModule } from './support/support.module.js';
 
 @Module({
   imports: [
@@ -69,6 +70,7 @@ import { EntitlementGuard } from './saas/entitlement.guard.js';
     SyncModule,
     TenantsModule,
     BillingModule,
+    SupportModule,
   ],
   controllers: [HealthController],
   providers: [

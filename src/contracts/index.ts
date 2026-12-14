@@ -12,3 +12,4 @@ export * from './tenants.js';
 export * from './billing.js';
 export * from './quotas.js';
 export * from './settings.js';
+export * from './support.js';

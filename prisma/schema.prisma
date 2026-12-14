@@ -1145,3 +1145,30 @@ model UsageDaily {
   @@index([date])
   @@map("usage_daily")
 }
+
+/// Time-boxed, reason-required, READ-ONLY support access of a platform user to one organization (I.1 Support access).
+/// Visible to and revocable by the organization's Org Admin. RLS + platform_access.
+model SupportAccessGrant {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  /// Platform user who may view the organization
+  platformUserId String    @map("platform_user_id") @db.Uuid
+  grantedBy      String    @map("granted_by") @db.Uuid
+  /// READ_ONLY (the only scope until a write-capable support mode is specified)
+  scope          String    @default("READ_ONLY")
+  reason         String
+  ticketRef      String?   @map("ticket_ref")
+  startsAt       DateTime  @default(now()) @map("starts_at") @db.Timestamptz(3)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  /// PLATFORM_USER | TENANT_USER
+  revokedByType  String?   @map("revoked_by_type")
+  revokedBy      String?   @map("revoked_by") @db.Uuid
+  revokeReason   String?   @map("revoke_reason")
+  lastUsedAt     DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, expiresAt])
+  @@index([platformUserId, expiresAt])
+  @@map("support_access_grants")
+}
