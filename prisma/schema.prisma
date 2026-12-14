@@ -1032,3 +1032,107 @@ model TenantSubscriptionAddon {
   @@index([tenantId, subscriptionId])
   @@map("tenant_subscription_addons")
 }
+
+/// Manual payment records (no gateway; PaymentGateway adapter = MANUAL). RLS.
+model SubscriptionPayment {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  subscriptionId String    @map("subscription_id") @db.Uuid
+  amount         Decimal   @db.Decimal(12, 2)
+  currency       String    @default("INR")
+  paidOn         DateTime  @map("paid_on") @db.Date
+  /// BANK_TRANSFER | CHEQUE | UPI | CASH | CARD | OTHER
+  method         String
+  reference      String?
+  notes          String?
+  periodStart    DateTime? @map("period_start") @db.Date
+  periodEnd      DateTime? @map("period_end") @db.Date
+  /// MANUAL until an online gateway exists (A2.6 future)
+  gateway        String    @default("MANUAL")
+  gatewayRef     String?   @map("gateway_ref")
+  recordedBy     String?   @map("recorded_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, paidOn])
+  @@map("subscription_payments")
+}
+
+/// Renewal reminders sent (30 / 15 / 7 / 1 days, platform setting billing.policy). One row per period and offset. RLS.
+model RenewalReminder {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  periodEnd      DateTime @map("period_end") @db.Date
+  daysBefore     Int      @map("days_before")
+  dueOn          DateTime @map("due_on") @db.Date
+  /// SENT | FAILED | SKIPPED (superseded by a later reminder after a missed run)
+  status         String
+  channel        String   @default("EMAIL")
+  recipient      String?
+  sentAt         DateTime @default(now()) @map("sent_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, subscriptionId, periodEnd, daysBefore])
+  @@index([dueOn])
+  @@map("renewal_reminders")
+}
+
+/// Scheduled job runs (in-process scheduler until BullMQ; GAPS). Platform table.
+model PlatformJobRun {
+  id          String    @id @default(uuid()) @db.Uuid
+  jobKey      String    @map("job_key")
+  /// Business date the run was for (YYYY-MM-DD)
+  runFor      DateTime  @map("run_for") @db.Date
+  trigger     String
+  status      String
+  summary     Json?
+  error       String?
+  startedAt   DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
+  triggeredBy String?   @map("triggered_by") @db.Uuid
+
+  @@index([jobKey, startedAt])
+  @@map("platform_job_runs")
+}
+
+/// TEMPORARY hierarchy level of a user (until Phase 5 node-user assignments): used for per-level user quotas. RLS.
+model InterimUserLevel {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  treeKey    String   @map("tree_key")
+  levelOrder Int      @map("level_order")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, treeKey])
+  @@index([tenantId, treeKey, levelOrder])
+  @@map("interim_user_levels")
+}
+
+/// Daily usage per organization (usage-metering job; C.2 #6 billable active users). RLS + platform_access.
+model UsageDaily {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  date              DateTime @db.Date
+  /// Users with ≥1 successful login or synced action in the billing period up to this day (C.2 #6)
+  activeUsersPeriod Int      @map("active_users_period")
+  /// Users with ≥1 successful login or synced action on this day
+  activeUsersDay    Int      @map("active_users_day")
+  totalUsers        Int      @map("total_users")
+  enabledUsers      Int      @map("enabled_users")
+  activeSessions    Int      @map("active_sessions")
+  activeDevices     Int      @map("active_devices")
+  hierarchyDepth    Int      @map("hierarchy_depth")
+  storageMb         Int      @default(0) @map("storage_mb")
+  apiCalls          Int      @default(0) @map("api_calls")
+  syncOperations    Int      @map("sync_operations")
+  /// { "android": { "12": 3 }, "ios": { "4": 1 } } active devices by platform and app build
+  deviceBuilds      Json     @default("{}") @map("device_builds")
+  /// Enabled module keys on that day
+  modules           String[] @default([])
+  periodStart       DateTime @map("period_start") @db.Date
+  computedAt        DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, date])
+  @@index([date])
+  @@map("usage_daily")
+}

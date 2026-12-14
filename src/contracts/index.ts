@@ -9,3 +9,4 @@ export * from './sync.js';
 export * from './bootstrap.js';
 export * from './health.js';
 export * from './tenants.js';
+export * from './billing.js';

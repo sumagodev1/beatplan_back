@@ -26,12 +26,15 @@ import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
 import { TenantsModule } from './tenants/tenants.module.js';
+import { SaasCoreModule } from './saas/saas-core.module.js';
+import { BillingModule } from './saas/billing.module.js';
 
 @Module({
   imports: [
     ConfigModule,
     PrismaModule,
     CommonModule,
+    SaasCoreModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {
@@ -64,6 +67,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
     MobileModule,
     SyncModule,
     TenantsModule,
+    BillingModule,
   ],
   controllers: [HealthController],
   providers: [

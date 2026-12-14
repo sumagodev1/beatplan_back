@@ -9,9 +9,13 @@ export type EntitlementSnapshot = {
 };
 
 /** Active add-ons of a subscription (extended by the billing module). */
-export async function loadAddonGrants(tx: Tx, subscriptionId: string): Promise<AddonGrant[]> {
+export async function loadAddonGrants(
+  tx: Tx,
+  subscriptionId: string,
+  excludeIds: string[] = [],
+): Promise<AddonGrant[]> {
   const rows = await tx.tenantSubscriptionAddon.findMany({
-    where: { subscriptionId, status: 'ACTIVE' },
+    where: { subscriptionId, status: 'ACTIVE', ...(excludeIds.length ? { id: { notIn: excludeIds } } : {}) },
     include: { addon: { select: { featureKey: true, kind: true, limitIncrement: true } } },
   });
   return rows.map((r) => ({
@@ -23,27 +27,27 @@ export async function loadAddonGrants(tx: Tx, subscriptionId: string): Promise<A
 }
 
 /**
- * Loads plan + add-ons + overrides and resolves them. `planIdOverride` evaluates another plan with the same add-ons and
- * overrides (downgrade preflight). Must run in withTenant(tenantId) or withPlatform.
+ * Loads plan + add-ons + overrides and resolves them. `what` evaluates another plan and/or without some add-ons, keeping
+ * everything else (downgrade preflight). Must run in withTenant(tenantId) or withPlatform.
  */
 export async function loadEntitlements(
   tx: Tx,
   tenantId: string,
-  planIdOverride?: string,
+  what?: { planId?: string; excludeAddonIds?: string[] },
 ): Promise<EntitlementSnapshot> {
   const [catalogue, subscription, overrides] = await Promise.all([
     tx.featureCatalogue.findMany({ select: { key: true, kind: true, isActive: true } }),
     loadCurrentSubscription(tx, tenantId),
     tx.tenantEntitlementOverride.findMany({ where: { tenantId } }),
   ]);
-  const planId = planIdOverride ?? subscription?.planId;
+  const planId = what?.planId ?? subscription?.planId;
   const plan = planId
     ? await tx.planEntitlement.findMany({
         where: { planId },
         select: { featureKey: true, enabled: true, limitValue: true },
       })
     : [];
-  const addons = subscription ? await loadAddonGrants(tx, subscription.id) : [];
+  const addons = subscription ? await loadAddonGrants(tx, subscription.id, what?.excludeAddonIds) : [];
   return {
     entitlements: resolveEntitlements(catalogue, plan, addons, overrides),
     subscription: subscription

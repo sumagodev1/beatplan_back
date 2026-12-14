@@ -110,6 +110,18 @@ export const ConfigSchema = z
     /** Swagger UI in production needs this explicit second switch (the API description is not public by default). */
     SWAGGER_ALLOW_IN_PRODUCTION: bool,
     APP_VERSION_CACHE_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
+    /**
+     * In-process scheduler of the nightly jobs (renewal reminders, subscription expiry, usage metering). Unset = on,
+     * except NODE_ENV=test. Turn off on all but one instance until jobs move to BullMQ (GAPS).
+     */
+    JOBS_ENABLED: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
+    /** Time zone of the job schedule (daily run times). */
+    JOBS_TIMEZONE: z.string().default('Asia/Kolkata'),
+    /** How often the scheduler checks for due jobs. */
+    JOBS_TICK_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
   })
   .superRefine((c, ctx) => {
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
