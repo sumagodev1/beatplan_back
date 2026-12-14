@@ -108,7 +108,7 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
     const r = await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(200);
     expect(r.body.data).toMatchObject({
       user: { id: T.userId, mobile: '9876543210', employeeCode: 'EMP-1' },
-      tenant: { id: T.tenantId, code: T.code, branding: { primaryColor: '#2457D6' } },
+      tenant: { id: T.tenantId, code: T.code, branding: { primaryColor: '#0F5C57' } },
       policies: { allowOfflineAttendance: true, visitRadiusMeters: 200 },
     });
     expect(r.body.data.permissions).toContain('visit.self.execute');
