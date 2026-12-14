@@ -21,6 +21,7 @@ describeDb('E2E: field employee mobile journey', () => {
       await h
         .http()
         .post(`${api}/auth/otp/verify`)
+        .set(ANDROID(1))
         .set('Idempotency-Key', randomUUID())
         .send({ orgCode: T.code, mobile: '9876543210', otp: '123456' })
         .expect(200)
@@ -120,6 +121,48 @@ describeDb('E2E: field employee mobile journey', () => {
     headers = { ...headers, Authorization: `Bearer ${refreshed.accessToken}` };
     await h.http().get(`${api}/mobile/bootstrap`).set(headers).expect(200);
     await h.http().post(`${api}/auth/logout`).send({ refreshToken: refreshed.refreshToken }).expect(200);
+    await h.http().get(`${api}/mobile/bootstrap`).set(headers).expect(401);
+  });
+
+  it('password login → device → heartbeat → profile confirmation → me → sessions → logout', async () => {
+    const T = await seedTestTenant(h, 'E2EP');
+    const api = '/api/v1';
+    const d = await h.http().post(`${api}/auth/discover`).send({ orgCode: T.code }).expect(200);
+    expect(d.body.data.loginMethods).toContain('PASSWORD');
+    const deviceId = `inst-${randomUUID()}`;
+    const base = { ...ANDROID(1), 'X-Organization-Code': T.code, 'X-Device-Id': deviceId };
+    const tokens = (
+      await h
+        .http()
+        .post(`${api}/auth/password/login`)
+        .set(base)
+        .send({ orgCode: T.code, identifier: 'EMP-1', password: 'Demo@1234' })
+        .expect(200)
+    ).body.data;
+    const headers = { ...base, Authorization: `Bearer ${tokens.accessToken}` };
+    await h
+      .http()
+      .post(`${api}/mobile/devices/register`)
+      .set(headers)
+      .send({ deviceId, platform: 'android', model: 'Pixel 8', appBuild: 1 })
+      .expect(200);
+    const hb = await h
+      .http()
+      .post(`${api}/mobile/devices/heartbeat`)
+      .set(headers)
+      .send({ appVersion: '1.0.0', appBuild: 1, batteryLevel: 80, locationPermission: 'WHILE_IN_USE' })
+      .expect(200);
+    expect(hb.body.data).toMatchObject({ status: 'ACTIVE', wipe: false });
+    const me1 = await h.http().get(`${api}/auth/me`).set(headers).expect(200);
+    expect(me1.body.data.user.profileConfirmedAt).toBeNull();
+    expect(me1.body.data.channels).toEqual(['MOBILE']);
+    await h.http().patch(`${api}/mobile/profile/confirm`).set(headers).send({ name: 'Field User' }).expect(200);
+    const me2 = await h.http().get(`${api}/auth/me`).set(headers).expect(200);
+    expect(me2.body.data.user.profileConfirmedAt).toEqual(expect.any(String));
+    const sessions = await h.http().get(`${api}/auth/sessions`).set(headers).expect(200);
+    expect(sessions.body.data[0]).toMatchObject({ channel: 'MOBILE', deviceId, current: true });
+    await h.http().get(`${api}/mobile/bootstrap`).set(headers).expect(200);
+    await h.http().post(`${api}/auth/logout`).send({ refreshToken: tokens.refreshToken }).expect(200);
     await h.http().get(`${api}/mobile/bootstrap`).set(headers).expect(401);
   });
 });

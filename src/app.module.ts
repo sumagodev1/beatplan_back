@@ -1,13 +1,16 @@
-import { Module } from '@nestjs/common';
+import { type ExecutionContext, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-import { AppConfigController } from './app-config/app-config.controller.js';
-import { AppVersionService } from './app-config/app-version.service.js';
+import { AdminModule } from './admin/admin.module.js';
+import { AppConfigModule } from './app-config/app-config.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CommonModule } from './common/common.module.js';
+import { THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
 import { AppVersionGuard } from './common/guards/app-version.guard.js';
 import { AuthGuard } from './common/guards/auth.guard.js';
+import { ChannelGuard } from './common/guards/channel.guard.js';
+import { RoleGuard } from './common/guards/role.guard.js';
 import { DeviceGuard } from './common/guards/device.guard.js';
 import { OrgStatusGuard } from './common/guards/org-status.guard.js';
 import { TenantGuard } from './common/guards/tenant.guard.js';
@@ -18,6 +21,8 @@ import type { AppConfig } from './config/config.schema.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { HealthController } from './health/health.controller.js';
 import { MobileModule } from './mobile/mobile.module.js';
+import { PlatformGuard } from './platform/platform.guard.js';
+import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
 
@@ -28,26 +33,50 @@ import { SyncModule } from './sync/sync.module.js';
     CommonModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
-      useFactory: (c: AppConfig) => [
-        { name: 'default', ttl: c.RATE_LIMIT_TTL_SECONDS * 1000, limit: c.RATE_LIMIT_MAX },
-      ],
+      useFactory: (c: AppConfig) => {
+        const only =
+          (cls: ThrottleClass) =>
+          (ctx: ExecutionContext): boolean =>
+            Reflect.getMetadata(THROTTLE_CLASS, ctx.getHandler()) !== cls;
+        return [
+          { name: 'default', ttl: c.RATE_LIMIT_TTL_SECONDS * 1000, limit: c.RATE_LIMIT_MAX },
+          {
+            name: 'auth',
+            ttl: c.AUTH_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.AUTH_RATE_LIMIT_MAX,
+            skipIf: only('auth'),
+          },
+          {
+            name: 'refresh',
+            ttl: c.REFRESH_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.REFRESH_RATE_LIMIT_MAX,
+            skipIf: only('refresh'),
+          },
+        ];
+      },
     }),
+    AppConfigModule,
     AuthModule,
     DevicesModule,
+    AdminModule,
+    PlatformModule,
     MobileModule,
     SyncModule,
   ],
-  controllers: [HealthController, AppConfigController],
+  controllers: [HealthController],
   providers: [
-    AppVersionService,
-    // Guard chain — order matters (BUILD_GUIDE F.1). Channel / permission / scope / entitlement guards
-    // are added in Phases 3–4 after DeviceGuard.
+    // Guard chain — order matters (BUILD_GUIDE F.1). Platform routes are handled by PlatformGuard only; the tenant
+    // chain skips them. RoleGuard is the interim authorization step until the Phase 4 permission / scope /
+    // entitlement guards.
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: PlatformGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_GUARD, useClass: TenantGuard },
     { provide: APP_GUARD, useClass: OrgStatusGuard },
     { provide: APP_GUARD, useClass: AppVersionGuard },
     { provide: APP_GUARD, useClass: DeviceGuard },
+    { provide: APP_GUARD, useClass: ChannelGuard },
+    { provide: APP_GUARD, useClass: RoleGuard },
     // Outer → inner: envelope wraps everything; idempotency replays raw handler output.
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },

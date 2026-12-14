@@ -12,7 +12,12 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
 
   it('discover → otp/request → otp/verify issues a 15-minute access token + refresh token', async () => {
     const d = await h.http().post('/api/v1/auth/discover').send({ orgCode: T.code.toLowerCase() }).expect(200);
-    expect(d.body.data).toEqual({ tenantName: `Tenant ${T.code}`, orgCode: T.code, loginMethods: ['OTP'] });
+    expect(d.body.data).toEqual({
+      tenantName: `Tenant ${T.code}`,
+      orgCode: T.code,
+      loginMethods: ['OTP', 'PASSWORD'],
+      passwordPolicy: { minLength: 8, upper: true, lower: true, digit: true, special: false },
+    });
     await h.http().post('/api/v1/auth/discover').send({ orgCode: 'NOPE999' }).expect(404);
     const r = await h
       .http()
@@ -20,10 +25,17 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
       .send({ orgCode: T.code, mobile: '9876543210' })
       .expect(200);
     expect(r.body.data).toMatchObject({ resendAfterSeconds: 0, expiresInSeconds: 300 });
-    await h.http().post('/api/v1/auth/otp/request').send({ orgCode: T.code, mobile: '9000000000' }).expect(404);
+    // Contract C7 (2026-12-14): an unknown mobile gets the same 200 response (nothing is sent; verify fails).
+    const unknown = await h
+      .http()
+      .post('/api/v1/auth/otp/request')
+      .send({ orgCode: T.code, mobile: '9000000000' })
+      .expect(200);
+    expect(unknown.body.data).toEqual(r.body.data);
     const v = await h
       .http()
       .post('/api/v1/auth/otp/verify')
+      .set(ANDROID())
       .send({ orgCode: T.code, mobile: '9876543210', otp: '123456' })
       .expect(200);
     expect(v.body.data).toMatchObject({
@@ -38,19 +50,22 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
     const bad = await h
       .http()
       .post('/api/v1/auth/otp/verify')
+      .set(ANDROID())
       .send({ orgCode: T.code, mobile: '9876543210', otp: '000000' })
-      .expect(400);
-    expect(bad.body.error).toMatchObject({ code: 'VALIDATION_FAILED', details: { attemptsRemaining: 4 } });
+      .expect(401);
+    expect(bad.body.error).toMatchObject({ code: 'INVALID_CREDENTIALS', details: { attemptsRemaining: 4 } });
     await h
       .http()
       .post('/api/v1/auth/otp/verify')
+      .set(ANDROID())
       .send({ orgCode: T.code, mobile: '9876543210', otp: '123456' })
       .expect(200);
     await h
       .http()
       .post('/api/v1/auth/otp/verify')
+      .set(ANDROID())
       .send({ orgCode: T.code, mobile: '9876543210', otp: '123456' })
-      .expect(400);
+      .expect(401);
   });
 
   it('protected routes require a token; garbage token → UNAUTHENTICATED', async () => {
@@ -64,10 +79,15 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
     const r1 = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: s.refreshToken }).expect(200);
     const rotated = r1.body.data.refreshToken as string;
     expect(rotated).not.toBe(s.refreshToken);
+    // Contract C5 (2026-12-14): re-presenting a token whose child was never used is a retried lost response (grace
+    // window); reuse is detected once the child has been used — so the legitimate client rotates once more first.
+    const r2 = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: rotated }).expect(200);
+    const rotated2 = r2.body.data.refreshToken as string;
     const reuse = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: s.refreshToken }).expect(401);
-    expect(reuse.body.error.code).toBe('UNAUTHENTICATED');
+    expect(reuse.body.error).toMatchObject({ code: 'UNAUTHENTICATED', details: { reason: 'REFRESH_TOKEN_REUSE' } });
     // the legitimate (rotated) token is now dead too, and so is the access token's session
-    await h.http().post('/api/v1/auth/refresh').send({ refreshToken: rotated }).expect(401);
+    const dead = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: rotated2 }).expect(401);
+    expect(dead.body.error.details.reason).toBe('REFRESH_TOKEN_REUSE');
     await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(401);
     const audits = await h.owner.auditLog.count({
       where: { tenantId: T.tenantId, action: 'auth.refresh_reuse_detected' },
@@ -88,7 +108,7 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
     const r = await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(200);
     expect(r.body.data).toMatchObject({
       user: { id: T.userId, mobile: '9876543210', employeeCode: 'EMP-1' },
-      tenant: { id: T.tenantId, code: T.code, branding: { primaryColor: '#2457D6' } },
+      tenant: { id: T.tenantId, code: T.code, branding: { primaryColor: '#0F5C57' } },
       policies: { allowOfflineAttendance: true, visitRadiusMeters: 200 },
     });
     expect(r.body.data.permissions).toContain('visit.self.execute');
@@ -127,7 +147,7 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
       data: { status: 'REVOKED', revokedAt: new Date() },
     });
     const revoked = await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(403);
-    expect(revoked.body.error.code).toBe('DEVICE_REVOKED');
+    expect(revoked.body.error).toMatchObject({ code: 'DEVICE_REVOKED', details: { wipe: false } });
     const refresh = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: s.refreshToken }).expect(403);
     expect(refresh.body.error.code).toBe('DEVICE_REVOKED');
     const reregister = await h
@@ -150,7 +170,7 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
     await h.http().post('/api/v1/auth/refresh').send({ refreshToken: s.refreshToken }).expect(403);
     await h.owner.tenant.update({ where: { id: S.tenantId }, data: { status: 'EXPIRED' } });
     const e = await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(403);
-    expect(e.body.error.code).toBe('SUBSCRIPTION_EXPIRED');
+    expect(e.body.error).toMatchObject({ code: 'TENANT_SUSPENDED', details: { status: 'EXPIRED' } });
   });
 
   it('the tenant comes from the token only — X-Organization-Code / body cannot switch tenants', async () => {

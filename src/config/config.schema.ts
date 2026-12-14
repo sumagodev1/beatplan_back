@@ -1,6 +1,42 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const secret = z.string().min(32, 'must be at least 32 characters');
+/** Placeholder markers from .env.example — never acceptable as a production secret. */
+const PLACEHOLDER_MARKERS = ['replace-with', 'change-me'];
+const isPlaceholder = (v: string) => PLACEHOLDER_MARKERS.some((m) => v.toLowerCase().includes(m));
+
+/**
+ * Express `trust proxy`: `false` (default — req.ip is the socket address; X-Forwarded-For is ignored), a hop count
+ * (`1` = one reverse proxy in front), or a comma list of trusted proxy addresses / CIDRs / express keywords.
+ */
+const PROXY_KEYWORDS = ['loopback', 'linklocal', 'uniquelocal'];
+export type TrustProxy = false | number | string[];
+const trustProxy = z
+  .string()
+  .trim()
+  .default('false')
+  .transform((v, ctx): TrustProxy => {
+    if (v === '' || v === 'false' || v === '0') return false;
+    if (/^\d+$/.test(v)) return Number(v);
+    const items = v
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+    for (const item of items) {
+      const [addr, prefix, extra] = item.split('/');
+      const okPrefix = prefix === undefined || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= 128);
+      if (!(PROXY_KEYWORDS.includes(item) || (isIP(addr ?? '') && okPrefix && extra === undefined))) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'expected false, a hop count, or a comma list of IPs / CIDRs / loopback|linklocal|uniquelocal',
+        });
+        return z.NEVER;
+      }
+    }
+    return items;
+  });
+
 const bool = z
   .enum(['true', 'false', '1', '0'])
   .default('false')
@@ -8,13 +44,25 @@ const bool = z
 
 export const ConfigSchema = z
   .object({
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    /**
+     * Required, no default: dev-only features (fixed OTP, console SMS / e-mail adapters, dev seeds) are only ever
+     * enabled when the environment is explicitly `development` or `test`.
+     */
+    NODE_ENV: z.enum(['development', 'test', 'production']),
     PORT: z.coerce.number().int().positive().default(3000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     DATABASE_URL: z.url(),
     JWT_ACCESS_SECRET: secret,
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(180).default(30),
+    /** Separate signing secret for the platform (Super Admin) boundary — must differ from JWT_ACCESS_SECRET. */
+    PLATFORM_JWT_ACCESS_SECRET: secret,
+    PLATFORM_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+    PLATFORM_RESET_TOKEN_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
+    /** Base URL of the admin web used in password-reset e-mails. */
+    PLATFORM_WEB_URL: z.url().default('http://localhost:5173'),
+    EMAIL_PROVIDER: z.enum(['console']).default('console'),
+    EMAIL_FROM: z.string().default('Beatplan <no-reply@beatplan.local>'),
     OTP_PEPPER: secret,
     OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(300),
     OTP_RESEND_SECONDS: z.coerce.number().int().min(0).max(600).default(30),
@@ -44,12 +92,37 @@ export const ConfigSchema = z
       ),
     RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+    /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, discover, forgot / reset, logout). */
+    AUTH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
+    REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+    REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
+    /**
+     * A refresh token presented again within this many seconds of its first use, while the token it produced was never
+     * used, is treated as a retried lost response (new sibling pair) instead of token theft (contract C5).
+     */
+    REFRESH_REUSE_GRACE_SECONDS: z.coerce.number().int().min(0).max(300).default(30),
+    /** Max password-reset OTPs per user per 24 h (silently not sent beyond; no enumeration). */
+    PASSWORD_RESET_MAX_PER_DAY: z.coerce.number().int().min(1).max(50).default(5),
+    TRUST_PROXY: trustProxy,
     SWAGGER_ENABLED: bool,
+    /** Swagger UI in production needs this explicit second switch (the API description is not public by default). */
+    SWAGGER_ALLOW_IN_PRODUCTION: bool,
     APP_VERSION_CACHE_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   })
   .superRefine((c, ctx) => {
+    if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PLATFORM_JWT_ACCESS_SECRET'],
+        message: 'must differ from JWT_ACCESS_SECRET (separate platform boundary)',
+      });
+    }
     if (c.NODE_ENV === 'production') {
+      if (c.EMAIL_PROVIDER === 'console') {
+        ctx.addIssue({ code: 'custom', path: ['EMAIL_PROVIDER'], message: 'console e-mail adapter is dev-only' });
+      }
       if (c.OTP_DEV_FIXED_CODE) {
         ctx.addIssue({ code: 'custom', path: ['OTP_DEV_FIXED_CODE'], message: 'forbidden in production' });
       }
@@ -58,6 +131,24 @@ export const ConfigSchema = z
       }
       if (c.CORS_ORIGINS.includes('*')) {
         ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'wildcard CORS forbidden in production' });
+      }
+      for (const key of [
+        'JWT_ACCESS_SECRET',
+        'PLATFORM_JWT_ACCESS_SECRET',
+        'OTP_PEPPER',
+        'SYNC_CURSOR_SECRET',
+        'DATABASE_URL',
+      ] as const) {
+        if (isPlaceholder(c[key])) {
+          ctx.addIssue({ code: 'custom', path: [key], message: 'placeholder value from .env.example in production' });
+        }
+      }
+      if (c.SWAGGER_ENABLED && !c.SWAGGER_ALLOW_IN_PRODUCTION) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['SWAGGER_ENABLED'],
+          message: 'Swagger UI in production requires SWAGGER_ALLOW_IN_PRODUCTION=true',
+        });
       }
     }
   });

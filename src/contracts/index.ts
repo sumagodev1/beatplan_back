@@ -3,6 +3,7 @@ export * from './error-codes.js';
 export * from './common.js';
 export * from './app-config.js';
 export * from './auth.js';
+export * from './platform.js';
 export * from './records.js';
 export * from './sync.js';
 export * from './bootstrap.js';

@@ -13,7 +13,9 @@ export function configureApp(app: INestApplication): AppConfig {
   const config = app.get<AppConfig>(APP_CONFIG);
   const express = app as NestExpressApplication;
   express.disable('x-powered-by');
-  express.set('trust proxy', 1);
+  // Default false: req.ip is the socket peer and X-Forwarded-For is ignored, so rate limits / audit IPs cannot be
+  // spoofed. Behind a reverse proxy set TRUST_PROXY to the hop count or the proxy addresses (validated config).
+  express.set('trust proxy', config.TRUST_PROXY);
   express.useBodyParser('json', { limit: '1mb' });
   app.use(requestContextMiddleware);
   app.use(httpLogger);

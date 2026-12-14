@@ -7,9 +7,21 @@ export const LanguageLabels = z
 export type LanguageLabels = z.infer<typeof LanguageLabels>;
 
 export const ResponseMeta = z.object({ requestId: z.string(), timestamp: z.string() }).meta({ id: 'ResponseMeta' });
+/** Cursor lists fill nextCursor/hasMore; page-based admin lists also fill page/pageSize/total. */
 export const Pagination = z
-  .object({ nextCursor: z.string().nullable(), hasMore: z.boolean() })
+  .object({
+    nextCursor: z.string().nullable(),
+    hasMore: z.boolean(),
+    page: z.number().int().optional(),
+    pageSize: z.number().int().optional(),
+    total: z.number().int().optional(),
+  })
   .meta({ id: 'Pagination' });
+
+export const PageQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
 
 export const ErrorBody = z
   .object({
@@ -32,7 +44,7 @@ export type SuccessEnvelope<T> = {
   success: true;
   data: T;
   meta: { requestId: string; timestamp: string };
-  pagination?: { nextCursor: string | null; hasMore: boolean };
+  pagination?: { nextCursor: string | null; hasMore: boolean; page?: number; pageSize?: number; total?: number };
 };
 
 /** Calendar date YYYY-MM-DD */

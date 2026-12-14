@@ -1,14 +1,19 @@
 import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { assertTenantAccessible } from '../../tenancy/tenant-access.js';
 import { TenantDirectoryService } from '../../tenancy/tenant-directory.service.js';
 import { RequestContext } from '../context/request-context.js';
-import { AppError } from '../errors/app-error.js';
-import { httpRequest, isPublicRoute } from './guard-utils.js';
+import { AppError, unauthenticated } from '../errors/app-error.js';
+import { httpRequest, skipsTenantChain } from './guard-utils.js';
+import { revokedSessionError } from './session-state.js';
+
+export { DEVICE_REVOKED_REASON } from './session-state.js';
 
 /**
  * F.1 step: resolve tenant — ONLY from the verified token (tid claim). Body / query / X-Organization-Code are never
- * used to pick the tenant. Also confirms the session is live and the user is active inside that tenant (RLS tx).
+ * used to pick the tenant. Also confirms the session is live and the user is active inside that tenant (RLS tx),
+ * and loads the session channel + role keys for the channel and role guards.
  */
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -19,29 +24,53 @@ export class TenantGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    if (isPublicRoute(this.reflector, ctx)) return true;
+    if (skipsTenantChain(this.reflector, ctx)) return true;
     const c = RequestContext.get();
     if (!c?.tenantId || !c.userId || !c.sessionId) throw new AppError('UNAUTHENTICATED', 'Authentication required');
     const { tenantId, userId, sessionId } = c;
 
     const tenant = await this.tenants.findById(tenantId);
     if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
+    // Suspended / expired organizations answer TENANT_SUSPENDED even though their sessions are already revoked,
+    // so clients show the organization state screen instead of a login loop.
+    assertTenantAccessible(tenant.status);
 
-    const session = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.session.findFirst({
-        where: { id: sessionId, userId, revokedAt: null, expiresAt: { gt: new Date() } },
-        select: { id: true, deviceId: true },
-      }),
-    );
-    if (!session) throw new AppError('UNAUTHENTICATED', 'Session is no longer valid');
-    const user = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.user.findFirst({ where: { id: userId }, select: { status: true } }),
-    );
-    if (user?.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED', 'User is not active');
+    const found = await this.prisma.withTenant(tenantId, async (tx) => {
+      const session = await tx.session.findFirst({ where: { id: sessionId, userId } });
+      if (!session) return { kind: 'error', error: unauthenticated('TOKEN_INVALID', 'Session not found') } as const;
+      // A session killed by a device revoke answers DEVICE_REVOKED (+ wipe) while the device is still revoked, so the
+      // app wipes instead of re-login (contract C10); every other revoke is SESSION_REVOKED / REFRESH_TOKEN_REUSE.
+      if (session.revokedAt) return { kind: 'error', error: await revokedSessionError(tx, session) } as const;
+      if (session.expiresAt <= new Date()) {
+        return {
+          kind: 'error',
+          error: unauthenticated('SESSION_EXPIRED', 'Session expired. Please sign in again.'),
+        } as const;
+      }
+      const user = await tx.user.findFirst({ where: { id: userId }, select: { status: true } });
+      const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
+      const roles = await tx.role.findMany({
+        where: { id: { in: links.map((l) => l.roleId) } },
+        select: { key: true, channel: true },
+      });
+      return { kind: 'ok', session, user, roles } as const;
+    });
+    if (found.kind === 'error') throw found.error;
+    if (!found.user) throw new AppError('UNAUTHENTICATED', 'User not found');
+    if (found.user.status !== 'ACTIVE') {
+      throw new AppError('ACCOUNT_INACTIVE', 'This account is not active', { status: found.user.status });
+    }
 
     RequestContext.set({ tenantCode: tenant.code });
     const req = httpRequest(ctx);
-    req.beatplan = { ...req.beatplan, tenant, sessionDeviceId: session.deviceId };
+    req.beatplan = {
+      ...req.beatplan,
+      tenant,
+      sessionDeviceId: found.session.deviceId,
+      sessionChannel: found.session.channel,
+      roleKeys: found.roles.map((r) => r.key),
+      roleChannels: found.roles.map((r) => r.channel),
+    };
     return true;
   }
 }

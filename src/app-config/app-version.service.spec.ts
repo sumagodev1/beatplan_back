@@ -3,12 +3,33 @@ import type { AppConfig } from '../config/config.schema.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { AppVersionService } from './app-version.service.js';
 
-function make(row: Record<string, unknown> | null) {
+function make(
+  row: Record<string, unknown> | null,
+  opts: { releases?: Record<string, unknown>[]; windows?: Record<string, unknown>[] } = {},
+) {
   const findUnique = vi.fn().mockResolvedValue(row);
-  const prisma = { client: { appVersion: { findUnique } } } as unknown as PrismaService;
+  const prisma = {
+    client: {
+      appVersion: { findUnique },
+      appRelease: { findMany: vi.fn().mockResolvedValue(opts.releases ?? []) },
+      maintenanceWindow: { findMany: vi.fn().mockResolvedValue(opts.windows ?? []) },
+    },
+  } as unknown as PrismaService;
   const svc = new AppVersionService(prisma, { APP_VERSION_CACHE_SECONDS: 0 } as AppConfig);
   return { svc, findUnique };
 }
+const win = (o: Record<string, unknown> = {}) => ({
+  id: 'w1',
+  scope: 'GLOBAL',
+  tenantId: null,
+  platforms: ['android', 'ios'],
+  message: { en: 'Upgrade in progress' },
+  startsAt: new Date(Date.now() - 60_000),
+  endsAt: null,
+  allowLogin: false,
+  disabledAt: null,
+  ...o,
+});
 const row = (o: Record<string, unknown> = {}) => ({
   platform: 'android',
   latestBuild: 5,
@@ -76,5 +97,43 @@ describe('AppVersionService', () => {
   it('does not block when no release row is configured for the platform', async () => {
     const { svc } = make(null);
     await expect(svc.enforce({ platform: 'ios', build: 1 })).resolves.toEqual({ kind: 'OK' });
+  });
+  it('a forced release raises the effective minimum once its grace period has passed', async () => {
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    const { svc } = make(row(), {
+      releases: [
+        { buildNumber: 5, forceUpdate: true, gracePeriodHours: 1, createdAt: old },
+        { buildNumber: 9, forceUpdate: true, gracePeriodHours: 48, createdAt: old },
+      ],
+    });
+    await expect(svc.enforce({ platform: 'android', build: 3 })).rejects.toMatchObject({
+      code: 'FORCE_UPDATE_REQUIRED',
+      details: { minimumSupportedBuild: 5 },
+    });
+    await expect(svc.enforce({ platform: 'android', build: 5 })).resolves.toEqual({ kind: 'OK' });
+  });
+  it('tenant-scoped maintenance blocks only that tenant; global blocks everyone', async () => {
+    const tenantWin = make(row(), { windows: [win({ scope: 'TENANT', tenantId: 't-1' })] }).svc;
+    await expect(tenantWin.enforce({ platform: 'android', build: 5 }, 't-1')).rejects.toMatchObject({
+      code: 'MAINTENANCE_BLOCKED',
+    });
+    await expect(tenantWin.enforce({ platform: 'android', build: 5 }, 't-2')).resolves.toEqual({ kind: 'OK' });
+    const global = make(row(), { windows: [win()] }).svc;
+    await expect(global.enforce({ platform: 'ios', build: 5 }, 't-2')).rejects.toMatchObject({
+      code: 'MAINTENANCE_BLOCKED',
+      details: { message: { en: 'Upgrade in progress' }, scope: 'GLOBAL' },
+    });
+    await expect(global.enforceWeb('t-2')).resolves.toBeUndefined(); // web not listed
+  });
+  it('login is blocked only by windows with allowLogin=false', async () => {
+    await expect(
+      make(row(), { windows: [win({ allowLogin: true })] }).svc.assertLoginAllowed('android', 't'),
+    ).resolves.toBeUndefined();
+    await expect(make(row(), { windows: [win()] }).svc.assertLoginAllowed('android', 't')).rejects.toMatchObject({
+      code: 'MAINTENANCE_BLOCKED',
+    });
+  });
+  it('treats X-App-Platform web as a non-mobile client', () => {
+    expect(make(row()).svc.parseClient('web', undefined)).toBeNull();
   });
 });

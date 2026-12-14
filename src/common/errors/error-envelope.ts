@@ -3,6 +3,7 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { ZodError } from 'zod';
 import { ERROR_HTTP, type ErrorCode } from '../../contracts/error-codes.js';
 import type { ErrorEnvelope } from '../../contracts/common.js';
+import { isSerializationFailure, isUniqueViolation } from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 
 export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean };
@@ -60,6 +61,17 @@ export function toErrorEnvelope(exception: unknown, requestId: string): MappedEr
     const code = STATUS_TO_CODE[status] ?? 'VALIDATION_FAILED';
     const message = status === (HttpStatus.NOT_FOUND as number) ? 'Route not found' : exception.message;
     return { ...build(code, message, undefined, status), unexpected: false };
+  }
+  // A unique constraint that the service did not pre-check (e.g. idx_users_active_mobile) is a duplicate, not a 500.
+  if (isUniqueViolation(exception)) {
+    return { ...build('DUPLICATE', 'A record with the same unique value already exists'), unexpected: false };
+  }
+  // A concurrent transaction won (Serializable conflict / deadlock): the client may simply retry.
+  if (isSerializationFailure(exception)) {
+    return {
+      ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
+      unexpected: false,
+    };
   }
   // Body-parser errors (malformed JSON, payload too large) carry a numeric status/type.
   if (typeof exception === 'object' && exception !== null && 'type' in exception && 'status' in exception) {

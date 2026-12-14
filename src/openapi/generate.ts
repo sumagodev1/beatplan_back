@@ -11,9 +11,11 @@ import path from 'node:path';
 const placeholder = 'openapi-generation-placeholder-not-a-secret';
 process.env.DATABASE_URL ??= 'postgresql://openapi:openapi@127.0.0.1:1/openapi';
 process.env.JWT_ACCESS_SECRET ??= placeholder;
+process.env.PLATFORM_JWT_ACCESS_SECRET ??= `${placeholder}-platform`;
 process.env.OTP_PEPPER ??= placeholder;
 process.env.SYNC_CURSOR_SECRET ??= placeholder;
 process.env.LOG_LEVEL ??= 'silent';
+process.env.NODE_ENV ??= 'development';
 
 const { NestFactory } = await import('@nestjs/core');
 const { AppModule } = await import('../app.module.js');

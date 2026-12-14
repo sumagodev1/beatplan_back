@@ -12,3 +12,12 @@ export function parseOrThrow<S extends z.ZodType>(
   if (!r.success) throw new AppError('VALIDATION_FAILED', message, zodIssues(r.error));
   return r.data;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Path parameter that must be a UUID (VALIDATION_FAILED otherwise). */
+export function uuidParam(value: string, name = 'id'): string {
+  if (!UUID_RE.test(value))
+    throw new AppError('VALIDATION_FAILED', `${name} must be a UUID`, [{ path: name, message: 'invalid' }]);
+  return value;
+}

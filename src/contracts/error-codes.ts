@@ -1,6 +1,7 @@
 /**
  * Stable API error codes (BUILD_GUIDE H.1). Never rename or remove a code: released mobile builds depend on them.
- * INTERNAL_ERROR is the only addition (needed for unexpected 5xx; see docs/DECISIONS_LOG.md).
+ * Additions: INTERNAL_ERROR (unexpected 5xx) and the Phase 2 auth codes INVALID_CREDENTIALS, ACCOUNT_INACTIVE,
+ * ACCOUNT_LOCKED, DEVICE_LIMIT_REACHED, PASSWORD_POLICY_FAILED (docs/generated/PHASE2_CONTRACT.md §1).
  */
 export const ERROR_CODES = [
   'UNAUTHENTICATED',
@@ -29,6 +30,11 @@ export const ERROR_CODES = [
   'DEVICE_NOT_ALLOWED',
   'DEVICE_REVOKED',
   'INTERNAL_ERROR',
+  'INVALID_CREDENTIALS',
+  'ACCOUNT_INACTIVE',
+  'ACCOUNT_LOCKED',
+  'DEVICE_LIMIT_REACHED',
+  'PASSWORD_POLICY_FAILED',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -61,4 +67,9 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   DEVICE_NOT_ALLOWED: { status: 403, retryable: false },
   DEVICE_REVOKED: { status: 403, retryable: false },
   INTERNAL_ERROR: { status: 500, retryable: true },
+  INVALID_CREDENTIALS: { status: 401, retryable: false },
+  ACCOUNT_INACTIVE: { status: 403, retryable: false },
+  ACCOUNT_LOCKED: { status: 423, retryable: true },
+  DEVICE_LIMIT_REACHED: { status: 403, retryable: false },
+  PASSWORD_POLICY_FAILED: { status: 422, retryable: false },
 };

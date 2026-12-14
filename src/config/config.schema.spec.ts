@@ -1,8 +1,10 @@
 import { loadConfig } from './config.schema.js';
 
 const base = {
+  NODE_ENV: 'development',
   DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
   JWT_ACCESS_SECRET: 'a'.repeat(32),
+  PLATFORM_JWT_ACCESS_SECRET: 'p'.repeat(32),
   OTP_PEPPER: 'b'.repeat(32),
   SYNC_CURSOR_SECRET: 'c'.repeat(32),
 };
@@ -22,7 +24,74 @@ describe('config validation', () => {
     );
     expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/SMS_PROVIDER/);
   });
+  it('requires a separate platform signing secret and forbids console e-mail in production', () => {
+    expect(() => loadConfig({ ...base, PLATFORM_JWT_ACCESS_SECRET: 'a'.repeat(32) })).toThrow(
+      /PLATFORM_JWT_ACCESS_SECRET/,
+    );
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/EMAIL_PROVIDER/);
+  });
   it('parses the CORS allowlist', () => {
     expect(loadConfig({ ...base, CORS_ORIGINS: 'http://a, http://b' }).CORS_ORIGINS).toEqual(['http://a', 'http://b']);
+  });
+  it('requires NODE_ENV explicitly (no silent development default)', () => {
+    const { NODE_ENV: _omit, ...noEnv } = base;
+    expect(() => loadConfig(noEnv)).toThrow(/NODE_ENV/);
+  });
+
+  describe('production refusals', () => {
+    const prod = {
+      ...base,
+      NODE_ENV: 'production',
+      SMS_PROVIDER: 'console',
+      EMAIL_PROVIDER: 'console',
+    };
+    // Console adapters are the only ones that exist today, so a "production" config always lists them; the
+    // assertions below check that each additional refusal is reported by key.
+    it('refuses .env.example placeholder secrets', () => {
+      expect(() =>
+        loadConfig({ ...prod, JWT_ACCESS_SECRET: 'replace-with-at-least-32-random-characters-xxxx' }),
+      ).toThrow(/JWT_ACCESS_SECRET: placeholder/);
+      expect(() =>
+        loadConfig({ ...prod, DATABASE_URL: 'postgresql://beatplan_api:change-me-local-only@db:5432/beatplan' }),
+      ).toThrow(/DATABASE_URL: placeholder/);
+    });
+    it('the same placeholders are fine in development', () => {
+      expect(() =>
+        loadConfig({ ...base, JWT_ACCESS_SECRET: 'replace-with-at-least-32-random-characters-xxxx' }),
+      ).not.toThrow();
+    });
+    it('refuses Swagger in production unless explicitly allowed', () => {
+      expect(() => loadConfig({ ...prod, SWAGGER_ENABLED: 'true' })).toThrow(/SWAGGER_ENABLED/);
+      expect(() => loadConfig({ ...prod, SWAGGER_ENABLED: 'true', SWAGGER_ALLOW_IN_PRODUCTION: 'true' })).not.toThrow(
+        /SWAGGER_ENABLED/,
+      );
+    });
+  });
+
+  describe('TRUST_PROXY', () => {
+    it('defaults to false (X-Forwarded-For ignored)', () => {
+      expect(loadConfig({ ...base }).TRUST_PROXY).toBe(false);
+      expect(loadConfig({ ...base, TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+    });
+    it('accepts a hop count or a list of addresses / CIDRs / keywords', () => {
+      expect(loadConfig({ ...base, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+      expect(loadConfig({ ...base, TRUST_PROXY: 'loopback, 10.0.0.0/8, ::1' }).TRUST_PROXY).toEqual([
+        'loopback',
+        '10.0.0.0/8',
+        '::1',
+      ]);
+    });
+    it('rejects anything else', () => {
+      expect(() => loadConfig({ ...base, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
+      expect(() => loadConfig({ ...base, TRUST_PROXY: 'example.com' })).toThrow(/TRUST_PROXY/);
+    });
+  });
+
+  it('auth / refresh rate limits and the refresh grace window are validated config', () => {
+    const c = loadConfig({ ...base });
+    expect(c.AUTH_RATE_LIMIT_MAX).toBe(20);
+    expect(c.REFRESH_RATE_LIMIT_MAX).toBeGreaterThan(c.AUTH_RATE_LIMIT_MAX);
+    expect(c.REFRESH_REUSE_GRACE_SECONDS).toBe(30);
+    expect(() => loadConfig({ ...base, REFRESH_RATE_LIMIT_MAX: '0' })).toThrow(/REFRESH_RATE_LIMIT_MAX/);
   });
 });

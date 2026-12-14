@@ -8,8 +8,14 @@ export type RequestContextStore = {
   sessionId?: string;
   devicePk?: string;
   platform?: 'android' | 'ios';
+  channel?: 'WEB' | 'MOBILE';
+  platformUserId?: string;
+  platformSessionId?: string;
   appBuild?: number;
   ip?: string;
+  userAgent?: string;
+  /** X-Device-Id as sent by the client (mobile) */
+  deviceKey?: string;
 };
 
 const als = new AsyncLocalStorage<RequestContextStore>();
