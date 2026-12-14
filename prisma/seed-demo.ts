@@ -209,7 +209,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   if (input.domain) {
     await prisma.tenantDomain.upsert({
       where: { domain: input.domain },
-      create: { tenantId, domain: input.domain, verifiedAt: new Date() },
+      create: { tenantId, domain: input.domain, status: 'VERIFIED', verifiedAt: new Date() },
       update: { tenantId },
     });
   }

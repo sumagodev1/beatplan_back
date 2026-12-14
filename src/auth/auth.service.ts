@@ -1,3 +1,4 @@
+import { readBranding } from '../tenants/branding.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
@@ -84,6 +85,8 @@ export class AuthService {
       orgCode: tenant.code,
       loginMethods: policy.auth.loginMethods,
       passwordPolicy: publicPasswordPolicy(policy.auth.password),
+      branding: readBranding(tenant.branding),
+      country: tenant.country,
     };
   }
 

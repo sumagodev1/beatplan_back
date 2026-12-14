@@ -340,11 +340,20 @@ model TenantConfigSnapshot {
 
 /// E-mail domain → tenant lookup for discovery by e-mail (S05-033). Platform table: read before authentication.
 model TenantDomain {
-  id         String    @id @default(uuid()) @db.Uuid
-  tenantId   String    @map("tenant_id") @db.Uuid
-  domain     String    @unique
-  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(3)
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  domain             String    @unique
+  /// PENDING | VERIFIED | FAILED (only VERIFIED domains resolve in e-mail discovery)
+  status             String    @default("PENDING")
+  /// Proof method: DNS_TXT (record `_beatplan-verify.<domain>` = token). Verification adapter is mocked (GAPS).
+  verificationMethod String    @default("DNS_TXT") @map("verification_method")
+  verificationToken  String?   @map("verification_token")
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(3)
+  lastCheckedAt      DateTime? @map("last_checked_at") @db.Timestamptz(3)
+  lastError          String?   @map("last_error")
+  createdBy          String?   @map("created_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([tenantId])
   @@map("tenant_domains")
