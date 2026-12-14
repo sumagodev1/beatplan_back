@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
-import { DomainVerifier, MockDomainVerifier } from './domain-verifier.js';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import { DomainVerifier, domainVerifierFor } from './domain-verifier.js';
 import { PlatformSettingsController } from './platform-settings.controller.js';
 import { PlatformTenantsController } from './platform-tenants.controller.js';
 import { TenantSettingsService } from './tenant-settings.service.js';
@@ -16,7 +18,11 @@ import { TemplatesService } from './templates.service.js';
     TenantLifecycleService,
     TemplatesService,
     TenantSettingsService,
-    { provide: DomainVerifier, useClass: MockDomainVerifier },
+    {
+      provide: DomainVerifier,
+      useFactory: (config: AppConfig) => domainVerifierFor(config),
+      inject: [APP_CONFIG],
+    },
   ],
   exports: [TenantsService, TenantLifecycleService, TenantOnboardingService, TemplatesService],
 })

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { TemplateBundle, type TemplateCreateRequest, type TemplateUpdateRequest } from '../contracts/tenants.js';
 import { AppError } from '../common/errors/app-error.js';
+import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { Prisma, TenantTemplate } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
@@ -62,6 +63,8 @@ export class TemplatesService {
     return row(t, true);
   }
 
+  // S-L6: role permissionKeys in a template are NOT validated yet — the permission catalogue arrives in Phase 4
+  // (GAPS). Until then every key is recorded in the audit metadata and logged so an unknown key can be found later.
   async create(input: z.infer<typeof TemplateCreateRequest>) {
     try {
       return await this.prisma.client.$transaction(async (tx) => {
@@ -80,7 +83,9 @@ export class TemplatesService {
           entityId: t.id,
           after: { key: t.key, name: t.name },
           reason: input.reason,
+          metadata: { unvalidatedPermissionKeys: rolePermissionKeys(input.bundle) },
         });
+        logUnvalidatedPermissions(t.key, input.bundle);
         return row(t, true);
       });
     } catch (e) {
@@ -112,7 +117,9 @@ export class TemplatesService {
         before: { name: t.name, isActive: t.isActive, version: t.version },
         after: { name: updated.name, isActive: updated.isActive, version: updated.version },
         reason: input.reason,
+        ...(input.bundle ? { metadata: { unvalidatedPermissionKeys: rolePermissionKeys(input.bundle) } } : {}),
       });
+      if (input.bundle) logUnvalidatedPermissions(key, input.bundle);
       return row(updated, true);
     });
   }
@@ -177,4 +184,14 @@ export class TemplatesService {
   brandingFor(bundle: TemplateBundle, input?: Parameters<typeof mergeBranding>[1]) {
     return mergeBranding(mergeBranding({}, bundle.branding ?? {}), input ?? {});
   }
+}
+
+const rolePermissionKeys = (bundle: { roles: { permissionKeys: string[] }[] }): string[] =>
+  [...new Set(bundle.roles.flatMap((r) => r.permissionKeys))].sort();
+
+function logUnvalidatedPermissions(templateKey: string, bundle: { roles: { permissionKeys: string[] }[] }): void {
+  logger.warn(
+    { templateKey, permissionKeys: rolePermissionKeys(bundle) },
+    'template role permissionKeys are not validated until the Phase 4 permission catalogue',
+  );
 }

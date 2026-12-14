@@ -17,6 +17,9 @@ import { TenantConfigService } from './tenant-config.service.js';
 import { TenantsService } from './tenants.service.js';
 import { TemplatesService } from './templates.service.js';
 
+/** Permission key that marks an organization-admin role (seeded ORG_ADMIN holds it; S-L4 resend-invite target). */
+export const ADMIN_PERMISSION = 'org.admin';
+
 type Input = OnboardTenantRequest;
 
 /**
@@ -311,7 +314,59 @@ export class TenantOnboardingService {
    * Org Admin invitation (e-mail via the notification adapter). Never throws: a failure is recorded and returned as
    * FAILED; the account itself is complete and can sign in by OTP or reset its password (S04-106).
    */
-  async sendInvitation(tenantId: string, userId: string): Promise<'SENT' | 'FAILED'> {
+  /**
+   * Re-sends the Org Admin invitation (S-L4): a reason is required and the target must hold an admin role — the
+   * template's adminRoleKey or any live role with the `org.admin` permission (data, not a hard-coded user). Default
+   * target: the earliest user holding such a role.
+   */
+  async resendInvitation(tenantId: string, userId: string | undefined, reason: string, actorId: string) {
+    const tenant = await this.prisma.client.tenant.findUnique({ where: { id: tenantId } });
+    if (!tenant) throw new AppError('NOT_FOUND', 'Organization not found');
+    const template = tenant.templateKey
+      ? await this.prisma.client.tenantTemplate.findUnique({ where: { key: tenant.templateKey } })
+      : null;
+    const adminRoleKey = (template?.bundle as { adminRoleKey?: unknown } | null)?.adminRoleKey;
+    const target = await this.prisma.withTenant(tenantId, async (tx) => {
+      const adminRoles = await tx.role.findMany({
+        where: {
+          deletedAt: null,
+          OR: [
+            ...(typeof adminRoleKey === 'string' ? [{ key: adminRoleKey }] : []),
+            { permissionKeys: { has: ADMIN_PERMISSION } },
+          ],
+        },
+        select: { id: true },
+      });
+      const holders = await tx.userRole.findMany({
+        where: { roleId: { in: adminRoles.map((r) => r.id) }, ...(userId ? { userId } : {}) },
+        select: { userId: true },
+      });
+      if (userId) {
+        const exists = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!exists) throw new AppError('NOT_FOUND', 'User not found');
+        if (!holders.length) {
+          throw new AppError('VALIDATION_FAILED', 'The user does not hold an organization admin role', [
+            { path: 'userId', message: 'not an organization admin' },
+          ]);
+        }
+        return userId;
+      }
+      const first = await tx.user.findFirst({
+        where: { id: { in: holders.map((h) => h.userId) } },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      return first?.id ?? null;
+    });
+    if (!target) throw new AppError('NOT_FOUND', 'No organization admin to invite');
+    return { status: await this.sendInvitation(tenantId, target, { reason, actorId }), userId: target };
+  }
+
+  async sendInvitation(
+    tenantId: string,
+    userId: string,
+    by?: { reason: string; actorId: string },
+  ): Promise<'SENT' | 'FAILED'> {
     const tenant = await this.prisma.client.tenant.findUnique({ where: { id: tenantId } });
     const user = await this.prisma.withTenant(tenantId, (tx) => tx.user.findUnique({ where: { id: userId } }));
     if (!tenant || !user) throw new AppError('NOT_FOUND', 'Organization admin not found');
@@ -340,6 +395,7 @@ export class TenantOnboardingService {
         entity: 'user',
         entityId: userId,
         tenantId,
+        ...(by ? { actorPlatformUserId: by.actorId, reason: by.reason, metadata: { resend: true } } : {}),
       });
       await this.outbox.enqueue(tx, {
         tenantId,

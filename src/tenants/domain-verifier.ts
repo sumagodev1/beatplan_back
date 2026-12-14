@@ -1,3 +1,4 @@
+import { resolveTxt } from 'node:dns/promises';
 import { Injectable } from '@nestjs/common';
 import { logger } from '../common/logging/logger.js';
 
@@ -20,3 +21,32 @@ export class MockDomainVerifier extends DomainVerifier {
 }
 
 export const verificationRecordName = (domain: string) => `_beatplan-verify.${domain}`;
+
+/** Production: the TXT record `_beatplan-verify.<domain>` must contain the token (DOMAIN_VERIFIER=dns). */
+export class DnsDomainVerifier extends DomainVerifier {
+  constructor(private readonly lookup: (name: string) => Promise<string[][]> = resolveTxt) {
+    super();
+  }
+
+  async verify(domain: string, token: string): Promise<{ ok: boolean; error?: string }> {
+    if (!token) return { ok: false, error: 'No verification token' };
+    try {
+      const records = await this.lookup(verificationRecordName(domain));
+      return records.some((chunks) => chunks.join('') === token)
+        ? { ok: true }
+        : { ok: false, error: 'TXT record found but the value does not match' };
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? 'ERROR';
+      return {
+        ok: false,
+        error: code === 'ENOTFOUND' || code === 'ENODATA' ? 'TXT record not found' : `DNS lookup failed (${code})`,
+      };
+    }
+  }
+}
+
+/** Picks the verifier from config DOMAIN_VERIFIER (default: dns in production, mock elsewhere). */
+export function domainVerifierFor(config: { NODE_ENV: string; DOMAIN_VERIFIER?: 'mock' | 'dns' }): DomainVerifier {
+  const kind = config.DOMAIN_VERIFIER ?? (config.NODE_ENV === 'production' ? 'dns' : 'mock');
+  return kind === 'dns' ? new DnsDomainVerifier() : new MockDomainVerifier();
+}

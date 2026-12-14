@@ -163,6 +163,21 @@ export class TenantsService {
     if (!Object.keys(changed).length) return this.detail(tenantId);
     try {
       await this.prisma.withTenant(tenantId, async (tx) => {
+        // S-L11: re-check code editability on the row locked in this transaction (an activation committed between the
+        // read above and this update must win).
+        if ('code' in changed) {
+          const [locked] = await tx.$queryRaw<{ status: string; activated_at: Date | null }[]>`
+            SELECT status::text AS status, activated_at FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
+          if (
+            !locked ||
+            !codeEditable({ status: locked.status as Tenant['status'], activatedAt: locked.activated_at })
+          ) {
+            throw new AppError('CONFLICT', 'The organization code cannot change once the organization has been live', {
+              field: 'code',
+              reason: 'IMMUTABLE_AFTER_ACTIVATION',
+            });
+          }
+        }
         await tx.tenant.update({ where: { id: tenantId }, data: changed });
         const before = Object.fromEntries(Object.keys(changed).map((k) => [k, (tenant as Record<string, unknown>)[k]]));
         await this.platformAudit.record(tx, {

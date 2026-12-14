@@ -87,7 +87,44 @@ export const SnapshotDetail = SnapshotRow.extend({
   data: z.record(z.string(), z.unknown()),
 }).meta({ id: 'SnapshotDetail' });
 export const SnapshotQuery = PageQuery;
-export const RollbackRequest = z.object({ reason: Reason }).strict().meta({ id: 'RollbackRequest' });
+export const RollbackRequest = z
+  .object({
+    reason: Reason,
+    /** Required (true) when the preview reports securityChanges, else 409 CONFLICT SECURITY_CHANGES_REQUIRE_CONFIRMATION */
+    confirmSecurityChanges: z.boolean().optional(),
+  })
+  .strict()
+  .meta({ id: 'RollbackRequest' });
+export const RollbackChangeRow = z
+  .object({
+    area: z.enum([
+      'branding',
+      'policies',
+      'terminology',
+      'masterLists',
+      'masterValues',
+      'workflows',
+      'roles',
+      'permissions',
+    ]),
+    /** branding / policies: top-level key; terminology / lists: key; values: listKey:code; workflows: key@version; roles: key */
+    key: z.string(),
+    /** null = absent / deleted */
+    from: z.unknown(),
+    to: z.unknown(),
+  })
+  .meta({ id: 'RollbackChange' });
+export const RollbackPreviewResponse = z
+  .object({
+    version: z.number().int(),
+    currentVersion: z.number().int(),
+    changes: z.array(RollbackChangeRow),
+    /** auth / device policy sections or role permissions / channel / existence change → confirmation required */
+    securityChanges: z.boolean(),
+    /** Items the rollback would keep instead of restoring (held roles, role keys now used by another role) */
+    warnings: z.array(z.string()),
+  })
+  .meta({ id: 'RollbackPreviewResponse' });
 export const RollbackResponse = z
   .object({
     restoredFromVersion: z.number().int(),

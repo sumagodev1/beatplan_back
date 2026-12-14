@@ -5,13 +5,14 @@ import type { BrandingUpdateRequest, DomainCreateRequest } from '../contracts/se
 import { AuditService } from '../common/audit/audit.service.js';
 import { AppError } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import type { Prisma, Tenant, TenantDomain } from '../generated/prisma/client.js';
+import type { Tenant, TenantDomain } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { contrastWarnings, mergeBranding, readBranding } from './branding.js';
 import { DomainVerifier, verificationRecordName } from './domain-verifier.js';
-import { type ConfigSnapshotData, TenantConfigService } from './tenant-config.service.js';
+import { planRollback } from './config-rollback.js';
+import { type ConfigSnapshotData, ConfigSnapshotDataSchema, TenantConfigService } from './tenant-config.service.js';
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
 const CUSTOM_DOMAIN_FEATURE = 'custom_domain';
@@ -181,7 +182,7 @@ export class TenantSettingsService {
         action: 'tenant.domain_removed',
         entity: 'tenant_domain',
         entityId: d.id,
-        before: domainRow(d),
+        before: { domain: d.domain, status: d.status },
         reason,
       });
     });
@@ -237,217 +238,75 @@ export class TenantSettingsService {
     };
   }
 
+  /** Loads + validates the stored snapshot of `version` (zod) — 404 / 409 INVALID_SNAPSHOT. */
+  private async loadSnapshot(tx: Tx, version: number): Promise<ConfigSnapshotData> {
+    const snap = await tx.tenantConfigSnapshot.findFirst({ where: { configVersion: version } });
+    if (!snap) throw new AppError('NOT_FOUND', 'Configuration version not found');
+    const parsed = ConfigSnapshotDataSchema.safeParse(snap.snapshotData);
+    if (!parsed.success) {
+      throw new AppError('CONFLICT', 'The stored configuration version is not valid and cannot be restored', {
+        reason: 'INVALID_SNAPSHOT',
+        issues: parsed.error.issues.slice(0, 20).map((i) => ({ path: i.path.join('.'), message: i.message })),
+      });
+    }
+    return parsed.data;
+  }
+
   /**
-   * Restores the configuration of `version` in one transaction (branding, policies, terminology, masters, workflow
-   * publication, roles), then records it as a NEW config version (history is never rewritten). Business records and
-   * commercial data are untouched. Terminology / masters created after the snapshot are soft-deleted, workflow
-   * versions unpublished; a role created later is removed only when no user holds it (else kept, with a warning).
-   * Every changed row gets a new version + updated_at so mobile delta sync picks it up.
+   * D6 rollback preview: what a rollback to `version` would change (area, key, from, to) and whether any of it is
+   * security relevant (auth / device policy sections, role permissions / channel / existence). Changes nothing.
    */
-  async rollback(tenantId: string, version: number, reason: string, actor: Actor) {
+  async rollbackPreview(tenantId: string, version: number) {
     const t = await this.tenant(tenantId);
     if (version === t.configVersion) {
       throw new AppError('INVALID_TRANSITION', 'This is already the current configuration version');
     }
     return this.prisma.withTenant(tenantId, async (tx) => {
-      const snap = await tx.tenantConfigSnapshot.findFirst({ where: { configVersion: version } });
-      if (!snap) throw new AppError('NOT_FOUND', 'Configuration version not found');
-      const data = snap.snapshotData as unknown as ConfigSnapshotData;
-      if (data?.schema !== 1) throw new AppError('CONFLICT', 'Unsupported snapshot format', { schema: data?.schema });
-      const now = new Date();
-      const warnings: string[] = [];
-      const counts = { terminology: 0, masterLists: 0, masterValues: 0, workflows: 0, roles: 0 };
+      const plan = await planRollback(tx, tenantId, version, await this.loadSnapshot(tx, version));
+      return {
+        version,
+        currentVersion: t.configVersion,
+        changes: plan.changes,
+        securityChanges: plan.security.length > 0,
+        warnings: plan.warnings,
+      };
+    });
+  }
 
-      await tx.tenant.update({
-        where: { id: tenantId },
-        data: {
-          branding: data.tenant.branding ?? {},
-          policyDefaults: data.tenant.policies ?? {},
-        },
-      });
-
-      // Terminology
-      const terms = await tx.tenantTerminology.findMany();
-      const termSnap = new Map(data.terminology.map((x) => [x.id, x]));
-      for (const cur of terms) {
-        const want = termSnap.get(cur.id);
-        const deleted = want ? !!want.deletedAt : true;
-        if (!want && cur.deletedAt) continue;
-        if (want && same(cur.labels, want.labels) && !!cur.deletedAt === deleted) continue;
-        await tx.tenantTerminology.update({
-          where: { id: cur.id },
-          data: {
-            labels: (want?.labels ?? cur.labels) as Prisma.InputJsonValue,
-            deletedAt: deleted ? (cur.deletedAt ?? now) : null,
-            version: { increment: 1 },
-            updatedAt: now,
-          },
-        });
-        counts.terminology++;
+  /**
+   * Restores the configuration of `version` in one transaction (branding, policies, terminology, masters, workflow
+   * publication, roles), then records it as a NEW config version (history is never rewritten). Business records and
+   * commercial data are untouched. Rows created after the snapshot are soft-deleted (roles too — never hard-deleted),
+   * workflow versions unpublished; a role still held by users is kept with a warning, and a snapshot role whose key is
+   * now used by another live role is not restored (warning). Security-relevant changes need
+   * `confirmSecurityChanges: true` (else 409 CONFLICT SECURITY_CHANGES_REQUIRE_CONFIRMATION). Every changed row gets a
+   * new version + updated_at so mobile delta sync picks it up.
+   */
+  async rollback(
+    tenantId: string,
+    version: number,
+    input: { reason: string; confirmSecurityChanges?: boolean },
+    actor: Actor,
+  ) {
+    const t = await this.tenant(tenantId);
+    if (version === t.configVersion) {
+      throw new AppError('INVALID_TRANSITION', 'This is already the current configuration version');
+    }
+    const { reason } = input;
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      // Serialize concurrent configuration changes of this organization (FOR UPDATE on the tenant row).
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
+      const data = await this.loadSnapshot(tx, version);
+      const plan = await planRollback(tx, tenantId, version, data);
+      if (plan.security.length && !input.confirmSecurityChanges) {
+        throw new AppError(
+          'CONFLICT',
+          'This rollback changes security settings (sign-in / device policy or role permissions); confirm to continue',
+          { reason: 'SECURITY_CHANGES_REQUIRE_CONFIRMATION', changes: plan.security },
+        );
       }
-      for (const want of data.terminology) {
-        if (terms.some((x) => x.id === want.id)) continue;
-        await tx.tenantTerminology.create({
-          data: {
-            id: want.id,
-            tenantId,
-            key: want.key,
-            labels: want.labels as Prisma.InputJsonValue,
-            deletedAt: want.deletedAt ? new Date(want.deletedAt) : null,
-            updatedAt: now,
-          },
-        });
-        counts.terminology++;
-      }
-
-      // Master lists, then values
-      const lists = await tx.masterList.findMany();
-      const listSnap = new Map(data.masterLists.map((x) => [x.id, x]));
-      for (const cur of lists) {
-        const want = listSnap.get(cur.id);
-        const deleted = want ? !!want.deletedAt : true;
-        if (want && same(cur.labels, want.labels) && !!cur.deletedAt === deleted) continue;
-        if (!want && cur.deletedAt) continue;
-        await tx.masterList.update({
-          where: { id: cur.id },
-          data: {
-            labels: (want?.labels ?? cur.labels) as Prisma.InputJsonValue,
-            deletedAt: deleted ? (cur.deletedAt ?? now) : null,
-            version: { increment: 1 },
-            updatedAt: now,
-          },
-        });
-        counts.masterLists++;
-      }
-      for (const want of data.masterLists) {
-        if (lists.some((x) => x.id === want.id)) continue;
-        await tx.masterList.create({
-          data: {
-            id: want.id,
-            tenantId,
-            key: want.key,
-            labels: want.labels as Prisma.InputJsonValue,
-            isSystem: want.isSystem,
-            deletedAt: want.deletedAt ? new Date(want.deletedAt) : null,
-            updatedAt: now,
-          },
-        });
-        counts.masterLists++;
-      }
-      const values = await tx.masterValue.findMany();
-      const valueSnap = new Map(data.masterValues.map((x) => [x.id, x]));
-      for (const cur of values) {
-        const want = valueSnap.get(cur.id);
-        const deleted = want ? !!want.deletedAt : true;
-        if (!want && cur.deletedAt) continue;
-        if (
-          want &&
-          same(cur.labels, want.labels) &&
-          cur.sortOrder === want.sortOrder &&
-          cur.active === want.active &&
-          !!cur.deletedAt === deleted
-        )
-          continue;
-        await tx.masterValue.update({
-          where: { id: cur.id },
-          data: {
-            labels: (want?.labels ?? cur.labels) as Prisma.InputJsonValue,
-            sortOrder: want?.sortOrder ?? cur.sortOrder,
-            active: want?.active ?? false,
-            deletedAt: deleted ? (cur.deletedAt ?? now) : null,
-            version: { increment: 1 },
-            updatedAt: now,
-          },
-        });
-        counts.masterValues++;
-      }
-      for (const want of data.masterValues) {
-        if (values.some((x) => x.id === want.id)) continue;
-        await tx.masterValue.create({
-          data: {
-            id: want.id,
-            tenantId,
-            listId: want.listId,
-            code: want.code,
-            labels: want.labels as Prisma.InputJsonValue,
-            sortOrder: want.sortOrder,
-            active: want.active,
-            deletedAt: want.deletedAt ? new Date(want.deletedAt) : null,
-            updatedAt: now,
-          },
-        });
-        counts.masterValues++;
-      }
-
-      // Workflow publication (definitions are immutable versions)
-      const workflows = await tx.workflowDefinition.findMany();
-      const wfSnap = new Map(data.workflows.map((x) => [x.id, x]));
-      for (const cur of workflows) {
-        const want = wfSnap.get(cur.id)?.isPublished ?? false;
-        if (cur.isPublished === want) continue;
-        await tx.workflowDefinition.update({ where: { id: cur.id }, data: { isPublished: want } });
-        counts.workflows++;
-      }
-      for (const want of data.workflows) {
-        if (workflows.some((x) => x.id === want.id)) continue;
-        await tx.workflowDefinition.create({
-          data: {
-            id: want.id,
-            tenantId,
-            key: want.key,
-            version: want.version,
-            isPublished: want.isPublished,
-            definition: want.definition as Prisma.InputJsonValue,
-          },
-        });
-        counts.workflows++;
-      }
-
-      // Roles (role rows referenced by users are kept)
-      const roles = await tx.role.findMany();
-      const roleSnap = new Map(data.roles.map((x) => [x.id, x]));
-      for (const cur of roles) {
-        const want = roleSnap.get(cur.id);
-        if (!want) {
-          const holders = await tx.userRole.count({ where: { roleId: cur.id } });
-          if (holders > 0) {
-            warnings.push(
-              `Role ${cur.key} was created after version ${version} and still has ${holders} user(s); kept`,
-            );
-          } else {
-            await tx.role.delete({ where: { id: cur.id } });
-            counts.roles++;
-          }
-          continue;
-        }
-        if (
-          cur.name === want.name &&
-          cur.channel === want.channel &&
-          same([...cur.permissionKeys].sort(), [...want.permissionKeys].sort())
-        )
-          continue;
-        await tx.role.update({
-          where: { id: cur.id },
-          data: { name: want.name, channel: want.channel, permissionKeys: want.permissionKeys },
-        });
-        counts.roles++;
-      }
-      for (const want of data.roles) {
-        if (roles.some((x) => x.id === want.id)) continue;
-        await tx.role.create({
-          data: {
-            id: want.id,
-            tenantId,
-            key: want.key,
-            name: want.name,
-            channel: want.channel,
-            permissionKeys: want.permissionKeys,
-            isSystem: want.isSystem,
-          },
-        });
-        counts.roles++;
-      }
-
+      const counts = await plan.apply(tx);
+      const warnings = plan.warnings;
       const configVersion = await this.config.bump(tx, tenantId, {
         changeType: 'rollback',
         reason: `Rollback to version ${version}: ${reason}`,
@@ -458,7 +317,13 @@ export class TenantSettingsService {
         entity: 'tenant_config',
         entityId: tenantId,
         before: { configVersion: t.configVersion },
-        after: { configVersion, restoredFromVersion: version, restored: counts, warnings },
+        after: {
+          configVersion,
+          restoredFromVersion: version,
+          restored: counts,
+          warnings,
+          securityChanges: plan.security.length > 0,
+        },
         reason,
       });
       return { restoredFromVersion: version, configVersion, restored: counts, warnings };

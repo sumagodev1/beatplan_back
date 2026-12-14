@@ -16,7 +16,7 @@ import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
-import { PlatformRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TenantLifecycleService } from './tenant-lifecycle.service.js';
 import { TenantOnboardingService } from './tenant-onboarding.service.js';
@@ -76,7 +76,7 @@ export class PlatformTenantsController {
   }
 
   @Get('tenants/:id')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Organization details with current subscription and allowed lifecycle transitions' })
   @ApiEnvelope('TenantDetail')
   detail(@Param('id') id: string) {
@@ -111,7 +111,7 @@ export class PlatformTenantsController {
   }
 
   @Get('tenants/:id/status-history')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Lifecycle history (actor, reason, time), newest first' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
@@ -126,22 +126,16 @@ export class PlatformTenantsController {
 
   @Post('tenants/:id/admin/resend-invite')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Re-send the Org Admin invitation (default: the first admin created by onboarding)' })
+  @ApiOperation({
+    summary:
+      'Re-send the Org Admin invitation (reason required; target must hold an admin role; default: the first admin)',
+  })
   @ApiZodBody('ResendInviteRequest')
   @ApiEnvelope('ResendInviteResponse')
-  async resendInvite(@Param('id') id: string, @Body() body: unknown) {
+  resendInvite(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Body() body: unknown) {
     const tenantId = uuidParam(id);
-    const { userId } = parseOrThrow(ResendInviteRequest, body ?? {});
-    const target =
-      userId ??
-      (
-        await this.prisma.withTenant(tenantId, (tx) =>
-          // The first user of an organization is the Org Admin created by onboarding.
-          tx.user.findFirst({ orderBy: { createdAt: 'asc' }, select: { id: true } }),
-        )
-      )?.id;
-    if (!target) throw new AppError('NOT_FOUND', 'No organization admin to invite');
-    return { status: await this.onboarding.sendInvitation(tenantId, target), userId: target };
+    const { userId, reason } = parseOrThrow(ResendInviteRequest, body ?? {});
+    return this.onboarding.resendInvitation(tenantId, userId, reason, ctx.platformUserId);
   }
 
   @Get('tenant-status-transitions')

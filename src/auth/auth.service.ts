@@ -619,7 +619,7 @@ export class AuthService {
   private async roleChannels(tx: Tx, userId: string): Promise<string[]> {
     const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
     const roles = await tx.role.findMany({
-      where: { id: { in: links.map((l) => l.roleId) } },
+      where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
       select: { channel: true },
     });
     return roles.map((r) => r.channel);
@@ -803,7 +803,7 @@ export class AuthService {
       if (!user) throw unauthenticated('TOKEN_INVALID', 'User not found');
       const links = await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } });
       const roles = await tx.role.findMany({
-        where: { id: { in: links.map((l) => l.roleId) } },
+        where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
         orderBy: { key: 'asc' },
       });
       return {

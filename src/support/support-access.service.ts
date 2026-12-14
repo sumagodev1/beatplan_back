@@ -79,6 +79,19 @@ export class SupportAccessService {
     }
     const now = new Date();
     const grant = await this.prisma.withTenant(tenantId, async (tx) => {
+      // One open grant per (platform user, organization): serialized per pair, a second one → 409 CONFLICT.
+      await tx.$queryRaw`SELECT 1 AS ok FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`support-grant:${tenantId}:${granteeId}`}, 0))) l`;
+      const open = await tx.supportAccessGrant.findFirst({
+        where: { platformUserId: granteeId, revokedAt: null, expiresAt: { gt: now } },
+        select: { id: true, expiresAt: true },
+      });
+      if (open) {
+        throw new AppError('CONFLICT', 'This user already has an active support grant for this organization', {
+          reason: 'ACTIVE_GRANT_EXISTS',
+          grantId: open.id,
+          expiresAt: open.expiresAt.toISOString(),
+        });
+      }
       const g = await tx.supportAccessGrant.create({
         data: {
           tenantId,

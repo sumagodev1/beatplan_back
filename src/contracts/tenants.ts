@@ -286,6 +286,8 @@ export const TransitionOption = z
     action: z.string(),
     revokesSessions: z.boolean(),
     requiresReason: z.boolean(),
+    /** The organization must have a current (TRIAL / ACTIVE) subscription (→ else 409 INVALID_TRANSITION) */
+    requiresActiveSubscription: z.boolean(),
     labels: LanguageLabels,
   })
   .meta({ id: 'TransitionOption' });
@@ -411,6 +413,8 @@ export const TransitionRow = z
     action: z.string(),
     revokesSessions: z.boolean(),
     requiresReason: z.boolean(),
+    /** The organization must have a current (TRIAL / ACTIVE) subscription (→ else 409 INVALID_TRANSITION) */
+    requiresActiveSubscription: z.boolean(),
     labels: LanguageLabels,
   })
   .meta({ id: 'TransitionRow' });
@@ -420,6 +424,7 @@ export const ResendInviteResponse = z
   .object({ status: z.enum(['SENT', 'FAILED']), userId: z.uuid() })
   .meta({ id: 'ResendInviteResponse' });
 export const ResendInviteRequest = z
-  .object({ userId: z.uuid().optional() })
+  /** userId: default the first Org Admin; must hold an admin role (template adminRoleKey or `org.admin`) */
+  .object({ userId: z.uuid().optional(), reason: Reason })
   .strict()
   .meta({ id: 'ResendInviteRequest' });

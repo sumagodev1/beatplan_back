@@ -75,6 +75,11 @@ export const ConfigSchema = z
       .optional()
       .or(z.literal('').transform(() => undefined)),
     SMS_PROVIDER: z.enum(['console']).default('console'),
+    /**
+     * Custom-domain ownership check (S-M5): `dns` = DNS TXT lookup of _beatplan-verify.<domain>; `mock` (dev / test
+     * default) verifies everything except *.invalid. Production refuses `mock`.
+     */
+    DOMAIN_VERIFIER: z.enum(['mock', 'dns']).optional(),
     SYNC_CURSOR_SECRET: secret,
     SYNC_CURSOR_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
     SYNC_PULL_PAGE_SIZE: z.coerce.number().int().min(10).max(1000).default(200),
@@ -122,6 +127,11 @@ export const ConfigSchema = z
     JOBS_TIMEZONE: z.string().default('Asia/Kolkata'),
     /** How often the scheduler checks for due jobs. */
     JOBS_TICK_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
+    /**
+     * Test / demo only: lets a manual job run (POST /platform/jobs/:key/run) use a business date AFTER today, to
+     * simulate future period ends. Default off (asOf > today → 400); refused in production.
+     */
+    JOBS_ALLOW_FUTURE_AS_OF: bool,
   })
   .superRefine((c, ctx) => {
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
@@ -132,11 +142,22 @@ export const ConfigSchema = z
       });
     }
     if (c.NODE_ENV === 'production') {
+      if (c.JOBS_ALLOW_FUTURE_AS_OF) {
+        ctx.addIssue({ code: 'custom', path: ['JOBS_ALLOW_FUTURE_AS_OF'], message: 'forbidden in production' });
+      }
       if (c.EMAIL_PROVIDER === 'console') {
         ctx.addIssue({ code: 'custom', path: ['EMAIL_PROVIDER'], message: 'console e-mail adapter is dev-only' });
       }
       if (c.OTP_DEV_FIXED_CODE) {
         ctx.addIssue({ code: 'custom', path: ['OTP_DEV_FIXED_CODE'], message: 'forbidden in production' });
+      }
+      // The console NotificationAdapter (renewal reminders, invitations) is e-mail: it is covered by EMAIL_PROVIDER.
+      if (c.DOMAIN_VERIFIER !== 'dns') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DOMAIN_VERIFIER'],
+          message: 'mock domain verifier is dev-only (set dns)',
+        });
       }
       if (c.SMS_PROVIDER === 'console') {
         ctx.addIssue({ code: 'custom', path: ['SMS_PROVIDER'], message: 'console SMS adapter is dev-only' });

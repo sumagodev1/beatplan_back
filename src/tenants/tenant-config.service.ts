@@ -1,16 +1,80 @@
 import { Injectable } from '@nestjs/common';
+import { z } from 'zod';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 
 /** Who made a configuration change (stored on the snapshot row). */
 export type ConfigActor = { type: 'PLATFORM_USER' | 'TENANT_USER' | 'SYSTEM'; id?: string | null };
 
+const Labels = z.record(z.string(), z.unknown());
+const Stamp = z.iso.datetime({ offset: true }).nullable();
+
 /**
  * Captured configuration (tenant_config_snapshots.snapshot_data). Configuration = what an organization is SET UP with:
  * branding, policies, terminology, masters, workflow definitions and roles. Business records (users, customers,
  * visits, attendance, …) and commercial data (subscription, entitlements) are never part of a snapshot, so a
- * rollback can never touch them (I.1 "Config versions").
+ * rollback can never touch them (I.1 "Config versions"). A rollback validates the stored JSON with this schema before
+ * writing anything (D6). Roles carry `deletedAt` from the review fixes on (older snapshots: absent = live).
  */
+export const ConfigSnapshotDataSchema = z
+  .object({
+    schema: z.literal(1),
+    tenant: z.object({
+      branding: z.record(z.string(), z.unknown()).nullable(),
+      policies: z.record(z.string(), z.unknown()).nullable(),
+    }),
+    terminology: z.array(z.object({ id: z.uuid(), key: z.string().min(1), labels: Labels, deletedAt: Stamp })),
+    masterLists: z.array(
+      z.object({ id: z.uuid(), key: z.string().min(1), labels: Labels, isSystem: z.boolean(), deletedAt: Stamp }),
+    ),
+    masterValues: z.array(
+      z.object({
+        id: z.uuid(),
+        listId: z.uuid(),
+        code: z.string().min(1),
+        labels: Labels,
+        sortOrder: z.number().int(),
+        active: z.boolean(),
+        deletedAt: Stamp,
+      }),
+    ),
+    workflows: z.array(
+      z.object({
+        id: z.uuid(),
+        key: z.string().min(1),
+        version: z.number().int().min(1),
+        isPublished: z.boolean(),
+        definition: z.unknown(),
+      }),
+    ),
+    roles: z.array(
+      z.object({
+        id: z.uuid(),
+        key: z.string().min(1),
+        name: z.string().min(1),
+        channel: z.string().min(1),
+        permissionKeys: z.array(z.string()),
+        isSystem: z.boolean(),
+        deletedAt: Stamp.optional(),
+      }),
+    ),
+  })
+  .superRefine((d, ctx) => {
+    const lists = new Set(d.masterLists.map((l) => l.id));
+    d.masterValues.forEach((v, i) => {
+      if (!lists.has(v.listId))
+        ctx.addIssue({ code: 'custom', path: ['masterValues', i, 'listId'], message: 'unknown list' });
+    });
+    for (const area of ['terminology', 'masterLists', 'masterValues', 'workflows', 'roles'] as const) {
+      const ids = d[area].map((x) => x.id);
+      if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', path: [area], message: 'duplicate id' });
+    }
+    const liveRoleKeys = d.roles.filter((r) => !r.deletedAt).map((r) => r.key);
+    if (new Set(liveRoleKeys).size !== liveRoleKeys.length)
+      ctx.addIssue({ code: 'custom', path: ['roles'], message: 'duplicate live role key' });
+  });
+
+/** Stored shape (what capture() writes); ConfigSnapshotDataSchema output is assignable to it. */
 export type ConfigSnapshotData = {
   schema: 1;
   tenant: { branding: unknown; policies: unknown };
@@ -26,7 +90,15 @@ export type ConfigSnapshotData = {
     deletedAt: string | null;
   }[];
   workflows: { id: string; key: string; version: number; isPublished: boolean; definition: unknown }[];
-  roles: { id: string; key: string; name: string; channel: string; permissionKeys: string[]; isSystem: boolean }[];
+  roles: {
+    id: string;
+    key: string;
+    name: string;
+    channel: string;
+    permissionKeys: string[];
+    isSystem: boolean;
+    deletedAt?: string | null;
+  }[];
 };
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -90,6 +162,7 @@ export class TenantConfigService {
         channel: r.channel,
         permissionKeys: r.permissionKeys,
         isSystem: r.isSystem,
+        deletedAt: iso(r.deletedAt),
       })),
     };
   }

@@ -94,4 +94,19 @@ describe('config validation', () => {
     expect(c.REFRESH_REUSE_GRACE_SECONDS).toBe(30);
     expect(() => loadConfig({ ...base, REFRESH_RATE_LIMIT_MAX: '0' })).toThrow(/REFRESH_RATE_LIMIT_MAX/);
   });
+
+  it('S-M5: production refuses the mock domain verifier (explicit or defaulted); dns is accepted', () => {
+    const prod = { ...base, NODE_ENV: 'production' };
+    expect(() => loadConfig({ ...prod, DOMAIN_VERIFIER: 'mock' })).toThrow(/DOMAIN_VERIFIER/);
+    expect(() => loadConfig(prod)).toThrow(/DOMAIN_VERIFIER/);
+    let msg = '';
+    try {
+      loadConfig({ ...prod, DOMAIN_VERIFIER: 'dns' });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).not.toMatch(/DOMAIN_VERIFIER/);
+    expect(loadConfig({ ...base, DOMAIN_VERIFIER: 'mock' }).DOMAIN_VERIFIER).toBe('mock');
+    expect(() => loadConfig({ ...base, DOMAIN_VERIFIER: 'whois' })).toThrow(/DOMAIN_VERIFIER/);
+  });
 });

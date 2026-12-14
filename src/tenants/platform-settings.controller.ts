@@ -8,7 +8,7 @@ import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
-import { PlatformRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { TenantSettingsService } from './tenant-settings.service.js';
 
 const versionParam = (v: string) => parseOrThrow(z.coerce.number().int().min(1).max(2_147_483_647), v);
@@ -24,7 +24,7 @@ export class PlatformSettingsController {
   constructor(private readonly settings: TenantSettingsService) {}
 
   @Get('branding')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Branding with WCAG contrast warnings' })
   @ApiEnvelope('BrandingResponse')
   branding(@Param('id') id: string) {
@@ -42,7 +42,7 @@ export class PlatformSettingsController {
   }
 
   @Get('domains')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Custom domains with verification state and the DNS TXT record to publish' })
   @ApiEnvelope('DomainList')
   domains(@Param('id') id: string) {
@@ -84,7 +84,7 @@ export class PlatformSettingsController {
   }
 
   @Get('config-versions')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Configuration versions (snapshots), newest first' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
@@ -96,18 +96,31 @@ export class PlatformSettingsController {
   }
 
   @Get('config-versions/:version')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'One configuration version with its captured data' })
   @ApiEnvelope('SnapshotDetail')
   snapshot(@Param('id') id: string, @Param('version') version: string) {
     return this.settings.snapshot(uuidParam(id), versionParam(version));
   }
 
+  @Get('config-versions/:version/rollback-preview')
+  @PlatformTenantRead()
+  @ApiOperation({
+    summary:
+      'What a rollback to this version would change ({area,key,from,to}) and whether it touches security settings ' +
+      '(auth / device policy, role permissions / channel); changes nothing',
+  })
+  @ApiEnvelope('RollbackPreviewResponse')
+  rollbackPreview(@Param('id') id: string, @Param('version') version: string) {
+    return this.settings.rollbackPreview(uuidParam(id), versionParam(version));
+  }
+
   @Post('config-versions/:version/rollback')
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Restore the configuration of a version in one transaction; recorded as a new version; business data untouched',
+      'Restore the configuration of a version in one transaction; recorded as a new version; business data untouched. ' +
+      'Security-relevant changes need confirmSecurityChanges: true (else 409 SECURITY_CHANGES_REQUIRE_CONFIRMATION)',
   })
   @ApiZodBody('RollbackRequest')
   @ApiEnvelope('RollbackResponse')
@@ -117,7 +130,11 @@ export class PlatformSettingsController {
     @Param('version') version: string,
     @Body() body: unknown,
   ) {
-    const { reason } = parseOrThrow(RollbackRequest, body);
-    return this.settings.rollback(uuidParam(id), versionParam(version), reason, actor(ctx));
+    return this.settings.rollback(
+      uuidParam(id),
+      versionParam(version),
+      parseOrThrow(RollbackRequest, body),
+      actor(ctx),
+    );
   }
 }

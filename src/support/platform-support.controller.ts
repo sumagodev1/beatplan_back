@@ -12,7 +12,7 @@ import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
-import { PLATFORM_SUPPORT, PlatformRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PLATFORM_SUPPORT, PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { PlatformLogsService } from './platform-logs.service.js';
 import { SupportAccessService } from './support-access.service.js';
 
@@ -54,7 +54,7 @@ export class PlatformSupportController {
   }
 
   @Get('tenants/:id/support-access')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Support access grants of an organization (active and past)' })
   @pageDocs
   @ApiEnvelope('SupportGrantList', { paginated: true })
@@ -117,7 +117,7 @@ export class PlatformSupportController {
 
   // ── logs ──
   @Get('audit-logs')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({
     summary: 'Platform audit log (filters: action prefix, entity, entityId, tenantId, actor, date range)',
   })
@@ -137,7 +137,7 @@ export class PlatformSupportController {
   }
 
   @Get('security-events')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Platform security events (failed logins, lockouts, token reuse …), filtered and paged' })
   @ApiQuery({ name: 'type', required: false })
   @ApiQuery({ name: 'platformUserId', required: false })

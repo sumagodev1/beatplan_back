@@ -187,7 +187,7 @@ describeDb('Phase 3 — organizations: onboarding wizard, lifecycle state machin
       .http()
       .post(`${api}/platform/tenants/${tenantId}/admin/resend-invite`)
       .set(sa.headers)
-      .send({})
+      .send({ reason: 'Invitation e-mail bounced' }) // reason required since the Phase 3 review (S-L4)
       .expect(200);
     expect(re.body.data.status).toBe('SENT');
     const failed = await h.owner.platformAuditLog.count({

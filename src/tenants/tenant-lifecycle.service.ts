@@ -46,6 +46,7 @@ export class TenantLifecycleService {
       action: r.action,
       revokesSessions: r.revokesSessions,
       requiresReason: r.requiresReason,
+      requiresActiveSubscription: r.requiresActiveSubscription,
       labels: labels(r.labels),
     }));
   }
@@ -96,6 +97,21 @@ export class TenantLifecycleService {
         { path: 'reason', message: 'required' },
       ]);
     }
+    if (transition.requiresActiveSubscription) {
+      // Data flag on the transition (C-M3): e.g. reactivation to ACTIVE needs a current subscription, otherwise the
+      // organization would be "active" while every module answers SUBSCRIPTION_EXPIRED. Renew / assign first.
+      const current = await tx.tenantSubscription.findFirst({
+        where: { tenantId, status: { in: ['TRIAL', 'ACTIVE'] } },
+        select: { id: true },
+      });
+      if (!current) {
+        throw new AppError(
+          'INVALID_TRANSITION',
+          'The organization has no current subscription; renew or assign a plan first',
+          { from, to, reason: 'NO_CURRENT_SUBSCRIPTION' },
+        );
+      }
+    }
     const now = new Date();
     const changed = await tx.tenant.updateMany({
       where: { id: tenantId, status: from },
@@ -111,19 +127,17 @@ export class TenantLifecycleService {
     }
     let revoked = 0;
     if (transition.revokesSessions) {
-      const sessions = await tx.session.findMany({ where: { revokedAt: null }, select: { id: true } });
-      const ids = sessions.map((s) => s.id);
-      if (ids.length) {
+      // Set-based revocation (C-L5): no id list in memory, however many sessions the organization has.
+      await tx.refreshToken.updateMany({
+        where: { revokedAt: null },
+        data: { revokedAt: now },
+      });
+      revoked = (
         await tx.session.updateMany({
-          where: { id: { in: ids } },
+          where: { revokedAt: null },
           data: { revokedAt: now, revokeReason: `TENANT_${to}` },
-        });
-        await tx.refreshToken.updateMany({
-          where: { sessionId: { in: ids }, revokedAt: null },
-          data: { revokedAt: now },
-        });
-      }
-      revoked = ids.length;
+        })
+      ).count;
     }
     const platformActorId = actor.type === 'PLATFORM_USER' ? actor.id : null;
     await tx.tenantStatusHistory.create({
