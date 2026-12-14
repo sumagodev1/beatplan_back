@@ -8,6 +8,7 @@ import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
 import {
   seedAppVersions,
+  seedPlatformCatalogue,
   seedPlatformSettings,
   seedPlatformUser,
   seedTenant,
@@ -43,6 +44,8 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     RATE_LIMIT_MAX: '100000',
     AUTH_RATE_LIMIT_MAX: '100000',
     REFRESH_RATE_LIMIT_MAX: '100000',
+    // Billing tests simulate future period ends with manual job runs (asOf > today); production refuses this flag.
+    JOBS_ALLOW_FUTURE_AS_OF: 'true',
     ...env,
   });
   process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';
@@ -55,6 +58,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   const owner = createPrismaClient(inject('ownerUrl'));
   await seedAppVersions(owner);
   await seedPlatformSettings(owner);
+  await seedPlatformCatalogue(owner);
   return {
     app,
     http: () => request(app.getHttpServer()),
@@ -163,4 +167,78 @@ export async function platformLogin(h: Harness, roles = ['SUPER_ADMIN']) {
     .expect(200);
   const data = r.body.data as { accessToken: string; refreshToken: string };
   return { ...u, ...data, headers: { ...WEB, Authorization: `Bearer ${data.accessToken}` } };
+}
+
+/** Onboarding wizard payload (POST /platform/tenants) with a unique code; `over` is merged per section. */
+export function wizardPayload(
+  over: {
+    company?: Record<string, unknown>;
+    subscription?: Record<string, unknown>;
+    admin?: Record<string, unknown>;
+    [k: string]: unknown;
+  } = {},
+) {
+  const code = uniqueCode('ONB');
+  const { company, subscription, admin, ...rest } = over;
+  return {
+    company: {
+      code,
+      name: `Onboarded ${code}`,
+      legalName: `${code} Private Limited`,
+      industry: 'FMCG',
+      contactName: 'Asha Rao',
+      contactEmail: `contact@${code.toLowerCase()}.test`,
+      country: 'IN',
+      timezone: 'Asia/Kolkata',
+      ...company,
+    },
+    subscription: { planKey: 'GROWTH', billingCycle: 'MONTHLY', trial: false, ...subscription },
+    templateKey: 'STANDARD',
+    branding: { primaryColor: '#123456' },
+    admin: { name: 'First Admin', email: `admin@${code.toLowerCase()}.test`, mobile: '9000000001', ...admin },
+    reason: 'New customer signed',
+    ...rest,
+  };
+}
+
+/** Web OTP sign-in (mobile number + dev OTP) — for users without a password, e.g. a freshly onboarded Org Admin. */
+export async function webOtpLogin(h: Harness, orgCode: string, mobile: string): Promise<WebSession> {
+  await h.http().post('/api/v1/auth/otp/request').set(WEB).send({ orgCode, mobile }).expect(200);
+  const v = await h
+    .http()
+    .post('/api/v1/auth/otp/verify')
+    .set(WEB)
+    .send({ orgCode, mobile, otp: '123456' })
+    .expect(200);
+  const { accessToken, refreshToken } = v.body.data as { accessToken: string; refreshToken: string };
+  return { accessToken, refreshToken, headers: { ...WEB, Authorization: `Bearer ${accessToken}` } };
+}
+
+/**
+ * Manual job runs are asynchronous (D4): POST /platform/jobs/:key/run returns the claimed run (RUNNING); this helper
+ * polls GET /platform/jobs/runs/:id until the run has finished and returns it in the same `{status, body}` shape.
+ */
+export async function runJobAndWait(
+  h: Harness,
+  headers: Record<string, string>,
+  key: string,
+  body: Record<string, unknown>,
+): Promise<{
+  status: number;
+  body: {
+    success: boolean;
+    data: Record<string, unknown> & { status: string; summary: Record<string, number> };
+    error?: { code: string };
+  };
+}> {
+  const r = await h.http().post(`/api/v1/platform/jobs/${key}/run`).set(headers).send(body);
+  if (r.status !== 200) return r;
+  const id = (r.body as { data: { id: string } }).data.id;
+  for (let i = 0; i < 600; i++) {
+    const g = await h.http().get(`/api/v1/platform/jobs/runs/${id}`).set(headers);
+    if (g.status !== 200) return g;
+    if ((g.body as { data: { status: string } }).data.status !== 'RUNNING') return g;
+    await new Promise((res) => setTimeout(res, 25));
+  }
+  throw new Error(`job run ${id} did not finish`);
 }

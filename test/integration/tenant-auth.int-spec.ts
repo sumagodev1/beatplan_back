@@ -37,6 +37,8 @@ describeDb('Phase 2 tenant auth: password, channels, lockout, reset, sessions, d
       orgCode: T.code,
       loginMethods: ['OTP', 'PASSWORD'],
       passwordPolicy: { minLength: 8, upper: true, lower: true, digit: true, special: false },
+      branding: { primaryColor: '#0F5C57', secondaryColor: null, logoUrl: null, appName: null },
+      country: 'IN',
     });
     await h.http().post(`${api}/auth/discover`).send({ email: 'x@unknown-domain.example' }).expect(404);
     const unverified = `unverified-${randomUUID().slice(0, 6)}.example.test`;

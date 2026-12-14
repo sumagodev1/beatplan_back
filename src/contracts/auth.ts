@@ -66,6 +66,15 @@ export const DiscoverResponse = z
     orgCode: z.string(),
     loginMethods: z.array(LoginMethod),
     passwordPolicy: PasswordPolicyInfo,
+    /** Phase 3: tenant branding for the login screens (platform default colour when the tenant has none) */
+    branding: z.object({
+      primaryColor: z.string(),
+      secondaryColor: z.string().nullable(),
+      logoUrl: z.string().nullable(),
+      appName: z.string().nullable(),
+    }),
+    /** ISO 3166-1 alpha-2 country of the organization (phone number formatting) */
+    country: z.string(),
   })
   .meta({ id: 'DiscoverResponse' });
 

@@ -49,10 +49,10 @@ export const PlatformResetRequest = z
 // ── App versions catalogue ──
 const Build = z.number().int().nonnegative().max(2_000_000_000);
 /**
- * Optional audit reason for release / maintenance changes (stored in platform_audit_logs.reason). Optional for now —
- * becomes mandatory once the Super Admin web screens send it (DECISIONS_LOG 2026-12-14).
+ * Audit reason of release / maintenance changes (stored in platform_audit_logs.reason). Required, 5–500 characters
+ * (close-out E9, P3-B9).
  */
-const AuditReason = z.string().trim().min(1).max(500).optional();
+const AuditReason = z.string().trim().min(5).max(500);
 
 export const AppVersionCreateRequest = z
   .object({
@@ -164,7 +164,7 @@ export const MaintenanceWindowRow = z
   .meta({ id: 'MaintenanceWindowRow' });
 export const MaintenanceWindowList = z.array(MaintenanceWindowRow).meta({ id: 'MaintenanceWindowList' });
 
-// ── Tenant lifecycle (minimal until the Phase 3 organization state machine) ──
+// ── Tenant lifecycle (state machine: tenant_status_transitions, Phase 3) ──
 export const TenantStatusChangeRequest = z
   .object({
     status: z.enum(['TRIAL', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'ARCHIVED']),
@@ -172,5 +172,11 @@ export const TenantStatusChangeRequest = z
   })
   .meta({ id: 'TenantStatusChangeRequest' });
 export const TenantStatusChangeResponse = z
-  .object({ id: z.uuid(), status: z.string(), revokedSessions: z.number().int() })
+  .object({
+    id: z.uuid(),
+    fromStatus: z.string(),
+    status: z.string(),
+    action: z.string(),
+    revokedSessions: z.number().int(),
+  })
   .meta({ id: 'TenantStatusChangeResponse' });

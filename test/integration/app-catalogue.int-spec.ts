@@ -55,6 +55,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .post(`${api}/platform/app-versions`)
       .set(sa.headers)
       .send({
+        reason: 'Release management test',
         platform: 'android',
         versionName: '1.1.0',
         buildNumber: 2,
@@ -95,7 +96,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .http()
       .patch(`${api}/platform/app-versions/${created.body.data.id}`)
       .set(sa.headers)
-      .send({ forceUpdate: true, gracePeriodHours: 24 })
+      .send({ reason: 'Release management test', forceUpdate: true, gracePeriodHours: 24 })
       .expect(200);
     expect(graced.body.data.configurationVersion).toBe(v0 + 2);
     await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200);
@@ -104,7 +105,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .http()
       .patch(`${api}/platform/app-versions/${created.body.data.id}`)
       .set(sa.headers)
-      .send({ gracePeriodHours: null })
+      .send({ reason: 'Release management test', gracePeriodHours: null })
       .expect(200);
     const forced = await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(426);
     expect(forced.body.error.details).toMatchObject({ reason: 'BELOW_MINIMUM', minimumSupportedBuild: 2 });
@@ -124,7 +125,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .http()
       .patch(`${api}/platform/app-versions/${created.body.data.id}`)
       .set(sa.headers)
-      .send({ forceUpdate: false })
+      .send({ reason: 'Release management test', forceUpdate: false })
       .expect(200);
     await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200);
 
@@ -139,6 +140,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       buildNumber: 7,
       storeUrl: 'https://apps.apple.com/app/id0000000000',
       minimumSupportedBuild: 1,
+      reason: 'Release management test',
     };
     await h.http().post(`${api}/platform/app-versions`).set(sa.headers).send(body).expect(200);
     const dup = await h.http().post(`${api}/platform/app-versions`).set(sa.headers).send(body).expect(409);
@@ -162,6 +164,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .post(`${api}/platform/maintenance/enable`)
       .set(sa.headers)
       .send({
+        reason: 'Release management test',
         scope: 'TENANT',
         platforms: ['android'],
         message: { en: 'x' },
@@ -176,6 +179,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .post(`${api}/platform/maintenance/enable`)
       .set(sa.headers)
       .send({
+        reason: 'Release management test',
         scope: 'TENANT',
         tenantId: A.tenantId,
         platforms: ['android', 'ios', 'web'],
@@ -230,7 +234,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .http()
       .post(`${api}/platform/maintenance/disable`)
       .set(sa.headers)
-      .send({ id: w.body.data.id })
+      .send({ reason: 'Release management test', id: w.body.data.id })
       .expect(200);
     expect(off.body.data).toMatchObject({ active: false, disabledAt: expect.any(String) });
     await h.http().get(`${api}/mobile/bootstrap`).set(sA.headers).expect(200);
@@ -250,6 +254,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .post(`${api}/platform/maintenance/enable`)
       .set(sa.headers)
       .send({
+        reason: 'Release management test',
         scope: 'GLOBAL',
         platforms: ['android', 'web'],
         message: { en: 'Later' },
@@ -266,6 +271,7 @@ describeDb('Platform app-version catalogue + maintenance windows', () => {
       .post(`${api}/platform/maintenance/enable`)
       .set(sa.headers)
       .send({
+        reason: 'Release management test',
         scope: 'GLOBAL',
         platforms: ['web'],
         message: { en: 'Web console maintenance' },

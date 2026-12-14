@@ -50,7 +50,7 @@ export class TenantGuard implements CanActivate {
       const user = await tx.user.findFirst({ where: { id: userId }, select: { status: true } });
       const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
       const roles = await tx.role.findMany({
-        where: { id: { in: links.map((l) => l.roleId) } },
+        where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
         select: { key: true, channel: true },
       });
       return { kind: 'ok', session, user, roles } as const;

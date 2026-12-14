@@ -86,6 +86,12 @@ export class PrismaSyncStore implements SyncStore {
       : null;
   }
 
+  async lockOperation(operationId: string) {
+    // 64-bit key from (tenant, operation id); pg_advisory_xact_lock waits until a concurrent holder commits.
+    const key = `sync-op:${this.tenantId}:${operationId}`;
+    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  }
+
   async insertProcessed(p: Parameters<SyncStore['insertProcessed']>[0]) {
     await this.tx.processedSyncOperation.create({
       data: {

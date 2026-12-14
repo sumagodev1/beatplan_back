@@ -58,7 +58,12 @@ describeDb('Devices: binding policy, heartbeat, profile, admin revoke + wipe, se
       .set(s.headers)
       .send({ appVersion: '1.0.0', appBuild: 1, osVersion: '15', batteryLevel: 54, locationPermission: 'ALWAYS' })
       .expect(200);
-    expect(hb.body.data).toMatchObject({ status: 'ACTIVE', wipe: false, configurationVersion: expect.any(Number), tenantConfigVersion: expect.any(Number) });
+    expect(hb.body.data).toMatchObject({
+      status: 'ACTIVE',
+      wipe: false,
+      configurationVersion: expect.any(Number),
+      tenantConfigVersion: expect.any(Number),
+    });
     expect(new Date(hb.body.data.serverTime).getTime()).toBeGreaterThan(0);
     const d = await h.owner.device.findFirst({ where: { deviceKey: s.deviceId } });
     expect(d).toMatchObject({ batteryLevel: 54, locationPermission: 'ALWAYS', osVersion: '15' });

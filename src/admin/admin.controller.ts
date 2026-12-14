@@ -9,11 +9,15 @@ import {
 } from '../contracts/auth.js';
 import { PageQuery } from '../contracts/common.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { AllowArchivedWrite, RequireRoles, SkipDevice } from '../common/decorators/route-flags.js';
+import { AllowArchivedWrite, Idempotent, RequireRoles, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
+import { QuotasService } from '../saas/quotas.service.js';
+import { AdminRolesService } from './admin-roles.service.js';
 import { AdminSecurityService } from './admin-security.service.js';
+import { AdminUsersService } from './admin-users.service.js';
 
 /**
  * Organization admin security screens (OA-28 devices, login history, sessions). Until the Phase 4 permission
@@ -25,7 +29,53 @@ import { AdminSecurityService } from './admin-security.service.js';
 @RequireRoles('ORG_ADMIN')
 @SkipDevice()
 export class AdminController {
-  constructor(private readonly security: AdminSecurityService) {}
+  constructor(
+    private readonly security: AdminSecurityService,
+    private readonly users: AdminUsersService,
+    private readonly quotas: QuotasService,
+    private readonly roleList: AdminRolesService,
+  ) {}
+
+  @Get('entitlements')
+  @ApiOperation({ summary: 'Own plan: enabled modules, limits with usage, level quotas (read-only for the Org Admin)' })
+  @ApiEnvelope('TenantEntitlements')
+  entitlements(@Auth() auth: AuthContext) {
+    return this.quotas.entitlements(auth.tenantId, { forOrganization: true });
+  }
+
+  @Get('roles')
+  @ApiOperation({ summary: 'Roles of the organization (key, name, login channel) for role pickers, sorted by name' })
+  @ApiEnvelope('AdminRoleList')
+  roles(@Auth() auth: AuthContext) {
+    return this.roleList.list(auth);
+  }
+
+  @Get('users')
+  @ApiOperation({ summary: 'Users of the organization (paged; search by name, code, mobile)' })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('AdminUserList', { paginated: true })
+  async listUsers(@Auth() auth: AuthContext, @Query() query: unknown) {
+    const q = parseOrThrow(AdminUserQuery, query);
+    const r = await this.users.list(auth, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Post('users')
+  @HttpCode(200)
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'Create a user (quota-checked: 409 USER_LIMIT_EXCEEDED over the plan user limit, 409 ' +
+      'HIERARCHY_LIMIT_EXCEEDED deeper than the plan, 409 QUOTA_EXCEEDED over the level quota)',
+  })
+  @ApiZodBody('AdminUserCreateRequest')
+  @ApiEnvelope('AdminUserRow')
+  createUser(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.users.create(auth, parseOrThrow(AdminUserCreateRequest, body));
+  }
 
   @Get('devices')
   @ApiOperation({ summary: 'Devices of the organization (paged)' })

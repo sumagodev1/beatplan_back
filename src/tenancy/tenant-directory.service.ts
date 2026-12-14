@@ -25,7 +25,7 @@ export class TenantDirectoryService {
       .toLowerCase();
     if (!domain) return null;
     const row = await this.prisma.client.tenantDomain.findFirst({
-      where: { domain, verifiedAt: { not: null } },
+      where: { domain, status: 'VERIFIED', verifiedAt: { not: null } },
       select: { tenantId: true },
     });
     return row ? this.findById(row.tenantId) : null;

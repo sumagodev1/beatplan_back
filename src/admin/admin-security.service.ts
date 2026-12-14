@@ -7,7 +7,7 @@ import { OutboxService } from '../common/outbox/outbox.service.js';
 import { lockUserForDeviceBinding } from '../devices/devices.service.js';
 import type { Device, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { tenantSecurityPolicy } from '../security/security-policy.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
 type DeviceWithUser = Device & { user: { id: string; name: string; employeeCode: string } };
@@ -38,6 +38,7 @@ export class AdminSecurityService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly tenants: TenantDirectoryService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   private async withUsers(tx: Tx, devices: Device[]): Promise<DeviceWithUser[]> {
@@ -132,7 +133,8 @@ export class AdminSecurityService {
   async reactivateDevice(auth: AuthContext, deviceId: string, reason: string) {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
-    const maxDevices = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
+    const limits = await this.entitlements.maxDevicesPerUser(tenant);
+    const maxDevices = limits.maxDevices;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const device = await tx.device.findUnique({ where: { id: deviceId } });
       if (!device) throw new AppError('NOT_FOUND', 'Device not found');
@@ -144,7 +146,7 @@ export class AdminSecurityService {
       const active = await tx.device.count({ where: { userId: device.userId, status: 'ACTIVE' } });
       if (active >= maxDevices) {
         throw new AppError('DEVICE_LIMIT_REACHED', 'The user already has the maximum number of active devices', {
-          maxDevices,
+          ...limits,
         });
       }
       const updated = await tx.device.update({

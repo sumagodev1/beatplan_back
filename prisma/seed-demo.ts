@@ -2,17 +2,30 @@
  * Demo seed (idempotent). Everything here is DATA, not code: masters, terminology, workflow, policies and the
  * release catalogue are what the Super Admin / Org Admin will later edit. Runs as the schema owner.
  */
-import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_PLATFORM_SETTINGS } from '../src/platform/platform-settings.service.js';
 import { hashPassword } from '../src/security/password.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
 
-/** Deterministic UUID (v5-like) so re-running the seed updates instead of duplicating. */
-export function seedUuid(name: string): string {
-  const h = createHash('sha1').update(`beatplan-seed:${name}`).digest('hex');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16)}${h.slice(18, 20)}-${h.slice(20, 32)}`;
-}
+import {
+  L,
+  MASTERS,
+  seedPlatformCatalogue,
+  seedUuid,
+  SYSTEM_ROLES,
+  TERMINOLOGY,
+  VISIT_WORKFLOW,
+} from './seed-catalogue.js';
+
+export {
+  FIELD_EMPLOYEE_PERMISSIONS,
+  MANAGER_PERMISSIONS,
+  ORG_ADMIN_PERMISSIONS,
+  seedPlatformCatalogue,
+  seedUuid,
+  SYSTEM_ROLES,
+  VISIT_WORKFLOW,
+} from './seed-catalogue.js';
 
 export const DEMO = {
   orgCode: 'DEMO',
@@ -39,65 +52,6 @@ const cachedHash = (plain: string) => {
   return h;
 };
 
-const L = (en: string, hi: string, mr: string) => ({ en, hi, mr });
-
-const MASTERS: {
-  key: string;
-  labels: ReturnType<typeof L>;
-  values: { code: string; sort: number; labels: ReturnType<typeof L> }[];
-}[] = [
-  {
-    key: 'customer_category',
-    labels: L('Customer category', 'ग्राहक श्रेणी', 'ग्राहक श्रेणी'),
-    values: [
-      { code: 'A', sort: 1, labels: L('Category A (key)', 'श्रेणी A (मुख्य)', 'श्रेणी A (मुख्य)') },
-      { code: 'B', sort: 2, labels: L('Category B', 'श्रेणी B', 'श्रेणी B') },
-      { code: 'C', sort: 3, labels: L('Category C', 'श्रेणी C', 'श्रेणी C') },
-    ],
-  },
-  {
-    key: 'visit_outcome',
-    labels: L('Visit outcome', 'विज़िट परिणाम', 'भेटीचा परिणाम'),
-    values: [
-      { code: 'ORDER', sort: 1, labels: L('Order taken', 'ऑर्डर मिला', 'ऑर्डर मिळाली') },
-      { code: 'COLLECTION', sort: 2, labels: L('Payment collected', 'भुगतान प्राप्त', 'पेमेंट मिळाले') },
-      { code: 'NO_ORDER', sort: 3, labels: L('No order', 'कोई ऑर्डर नहीं', 'ऑर्डर नाही') },
-      { code: 'OTHER', sort: 9, labels: L('Other', 'अन्य', 'इतर') },
-    ],
-  },
-  {
-    key: 'missed_reason',
-    labels: L('Missed-visit reason', 'छूटी विज़िट का कारण', 'चुकलेल्या भेटीचे कारण'),
-    values: [
-      { code: 'SHOP_CLOSED', sort: 1, labels: L('Shop closed', 'दुकान बंद', 'दुकान बंद') },
-      { code: 'OWNER_ABSENT', sort: 2, labels: L('Owner not available', 'मालिक उपलब्ध नहीं', 'मालक उपलब्ध नाहीत') },
-      { code: 'TIME_SHORTAGE', sort: 3, labels: L('Not enough time', 'समय कम', 'वेळ अपुरी') },
-      { code: 'OTHER', sort: 9, labels: L('Other', 'अन्य', 'इतर') },
-    ],
-  },
-];
-
-const TERMINOLOGY = [
-  { key: 'customer', labels: L('Outlet', 'आउटलेट', 'आउटलेट') },
-  { key: 'customers', labels: L('Outlets', 'आउटलेट', 'आउटलेट') },
-  { key: 'beat', labels: L('Route plan', 'रूट प्लान', 'रूट प्लॅन') },
-  { key: 'visit', labels: L('Visit', 'विज़िट', 'भेट') },
-];
-
-export const VISIT_WORKFLOW = {
-  states: [
-    { code: 'PLANNED', category: 'OPEN', labels: L('Planned', 'नियोजित', 'नियोजित') },
-    { code: 'IN_PROGRESS', category: 'IN_PROGRESS', labels: L('In progress', 'जारी', 'सुरू आहे') },
-    { code: 'COMPLETED', category: 'DONE', labels: L('Completed', 'पूर्ण', 'पूर्ण') },
-    { code: 'MISSED', category: 'CANCELLED', labels: L('Missed', 'छूट गई', 'चुकलेली') },
-  ],
-  transitions: [
-    { from: 'PLANNED', to: 'IN_PROGRESS', action: 'check_in' },
-    { from: 'IN_PROGRESS', to: 'COMPLETED', action: 'complete' },
-    { from: 'PLANNED', to: 'MISSED', action: 'mark_missed' },
-  ],
-};
-
 const CUSTOMERS = [
   ['Shree Ganesh Kirana', 'Nashik Road'],
   ['Om Sai General Stores', 'College Road'],
@@ -105,22 +59,6 @@ const CUSTOMERS = [
   ['Laxmi Traders', 'Panchavati'],
   ['Mahalaxmi Super Mart', 'Indira Nagar'],
   ['Annapurna Stores', 'Satpur'],
-] as const;
-
-export const FIELD_EMPLOYEE_PERMISSIONS = [
-  'attendance.self.mark',
-  'visit.self.execute',
-  'customer.self.create',
-  'sync.self.use',
-];
-export const MANAGER_PERMISSIONS = [...FIELD_EMPLOYEE_PERMISSIONS, 'team.view', 'visit.team.view'];
-export const ORG_ADMIN_PERMISSIONS = ['org.admin', 'device.manage', 'session.manage', 'user.view'];
-
-/** Seeded system roles with their login channel (until Phase 4 calculates channels from permissions). */
-export const SYSTEM_ROLES = [
-  { key: 'FIELD_EMPLOYEE', name: 'Field Employee', channel: 'MOBILE', permissionKeys: FIELD_EMPLOYEE_PERMISSIONS },
-  { key: 'MANAGER', name: 'Manager', channel: 'BOTH', permissionKeys: MANAGER_PERMISSIONS },
-  { key: 'ORG_ADMIN', name: 'Organization Admin', channel: 'WEB', permissionKeys: ORG_ADMIN_PERMISSIONS },
 ] as const;
 
 export function todayInTz(tz: string, at = new Date()): string {
@@ -145,6 +83,8 @@ export type SeedTenantInput = {
   managerMobile?: string;
   adminMobile?: string;
   adminEmail?: string;
+  /** Subscription plan key (default ENTERPRISE = every module); `null` = no subscription row */
+  planKey?: string | null;
   /** Overrides of the security policy (tenant policy data) */
   security?: { loginMethods?: ('OTP' | 'PASSWORD')[]; maxDevicesPerUser?: number };
 };
@@ -171,7 +111,45 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       device: { maxPerUser: input.security?.maxDevicesPerUser ?? DEFAULT_TENANT_SECURITY.device.maxPerUser },
     },
   };
-  await prisma.tenant.upsert({ where: { id: tenantId }, create: { id: tenantId, ...tenantData }, update: tenantData });
+  await prisma.tenant.upsert({
+    where: { id: tenantId },
+    create: { id: tenantId, ...tenantData, activatedAt: tenantData.status === 'TRIAL' ? null : new Date() },
+    update: tenantData,
+  });
+  const planKey = input.planKey === undefined ? 'ENTERPRISE' : input.planKey;
+  if (planKey) {
+    const plan = await prisma.subscriptionPlan.findUnique({ where: { key: planKey } });
+    if (!plan) throw new Error(`[seed] plan ${planKey} missing — run seedPlatformCatalogue first`);
+    const subId = k('subscription');
+    const start = todayInTz(tz);
+    const end = `${Number(start.slice(0, 4)) + 1}${start.slice(4)}`;
+    const subData = {
+      tenantId,
+      planId: plan.id,
+      billingCycle: 'ANNUAL' as const,
+      status: 'ACTIVE' as const,
+      startDate: new Date(`${start}T00:00:00.000Z`),
+      endDate: new Date(`${end}T00:00:00.000Z`),
+      levelsBand: 3,
+      paymentStatus: 'PAID' as const,
+    };
+    await prisma.tenantSubscription.upsert({ where: { id: subId }, create: { id: subId, ...subData }, update: {} });
+  }
+  // The effective device limit is min(policy, plan max_devices_per_user) (close-out E6): an explicit policy value is
+  // mirrored as an entitlement override so a seeded tenant really gets the device limit it asks for.
+  if (input.security?.maxDevicesPerUser !== undefined) {
+    const data = {
+      enabled: null,
+      limitValue: input.security.maxDevicesPerUser,
+      unlimited: false,
+      reason: 'Seed: device limit of the seeded security policy',
+    };
+    await prisma.tenantEntitlementOverride.upsert({
+      where: { tenantId_featureKey: { tenantId, featureKey: 'max_devices_per_user' } },
+      create: { tenantId, featureKey: 'max_devices_per_user', ...data },
+      update: data,
+    });
+  }
 
   const roleIds: Record<string, string> = {};
   for (const r of SYSTEM_ROLES) {
@@ -246,7 +224,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   if (input.domain) {
     await prisma.tenantDomain.upsert({
       where: { domain: input.domain },
-      create: { tenantId, domain: input.domain, verifiedAt: new Date() },
+      create: { tenantId, domain: input.domain, status: 'VERIFIED', verifiedAt: new Date() },
       update: { tenantId },
     });
   }
@@ -400,6 +378,7 @@ export async function seedPlatformUser(
 }
 
 export async function seedDemo(prisma: PrismaClient) {
+  await seedPlatformCatalogue(prisma);
   await seedAppVersions(prisma);
   await seedPlatformSettings(prisma);
   const password = process.env.SEED_SUPERADMIN_PASSWORD || 'ChangeMe!2026';

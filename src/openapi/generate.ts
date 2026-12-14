@@ -15,6 +15,7 @@ process.env.PLATFORM_JWT_ACCESS_SECRET ??= `${placeholder}-platform`;
 process.env.OTP_PEPPER ??= placeholder;
 process.env.SYNC_CURSOR_SECRET ??= placeholder;
 process.env.LOG_LEVEL ??= 'silent';
+process.env.JOBS_ENABLED = 'false';
 process.env.NODE_ENV ??= 'development';
 
 const { NestFactory } = await import('@nestjs/core');

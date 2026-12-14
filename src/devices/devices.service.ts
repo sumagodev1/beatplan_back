@@ -7,7 +7,7 @@ import { RequestContext } from '../common/context/request-context.js';
 import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { tenantSecurityPolicy } from '../security/security-policy.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
 /**
@@ -27,11 +27,13 @@ export class DevicesService {
     private readonly versions: AppVersionService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   /**
    * Registers (or refreshes) the caller's device and binds the current session to it. Binding policy: at most
-   * `device.maxPerUser` ACTIVE devices per user (tenant policy data) → DEVICE_LIMIT_REACHED; re-registering the same
+   * min(`device.maxPerUser` tenant policy, `max_devices_per_user` entitlement) ACTIVE devices per user (close-out E6)
+   * → DEVICE_LIMIT_REACHED; re-registering the same
    * device id is idempotent. A revoked device cannot re-register itself (DEVICE_REVOKED + wipe). Contract C8: the
    * body deviceId must equal the X-Device-Id header (checked by the controller) and a session already bound to
    * another device is never re-bound (DEVICE_NOT_ALLOWED).
@@ -39,7 +41,8 @@ export class DevicesService {
   async register(auth: AuthContext, input: DeviceRegisterRequest) {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
-    const maxDevices = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
+    const limits = await this.entitlements.maxDevicesPerUser(tenant);
+    const maxDevices = limits.maxDevices;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await lockUserForDeviceBinding(tx, auth.userId);
       const key = {
@@ -63,7 +66,7 @@ export class DevicesService {
           throw new AppError(
             'DEVICE_LIMIT_REACHED',
             'The device limit for your account is reached. Ask your administrator to revoke the old device.',
-            { maxDevices },
+            { ...limits },
           );
         }
       }

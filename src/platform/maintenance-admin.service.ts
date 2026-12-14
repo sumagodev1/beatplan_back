@@ -73,7 +73,7 @@ export class MaintenanceAdminService {
         entityId: w.id,
         tenantId: w.tenantId,
         after: out,
-        reason: input.reason ?? null,
+        reason: input.reason,
       });
       return out;
     });
@@ -81,7 +81,7 @@ export class MaintenanceAdminService {
     return result;
   }
 
-  async disable(id: string, actorId: string, reason?: string) {
+  async disable(id: string, actorId: string, reason: string) {
     const result = await this.prisma.client.$transaction(async (tx) => {
       const w = await tx.maintenanceWindow.findUnique({ where: { id } });
       if (!w) throw new AppError('NOT_FOUND', 'Maintenance window not found');
@@ -99,7 +99,7 @@ export class MaintenanceAdminService {
         tenantId: w.tenantId,
         before: windowRow(w),
         after: out,
-        reason: reason ?? null,
+        reason,
       });
       return out;
     });

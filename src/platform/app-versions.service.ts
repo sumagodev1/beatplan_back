@@ -112,7 +112,7 @@ export class AppVersionsAdminService {
           entityId: release.id,
           before: { policy: policySnapshot(before) },
           after: { release: row(release, policy), policy: policySnapshot(policy) },
-          reason: input.reason ?? null,
+          reason: input.reason,
         });
         return row(release, policy);
       });
@@ -174,7 +174,7 @@ export class AppVersionsAdminService {
         before: { release: row(release, before), policy: policySnapshot(before) },
         after: { release: row(updated, policy), policy: policySnapshot(policy) },
         metadata: { changed: Object.keys(input).filter((k) => k !== 'reason') },
-        reason: input.reason ?? null,
+        reason: input.reason,
       });
       return row(updated, policy);
     });

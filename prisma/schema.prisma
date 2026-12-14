@@ -26,34 +26,340 @@ enum TenantStatus {
 }
 
 model Tenant {
-  id             String       @id @default(uuid()) @db.Uuid
+  id                 String       @id @default(uuid()) @db.Uuid
   /// v2.0 column name tenant_code (A2.9)
-  code           String       @unique @map("tenant_code")
-  name           String
-  legalName      String?      @map("legal_name")
-  industry       String?
-  country        String       @default("IN")
-  timezone       String       @default("Asia/Kolkata")
-  status         TenantStatus @default(TRIAL)
-  configVersion  Int          @default(1) @map("config_version")
+  code               String       @unique @map("tenant_code")
+  name               String
+  legalName          String?      @map("legal_name")
+  industry           String?
+  country            String       @default("IN")
+  timezone           String       @default("Asia/Kolkata")
+  status             TenantStatus @default(TRIAL)
+  configVersion      Int          @default(1) @map("config_version")
   /// e.g. { "primaryColor": "#2457D6" }
-  branding       Json         @default("{}") @map("branding_settings")
+  branding           Json         @default("{}") @map("branding_settings")
   /// Policies (data, not code), e.g. { "allowOfflineAttendance": false, "visitRadiusMeters": 200,
   /// "auth": { "loginMethods": [...], "password": {...}, "lockout": {...} }, "device": { "maxPerUser": 1 } }
-  policyDefaults Json         @default("{}") @map("policy_settings")
-  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  policyDefaults     Json         @default("{}") @map("policy_settings")
+  /// Effective maximum hierarchy depth (A2.9 max_hierarchy_levels). Kept equal to the effective entitlement
+  /// `max_hierarchy_levels` (plan + add-ons + Super Admin override) by EntitlementAdminService.
+  maxHierarchyLevels Int          @default(3) @map("max_hierarchy_levels")
+  /// Bumped on every subscription / add-on / override change; key of the entitlement cache.
+  entitlementVersion Int          @default(1) @map("entitlement_version")
+  contactName        String?      @map("contact_name")
+  contactEmail       String?      @map("contact_email")
+  contactPhone       String?      @map("contact_phone")
+  address            String?
+  /// Tenant template (tenant_templates.key) the organization was created from
+  templateKey        String?      @map("template_key")
+  /// First transition to ACTIVE; tenant_code is immutable from then on (A2.5, C-30)
+  activatedAt        DateTime?    @map("activated_at") @db.Timestamptz(3)
+  createdBy          String?      @map("created_by") @db.Uuid
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  @@index([status])
   @@map("tenants")
+}
+
+/// Lifecycle state machine as DATA (I.1 Lifecycle, C-7): only rows here are allowed transitions.
+model TenantStatusTransition {
+  fromStatus      TenantStatus @map("from_status")
+  toStatus        TenantStatus @map("to_status")
+  /// Action key shown to Super Admins (activate, suspend, reactivate, expire, archive)
+  action          String
+  revokesSessions Boolean      @default(false) @map("revokes_sessions")
+  requiresReason  Boolean      @default(true) @map("requires_reason")
+  /// The organization must hold a current (TRIAL / ACTIVE) subscription to take this transition (e.g. → ACTIVE)
+  requiresActiveSubscription Boolean @default(false) @map("requires_active_subscription")
+  labels          Json         @default("{}")
+
+  @@id([fromStatus, toStatus])
+  @@map("tenant_status_transitions")
+}
+
+/// Tenant templates (A2.5 "clone settings from a blueprint / industry template"): terminology, masters, workflows,
+/// roles, policies and branding applied at onboarding. Full blueprints arrive in Phase 13.
+model TenantTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  name        String
+  description String?
+  industry    String?
+  bundle      Json
+  isActive    Boolean  @default(true) @map("is_active")
+  version     Int      @default(1)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("tenant_templates")
+}
+
+/// Catalogue of entitlement keys (data): MODULE (enable/disable), LIMIT (numeric), FEATURE (flag).
+model FeatureCatalogue {
+  key         String   @id
+  kind        String
+  category    String
+  labels      Json
+  description String?
+  unit        String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  isActive    Boolean  @default(true) @map("is_active")
+  /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
+  /// used by the downgrade preflight. Data, not code (C-L6).
+  usageMetric String?  @map("usage_metric")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("feature_catalogue")
+}
+
+model SubscriptionPlan {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  name        String
+  description String?
+  /// Ordering used to tell upgrade from downgrade
+  tierOrder   Int      @map("tier_order")
+  isActive    Boolean  @default(true) @map("is_active")
+  trialDays   Int      @default(14) @map("trial_days")
+  version     Int      @default(1)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  entitlements PlanEntitlement[]
+  prices       PlanPrice[]
+
+  @@map("subscription_plans")
+}
+
+model PlanEntitlement {
+  id         String  @id @default(uuid()) @db.Uuid
+  planId     String  @map("plan_id") @db.Uuid
+  featureKey String  @map("feature_key")
+  enabled    Boolean @default(true)
+  /// LIMIT kind: NULL = unlimited
+  limitValue Int?    @map("limit_value")
+
+  plan SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, featureKey])
+  @@map("plan_entitlements")
+}
+
+enum BillingCycle {
+  MONTHLY
+  QUARTERLY
+  ANNUAL
+}
+
+/// Price per billing cycle and hierarchy-depth band (C.1 #5). Commercial values are data (A2.5).
+model PlanPrice {
+  id           String       @id @default(uuid()) @db.Uuid
+  planId       String       @map("plan_id") @db.Uuid
+  billingCycle BillingCycle @map("billing_cycle")
+  minLevels    Int          @default(1) @map("min_levels")
+  /// NULL = no upper bound
+  maxLevels    Int?         @map("max_levels")
+  currency     String       @default("INR")
+  amount       Decimal      @db.Decimal(12, 2)
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  plan SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, billingCycle, minLevels])
+  @@map("plan_prices")
+}
+
+/// Idempotency-Key records of the platform boundary (onboarding wizard etc.); keyed by platform user.
+model PlatformIdempotencyRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  platformUserId String   @map("platform_user_id") @db.Uuid
+  key            String
+  method         String
+  path           String
+  requestHash    String   @map("request_hash")
+  status         String   @default("IN_PROGRESS")
+  responseBody   Json?    @map("response_body")
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([platformUserId, key])
+  @@index([expiresAt])
+  @@map("platform_idempotency_records")
+}
+
+// ─────────── Tenant governance (RLS: tenant_isolation + platform_access, see migration phase3_tenants) ───────────
+
+model TenantStatusHistory {
+  id                  String        @id @default(uuid()) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  fromStatus          TenantStatus? @map("from_status")
+  toStatus            TenantStatus  @map("to_status")
+  action              String
+  reason              String?
+  /// PLATFORM_USER | SYSTEM
+  actorType           String        @map("actor_type")
+  actorPlatformUserId String?       @map("actor_platform_user_id") @db.Uuid
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("tenant_status_history")
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  NOT_REQUIRED
+  PENDING
+  PAID
+  OVERDUE
+  WAIVED
+}
+
+/// One current (TRIAL / ACTIVE) subscription per tenant (partial unique index in SQL). Renewal moves the period
+/// forward on the same row; every change is written to subscription_history.
+model TenantSubscription {
+  id                    String             @id @default(uuid()) @db.Uuid
+  tenantId              String             @map("tenant_id") @db.Uuid
+  planId                String             @map("plan_id") @db.Uuid
+  billingCycle          BillingCycle       @map("billing_cycle")
+  status                SubscriptionStatus
+  startDate             DateTime           @map("start_date") @db.Date
+  /// Last day of the current period (inclusive)
+  endDate               DateTime           @map("end_date") @db.Date
+  trialEndsOn           DateTime?          @map("trial_ends_on") @db.Date
+  priceAmount           Decimal?           @map("price_amount") @db.Decimal(12, 2)
+  currency              String             @default("INR")
+  /// Hierarchy-depth band the price was taken for
+  levelsBand            Int                @map("levels_band")
+  paymentStatus         PaymentStatus      @default(PENDING) @map("payment_status")
+  autoRenew             Boolean            @default(true) @map("auto_renew")
+  /// Plan change effective from the next cycle (C.1 #7)
+  scheduledPlanId       String?            @map("scheduled_plan_id") @db.Uuid
+  scheduledBillingCycle BillingCycle?      @map("scheduled_billing_cycle")
+  version               Int                @default(1)
+  createdBy             String?            @map("created_by") @db.Uuid
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@index([status, endDate])
+  @@map("tenant_subscriptions")
+}
+
+model SubscriptionHistory {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  subscriptionId      String   @map("subscription_id") @db.Uuid
+  action              String
+  before              Json?
+  after               Json?
+  reason              String?
+  effectiveDate       DateTime @map("effective_date") @db.Date
+  actorType           String   @map("actor_type")
+  actorPlatformUserId String?  @map("actor_platform_user_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("subscription_history")
+}
+
+/// Super Admin per-tenant override of a plan entitlement (C-22: tenant override first).
+model TenantEntitlementOverride {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  featureKey String   @map("feature_key")
+  /// MODULE / FEATURE kind
+  enabled    Boolean?
+  /// LIMIT kind (with unlimited=false)
+  limitValue Int?     @map("limit_value")
+  unlimited  Boolean  @default(false)
+  reason     String?
+  updatedBy  String?  @map("updated_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, featureKey])
+  @@map("tenant_entitlement_overrides")
+}
+
+/// Entitlement history (A2.8 add; S04-122): effective date, actor, previous and new value.
+model EntitlementHistory {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  featureKey          String   @map("feature_key")
+  previous            Json?
+  next                Json?    @map("new_value")
+  source              String
+  reason              String?
+  effectiveDate       DateTime @map("effective_date") @db.Date
+  actorType           String   @map("actor_type")
+  actorPlatformUserId String?  @map("actor_platform_user_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("entitlement_history")
+}
+
+/// Quotas per tree and level (A2.9 tenant_hierarchy_quotas). NULL = unlimited.
+model TenantHierarchyQuota {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  treeKey         String   @map("tree_key")
+  levelOrder      Int      @map("level_order")
+  levelName       String?  @map("level_name")
+  maxUsersInLevel Int?     @map("max_users_in_level")
+  maxUsersPerNode Int?     @map("max_users_per_node")
+  maxChildNodes   Int?     @map("max_child_nodes")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, treeKey, levelOrder])
+  @@map("tenant_hierarchy_quotas")
+}
+
+/// Snapshot of all tenant configuration per config_version (A2.9 snapshot_data) for one-click rollback.
+model TenantConfigSnapshot {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  configVersion Int      @map("config_version")
+  snapshotData  Json     @map("snapshot_data")
+  /// What changed (e.g. branding.updated, rollback, onboarding)
+  changeType    String   @map("change_type")
+  reason        String?
+  actorType     String   @map("actor_type")
+  actorId       String?  @map("actor_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, configVersion])
+  @@map("tenant_config_snapshots")
 }
 
 /// E-mail domain → tenant lookup for discovery by e-mail (S05-033). Platform table: read before authentication.
 model TenantDomain {
-  id         String    @id @default(uuid()) @db.Uuid
-  tenantId   String    @map("tenant_id") @db.Uuid
-  domain     String    @unique
-  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(3)
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  domain             String    @unique
+  /// PENDING | VERIFIED | FAILED (only VERIFIED domains resolve in e-mail discovery)
+  status             String    @default("PENDING")
+  /// Proof method: DNS_TXT (record `_beatplan-verify.<domain>` = token). Verification adapter is mocked (GAPS).
+  verificationMethod String    @default("DNS_TXT") @map("verification_method")
+  verificationToken  String?   @map("verification_token")
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(3)
+  lastCheckedAt      DateTime? @map("last_checked_at") @db.Timestamptz(3)
+  lastError          String?   @map("last_error")
+  createdBy          String?   @map("created_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([tenantId])
   @@map("tenant_domains")
@@ -332,6 +638,7 @@ model LoginHistory {
 
   /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (login_history_user_fk)
   @@index([tenantId, userId, createdAt])
+  @@index([tenantId, createdAt])
   @@map("login_history")
 }
 
@@ -345,11 +652,16 @@ model Role {
   /// Login channel of the role: WEB / MOBILE / BOTH (until the Phase 4 permission → channel calculation).
   channel        String   @default("MOBILE")
   isSystem       Boolean  @default(false) @map("is_system_role")
+  /// Row version (+1 on every change, incl. configuration rollback) for delta sync / optimistic checks.
+  version        Int      @default(1)
+  /// Soft delete (configuration rollback never hard-deletes a role). Key uniqueness is a partial unique index
+  /// roles_tenant_key_live_uq (tenant_id, key) WHERE deleted_at IS NULL — raw SQL in 20261214160100_phase3_review_settings.
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
-  @@unique([tenantId, key])
+  @@index([tenantId, key])
   @@map("roles")
 }
 
@@ -538,6 +850,7 @@ model ProcessedSyncOperation {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
+  @@index([tenantId, createdAt])
   @@map("processed_sync_operations")
 }
 
@@ -695,4 +1008,238 @@ model AttendanceDay {
   @@unique([tenantId, userId, date])
   @@index([tenantId, userId, updatedAt, id])
   @@map("attendance_days")
+}
+
+/// Add-on catalogue (S02-092): enables a module / feature or raises a limit; priced per billing cycle (data).
+model Addon {
+  id             String   @id @default(uuid()) @db.Uuid
+  key            String   @unique
+  name           String
+  description    String?
+  featureKey     String   @map("feature_key")
+  /// MODULE | LIMIT | FEATURE (same as feature_catalogue.kind of featureKey)
+  kind           String
+  /// LIMIT add-ons: amount added per unit
+  limitIncrement Int?     @map("limit_increment")
+  /// { "MONTHLY": "499.00", "QUARTERLY": "1399.00", "ANNUAL": "4999.00" }
+  prices         Json     @default("{}")
+  currency       String   @default("INR")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  subscriptions TenantSubscriptionAddon[]
+
+  @@map("addons")
+}
+
+/// Add-ons attached to a tenant subscription (RLS).
+model TenantSubscriptionAddon {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  subscriptionId String    @map("subscription_id") @db.Uuid
+  addonId        String    @map("addon_id") @db.Uuid
+  quantity       Int       @default(1)
+  /// ACTIVE | REMOVED
+  status         String    @default("ACTIVE")
+  startDate      DateTime  @map("start_date") @db.Date
+  endDate        DateTime? @map("end_date") @db.Date
+  reason         String?
+  createdBy      String?   @map("created_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  addon Addon @relation(fields: [addonId], references: [id])
+
+  @@index([tenantId, subscriptionId])
+  @@map("tenant_subscription_addons")
+}
+
+/// Manual payment records (no gateway; PaymentGateway adapter = MANUAL). RLS.
+model SubscriptionPayment {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  subscriptionId String    @map("subscription_id") @db.Uuid
+  amount         Decimal   @db.Decimal(12, 2)
+  currency       String    @default("INR")
+  paidOn         DateTime  @map("paid_on") @db.Date
+  /// BANK_TRANSFER | CHEQUE | UPI | CASH | CARD | OTHER
+  method         String
+  reference      String?
+  notes          String?
+  periodStart    DateTime? @map("period_start") @db.Date
+  periodEnd      DateTime? @map("period_end") @db.Date
+  /// MANUAL until an online gateway exists (A2.6 future)
+  gateway        String    @default("MANUAL")
+  gatewayRef     String?   @map("gateway_ref")
+  recordedBy     String?   @map("recorded_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, paidOn])
+  @@map("subscription_payments")
+}
+
+/// Renewal reminders sent (30 / 15 / 7 / 1 days, platform setting billing.policy). One row per period and offset. RLS.
+model RenewalReminder {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  periodEnd      DateTime @map("period_end") @db.Date
+  daysBefore     Int      @map("days_before")
+  dueOn          DateTime @map("due_on") @db.Date
+  /// SENDING (claimed, delivery in progress) | SENT | FAILED | SKIPPED (superseded by a later reminder after a missed run)
+  status         String
+  channel        String   @default("EMAIL")
+  recipient      String?
+  sentAt         DateTime @default(now()) @map("sent_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, subscriptionId, periodEnd, daysBefore])
+  @@index([dueOn])
+  @@map("renewal_reminders")
+}
+
+/// Scheduled job runs (in-process scheduler until BullMQ; GAPS). Platform table.
+model PlatformJobRun {
+  id          String    @id @default(uuid()) @db.Uuid
+  jobKey      String    @map("job_key")
+  /// Business date the run was for (YYYY-MM-DD)
+  runFor      DateTime  @map("run_for") @db.Date
+  trigger     String
+  status      String
+  summary     Json?
+  error       String?
+  startedAt   DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
+  triggeredBy String?   @map("triggered_by") @db.Uuid
+  /// Lease of a RUNNING run, extended by the heartbeat; an expired lease = crashed run (may be taken over)
+  heartbeatAt DateTime? @map("heartbeat_at") @db.Timestamptz(3)
+  leaseUntil  DateTime? @map("lease_until") @db.Timestamptz(3)
+  attempt     Int       @default(1)
+  /// FAILED scheduled runs are retried with backoff from this time
+  nextRetryAt DateTime? @map("next_retry_at") @db.Timestamptz(3)
+  /// Manual run scoped to one organization (null = all). Not named tenant_id: platform table without RLS
+  scopeTenantId String? @map("scope_tenant_id") @db.Uuid
+  reason      String?
+
+  @@index([jobKey, startedAt])
+  @@map("platform_job_runs")
+}
+
+/// TEMPORARY hierarchy level of a user (until Phase 5 node-user assignments): used for per-level user quotas. RLS.
+model InterimUserLevel {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  treeKey    String   @map("tree_key")
+  levelOrder Int      @map("level_order")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, treeKey])
+  @@index([tenantId, treeKey, levelOrder])
+  @@map("interim_user_levels")
+}
+
+/// Daily usage per organization (usage-metering job; C.2 #6 billable active users). RLS + platform_access.
+model UsageDaily {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  date              DateTime @db.Date
+  /// Users with ≥1 successful login or synced action in the billing period up to this day (C.2 #6)
+  activeUsersPeriod Int      @map("active_users_period")
+  /// Users with ≥1 successful login or synced action on this day
+  activeUsersDay    Int      @map("active_users_day")
+  totalUsers        Int      @map("total_users")
+  enabledUsers      Int      @map("enabled_users")
+  activeSessions    Int      @map("active_sessions")
+  activeDevices     Int      @map("active_devices")
+  hierarchyDepth    Int      @map("hierarchy_depth")
+  storageMb         Int      @default(0) @map("storage_mb")
+  apiCalls          Int      @default(0) @map("api_calls")
+  syncOperations    Int      @map("sync_operations")
+  /// { "android": { "12": 3 }, "ios": { "4": 1 } } active devices by platform and app build
+  deviceBuilds      Json     @default("{}") @map("device_builds")
+  /// Enabled module keys on that day
+  modules           String[] @default([])
+  periodStart       DateTime @map("period_start") @db.Date
+  computedAt        DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, date])
+  @@index([date])
+  @@map("usage_daily")
+}
+
+/// Time-boxed, reason-required, READ-ONLY support access of a platform user to one organization (I.1 Support access).
+/// Visible to and revocable by the organization's Org Admin. RLS + platform_access.
+model SupportAccessGrant {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  /// Platform user who may view the organization
+  platformUserId String    @map("platform_user_id") @db.Uuid
+  grantedBy      String    @map("granted_by") @db.Uuid
+  /// READ_ONLY (the only scope until a write-capable support mode is specified)
+  scope          String    @default("READ_ONLY")
+  reason         String
+  ticketRef      String?   @map("ticket_ref")
+  startsAt       DateTime  @default(now()) @map("starts_at") @db.Timestamptz(3)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  /// PLATFORM_USER | TENANT_USER
+  revokedByType  String?   @map("revoked_by_type")
+  revokedBy      String?   @map("revoked_by") @db.Uuid
+  revokeReason   String?   @map("revoke_reason")
+  lastUsedAt     DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, expiresAt])
+  @@index([platformUserId, expiresAt])
+  @@map("support_access_grants")
+}
+
+/// Notification templates per key and locale (C-L6: user-facing text is data, en / hi / mr). Placeholders {{name}}.
+model NotificationTemplate {
+  key       String
+  locale    String
+  subject   String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([key, locale])
+  @@map("notification_templates")
+}
+
+/// Platform role catalogue (E1; data, seeded by migration 20261214170000_phase3_closeout). platform_users.role_keys
+/// hold these keys. Read-only for the API role (INSERT / UPDATE / DELETE revoked).
+model PlatformRole {
+  key         String   @id
+  name        String
+  description String   @default("")
+  sortOrder   Int      @default(0) @map("sort_order")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_roles")
+}
+
+/// Quota threshold crossing (E7): one row per (organization, metric, threshold %, period) — the unique index makes a
+/// crossing fire once. RLS (tenant_isolation_policy) + platform_access. DELETE revoked; resolved_at closes an alert
+/// when usage falls back below its threshold.
+model QuotaAlert {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  /// LIMIT key measured: max_users | max_hierarchy_levels | storage_gb
+  metric       String
+  thresholdPct Int       @map("threshold_pct")
+  usage        Int       @map("usage_value")
+  limit        Int       @map("limit_value")
+  /// Subscription period start (YYYY-MM-DD) the crossing belongs to, or the calendar month without a subscription
+  periodKey    String    @map("period_key")
+  resolvedAt   DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, metric, thresholdPct, periodKey], map: "quota_alerts_tenant_metric_threshold_period_uq")
+  @@index([tenantId, createdAt])
+  @@index([createdAt])
+  @@map("quota_alerts")
 }

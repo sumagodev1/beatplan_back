@@ -1,0 +1,181 @@
+import { Injectable } from '@nestjs/common';
+import type { BillingPolicy } from '../contracts/billing.js';
+import { addDays, dateToDay, todayIn } from '../common/dates.js';
+import { AppError } from '../common/errors/app-error.js';
+import type { ErrorCode } from '../contracts/error-codes.js';
+import type { Tenant } from '../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { tenantSecurityPolicy } from '../security/security-policy.js';
+import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
+import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
+
+import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY, parseBillingPolicy } from './billing-policy.js';
+
+export { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY };
+
+type TenantRef = Pick<Tenant, 'id' | 'entitlementVersion' | 'timezone'>;
+type Cached = { version: number; loadedAt: number; snapshot: EntitlementSnapshot; policy: BillingPolicy };
+
+export type EntitlementCheck = {
+  key: string;
+  allowed: boolean;
+  kind: 'MODULE' | 'LIMIT' | 'FEATURE' | 'UNKNOWN';
+  /** LIMIT only (null = unlimited) */
+  limit?: number | null;
+  /** Error code a caller should raise when not allowed */
+  code?: ErrorCode;
+};
+
+/** Cache entries are refreshed at least this often even without a version change (date-based expiry, safety). */
+const MAX_AGE_MS = 5 * 60_000;
+
+/**
+ * Entitlement engine (S04-124..128, I.1 Entitlements). `checkEntitlement(tenant, key)` answers for a MODULE, LIMIT or
+ * FEATURE key from the server-side subscription (plan + add-ons + Super Admin overrides) — never from client input.
+ * Results are cached per tenant and keyed by tenants.entitlement_version, which every subscription / add-on /
+ * override change increments (the guard chain already loads the tenant row, so a stale cache is never used).
+ * A subscription that is EXPIRED / CANCELLED, missing, or past its end date + grace days → SUBSCRIPTION_EXPIRED.
+ */
+@Injectable()
+export class EntitlementService {
+  private readonly cache = new Map<string, Cached>();
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  private async load(tenant: TenantRef): Promise<Cached> {
+    const hit = this.cache.get(tenant.id);
+    if (hit && hit.version === tenant.entitlementVersion && Date.now() - hit.loadedAt < MAX_AGE_MS) return hit;
+    const [snapshot, policyRow] = await Promise.all([
+      this.prisma.withTenant(tenant.id, (tx) => loadEntitlements(tx, tenant.id)),
+      this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }),
+    ]);
+    const entry: Cached = {
+      version: tenant.entitlementVersion,
+      loadedAt: Date.now(),
+      snapshot,
+      policy: parseBillingPolicy(policyRow?.value ?? DEFAULT_BILLING_POLICY),
+    };
+    this.cache.set(tenant.id, entry);
+    if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value as string);
+    return entry;
+  }
+
+  /** Drops the cached entry (the version check makes this optional; used right after a local change). */
+  invalidate(tenantId: string): void {
+    this.cache.delete(tenantId);
+  }
+
+  /** Drops every cached entry (platform billing policy changed, close-out E3). */
+  invalidateAll(): void {
+    this.cache.clear();
+  }
+
+  private async ref(tenant: TenantRef | string): Promise<TenantRef> {
+    if (typeof tenant !== 'string') return tenant;
+    const t = await this.prisma.client.tenant.findUnique({
+      where: { id: tenant },
+      select: { id: true, entitlementVersion: true, timezone: true },
+    });
+    if (!t) throw new AppError('NOT_FOUND', 'Organization not found');
+    return t;
+  }
+
+  /** Effective entitlements + subscription of a tenant (cached by version). */
+  async snapshot(tenant: TenantRef | string): Promise<EntitlementSnapshot & { subscriptionActive: boolean }> {
+    const t = await this.ref(tenant);
+    const c = await this.load(t);
+    return { ...c.snapshot, subscriptionActive: this.subscriptionActive(c, t.timezone) };
+  }
+
+  async enabledModules(tenant: TenantRef | string): Promise<string[]> {
+    const s = await this.snapshot(tenant);
+    return s.subscriptionActive ? enabledModules(s.entitlements) : [];
+  }
+
+  private subscriptionActive(c: Cached, timezone: string): boolean {
+    const sub = c.snapshot.subscription;
+    if (!sub || (sub.status !== 'ACTIVE' && sub.status !== 'TRIAL')) return false;
+    const lastDay = addDays(dateToDay(sub.endDate), c.policy.graceDays);
+    return todayIn(timezone) <= lastDay;
+  }
+
+  /**
+   * Effective device limit per user (close-out E6, P3-B5): min(tenant policy `device.maxPerUser`, entitlement
+   * `max_devices_per_user` when it is not null / unlimited). Used by mobile device registration and admin reactivation.
+   */
+  async maxDevicesPerUser(
+    tenant: TenantRef & Pick<Tenant, 'policyDefaults'>,
+  ): Promise<{ maxDevices: number; policyLimit: number; entitlementLimit: number | null }> {
+    const policyLimit = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
+    const c = await this.load(tenant);
+    const v = c.snapshot.entitlements.limits[LIMIT_KEYS.maxDevicesPerUser];
+    const entitlementLimit = v === undefined ? null : v;
+    return {
+      maxDevices: entitlementLimit === null ? policyLimit : Math.min(policyLimit, entitlementLimit),
+      policyLimit,
+      entitlementLimit,
+    };
+  }
+
+  /** checkEntitlement(tenant, featureKey) — the reusable service of S04-124. */
+  async checkEntitlement(tenant: TenantRef | string, key: string): Promise<EntitlementCheck> {
+    const t = await this.ref(tenant);
+    const c = await this.load(t);
+    const e = c.snapshot.entitlements;
+    const kind = key in e.modules ? 'MODULE' : key in e.limits ? 'LIMIT' : key in e.features ? 'FEATURE' : 'UNKNOWN';
+    if (!this.subscriptionActive(c, t.timezone)) return { key, kind, allowed: false, code: 'SUBSCRIPTION_EXPIRED' };
+    if (kind === 'UNKNOWN') return { key, kind, allowed: false, code: 'ENTITLEMENT_NOT_AVAILABLE' };
+    if (kind === 'MODULE')
+      return e.modules[key] ? { key, kind, allowed: true } : { key, kind, allowed: false, code: 'MODULE_NOT_ENABLED' };
+    if (kind === 'FEATURE')
+      return e.features[key]
+        ? { key, kind, allowed: true }
+        : { key, kind, allowed: false, code: 'FEATURE_NOT_INCLUDED' };
+    // null = unlimited (never coerce it to 0); a missing value = not granted (0).
+    const limit = key in e.limits ? (e.limits[key] ?? null) : 0;
+    return limit === null || limit > 0
+      ? { key, kind, allowed: true, limit }
+      : { key, kind, allowed: false, limit, code: 'QUOTA_EXCEEDED' };
+  }
+
+  /** Throws MODULE_NOT_ENABLED / FEATURE_NOT_INCLUDED / ENTITLEMENT_NOT_AVAILABLE / SUBSCRIPTION_EXPIRED. */
+  async assertEnabled(tenant: TenantRef | string, key: string): Promise<void> {
+    const r = await this.checkEntitlement(tenant, key);
+    if (r.allowed) return;
+    const code = r.code ?? 'ENTITLEMENT_NOT_AVAILABLE';
+    const messages: Partial<Record<ErrorCode, string>> = {
+      MODULE_NOT_ENABLED: 'This module is not enabled for your organization',
+      FEATURE_NOT_INCLUDED: 'This feature is not included in your plan',
+      SUBSCRIPTION_EXPIRED: 'The subscription of your organization has expired',
+      ENTITLEMENT_NOT_AVAILABLE: 'This function is not available for your organization',
+    };
+    throw new AppError(code, messages[code] ?? 'Not available', { key, upgradeHint: code !== 'SUBSCRIPTION_EXPIRED' });
+  }
+
+  /**
+   * Throws when `used + adding` would exceed LIMIT `key`: max_users → USER_LIMIT_EXCEEDED, max_hierarchy_levels →
+   * HIERARCHY_LIMIT_EXCEEDED, storage_gb → STORAGE_LIMIT_EXCEEDED, anything else → QUOTA_EXCEEDED. details carry the
+   * limit, usage and an upgrade hint (I.1 Quotas).
+   */
+  async assertWithinLimit(tenant: TenantRef | string, key: string, used: number, adding = 1): Promise<void> {
+    const r = await this.checkEntitlement(tenant, key);
+    if (r.code === 'SUBSCRIPTION_EXPIRED') await this.assertEnabled(tenant, key);
+    if (r.kind !== 'LIMIT') throw new AppError('ENTITLEMENT_NOT_AVAILABLE', 'Unknown limit', { key });
+    if (withinLimit(r.limit, used, adding)) return;
+    const code: ErrorCode =
+      key === LIMIT_KEYS.maxUsers
+        ? 'USER_LIMIT_EXCEEDED'
+        : key === LIMIT_KEYS.maxHierarchyLevels
+          ? 'HIERARCHY_LIMIT_EXCEEDED'
+          : key === LIMIT_KEYS.storageGb
+            ? 'STORAGE_LIMIT_EXCEEDED'
+            : 'QUOTA_EXCEEDED';
+    throw new AppError(code, 'The limit of your plan has been reached', {
+      key,
+      limit: r.limit,
+      used,
+      requested: adding,
+      upgradeHint: true,
+    });
+  }
+}

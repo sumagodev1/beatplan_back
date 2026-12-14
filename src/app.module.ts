@@ -25,12 +25,18 @@ import { PlatformGuard } from './platform/platform.guard.js';
 import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { TenantsModule } from './tenants/tenants.module.js';
+import { SaasCoreModule } from './saas/saas-core.module.js';
+import { BillingModule } from './saas/billing.module.js';
+import { EntitlementGuard } from './saas/entitlement.guard.js';
+import { SupportModule } from './support/support.module.js';
 
 @Module({
   imports: [
     ConfigModule,
     PrismaModule,
     CommonModule,
+    SaasCoreModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {
@@ -62,6 +68,9 @@ import { SyncModule } from './sync/sync.module.js';
     PlatformModule,
     MobileModule,
     SyncModule,
+    TenantsModule,
+    BillingModule,
+    SupportModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -77,6 +86,7 @@ import { SyncModule } from './sync/sync.module.js';
     { provide: APP_GUARD, useClass: DeviceGuard },
     { provide: APP_GUARD, useClass: ChannelGuard },
     { provide: APP_GUARD, useClass: RoleGuard },
+    { provide: APP_GUARD, useClass: EntitlementGuard },
     // Outer → inner: envelope wraps everything; idempotency replays raw handler output.
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },

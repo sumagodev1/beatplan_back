@@ -17,6 +17,8 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
       orgCode: T.code,
       loginMethods: ['OTP', 'PASSWORD'],
       passwordPolicy: { minLength: 8, upper: true, lower: true, digit: true, special: false },
+      branding: { primaryColor: '#0F5C57', secondaryColor: null, logoUrl: null, appName: null },
+      country: 'IN',
     });
     await h.http().post('/api/v1/auth/discover').send({ orgCode: 'NOPE999' }).expect(404);
     const r = await h

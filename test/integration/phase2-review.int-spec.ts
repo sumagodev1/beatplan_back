@@ -386,7 +386,7 @@ describeDb('Phase 2 review fixes (contract C1–C10 + security audit)', () => {
 
   // ───────────────────────── Platform audit ─────────────────────────
 
-  it('platform: own session revoke is audited with the actor; maintenance / app-version changes store an optional reason', async () => {
+  it('platform: own session revoke is audited with the actor; maintenance / app-version changes require a reason (E9)', async () => {
     const sa = await platformLogin(h);
     const second = await platformLogin(h);
     void second;
@@ -430,12 +430,15 @@ describeDb('Phase 2 review fixes (contract C1–C10 + security audit)', () => {
       { action: 'platform.maintenance.enabled', reason: 'Planned DB upgrade' },
       { action: 'platform.maintenance.disabled', reason: 'Cancelled' },
     ]);
-    // reason stays optional (web SA screens do not send it yet)
-    await h
-      .http()
-      .post(`${api}/platform/maintenance/disable`)
-      .set(admin.headers)
-      .send({ id: w.body.data.id })
-      .expect(200);
+    // Close-out E9: the reason is required (min 5 characters) on every release / maintenance change.
+    for (const reason of [undefined, 'abc']) {
+      const r = await h
+        .http()
+        .post(`${api}/platform/maintenance/disable`)
+        .set(admin.headers)
+        .send({ id: w.body.data.id, reason })
+        .expect(400);
+      expect(r.body.error.code).toBe('VALIDATION_FAILED');
+    }
   });
 });
