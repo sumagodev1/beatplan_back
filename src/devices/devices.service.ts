@@ -116,19 +116,22 @@ export class DevicesService {
   async heartbeat(auth: AuthContext, input: DeviceHeartbeatRequest) {
     if (!auth.devicePk) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered');
     const devicePk = auth.devicePk;
-    const device = await this.prisma.withTenant(auth.tenantId, (tx) =>
-      tx.device.update({
-        where: { id: devicePk },
-        data: {
-          appVersion: input.appVersion,
-          appBuild: input.appBuild,
-          ...(input.osVersion !== undefined ? { osVersion: input.osVersion } : {}),
-          ...(input.pushToken !== undefined ? { pushToken: input.pushToken } : {}),
-          ...(input.batteryLevel !== undefined ? { batteryLevel: input.batteryLevel } : {}),
-          ...(input.locationPermission !== undefined ? { locationPermission: input.locationPermission } : {}),
-          lastSeenAt: new Date(),
-        },
-      }),
+    const [device, tenant] = await this.prisma.withTenant(auth.tenantId, (tx) =>
+      Promise.all([
+        tx.device.update({
+          where: { id: devicePk },
+          data: {
+            appVersion: input.appVersion,
+            appBuild: input.appBuild,
+            ...(input.osVersion !== undefined ? { osVersion: input.osVersion } : {}),
+            ...(input.pushToken !== undefined ? { pushToken: input.pushToken } : {}),
+            ...(input.batteryLevel !== undefined ? { batteryLevel: input.batteryLevel } : {}),
+            ...(input.locationPermission !== undefined ? { locationPermission: input.locationPermission } : {}),
+            lastSeenAt: new Date(),
+          },
+        }),
+        tx.tenant.findUnique({ where: { id: auth.tenantId }, select: { configVersion: true } }),
+      ]),
     );
     return {
       // Defence in depth, not dead code: DeviceGuard only admits ACTIVE devices, but an admin revoke that commits
@@ -136,6 +139,8 @@ export class DevicesService {
       status: device.status === 'ACTIVE' ? ('ACTIVE' as const) : ('REVOKED' as const),
       wipe: device.wipeRequested,
       configurationVersion: await this.versions.configurationVersion(device.platform),
+      // Tenant settings version (branding, policies, …): the app re-fetches bootstrap when it changes.
+      tenantConfigVersion: tenant?.configVersion ?? 1,
       serverTime: new Date().toISOString(),
     };
   }

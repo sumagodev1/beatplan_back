@@ -171,6 +171,8 @@ export const DeviceHeartbeatResponse = z
     status: z.enum(['ACTIVE', 'REVOKED']),
     wipe: z.boolean(),
     configurationVersion: z.number().int(),
+    /** Tenant settings version; a change means bootstrap (branding, policies, terminology) should be re-fetched. */
+    tenantConfigVersion: z.number().int(),
     serverTime: z.string(),
   })
   .meta({ id: 'DeviceHeartbeatResponse' });

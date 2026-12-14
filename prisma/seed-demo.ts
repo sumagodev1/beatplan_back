@@ -160,7 +160,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     status: input.status ?? 'ACTIVE',
     timezone: tz,
     industry: 'FMCG',
-    branding: { primaryColor: '#2457D6' },
+    branding: { primaryColor: '#0F5C57' },
     policyDefaults: {
       allowOfflineAttendance: input.allowOfflineAttendance ?? true,
       visitRadiusMeters: 200,
