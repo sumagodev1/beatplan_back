@@ -36,6 +36,22 @@ export class PrismaService implements OnModuleDestroy {
     return withTenantTx(this.client, tenantId, fn, opts);
   }
 
+  /**
+   * Platform (Super Admin boundary / platform jobs) transaction: sets `app.platform_access = 'on'` (SET LOCAL), which
+   * the `platform_access` RLS policy of the tenant-governance tables (subscriptions, status history, quotas, …) accepts
+   * across tenants. Business tenant tables (users, visits, …) have no such policy and stay invisible here. Never call
+   * this from tenant request code.
+   */
+  async withPlatform<T>(fn: (tx: Tx) => Promise<T>, opts?: { timeoutMs?: number }): Promise<T> {
+    return this.client.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.platform_access', 'on', true)`;
+        return fn(tx);
+      },
+      { timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+    );
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.client.$disconnect();
   }

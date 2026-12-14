@@ -25,6 +25,7 @@ import { PlatformGuard } from './platform/platform.guard.js';
 import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { TenantsModule } from './tenants/tenants.module.js';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { SyncModule } from './sync/sync.module.js';
     PlatformModule,
     MobileModule,
     SyncModule,
+    TenantsModule,
   ],
   controllers: [HealthController],
   providers: [

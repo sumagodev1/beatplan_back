@@ -164,7 +164,7 @@ export const MaintenanceWindowRow = z
   .meta({ id: 'MaintenanceWindowRow' });
 export const MaintenanceWindowList = z.array(MaintenanceWindowRow).meta({ id: 'MaintenanceWindowList' });
 
-// ── Tenant lifecycle (minimal until the Phase 3 organization state machine) ──
+// ── Tenant lifecycle (state machine: tenant_status_transitions, Phase 3) ──
 export const TenantStatusChangeRequest = z
   .object({
     status: z.enum(['TRIAL', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'ARCHIVED']),
@@ -172,5 +172,11 @@ export const TenantStatusChangeRequest = z
   })
   .meta({ id: 'TenantStatusChangeRequest' });
 export const TenantStatusChangeResponse = z
-  .object({ id: z.uuid(), status: z.string(), revokedSessions: z.number().int() })
+  .object({
+    id: z.uuid(),
+    fromStatus: z.string(),
+    status: z.string(),
+    action: z.string(),
+    revokedSessions: z.number().int(),
+  })
   .meta({ id: 'TenantStatusChangeResponse' });

@@ -31,19 +31,70 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const req = httpRequest(ctx);
     const key = req.header('idempotency-key');
     const c = RequestContext.get();
-    if (!key || !c?.tenantId || !c.userId) return next.handle();
+    const platformUserId = !c?.tenantId ? c?.platformUserId : undefined;
+    if (!key || ((!c?.tenantId || !c.userId) && !platformUserId)) return next.handle();
     if (!KEY_RE.test(key)) {
       throw new AppError('VALIDATION_FAILED', 'Invalid Idempotency-Key header', [
         { path: 'Idempotency-Key', message: 'invalid' },
       ]);
     }
-    const { tenantId, userId } = c;
     const path = req.path;
     const requestHash = createHash('sha256')
       .update(`${req.method} ${path} ${JSON.stringify(req.body ?? null)}`)
       .digest('hex');
+    const handler = () => lastValueFrom(next.handle());
+    if (platformUserId) {
+      return from(this.runPlatform(platformUserId, key, req.method, path, requestHash, handler));
+    }
+    const { tenantId, userId } = c as { tenantId: string; userId: string };
+    return from(this.run(tenantId, userId, key, req.method, path, requestHash, handler));
+  }
 
-    return from(this.run(tenantId, userId, key, req.method, path, requestHash, () => lastValueFrom(next.handle())));
+  /**
+   * Platform boundary (Super Admin): same semantics, stored in platform_idempotency_records keyed by platform user
+   * (e.g. the onboarding wizard — a double-submitted wizard creates one organization).
+   */
+  private async runPlatform(
+    platformUserId: string,
+    key: string,
+    method: string,
+    path: string,
+    requestHash: string,
+    handler: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const db = this.prisma.client;
+    const where = { platformUserId_key: { platformUserId, key } };
+    await db.platformIdempotencyRecord.deleteMany({ where: { platformUserId, key, expiresAt: { lt: new Date() } } });
+    try {
+      await db.platformIdempotencyRecord.create({
+        data: { platformUserId, key, method, path, requestHash, expiresAt: new Date(Date.now() + TTL_MS) },
+      });
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+      const existing = await db.platformIdempotencyRecord.findUnique({ where });
+      if (!existing)
+        throw new AppError('CONFLICT', 'Idempotency-Key is being processed, retry', undefined, { retryable: true });
+      if (existing.requestHash !== requestHash || existing.path !== path) {
+        throw new AppError('CONFLICT', 'Idempotency-Key was already used for a different request');
+      }
+      if (existing.status !== 'COMPLETED') {
+        throw new AppError('CONFLICT', 'A request with this Idempotency-Key is still in progress', undefined, {
+          retryable: true,
+        });
+      }
+      return existing.responseBody;
+    }
+    try {
+      const result = await handler();
+      await db.platformIdempotencyRecord.update({
+        where,
+        data: { status: 'COMPLETED', responseBody: (result ?? null) as Prisma.InputJsonValue },
+      });
+      return result;
+    } catch (e) {
+      await db.platformIdempotencyRecord.deleteMany({ where: { platformUserId, key } }).catch(() => undefined);
+      throw e;
+    }
   }
 
   private async run(

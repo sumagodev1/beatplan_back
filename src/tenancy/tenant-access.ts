@@ -18,6 +18,3 @@ export function assertTenantWritable(status: TenantStatus): void {
     throw new AppError('TENANT_SUSPENDED', 'The organization is archived (read-only)', { status });
   }
 }
-
-/** Statuses whose change must revoke every session of the organization. */
-export const REVOKING_STATUSES: readonly TenantStatus[] = ['SUSPENDED', 'EXPIRED'];
