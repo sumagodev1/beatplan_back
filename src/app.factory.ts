@@ -1,0 +1,44 @@
+import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import helmet from 'helmet';
+import { requestContextMiddleware } from './common/context/request-context.middleware.js';
+import { httpLogger } from './common/logging/http-logger.js';
+import { APP_CONFIG } from './config/config.module.js';
+import type { AppConfig } from './config/config.schema.js';
+
+export const API_PREFIX = 'api/v1';
+
+/** HTTP hardening and cross-cutting middleware shared by main.ts, tests and the OpenAPI generator. */
+export function configureApp(app: INestApplication): AppConfig {
+  const config = app.get<AppConfig>(APP_CONFIG);
+  const express = app as NestExpressApplication;
+  express.disable('x-powered-by');
+  express.set('trust proxy', 1);
+  express.useBodyParser('json', { limit: '1mb' });
+  app.use(requestContextMiddleware);
+  app.use(httpLogger);
+  app.use(helmet());
+  app.enableCors({
+    origin: (origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void) => {
+      // Native mobile apps send no Origin header; browsers must be on the allowlist.
+      if (!origin || config.CORS_ORIGINS.includes(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: true,
+    allowedHeaders: [
+      'Authorization',
+      'Content-Type',
+      'Idempotency-Key',
+      'X-Request-Id',
+      'X-App-Platform',
+      'X-App-Version',
+      'X-App-Build',
+      'X-Organization-Code',
+      'X-Device-Id',
+    ],
+    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+  });
+  app.setGlobalPrefix(API_PREFIX);
+  app.enableShutdownHooks();
+  return config;
+}

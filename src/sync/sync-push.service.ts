@@ -1,0 +1,423 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import type { ErrorCode } from '../contracts/error-codes.js';
+import {
+  AttendanceCreatePayload,
+  AttendanceUpdatePayload,
+  CustomerCreatePayload,
+  CustomerUpdatePayload,
+  VisitActionPayload,
+  VisitCreatePayload,
+  VisitUpdatePayload,
+} from '../contracts/records.js';
+import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
+import { logger } from '../common/logging/logger.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
+import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
+import { SyncUnitOfWork } from './sync.types.js';
+
+type Actor = { tenantId: string; userId: string };
+type Row = CustomerRow | VisitRow | AttendanceRow;
+
+/** Business outcome of one operation (thrown inside the transaction to stop processing). */
+class OpOutcome extends Error {
+  constructor(readonly result: Omit<SyncPushResult, 'operationId'>) {
+    super(result.status);
+  }
+}
+const reject = (code: ErrorCode, message: string) => new OpOutcome({ status: 'REJECTED', error: { code, message } });
+const blocked = (message: string) =>
+  new OpOutcome({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN', message } });
+
+/** Strips server-internal fields before a record is sent to the client. */
+export function toClientRecord(row: Row): Record<string, unknown> {
+  const { deletedAt: _d, ...rest } = row as Row & { assignedUserId?: unknown; userId?: unknown };
+  const out: Record<string, unknown> = { ...rest };
+  delete out.assignedUserId;
+  delete out.userId;
+  return out;
+}
+
+export function todayIn(timezone: string, at: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(at);
+}
+
+/**
+ * Offline sync push (F.7). One result per operation, same order. Each operation runs in its own tenant transaction:
+ * idempotency record + business change + audit + outbox commit together. Server time wins for timestamps.
+ */
+@Injectable()
+export class SyncPushService {
+  constructor(
+    private readonly uow: SyncUnitOfWork,
+    @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
+  ) {}
+
+  async push(actor: Actor, operations: unknown[], now: () => Date = () => new Date()): Promise<SyncPushResult[]> {
+    const results: SyncPushResult[] = [];
+    for (const raw of operations) {
+      results.push(await this.pushOne(actor, raw, now()));
+    }
+    return results;
+  }
+
+  async pushOne(actor: Actor, raw: unknown, now: Date): Promise<SyncPushResult> {
+    const rawId = (raw as { operationId?: unknown }).operationId;
+    const operationId = typeof rawId === 'string' ? rawId : '';
+    const parsed = SyncOperation.safeParse(raw);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      return {
+        operationId,
+        status: 'REJECTED',
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: `${first?.path.join('.') ?? 'operation'}: ${first?.message ?? 'invalid'}`,
+        },
+      };
+    }
+    const op = parsed.data;
+
+    try {
+      return await this.uow.run(actor.tenantId, actor.userId, async (store) => {
+        const prior = await store.findProcessed(op.operationId);
+        if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
+        try {
+          const row = await this.apply(store, actor, op, now);
+          await store.insertProcessed({
+            operationId: op.operationId,
+            entity: op.entity,
+            entityId: op.entityId,
+            serverVersion: row.version,
+            userId: actor.userId,
+            op: op.op,
+            action: op.action ?? null,
+            status: 'ACCEPTED',
+            clientTime: new Date(op.clientTime),
+          });
+          return {
+            operationId: op.operationId,
+            status: 'ACCEPTED' as const,
+            serverVersion: row.version,
+            serverRecord: toClientRecord(row),
+          };
+        } catch (e) {
+          if (e instanceof OpOutcome) return { operationId: op.operationId, ...e.result };
+          throw e;
+        }
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        // Either a concurrent request processed the same operationId, or the entityId / natural key is taken
+        // (possibly by another tenant — invisible under RLS, so we never reveal which).
+        try {
+          const dup = await this.uow.run(actor.tenantId, actor.userId, async (store) => {
+            const prior = await store.findProcessed(op.operationId);
+            return prior
+              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion)
+              : null;
+          });
+          if (dup) return dup;
+        } catch {
+          /* fall through */
+        }
+        return {
+          operationId: op.operationId,
+          status: 'REJECTED',
+          error: { code: 'DUPLICATE', message: 'Record already exists' },
+        };
+      }
+      logger.error({ err: e, operationId: op.operationId, entity: op.entity }, 'sync push operation failed');
+      return {
+        operationId: op.operationId,
+        status: 'RETRYABLE_FAILURE',
+        error: { code: 'INTERNAL_ERROR', message: 'Temporary server error, will retry' },
+      };
+    }
+  }
+
+  private async duplicate(
+    store: SyncStore,
+    operationId: string,
+    entity: string,
+    entityId: string,
+    serverVersion: number | null,
+  ): Promise<SyncPushResult> {
+    const current =
+      entity === 'customer'
+        ? await store.getCustomer(entityId)
+        : entity === 'visit'
+          ? await store.getVisit(entityId)
+          : await store.getAttendance(entityId);
+    return {
+      operationId,
+      status: 'DUPLICATE_ALREADY_PROCESSED',
+      ...(serverVersion === null ? {} : { serverVersion }),
+      ...(current && !current.deletedAt ? { serverRecord: toClientRecord(current) } : {}),
+    };
+  }
+
+  private payload<S extends z.ZodType>(schema: S, payload: unknown): z.output<S> {
+    const r = schema.safeParse(payload);
+    if (!r.success) {
+      const i = r.error.issues[0];
+      throw reject('VALIDATION_FAILED', `payload.${i?.path.join('.') ?? ''}: ${i?.message ?? 'invalid'}`);
+    }
+    return r.data;
+  }
+
+  /** Existing, visible, not deleted, owned by the caller, and at the version the client edited. */
+  private checkExisting<R extends Row>(row: R | null, op: SyncOperation, isOwner: (r: R) => boolean): R {
+    if (!row || row.deletedAt) throw reject('NOT_FOUND', 'Record not found');
+    if (!isOwner(row)) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
+    if (op.baseVersion !== row.version) {
+      throw new OpOutcome({
+        status: 'CONFLICT',
+        serverVersion: row.version,
+        serverRecord: toClientRecord(row),
+        error: { code: 'CONFLICT', message: 'Record changed on server' },
+      });
+    }
+    return row;
+  }
+
+  private async lostRace<R extends Row>(reload: () => Promise<R | null>): Promise<never> {
+    const fresh = await reload();
+    throw new OpOutcome({
+      status: 'CONFLICT',
+      ...(fresh ? { serverVersion: fresh.version, serverRecord: toClientRecord(fresh) } : {}),
+      error: { code: 'CONFLICT', message: 'Record changed on server' },
+    });
+  }
+
+  private async assertMaster(store: SyncStore, listKey: string, code: string | null | undefined, field: string) {
+    if (code === null || code === undefined) return;
+    if (!(await store.masterCodeExists(listKey, code)))
+      throw reject('VALIDATION_FAILED', `${field}: unknown value "${code}"`);
+  }
+
+  private async apply(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<Row> {
+    switch (op.entity) {
+      case 'customer':
+        return this.applyCustomer(store, actor, op);
+      case 'visit':
+        return this.applyVisit(store, actor, op, now);
+      case 'attendance':
+        return this.applyAttendance(store, actor, op, now);
+    }
+  }
+
+  // ───────────────────────── customer ─────────────────────────
+  private async applyCustomer(store: SyncStore, actor: Actor, op: SyncOperation): Promise<CustomerRow> {
+    const owner = (r: CustomerRow) => r.assignedUserId === actor.userId;
+    if (op.op === 'CREATE') {
+      const p = this.payload(CustomerCreatePayload, op.payload);
+      if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
+      await this.assertMaster(store, 'customer_category', p.category, 'category');
+      const row = await store.createCustomer(
+        {
+          id: op.entityId,
+          code: p.code ?? null,
+          name: p.name,
+          phone: p.phone ?? null,
+          category: p.category ?? null,
+          address: p.address ?? null,
+          lat: p.lat ?? null,
+          lng: p.lng ?? null,
+          assignedUserId: actor.userId,
+        },
+        actor.userId,
+      );
+      await this.record(store, op, 'customer.created', null, row);
+      return row;
+    }
+    if (op.op === 'UPDATE') {
+      const p = this.payload(CustomerUpdatePayload, op.payload);
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      await this.assertMaster(store, 'customer_category', p.category, 'category');
+      const after =
+        (await store.updateCustomer(op.entityId, before.version, p, actor.userId)) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.updated', before, after);
+      return after;
+    }
+    if (op.op === 'DELETE') {
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      const after =
+        (await store.updateCustomer(op.entityId, before.version, { deleted: true }, actor.userId)) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.deleted', before, after);
+      return after;
+    }
+    throw reject('VALIDATION_FAILED', 'ACTION is not supported for customer');
+  }
+
+  // ───────────────────────── visit ─────────────────────────
+  private async applyVisit(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<VisitRow> {
+    const owner = (r: VisitRow) => r.userId === actor.userId;
+    const wf = await store.loadWorkflow('visit');
+    if (!wf)
+      throw new OpOutcome({
+        status: 'RETRYABLE_FAILURE',
+        error: { code: 'INTERNAL_ERROR', message: 'Visit workflow not configured' },
+      });
+
+    if (op.op === 'CREATE') {
+      const p = this.payload(VisitCreatePayload, op.payload);
+      if (await store.getVisit(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
+      const customer = await store.getCustomer(p.customerId);
+      if (!customer || customer.deletedAt) throw reject('NOT_FOUND', 'Customer not found');
+      if (customer.assignedUserId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
+      const initial = wf.definition.states.find((s) => s.category === 'OPEN');
+      if (!initial) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
+      const row = await store.createVisit(
+        {
+          id: op.entityId,
+          customerId: p.customerId,
+          userId: actor.userId,
+          plannedDate: p.plannedDate,
+          sequence: p.sequence ?? 0,
+          status: initial.code,
+          outcome: null,
+          notes: p.notes ?? null,
+          missedReason: null,
+          checkInAt: null,
+          checkInLat: null,
+          checkInLng: null,
+          completedAt: null,
+        },
+        wf.version,
+        actor.userId,
+      );
+      await this.record(store, op, 'visit.created', null, row);
+      return row;
+    }
+    if (op.op === 'UPDATE') {
+      const p = this.payload(VisitUpdatePayload, op.payload);
+      const before = this.checkExisting(await store.getVisit(op.entityId), op, owner);
+      if (p.status !== undefined && p.status !== before.status) {
+        throw reject('INVALID_TRANSITION', 'Status changes require an ACTION (workflow transition)');
+      }
+      await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
+      const patch = { notes: p.notes, outcome: p.outcome, sequence: p.sequence };
+      const after =
+        (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
+        (await this.lostRace(() => store.getVisit(op.entityId)));
+      await this.record(store, op, 'visit.updated', before, after);
+      return after;
+    }
+    if (op.op === 'ACTION') {
+      if (!op.action) throw reject('VALIDATION_FAILED', 'action is required for ACTION');
+      const p = this.payload(VisitActionPayload, op.payload);
+      const before = this.checkExisting(await store.getVisit(op.entityId), op, owner);
+      const t = wf.definition.transitions.find((x) => x.from === before.status && x.action === op.action);
+      if (!t || (p.status !== undefined && p.status !== t.to)) {
+        throw reject('INVALID_TRANSITION', `${before.status} → ${p.status ?? op.action} is not allowed`);
+      }
+      await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
+      await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
+      const category = categoryOf(wf.definition, t.to);
+      const patch: Record<string, unknown> = {
+        status: t.to,
+        notes: p.notes,
+        outcome: p.outcome,
+        missedReason: p.missedReason,
+      };
+      // Server time wins: lifecycle timestamps follow the target state's category (data-driven, not state names).
+      if (category === 'IN_PROGRESS') {
+        Object.assign(patch, { checkInAt: now.toISOString(), checkInLat: p.checkInLat, checkInLng: p.checkInLng });
+      }
+      if (category === 'DONE') patch.completedAt = now.toISOString();
+      const after =
+        (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
+        (await this.lostRace(() => store.getVisit(op.entityId)));
+      await this.record(store, op, `visit.${op.action}`, before, after);
+      return after;
+    }
+    throw reject('FORBIDDEN', 'Visits cannot be deleted; use a workflow action');
+  }
+
+  // ───────────────────────── attendance ─────────────────────────
+  private async applyAttendance(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<AttendanceRow> {
+    const owner = (r: AttendanceRow) => r.userId === actor.userId;
+    const settings = await store.getSettings();
+    const offlineMs = now.getTime() - Date.parse(op.clientTime);
+    if (!settings.policies.allowOfflineAttendance && offlineMs > this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000) {
+      throw blocked('Offline attendance is not allowed by your organization policy');
+    }
+    if (op.op === 'CREATE') {
+      const p = this.payload(AttendanceCreatePayload, op.payload);
+      if (p.date > todayIn(settings.timezone, now))
+        throw reject('VALIDATION_FAILED', 'payload.date: cannot be in the future');
+      if (await store.getAttendance(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
+      if (await store.findAttendanceByDate(actor.userId, p.date))
+        throw reject('DUPLICATE', 'Attendance already marked for this date');
+      const row = await store.createAttendance(
+        {
+          id: op.entityId,
+          userId: actor.userId,
+          date: p.date,
+          checkInAt: now.toISOString(),
+          checkInLat: p.checkInLat ?? null,
+          checkInLng: p.checkInLng ?? null,
+          checkOutAt: null,
+          checkOutLat: null,
+          checkOutLng: null,
+        },
+        actor.userId,
+      );
+      await this.record(store, op, 'attendance.check_in', null, row);
+      return row;
+    }
+    if (op.op === 'UPDATE') {
+      const p = this.payload(AttendanceUpdatePayload, op.payload);
+      const before = this.checkExisting(await store.getAttendance(op.entityId), op, owner);
+      if (!p.checkOut) throw reject('VALIDATION_FAILED', 'payload.checkOut: must be true');
+      if (before.checkOutAt) throw reject('INVALID_TRANSITION', 'Already checked out');
+      const after =
+        (await store.updateAttendance(
+          op.entityId,
+          before.version,
+          stripUndefined({ checkOutAt: now.toISOString(), checkOutLat: p.checkOutLat, checkOutLng: p.checkOutLng }),
+          actor.userId,
+        )) ?? (await this.lostRace(() => store.getAttendance(op.entityId)));
+      await this.record(store, op, 'attendance.check_out', before, after);
+      return after;
+    }
+    throw reject('FORBIDDEN', `${op.op} is not supported for attendance`);
+  }
+
+  private async record(store: SyncStore, op: SyncOperation, action: string, before: Row | null, after: Row) {
+    const metadata = { operationId: op.operationId, clientTime: op.clientTime, source: 'mobile_sync' };
+    await store.audit({
+      action,
+      entity: op.entity,
+      entityId: op.entityId,
+      before: before ? toClientRecord(before) : undefined,
+      after: toClientRecord(after),
+      metadata,
+    });
+    await store.outbox({
+      aggregateType: op.entity,
+      aggregateId: op.entityId,
+      eventType: action,
+      payload: { version: after.version, ...metadata },
+    });
+  }
+}
+
+function categoryOf(def: WorkflowDefinition, code: string) {
+  return def.states.find((s) => s.code === code)?.category ?? null;
+}
+
+function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}

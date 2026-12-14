@@ -1,0 +1,86 @@
+import { z } from 'zod';
+
+export const SYNC_MAX_OPERATIONS = 100;
+export const SYNC_ENTITIES = ['customer', 'visit', 'attendance'] as const;
+export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
+export const SYNC_RESULT_STATUSES = [
+  'ACCEPTED',
+  'REJECTED',
+  'CONFLICT',
+  'RETRYABLE_FAILURE',
+  'BLOCKED_BY_POLICY',
+  'DUPLICATE_ALREADY_PROCESSED',
+] as const;
+export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology'] as const;
+
+export const SyncEntity = z.enum(SYNC_ENTITIES);
+export type SyncEntity = z.infer<typeof SyncEntity>;
+export const SyncOp = z.enum(SYNC_OPS);
+export type SyncOp = z.infer<typeof SyncOp>;
+export type SyncResultStatus = (typeof SYNC_RESULT_STATUSES)[number];
+export const PullDataset = z.enum(PULL_DATASETS);
+export type PullDataset = z.infer<typeof PullDataset>;
+
+/** One outbox operation (strictly validated per operation → REJECTED/VALIDATION_FAILED, not a 400). */
+export const SyncOperation = z
+  .object({
+    operationId: z.uuid(),
+    entity: SyncEntity,
+    entityId: z.uuid(),
+    op: SyncOp,
+    action: z.string().min(1).max(64).nullish(),
+    payload: z.record(z.string(), z.unknown()),
+    baseVersion: z.number().int().nonnegative().nullable(),
+    clientTime: z.iso.datetime({ offset: true }),
+  })
+  .meta({ id: 'SyncOperation' });
+export type SyncOperation = z.infer<typeof SyncOperation>;
+
+/** Request envelope: only operationId is checked at this level so every operation still gets its own result. */
+export const SyncPushRequest = z
+  .object({
+    operations: z
+      .array(z.looseObject({ operationId: z.uuid() }))
+      .min(1)
+      .max(SYNC_MAX_OPERATIONS),
+  })
+  .meta({ id: 'SyncPushRequest', description: 'operations: SyncOperation[] (max 100)' });
+
+export const SyncPushResult = z
+  .object({
+    operationId: z.string(),
+    status: z.enum(SYNC_RESULT_STATUSES),
+    serverVersion: z.number().int().optional(),
+    serverRecord: z.record(z.string(), z.unknown()).optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+  })
+  .meta({ id: 'SyncPushResult' });
+export type SyncPushResult = z.infer<typeof SyncPushResult>;
+
+export const SyncPushResponse = z.object({ results: z.array(SyncPushResult) }).meta({ id: 'SyncPushResponse' });
+export type SyncPushResponse = z.infer<typeof SyncPushResponse>;
+
+export const SyncPullQuery = z
+  .object({ dataset: PullDataset, cursor: z.string().max(2048).optional() })
+  .meta({ id: 'SyncPullQuery' });
+
+export const PullChange = z
+  .object({
+    entity: z.string(),
+    id: z.string(),
+    version: z.number().int(),
+    deleted: z.boolean(),
+    record: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({ id: 'PullChange' });
+export type PullChange = z.infer<typeof PullChange>;
+
+export const SyncPullResponse = z
+  .object({
+    changes: z.array(PullChange),
+    nextCursor: z.string(),
+    hasMore: z.boolean(),
+    resetRequired: z.boolean(),
+  })
+  .meta({ id: 'SyncPullResponse' });
+export type SyncPullResponse = z.infer<typeof SyncPullResponse>;

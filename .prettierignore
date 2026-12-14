@@ -1,0 +1,5 @@
+dist
+coverage
+src/generated
+docs/openapi.json
+prisma/migrations

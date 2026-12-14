@@ -1,0 +1,436 @@
+// Sumago Beatplan — Prisma schema (Phase 0–2 foundation).
+// Conventions (BUILD_GUIDE Part G): UUID PKs, snake_case tables/columns, tenant_id on every tenant table,
+// composite (tenant_id, id) uniques so foreign keys can never cross tenants, version for optimistic locking,
+// soft delete (deleted_at) instead of hard delete. RLS is added by raw SQL in the migrations.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Platform (no RLS) ─────────────────────────────
+
+/// Technical lifecycle (platform behaviour, allowed as enum per Part D.2).
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+  ARCHIVED
+}
+
+model Tenant {
+  id             String       @id @default(uuid()) @db.Uuid
+  code           String       @unique
+  name           String
+  legalName      String?      @map("legal_name")
+  industry       String?
+  country        String       @default("IN")
+  timezone       String       @default("Asia/Kolkata")
+  status         TenantStatus @default(TRIAL)
+  configVersion  Int          @default(1) @map("config_version")
+  /// e.g. { "primaryColor": "#2457D6" }
+  branding       Json         @default("{}")
+  /// Default policies, e.g. { "allowOfflineAttendance": false, "visitRadiusMeters": 200 }
+  policyDefaults Json         @default("{}") @map("policy_defaults")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("tenants")
+}
+
+enum AppPlatform {
+  android
+  ios
+}
+
+/// Super Admin managed release catalogue per platform. Comparison is by integer build number only.
+model AppVersion {
+  id                    String      @id @default(uuid()) @db.Uuid
+  platform              AppPlatform @unique
+  latestBuild           Int         @map("latest_build")
+  minimumSupportedBuild Int         @map("minimum_supported_build")
+  blockedBuilds         Int[]       @default([]) @map("blocked_builds")
+  latestVersionName     String      @map("latest_version_name")
+  storeUrl              String      @map("store_url")
+  maintenanceMode       Boolean     @default(false) @map("maintenance_mode")
+  /// Localised message { en?, hi?, mr? }
+  message               Json?
+  configurationVersion  Int         @default(1) @map("configuration_version")
+  updatedBy             String?     @map("updated_by") @db.Uuid
+  createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("app_versions")
+}
+
+// ───────────────────────────── Identity (RLS) ─────────────────────────────
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  LOCKED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  tenantId     String     @map("tenant_id") @db.Uuid
+  employeeCode String     @map("employee_code")
+  name         String
+  mobile       String
+  email        String?
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, employeeCode])
+  @@index([tenantId, mobile])
+  @@map("users")
+}
+
+/// Minimal role store until the full RBAC engine (Phase 4). Permission keys are data, never code.
+model Role {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  key            String
+  name           String
+  permissionKeys String[] @default([]) @map("permission_keys")
+  isSystem       Boolean  @default(false) @map("is_system")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("roles")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, roleId])
+  @@map("user_roles")
+}
+
+model OtpChallenge {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  codeHash   String    @map("code_hash")
+  attempts   Int       @default(0)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId, createdAt])
+  @@map("otp_challenges")
+}
+
+enum DeviceStatus {
+  ACTIVE
+  REVOKED
+  BLOCKED
+}
+
+model Device {
+  id          String       @id @default(uuid()) @db.Uuid
+  tenantId    String       @map("tenant_id") @db.Uuid
+  userId      String       @map("user_id") @db.Uuid
+  /// Client-generated installation id (sent as X-Device-Id)
+  deviceKey   String       @map("device_key")
+  platform    AppPlatform
+  model       String?
+  osVersion   String?      @map("os_version")
+  appVersion  String?      @map("app_version")
+  appBuild    Int?         @map("app_build")
+  pushToken   String?      @map("push_token")
+  status      DeviceStatus @default(ACTIVE)
+  lastSeenAt  DateTime?    @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt   DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId, deviceKey])
+  @@map("devices")
+}
+
+model Session {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  deviceId     String?   @map("device_id") @db.Uuid
+  channel      String    @default("MOBILE")
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt   DateTime? @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason String?   @map("revoke_reason")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId])
+  @@map("sessions")
+}
+
+/// Rotating refresh tokens; the session is the token family. A used token presented again = reuse → family revoked.
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  sessionId String    @map("session_id") @db.Uuid
+  tokenHash String    @map("token_hash")
+  parentId  String?   @map("parent_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, sessionId])
+  @@map("refresh_tokens")
+}
+
+// ───────────────────────────── Audit, outbox, idempotency, sync (RLS) ─────────────────────────────
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String
+  entity      String
+  entityId    String?  @map("entity_id")
+  requestId   String?  @map("request_id")
+  before      Json?
+  after       Json?
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, entity, entityId])
+  @@index([tenantId, createdAt])
+  @@map("audit_logs")
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+  DEAD
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  tenantId      String       @map("tenant_id") @db.Uuid
+  aggregateType String       @map("aggregate_type")
+  aggregateId   String       @map("aggregate_id")
+  eventType     String       @map("event_type")
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  availableAt   DateTime     @default(now()) @map("available_at") @db.Timestamptz(3)
+  publishedAt   DateTime?    @map("published_at") @db.Timestamptz(3)
+  lastError     String?      @map("last_error")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([status, availableAt])
+  @@index([tenantId, createdAt])
+  @@map("outbox_events")
+}
+
+model IdempotencyRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  key            String
+  method         String
+  path           String
+  requestHash    String   @map("request_hash")
+  status         String   @default("IN_PROGRESS")
+  responseStatus Int?     @map("response_status")
+  responseBody   Json?    @map("response_body")
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, key])
+  @@map("idempotency_records")
+}
+
+model ProcessedSyncOperation {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  operationId   String   @map("operation_id") @db.Uuid
+  entity        String
+  entityId      String   @map("entity_id") @db.Uuid
+  op            String
+  action        String?
+  status        String
+  serverVersion Int?     @map("server_version")
+  clientTime    DateTime? @map("client_time") @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@map("processed_sync_operations")
+}
+
+// ───────────────────────────── Configuration data (RLS) ─────────────────────────────
+
+model MasterList {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  key       String
+  /// { en, hi, mr }
+  labels    Json
+  isSystem  Boolean   @default(false) @map("is_system")
+  version   Int       @default(1)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  values MasterValue[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("master_lists")
+}
+
+model MasterValue {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  listId    String    @map("list_id") @db.Uuid
+  code      String
+  labels    Json
+  sortOrder Int       @default(0) @map("sort_order")
+  active    Boolean   @default(true)
+  version   Int       @default(1)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  list MasterList @relation(fields: [tenantId, listId], references: [tenantId, id])
+
+  @@unique([tenantId, listId, code])
+  @@index([tenantId, updatedAt, id])
+  @@map("master_values")
+}
+
+model TenantTerminology {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  key       String
+  labels    Json
+  version   Int       @default(1)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@index([tenantId, updatedAt, id])
+  @@map("tenant_terminology")
+}
+
+/// Minimal workflow store until the Workflow Engine (Phase 6). definition = { states:[...], transitions:[...] }.
+model WorkflowDefinition {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  key         String
+  version     Int
+  isPublished Boolean  @default(false) @map("is_published")
+  definition  Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key, version])
+  @@map("workflow_definitions")
+}
+
+// ───────────────────────────── Field data used by mobile sync (RLS) ─────────────────────────────
+
+model Customer {
+  id             String    @id @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  code           String?
+  name           String
+  phone          String?
+  /// master code from list customer_category
+  category       String?
+  address        String?
+  lat            Float?
+  lng            Float?
+  assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  version        Int       @default(1)
+  createdBy      String?   @map("created_by") @db.Uuid
+  updatedBy      String?   @map("updated_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  visits Visit[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId, assignedUserId, updatedAt, id])
+  @@map("customers")
+}
+
+model Visit {
+  id              String    @id @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  plannedDate     DateTime  @map("planned_date") @db.Date
+  sequence        Int       @default(0)
+  /// workflow state code (workflow "visit")
+  status          String
+  workflowVersion Int       @default(1) @map("workflow_version")
+  outcome         String?
+  notes           String?
+  missedReason    String?   @map("missed_reason")
+  checkInAt       DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat      Float?    @map("check_in_lat")
+  checkInLng      Float?    @map("check_in_lng")
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(3)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  updatedBy       String?   @map("updated_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id])
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, updatedAt, id])
+  @@index([tenantId, userId, plannedDate])
+  @@map("visits")
+}
+
+model AttendanceDay {
+  id          String    @id @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  date        DateTime  @db.Date
+  checkInAt   DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat  Float?    @map("check_in_lat")
+  checkInLng  Float?    @map("check_in_lng")
+  checkOutAt  DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat Float?    @map("check_out_lat")
+  checkOutLng Float?    @map("check_out_lng")
+  version     Int       @default(1)
+  createdBy   String?   @map("created_by") @db.Uuid
+  updatedBy   String?   @map("updated_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId, date])
+  @@index([tenantId, userId, updatedAt, id])
+  @@map("attendance_days")
+}

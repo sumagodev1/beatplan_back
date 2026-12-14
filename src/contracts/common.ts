@@ -1,0 +1,39 @@
+import { z } from 'zod';
+import { ERROR_CODES } from './error-codes.js';
+
+export const LanguageLabels = z
+  .object({ en: z.string().optional(), hi: z.string().optional(), mr: z.string().optional() })
+  .meta({ id: 'LanguageLabels' });
+export type LanguageLabels = z.infer<typeof LanguageLabels>;
+
+export const ResponseMeta = z.object({ requestId: z.string(), timestamp: z.string() }).meta({ id: 'ResponseMeta' });
+export const Pagination = z
+  .object({ nextCursor: z.string().nullable(), hasMore: z.boolean() })
+  .meta({ id: 'Pagination' });
+
+export const ErrorBody = z
+  .object({
+    code: z.enum(ERROR_CODES),
+    message: z.string(),
+    details: z.unknown().optional(),
+    retryable: z.boolean(),
+  })
+  .meta({ id: 'ErrorBody' });
+
+export const ErrorEnvelope = z
+  .object({ success: z.literal(false), error: ErrorBody, meta: z.object({ requestId: z.string() }) })
+  .meta({ id: 'ErrorEnvelope' });
+export type ErrorEnvelope = z.infer<typeof ErrorEnvelope>;
+
+export const successEnvelope = <T extends z.ZodType>(data: T) =>
+  z.object({ success: z.literal(true), data, meta: ResponseMeta, pagination: Pagination.optional() });
+
+export type SuccessEnvelope<T> = {
+  success: true;
+  data: T;
+  meta: { requestId: string; timestamp: string };
+  pagination?: { nextCursor: string | null; hasMore: boolean };
+};
+
+/** Calendar date YYYY-MM-DD */
+export const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');

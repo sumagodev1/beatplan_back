@@ -1,0 +1,22 @@
+import { type ArgumentsHost, Catch, type ExceptionFilter } from '@nestjs/common';
+import type { Response } from 'express';
+import { RequestContext } from '../context/request-context.js';
+import { logger } from '../logging/logger.js';
+import { toErrorEnvelope } from './error-envelope.js';
+
+/** Every error leaves the API as `{ success:false, error:{code,message,details,retryable}, meta:{requestId} }`. */
+@Catch()
+export class AllExceptionsFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const res = host.switchToHttp().getResponse<Response>();
+    const mapped = toErrorEnvelope(exception, RequestContext.requestId());
+    if (mapped.unexpected) {
+      logger.error({ err: exception }, 'unhandled error');
+    }
+    if (res.headersSent) return;
+    if (mapped.body.error.code === 'RATE_LIMITED' && !res.getHeader('Retry-After')) {
+      res.setHeader('Retry-After', '60');
+    }
+    res.status(mapped.status).json(mapped.body);
+  }
+}

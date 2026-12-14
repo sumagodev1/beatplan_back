@@ -1,0 +1,74 @@
+import { HttpException, NotFoundException } from '@nestjs/common';
+import { ThrottlerException } from '@nestjs/throttler';
+import { z } from 'zod';
+import { ErrorEnvelope } from '../../contracts/common.js';
+import { ERROR_CODES, ERROR_HTTP } from '../../contracts/error-codes.js';
+import { paginated } from '../http/envelope.js';
+import { toSuccessEnvelope } from '../http/response.interceptor.js';
+import { AppError } from './app-error.js';
+import { toErrorEnvelope } from './error-envelope.js';
+
+describe('standard error envelope', () => {
+  it('maps AppError exactly to {success:false,error:{code,message,details,retryable},meta:{requestId}}', () => {
+    const m = toErrorEnvelope(new AppError('FORCE_UPDATE_REQUIRED', 'Update', { reason: 'BELOW_MINIMUM' }), 'req-1');
+    expect(m.status).toBe(426);
+    expect(m.body).toEqual({
+      success: false,
+      error: {
+        code: 'FORCE_UPDATE_REQUIRED',
+        message: 'Update',
+        details: { reason: 'BELOW_MINIMUM' },
+        retryable: false,
+      },
+      meta: { requestId: 'req-1' },
+    });
+    expect(ErrorEnvelope.parse(m.body)).toBeTruthy();
+  });
+  it('maps zod errors to VALIDATION_FAILED with field paths', () => {
+    const r = z.object({ a: z.string() }).safeParse({});
+    const m = toErrorEnvelope(r.error, 'r');
+    expect(m.status).toBe(400);
+    expect(m.body.error.code).toBe('VALIDATION_FAILED');
+    expect(m.body.error.details).toEqual([{ path: 'a', message: expect.any(String) }]);
+  });
+  it('maps framework exceptions to stable codes', () => {
+    expect(toErrorEnvelope(new NotFoundException(), 'r').body.error.code).toBe('NOT_FOUND');
+    const t = toErrorEnvelope(new ThrottlerException(), 'r');
+    expect(t.status).toBe(429);
+    expect(t.body.error).toMatchObject({ code: 'RATE_LIMITED', retryable: true });
+    expect(toErrorEnvelope(new HttpException('x', 401), 'r').body.error.code).toBe('UNAUTHENTICATED');
+    expect(toErrorEnvelope({ type: 'entity.parse.failed', status: 400 }, 'r').body.error.code).toBe(
+      'VALIDATION_FAILED',
+    );
+  });
+  it('never leaks internals for unexpected errors', () => {
+    const m = toErrorEnvelope(new Error('password=secret at db.ts:12'), 'r');
+    expect(m.status).toBe(500);
+    expect(m.unexpected).toBe(true);
+    expect(m.body.error).toEqual({ code: 'INTERNAL_ERROR', message: 'Unexpected server error', retryable: true });
+  });
+  it('maps MAINTENANCE_BLOCKED to 503 and DEVICE_REVOKED to 403', () => {
+    expect(ERROR_HTTP.MAINTENANCE_BLOCKED.status).toBe(503);
+    expect(ERROR_HTTP.DEVICE_REVOKED.status).toBe(403);
+    expect(ERROR_CODES).toContain('DUPLICATE');
+  });
+});
+
+describe('standard success envelope', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z');
+  it('wraps data with meta', () => {
+    expect(toSuccessEnvelope({ a: 1 }, 'req', now)).toEqual({
+      success: true,
+      data: { a: 1 },
+      meta: { requestId: 'req', timestamp: '2026-01-01T00:00:00.000Z' },
+    });
+  });
+  it('adds pagination for paginated results', () => {
+    expect(toSuccessEnvelope(paginated([1], 'c2', true), 'req', now)).toEqual({
+      success: true,
+      data: [1],
+      meta: { requestId: 'req', timestamp: '2026-01-01T00:00:00.000Z' },
+      pagination: { nextCursor: 'c2', hasMore: true },
+    });
+  });
+});

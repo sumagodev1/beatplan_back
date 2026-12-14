@@ -1,0 +1,72 @@
+import { HttpException, HttpStatus } from '@nestjs/common';
+import { ThrottlerException } from '@nestjs/throttler';
+import { ZodError } from 'zod';
+import { ERROR_HTTP, type ErrorCode } from '../../contracts/error-codes.js';
+import type { ErrorEnvelope } from '../../contracts/common.js';
+import { AppError } from './app-error.js';
+
+export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean };
+
+const STATUS_TO_CODE: Record<number, ErrorCode> = {
+  400: 'VALIDATION_FAILED',
+  401: 'UNAUTHENTICATED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  405: 'NOT_FOUND',
+  409: 'CONFLICT',
+  413: 'VALIDATION_FAILED',
+  415: 'VALIDATION_FAILED',
+  422: 'VALIDATION_FAILED',
+  429: 'RATE_LIMITED',
+};
+
+export function zodIssues(err: ZodError): { path: string; message: string }[] {
+  return err.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
+}
+
+/** Pure mapping from any thrown value to the standard error envelope (unit-tested). */
+export function toErrorEnvelope(exception: unknown, requestId: string): MappedError {
+  const build = (code: ErrorCode, message: string, details?: unknown, status?: number, retryable?: boolean) => ({
+    status: status ?? ERROR_HTTP[code].status,
+    body: {
+      success: false as const,
+      error: {
+        code,
+        message,
+        ...(details === undefined ? {} : { details }),
+        retryable: retryable ?? ERROR_HTTP[code].retryable,
+      },
+      meta: { requestId },
+    },
+  });
+
+  if (exception instanceof AppError) {
+    return {
+      ...build(exception.code, exception.message, exception.details, exception.status, exception.retryable),
+      unexpected: false,
+    };
+  }
+  if (exception instanceof ZodError) {
+    return { ...build('VALIDATION_FAILED', 'Request validation failed', zodIssues(exception)), unexpected: false };
+  }
+  if (exception instanceof ThrottlerException) {
+    return { ...build('RATE_LIMITED', 'Too many requests, slow down'), unexpected: false };
+  }
+  if (exception instanceof HttpException) {
+    const status = exception.getStatus();
+    if (status >= 500) {
+      return { ...build('INTERNAL_ERROR', 'Unexpected server error', undefined, status), unexpected: true };
+    }
+    const code = STATUS_TO_CODE[status] ?? 'VALIDATION_FAILED';
+    const message = status === (HttpStatus.NOT_FOUND as number) ? 'Route not found' : exception.message;
+    return { ...build(code, message, undefined, status), unexpected: false };
+  }
+  // Body-parser errors (malformed JSON, payload too large) carry a numeric status/type.
+  if (typeof exception === 'object' && exception !== null && 'type' in exception && 'status' in exception) {
+    const status = Number((exception as { status: unknown }).status);
+    if (status >= 400 && status < 500) {
+      return { ...build('VALIDATION_FAILED', 'Malformed request body', undefined, status), unexpected: false };
+    }
+  }
+  return { ...build('INTERNAL_ERROR', 'Unexpected server error'), unexpected: true };
+}

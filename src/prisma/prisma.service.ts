@@ -1,0 +1,58 @@
+import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
+
+export type Tx = Prisma.TransactionClient;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function createPrismaClient(databaseUrl: string): PrismaClient {
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
+}
+
+/**
+ * Single Prisma client. The connection role is NOT the table owner and has NOBYPASSRLS, so tenant tables are
+ * only readable inside `withTenant()` (FORCE RLS). Platform tables (tenants, app_versions) have no RLS.
+ */
+@Injectable()
+export class PrismaService implements OnModuleDestroy {
+  readonly client: PrismaClient;
+
+  constructor(@Inject(APP_CONFIG) config: AppConfig) {
+    this.client = createPrismaClient(config.DATABASE_URL);
+  }
+
+  /**
+   * Runs `fn` in one transaction with `SET LOCAL app.current_tenant_id` (via set_config(..., is_local=true)),
+   * so every statement — including raw SQL — is filtered by the RLS policy. Audit + outbox writes made with the
+   * same `tx` commit or roll back together with the business change.
+   */
+  async withTenant<T>(
+    tenantId: string,
+    fn: (tx: Tx) => Promise<T>,
+    opts?: { isolationLevel?: Prisma.TransactionIsolationLevel; timeoutMs?: number },
+  ): Promise<T> {
+    return withTenantTx(this.client, tenantId, fn, opts);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.client.$disconnect();
+  }
+}
+
+export async function withTenantTx<T>(
+  client: PrismaClient,
+  tenantId: string,
+  fn: (tx: Tx) => Promise<T>,
+  opts?: { isolationLevel?: Prisma.TransactionIsolationLevel; timeoutMs?: number },
+): Promise<T> {
+  if (!UUID.test(tenantId)) throw new Error('withTenant: tenantId must be a UUID');
+  return client.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      return fn(tx);
+    },
+    { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+  );
+}
