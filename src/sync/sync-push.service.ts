@@ -17,12 +17,15 @@ import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
 import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
+import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
 type Actor = { tenantId: string; userId: string };
 type Row = CustomerRow | VisitRow | AttendanceRow;
+/** Subscription + module state of the organization, read once per push. */
+type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
 
 /** Business outcome of one operation (thrown inside the transaction to stop processing). */
 class OpOutcome extends Error {
@@ -66,20 +69,45 @@ export class SyncPushService {
 
   async push(actor: Actor, operations: unknown[], now: () => Date = () => new Date()): Promise<SyncPushResult[]> {
     // Entitlements are read once per push (cached by entitlement_version); null = not wired (unit tests).
-    const modules = this.entitlements ? new Set(await this.entitlements.enabledModules(actor.tenantId)) : null;
+    const policy = await this.policy(actor.tenantId);
     const results: SyncPushResult[] = [];
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now(), modules));
+      results.push(await this.pushOne(actor, raw, now(), policy));
     }
     return results;
   }
 
-  async pushOne(
-    actor: Actor,
-    raw: unknown,
-    now: Date,
-    modules: ReadonlySet<string> | null = null,
-  ): Promise<SyncPushResult> {
+  private async policy(tenantId: string): Promise<PushPolicy | null> {
+    if (!this.entitlements) return null;
+    const s = await this.entitlements.snapshot(tenantId);
+    return { subscriptionActive: s.subscriptionActive, modules: new Set(enabledModules(s.entitlements)) };
+  }
+
+  /**
+   * Why an operation may not be processed now (null = allowed). Blocked operations are NOT recorded: the device keeps
+   * them in its outbox and they succeed once the subscription / module is active again (no data loss).
+   */
+  private blockedBy(op: SyncOperation, policy: PushPolicy | null): SyncPushResult | null {
+    if (!policy) return null;
+    if (!policy.subscriptionActive) {
+      return {
+        operationId: op.operationId,
+        status: 'BLOCKED_BY_POLICY',
+        error: { code: 'SUBSCRIPTION_EXPIRED', message: 'The subscription of your organization is not active' },
+      };
+    }
+    const moduleKey = SYNC_ENTITY_MODULE[op.entity];
+    if (!policy.modules.has(moduleKey)) {
+      return {
+        operationId: op.operationId,
+        status: 'BLOCKED_BY_POLICY',
+        error: { code: 'MODULE_NOT_ENABLED', message: `The ${moduleKey} module is not enabled for your organization` },
+      };
+    }
+    return null;
+  }
+
+  async pushOne(actor: Actor, raw: unknown, now: Date, policy: PushPolicy | null = null): Promise<SyncPushResult> {
     const rawId = (raw as { operationId?: unknown }).operationId;
     const operationId = typeof rawId === 'string' ? rawId : '';
     const parsed = SyncOperation.safeParse(raw);
@@ -95,19 +123,19 @@ export class SyncPushService {
       };
     }
     const op = parsed.data;
-    const moduleKey = SYNC_ENTITY_MODULE[op.entity];
-    if (modules && !modules.has(moduleKey)) {
-      // Not processed and not recorded: the operation stays in the device outbox and succeeds once the module is
-      // enabled again (no data loss).
-      return {
-        operationId: op.operationId,
-        status: 'BLOCKED_BY_POLICY',
-        error: { code: 'MODULE_NOT_ENABLED', message: `The ${moduleKey} module is not enabled for your organization` },
-      };
-    }
 
     try {
       return await this.uow.run(actor.tenantId, actor.userId, async (store) => {
+        // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
+        //    earlier is a duplicate even if its module has been switched off since (review L12).
+        const seen = await store.findProcessed(op.operationId);
+        if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
+        // 2. Subscription / module (nothing written, nothing recorded).
+        const blocked = this.blockedBy(op, policy);
+        if (blocked) return blocked;
+        // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
+        //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
+        await store.lockOperation(op.operationId);
         const prior = await store.findProcessed(op.operationId);
         if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
         try {

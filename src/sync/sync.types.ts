@@ -21,6 +21,11 @@ export type AttendancePatch = Partial<Omit<AttendanceRecord, 'id' | 'version'>> 
  */
 export interface SyncStore {
   findProcessed(operationId: string): Promise<ProcessedOp | null>;
+  /**
+   * Serializes concurrent processing of one operation id (transaction-scoped lock; released at commit / rollback).
+   * Callers re-check findProcessed() after acquiring it.
+   */
+  lockOperation(operationId: string): Promise<void>;
   insertProcessed(
     p: ProcessedOp & { userId: string; op: string; action: string | null; status: string; clientTime: Date },
   ): Promise<void>;

@@ -36,10 +36,9 @@ export class AdminUsersService {
       tx.interimUserLevel.findMany({ where: { userId: { in: ids } }, orderBy: { treeKey: 'asc' } }),
     ]);
     const roles = new Map(
-      (await tx.role.findMany({ where: { id: { in: [...new Set(links.map((l) => l.roleId))] } } })).map((r) => [
-        r.id,
-        r.key,
-      ]),
+      (
+        await tx.role.findMany({ where: { id: { in: [...new Set(links.map((l) => l.roleId))] }, deletedAt: null } })
+      ).map((r) => [r.id, r.key]),
     );
     return users.map((u) => {
       const lvl = levels.find((l) => l.userId === u.id);
@@ -117,7 +116,7 @@ export class AdminUsersService {
             }
           }
         }
-        const roles = await tx.role.findMany({ where: { key: { in: input.roleKeys } } });
+        const roles = await tx.role.findMany({ where: { key: { in: input.roleKeys }, deletedAt: null } });
         const missing = input.roleKeys.filter((k) => !roles.some((r) => r.key === k));
         if (missing.length) {
           throw new AppError('VALIDATION_FAILED', 'Unknown role', [{ path: 'roleKeys', message: missing.join(', ') }]);

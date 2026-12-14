@@ -65,6 +65,10 @@ export class MemoryStore implements SyncStore {
   findProcessed(id: string) {
     return Promise.resolve(this.s.processed.get(id) ?? null);
   }
+  /** Single-threaded fake: nothing to serialize. */
+  lockOperation() {
+    return Promise.resolve();
+  }
   insertProcessed(p: ProcessedOp) {
     if (this.s.processed.has(p.operationId)) return Promise.reject(Object.assign(new Error('dup'), { code: 'P2002' }));
     this.s.processed.set(p.operationId, {

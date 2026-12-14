@@ -15,6 +15,7 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
 import { QuotasService } from '../saas/quotas.service.js';
+import { AdminRolesService } from './admin-roles.service.js';
 import { AdminSecurityService } from './admin-security.service.js';
 import { AdminUsersService } from './admin-users.service.js';
 
@@ -32,13 +33,21 @@ export class AdminController {
     private readonly security: AdminSecurityService,
     private readonly users: AdminUsersService,
     private readonly quotas: QuotasService,
+    private readonly roleList: AdminRolesService,
   ) {}
 
   @Get('entitlements')
   @ApiOperation({ summary: 'Own plan: enabled modules, limits with usage, level quotas (read-only for the Org Admin)' })
   @ApiEnvelope('TenantEntitlements')
   entitlements(@Auth() auth: AuthContext) {
-    return this.quotas.entitlements(auth.tenantId);
+    return this.quotas.entitlements(auth.tenantId, { forOrganization: true });
+  }
+
+  @Get('roles')
+  @ApiOperation({ summary: 'Roles of the organization (key, name, login channel) for role pickers, sorted by name' })
+  @ApiEnvelope('AdminRoleList')
+  roles(@Auth() auth: AuthContext) {
+    return this.roleList.list(auth);
   }
 
   @Get('users')

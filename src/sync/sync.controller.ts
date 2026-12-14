@@ -26,8 +26,9 @@ export class SyncController {
   @ApiOperation({
     summary:
       'Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. ' +
-      'Operations of a module the organization does not have → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (kept in the ' +
-      'outbox, never lost).',
+      'Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → ' +
+      'BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not ' +
+      'recorded: kept in the outbox, never lost).',
   })
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')
@@ -41,7 +42,8 @@ export class SyncController {
   @ApiOperation({
     summary:
       'Delta pull for one dataset with an opaque cursor. A dataset of a module the organization does not have → ' +
-      '403 MODULE_NOT_ENABLED',
+      '403 MODULE_NOT_ENABLED; inactive subscription → 403 SUBSCRIPTION_EXPIRED (every dataset, masters and ' +
+      'terminology included)',
   })
   @ApiQuery({ name: 'dataset', enum: PULL_DATASETS })
   @ApiQuery({ name: 'cursor', required: false })

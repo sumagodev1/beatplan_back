@@ -35,6 +35,8 @@ export const BootstrapResponse = z
       }),
       /** Re-fetch bootstrap when a response carries a higher config version */
       configVersion: z.number().int(),
+      /** false when the subscription is expired / cancelled / missing / past its end + grace days (modules is then []) */
+      subscriptionActive: z.boolean(),
     }),
     /** Enabled entitlement module keys (plan + add-ons + overrides); empty when the subscription has expired */
     modules: z.array(z.string()),

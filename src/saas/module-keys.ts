@@ -10,7 +10,13 @@ export const SYNC_ENTITY_MODULE: Record<SyncEntity, string> = {
   attendance: 'attendance',
 };
 
-/** null = core configuration, always available while the subscription is active. */
+/**
+ * Requirement value meaning "no module, but the subscription must be active" (EntitlementGuard → 403
+ * SUBSCRIPTION_EXPIRED). Core configuration datasets use it.
+ */
+export const ACTIVE_SUBSCRIPTION = '@subscription-active';
+
+/** null = core configuration (masters, terminology): no module, but only while the subscription is active. */
 export const PULL_DATASET_MODULE: Record<PullDataset, string | null> = {
   customers: 'customers',
   visits: 'visits',
@@ -19,9 +25,11 @@ export const PULL_DATASET_MODULE: Record<PullDataset, string | null> = {
   terminology: null,
 };
 
-/** Module of a raw (unvalidated) dataset query value; unknown values → null (validation rejects them later). */
+/**
+ * Entitlement requirement of a raw (unvalidated) dataset query value: its module key, ACTIVE_SUBSCRIPTION for core
+ * configuration datasets, null for unknown values (validation rejects them later).
+ */
 export function moduleOfDataset(dataset: unknown): string | null {
-  return typeof dataset === 'string' && Object.hasOwn(PULL_DATASET_MODULE, dataset)
-    ? PULL_DATASET_MODULE[dataset as PullDataset]
-    : null;
+  if (typeof dataset !== 'string' || !Object.hasOwn(PULL_DATASET_MODULE, dataset)) return null;
+  return PULL_DATASET_MODULE[dataset as PullDataset] ?? ACTIVE_SUBSCRIPTION;
 }

@@ -1,7 +1,9 @@
 import { type CanActivate, type ExecutionContext, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { httpRequest, skipsTenantChain, type GuardedRequest } from '../common/guards/guard-utils.js';
+import { AppError } from '../common/errors/app-error.js';
 import { EntitlementService } from './entitlement.service.js';
+import { ACTIVE_SUBSCRIPTION } from './module-keys.js';
 
 export const REQUIRES_MODULE = 'beatplan:requiresModule';
 /** A module key, or a resolver from the request (e.g. the sync dataset) — null / unknown = no module needed. */
@@ -37,7 +39,19 @@ export class EntitlementGuard implements CanActivate {
     if (!tenant) return true; // TenantGuard already refused unauthenticated tenant routes.
     for (const r of required) {
       const key = typeof r === 'string' ? r : r(req);
-      if (key) await this.entitlements.assertEnabled(tenant, key);
+      if (!key) continue;
+      if (key === ACTIVE_SUBSCRIPTION) {
+        // Core configuration (no module): only while the subscription is active. Own code, never mapped to
+        // MODULE_NOT_ENABLED / FORBIDDEN (D7).
+        if (!(await this.entitlements.snapshot(tenant)).subscriptionActive) {
+          throw new AppError('SUBSCRIPTION_EXPIRED', 'The subscription of your organization has expired', {
+            key: 'subscription',
+            upgradeHint: false,
+          });
+        }
+        continue;
+      }
+      await this.entitlements.assertEnabled(tenant, key);
     }
     return true;
   }
