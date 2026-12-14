@@ -12,15 +12,17 @@ import {
 } from '../contracts/billing.js';
 import type { SubscriptionSummary } from '../contracts/tenants.js';
 import { AuditService } from '../common/audit/audit.service.js';
-import { addDays, dateToDay, dayToDate, daysBetween, periodEnd, todayIn } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, nextPeriod, periodEnd, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { BillingCycle } from '../generated/prisma/enums.js';
-import type { Tenant, TenantSubscription } from '../generated/prisma/client.js';
+import type { Prisma, Tenant, TenantSubscription } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { TenantLifecycleService } from '../tenants/tenant-lifecycle.service.js';
 import { loadEntitlements } from './entitlement-loader.js';
-import { type EntitlementChange, EntitlementSyncService } from './entitlement-sync.service.js';
+import { depthOf, type EntitlementChange, EntitlementSyncService } from './entitlement-sync.service.js';
+import { LIMIT_KEYS } from './entitlements.js';
 import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY } from './entitlement.service.js';
 import { PaymentGateway } from './payment-gateway.js';
 import { findPrice } from './pricing.js';
@@ -30,6 +32,19 @@ import { currentUsage, usedFor } from './usage.js';
 
 type Actor = EntitlementChange['actor'];
 const actorId = (a: Actor) => (a.type === 'PLATFORM_USER' ? a.id : null);
+const lifecycleActor = (a: Actor, job: string) =>
+  a.type === 'PLATFORM_USER' ? ({ type: 'PLATFORM_USER', id: a.id } as const) : ({ type: 'SYSTEM', job } as const);
+
+/** Prisma "record to update not found" (an optimistic `where: {id, version}` that matched nothing). */
+const isNotFound = (e: unknown) => typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'P2025';
+
+export const versionConflict = () =>
+  new AppError(
+    'CONFLICT',
+    'The subscription was changed at the same time. Reload and retry.',
+    { reason: 'VERSION_CONFLICT' },
+    { retryable: true },
+  );
 
 function subJson(s: TenantSubscription) {
   return {
@@ -62,7 +77,54 @@ export class SubscriptionsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly gateway: PaymentGateway,
+    private readonly lifecycle: TenantLifecycleService,
   ) {}
+
+  /**
+   * Every subscription write is optimistic (S-M1 / C-M1 / C-L1): it only applies to the version that was read, and
+   * bumps it. A concurrent change (another Super Admin, the expiry job) → 409 CONFLICT `VERSION_CONFLICT`.
+   */
+  private async writeSub(
+    tx: Tx,
+    sub: Pick<TenantSubscription, 'id' | 'version'>,
+    data: Prisma.TenantSubscriptionUpdateInput,
+  ): Promise<TenantSubscription> {
+    try {
+      return await tx.tenantSubscription.update({
+        where: { id: sub.id, version: sub.version },
+        data: { ...data, version: { increment: 1 } },
+      });
+    } catch (e) {
+      if (isNotFound(e)) throw versionConflict();
+      throw e;
+    }
+  }
+
+  /** Hierarchy depth (price band) the organization would have on `planId` (plan + its add-ons + overrides) — F5. */
+  async depthOnPlan(tx: Tx, tenant: Tenant, planId: string): Promise<number> {
+    const e = await this.sync.before(tx, tenant.id, { planId });
+    return depthOf(e.limits?.[LIMIT_KEYS.maxHierarchyLevels], tenant.maxHierarchyLevels);
+  }
+
+  /** Price for a plan + cycle at the depth the organization would have on that plan; 400 when none. */
+  private async priceOnPlan(tx: Tx, tenant: Tenant, planId: string, cycle: BillingCycle) {
+    const levels = await this.depthOnPlan(tx, tenant, planId);
+    const price = await findPrice(tx, planId, cycle, levels);
+    if (!price) throw this.noPrice(cycle, levels);
+    return { price, levels };
+  }
+
+  /**
+   * Moves the organization to ACTIVE when its subscription became current again (C-M3 / F2 / F4): TRIAL → ACTIVE on
+   * a paid subscription (stamps activated_at; org code locked), EXPIRED → ACTIVE after a renewal / new plan. A
+   * SUSPENDED organization stays suspended (a deliberate Super Admin decision).
+   */
+  private async activateTenantInTx(tx: Tx, tenantId: string, actor: Actor, reason: string, paid: boolean) {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { status: true } });
+    if (t.status === 'EXPIRED' || (t.status === 'TRIAL' && paid)) {
+      await this.lifecycle.changeStatusInTx(tx, tenantId, t.status, 'ACTIVE', reason, lifecycleActor(actor, 'billing'));
+    }
+  }
 
   async billingPolicy(): Promise<BillingPolicy> {
     const row = await this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } });
@@ -335,8 +397,9 @@ export class SubscriptionsService {
       const start = input.startDate ?? todayIn(tenant.timezone);
       const days = input.trialDays ?? plan.trialDays;
       const end = input.trial ? addDays(start, Math.max(1, days) - 1) : periodEnd(start, input.billingCycle);
-      const price = input.trial ? null : await findPrice(tx, plan.id, input.billingCycle, tenant.maxHierarchyLevels);
-      if (!input.trial && !price) throw this.noPrice(input.billingCycle, tenant.maxHierarchyLevels);
+      // The price band is the depth the organization will have ON THIS PLAN (F5); a trial must be convertible later.
+      const { price: found, levels } = await this.priceOnPlan(tx, tenant, plan.id, input.billingCycle);
+      const price = input.trial ? null : found;
       const sub = await tx.tenantSubscription.create({
         data: {
           tenantId,
@@ -347,14 +410,20 @@ export class SubscriptionsService {
           endDate: dayToDate(end),
           trialEndsOn: input.trial ? dayToDate(end) : null,
           priceAmount: price?.amount ?? null,
-          currency: price?.currency ?? 'INR',
-          levelsBand: tenant.maxHierarchyLevels,
+          currency: found.currency,
+          levelsBand: levels,
           paymentStatus: input.trial ? 'NOT_REQUIRED' : 'PENDING',
           createdBy: actorId(actor),
         },
       });
       await this.record(tx, tenantId, sub, 'ASSIGNED', null, sub, input.reason, actor, start);
-      await this.sync.after(tx, tenantId, before, { source: 'SUBSCRIPTION', reason: input.reason, actor });
+      await this.sync.after(tx, tenantId, before, {
+        source: 'SUBSCRIPTION',
+        reason: input.reason,
+        actor,
+        forceConfigBump: true,
+      });
+      await this.activateTenantInTx(tx, tenantId, actor, input.reason, !input.trial);
       return this.summary(tx, tenant, sub);
     });
   }
@@ -392,6 +461,16 @@ export class SubscriptionsService {
         );
       }
       const immediate = input.effective === 'IMMEDIATE' || sub.status === 'TRIAL';
+      // C-H3: an immediate change keeps the current period, so its cycle cannot change mid-period (a TRIAL has no
+      // priced period and may change both).
+      if (immediate && sub.status !== 'TRIAL' && cycle !== sub.billingCycle) {
+        throw new AppError('VALIDATION_FAILED', 'A billing-cycle change applies from the next cycle', [
+          { path: 'billingCycle', message: 'use effective NEXT_CYCLE to change the billing cycle' },
+        ]);
+      }
+      // Priced up front (C-H3 / C-M9 / F6): the new plan must have a price for the cycle and the depth band the
+      // organization will have on it — otherwise the change (or the renewal that applies it) could never be billed.
+      const { price, levels } = await this.priceOnPlan(tx, tenant, plan.id, cycle);
       const today = todayIn(tenant.timezone);
       const extra = {
         direction: pre.direction,
@@ -402,23 +481,20 @@ export class SubscriptionsService {
       let updated: TenantSubscription;
       if (immediate) {
         const before = await this.sync.before(tx, tenantId);
-        updated = await tx.tenantSubscription.update({
-          where: { id: sub.id },
-          data: {
-            planId: plan.id,
-            billingCycle: cycle,
-            scheduledPlanId: null,
-            scheduledBillingCycle: null,
-            version: { increment: 1 },
-          },
+        updated = await this.writeSub(tx, sub, {
+          planId: plan.id,
+          billingCycle: cycle,
+          scheduledPlanId: null,
+          scheduledBillingCycle: null,
+          // The current period is re-priced from the catalogue (a TRIAL stays unpriced).
+          ...(sub.status === 'TRIAL'
+            ? { levelsBand: levels }
+            : { priceAmount: price.amount, currency: price.currency, levelsBand: levels }),
         });
         await this.record(tx, tenantId, updated, 'PLAN_CHANGED', sub, updated, input.reason, actor, today, extra);
         await this.sync.after(tx, tenantId, before, { source: 'PLAN_CHANGE', reason: input.reason, actor });
       } else {
-        updated = await tx.tenantSubscription.update({
-          where: { id: sub.id },
-          data: { scheduledPlanId: plan.id, scheduledBillingCycle: cycle, version: { increment: 1 } },
-        });
+        updated = await this.writeSub(tx, sub, { scheduledPlanId: plan.id, scheduledBillingCycle: cycle });
         await this.record(
           tx,
           tenantId,
@@ -457,10 +533,7 @@ export class SubscriptionsService {
     return this.prisma.withTenant(tenantId, async (tx) => {
       const sub = await this.requireCurrent(tx, tenantId);
       if (!sub.scheduledPlanId) throw new AppError('INVALID_TRANSITION', 'No plan change is scheduled');
-      const updated = await tx.tenantSubscription.update({
-        where: { id: sub.id },
-        data: { scheduledPlanId: null, scheduledBillingCycle: null, version: { increment: 1 } },
-      });
+      const updated = await this.writeSub(tx, sub, { scheduledPlanId: null, scheduledBillingCycle: null });
       await this.record(
         tx,
         tenantId,
@@ -478,8 +551,11 @@ export class SubscriptionsService {
 
   /**
    * Starts the next period (manual renewal or the expiry job's auto-renewal): the scheduled plan / cycle applies, the
-   * price is taken from the catalogue for the organization's depth band, payment becomes PENDING. A TRIAL converts to
-   * a paid subscription. An EXPIRED subscription restarts today.
+   * price is taken from the catalogue for the depth band the organization has ON THAT PLAN (F5), payment becomes
+   * PENDING. An ACTIVE / TRIAL subscription always continues at end + 1 keeping its anniversary day, rolled forward
+   * until the period contains `asOf` (F10 / F11 / C-M2 — grace days are not free, a late run leaves no gap). A TRIAL
+   * converts to a paid subscription. An EXPIRED / CANCELLED subscription restarts on `asOf`. `asOf` = the job's
+   * business date (default: today in the organization's time zone).
    */
   async rolloverInTx(
     tx: Tx,
@@ -487,34 +563,32 @@ export class SubscriptionsService {
     sub: TenantSubscription,
     actor: Actor,
     reason: string,
-    cycleOverride?: BillingCycle,
+    opts: { cycle?: BillingCycle; asOf?: IsoDay } = {},
   ) {
     const before = await this.sync.before(tx, tenant.id);
     const planId = sub.scheduledPlanId ?? sub.planId;
-    const cycle = cycleOverride ?? sub.scheduledBillingCycle ?? sub.billingCycle;
-    const today = todayIn(tenant.timezone);
-    const end = dateToDay(sub.endDate);
-    const start =
-      sub.status === 'EXPIRED' || sub.status === 'CANCELLED' || daysBetween(end, today) > 1 ? today : addDays(end, 1);
-    const price = await findPrice(tx, planId, cycle, tenant.maxHierarchyLevels);
-    if (!price) throw this.noPrice(cycle, tenant.maxHierarchyLevels);
-    const updated = await tx.tenantSubscription.update({
-      where: { id: sub.id },
-      data: {
-        status: 'ACTIVE',
-        planId,
-        billingCycle: cycle,
-        startDate: dayToDate(start),
-        endDate: dayToDate(periodEnd(start, cycle)),
-        trialEndsOn: sub.status === 'TRIAL' ? sub.trialEndsOn : null,
-        priceAmount: price.amount,
-        currency: price.currency,
-        levelsBand: tenant.maxHierarchyLevels,
-        paymentStatus: 'PENDING',
-        scheduledPlanId: null,
-        scheduledBillingCycle: null,
-        version: { increment: 1 },
-      },
+    const cycle = opts.cycle ?? sub.scheduledBillingCycle ?? sub.billingCycle;
+    const asOf = opts.asOf ?? todayIn(tenant.timezone);
+    const restart = sub.status === 'EXPIRED' || sub.status === 'CANCELLED';
+    const period = restart
+      ? { start: asOf, end: periodEnd(asOf, cycle) }
+      : nextPeriod(dateToDay(sub.startDate), dateToDay(sub.endDate), cycle, asOf);
+    const levels = planId === sub.planId ? tenant.maxHierarchyLevels : await this.depthOnPlan(tx, tenant, planId);
+    const price = await findPrice(tx, planId, cycle, levels);
+    if (!price) throw this.noPrice(cycle, levels);
+    const updated = await this.writeSub(tx, sub, {
+      status: 'ACTIVE',
+      planId,
+      billingCycle: cycle,
+      startDate: dayToDate(period.start),
+      endDate: dayToDate(period.end),
+      trialEndsOn: sub.status === 'TRIAL' ? sub.trialEndsOn : null,
+      priceAmount: price.amount,
+      currency: price.currency,
+      levelsBand: levels,
+      paymentStatus: 'PENDING',
+      scheduledPlanId: null,
+      scheduledBillingCycle: null,
     });
     await this.record(
       tx,
@@ -525,22 +599,18 @@ export class SubscriptionsService {
       updated,
       reason,
       actor,
-      start,
+      period.start,
     );
-    await this.sync.after(tx, tenant.id, before, { source: 'RENEWAL', reason, actor });
+    await this.sync.after(tx, tenant.id, before, { source: 'RENEWAL', reason, actor, forceConfigBump: true });
     return updated;
   }
 
   /** Ends a subscription that reached its end date without renewal (expiry job). Data is never deleted. */
   async expireInTx(tx: Tx, tenant: Tenant, sub: TenantSubscription, actor: Actor, reason: string) {
     const before = await this.sync.before(tx, tenant.id);
-    const updated = await tx.tenantSubscription.update({
-      where: { id: sub.id },
-      data: {
-        status: 'EXPIRED',
-        paymentStatus: sub.paymentStatus === 'PENDING' ? 'OVERDUE' : sub.paymentStatus,
-        version: { increment: 1 },
-      },
+    const updated = await this.writeSub(tx, sub, {
+      status: 'EXPIRED',
+      paymentStatus: sub.paymentStatus === 'PENDING' ? 'OVERDUE' : sub.paymentStatus,
     });
     await this.record(
       tx,
@@ -553,7 +623,7 @@ export class SubscriptionsService {
       actor,
       addDays(dateToDay(sub.endDate), 1),
     );
-    await this.sync.after(tx, tenant.id, before, { source: 'EXPIRY', reason, actor });
+    await this.sync.after(tx, tenant.id, before, { source: 'EXPIRY', reason, actor, forceConfigBump: true });
     return updated;
   }
 
@@ -568,7 +638,9 @@ export class SubscriptionsService {
         });
         if (other) throw new AppError('CONFLICT', 'The organization already has a current subscription');
       }
-      const updated = await this.rolloverInTx(tx, tenant, sub, actor, input.reason, input.billingCycle);
+      const updated = await this.rolloverInTx(tx, tenant, sub, actor, input.reason, { cycle: input.billingCycle });
+      // Trial conversion / restart after expiry moves the organization to ACTIVE in the same transaction (F2 / F4).
+      await this.activateTenantInTx(tx, tenantId, actor, input.reason, true);
       return this.summary(tx, tenant, updated);
     });
   }
@@ -583,16 +655,19 @@ export class SubscriptionsService {
           { path: 'endDate', message: `after ${dateToDay(sub.endDate)}` },
         ]);
       }
-      const updated = await tx.tenantSubscription.update({
-        where: { id: sub.id },
-        data: {
-          endDate: dayToDate(input.endDate),
-          ...(sub.status === 'TRIAL' ? { trialEndsOn: dayToDate(input.endDate) } : {}),
-          version: { increment: 1 },
-        },
+      const before = await this.sync.before(tx, tenantId);
+      const updated = await this.writeSub(tx, sub, {
+        endDate: dayToDate(input.endDate),
+        ...(sub.status === 'TRIAL' ? { trialEndsOn: dayToDate(input.endDate) } : {}),
       });
       await this.record(tx, tenantId, updated, 'EXTENDED', sub, updated, input.reason, actor, todayIn(tenant.timezone));
-      await tx.tenant.update({ where: { id: tenantId }, data: { entitlementVersion: { increment: 1 } } });
+      // A lapsed subscription may become active again → entitlement version + config bump (Da).
+      await this.sync.after(tx, tenantId, before, {
+        source: 'SUBSCRIPTION',
+        reason: input.reason,
+        actor,
+        forceConfigBump: true,
+      });
       return this.summary(tx, tenant, updated);
     });
   }
@@ -601,13 +676,9 @@ export class SubscriptionsService {
     const tenant = await this.tenant(tenantId);
     return this.prisma.withTenant(tenantId, async (tx) => {
       const sub = await this.requireCurrent(tx, tenantId);
-      const updated = await tx.tenantSubscription.update({
-        where: { id: sub.id },
-        data: {
-          ...(input.autoRenew !== undefined ? { autoRenew: input.autoRenew } : {}),
-          ...(input.paymentStatus ? { paymentStatus: input.paymentStatus } : {}),
-          version: { increment: 1 },
-        },
+      const updated = await this.writeSub(tx, sub, {
+        ...(input.autoRenew !== undefined ? { autoRenew: input.autoRenew } : {}),
+        ...(input.paymentStatus ? { paymentStatus: input.paymentStatus } : {}),
       });
       await this.record(tx, tenantId, updated, 'UPDATED', sub, updated, input.reason, actor, todayIn(tenant.timezone));
       return this.summary(tx, tenant, updated);
@@ -625,28 +696,20 @@ export class SubscriptionsService {
       const sub = await this.requireCurrent(tx, tenantId);
       const before = await this.sync.before(tx, tenantId);
       const today = todayIn(tenant.timezone);
-      const existing = await tx.tenantSubscriptionAddon.findFirst({
-        where: { subscriptionId: sub.id, addonId: addon.id, status: 'ACTIVE' },
-      });
-      const row = existing
-        ? await tx.tenantSubscriptionAddon.update({
-            where: { id: existing.id },
-            data: { quantity: existing.quantity + input.quantity },
-          })
-        : await tx.tenantSubscriptionAddon.create({
-            data: {
-              tenantId,
-              subscriptionId: sub.id,
-              addonId: addon.id,
-              quantity: input.quantity,
-              startDate: dayToDate(today),
-              reason: input.reason,
-              createdBy: actorId(actor),
-            },
-          });
-      await this.record(tx, tenantId, sub, 'ADDON_ADDED', null, sub, input.reason, actor, today, {
+      // Atomic upsert (C-L2): one ACTIVE row per (subscription, add-on) — partial unique index — and the quantity is
+      // added in SQL, so two concurrent attaches never create two rows or lose an increment.
+      const [row] = await tx.$queryRaw<{ id: string; quantity: number }[]>`
+        INSERT INTO tenant_subscription_addons
+          (id, tenant_id, subscription_id, addon_id, quantity, status, start_date, reason, created_by, created_at, updated_at)
+        VALUES (gen_random_uuid(), ${tenantId}::uuid, ${sub.id}::uuid, ${addon.id}::uuid, ${input.quantity}, 'ACTIVE',
+                ${dayToDate(today)}::date, ${input.reason}, ${actorId(actor)}::uuid, now(), now())
+        ON CONFLICT (subscription_id, addon_id) WHERE status = 'ACTIVE'
+        DO UPDATE SET quantity = tenant_subscription_addons.quantity + EXCLUDED.quantity, updated_at = now()
+        RETURNING id, quantity`;
+      const after = await this.writeSub(tx, sub, {});
+      await this.record(tx, tenantId, after, 'ADDON_ADDED', sub, after, input.reason, actor, today, {
         addonKey: addon.key,
-        quantity: row.quantity,
+        quantity: row?.quantity ?? input.quantity,
       });
       await this.sync.after(tx, tenantId, before, { source: 'ADDON', reason: input.reason, actor });
     });
@@ -668,11 +731,13 @@ export class SubscriptionsService {
       const sub = await tx.tenantSubscription.findFirstOrThrow({ where: { id: row.subscriptionId } });
       const before = await this.sync.before(tx, tenantId);
       const today = todayIn(tenant.timezone);
-      await tx.tenantSubscriptionAddon.update({
-        where: { id: row.id },
+      const removed = await tx.tenantSubscriptionAddon.updateMany({
+        where: { id: row.id, status: 'ACTIVE' },
         data: { status: 'REMOVED', endDate: dayToDate(today) },
       });
-      await this.record(tx, tenantId, sub, 'ADDON_REMOVED', null, sub, input.reason, actor, today, {
+      if (removed.count !== 1) throw new AppError('INVALID_TRANSITION', 'Add-on already removed');
+      const after = await this.writeSub(tx, sub, {});
+      await this.record(tx, tenantId, after, 'ADDON_REMOVED', sub, after, input.reason, actor, today, {
         addonKey: row.addon.key,
       });
       await this.sync.after(tx, tenantId, before, { source: 'ADDON', reason: input.reason, actor });
@@ -681,11 +746,25 @@ export class SubscriptionsService {
   }
 
   // ── manual payments ──
+  /**
+   * Records a manual payment (append-only). D5: amount > 0, periodStart ≤ periodEnd (schema), paidOn not in the
+   * future (organization day), currency = the subscription's currency. `markPaid` sets PAID only once the payments of
+   * the current period add up to its price; a partial payment keeps PENDING / OVERDUE (no PARTIAL status).
+   */
   async recordPayment(tenantId: string, input: z.infer<typeof PaymentRecordRequest>, actor: Actor) {
-    await this.tenant(tenantId);
+    const tenant = await this.tenant(tenantId);
     return this.prisma.withTenant(tenantId, async (tx) => {
       const sub = await loadCurrentSubscription(tx, tenantId);
       if (!sub) throw new AppError('INVALID_TRANSITION', 'No subscription to pay for');
+      const today = todayIn(tenant.timezone);
+      const issues: { path: string; message: string }[] = [];
+      if (input.paidOn > today) issues.push({ path: 'paidOn', message: `must not be after ${today}` });
+      if (input.currency !== sub.currency) issues.push({ path: 'currency', message: `must be ${sub.currency}` });
+      const periodStart = input.periodStart ?? dateToDay(sub.startDate);
+      const periodEndDay = input.periodEnd ?? dateToDay(sub.endDate);
+      if (periodStart > periodEndDay) issues.push({ path: 'periodEnd', message: 'must not be before periodStart' });
+      if (issues.length) throw new AppError('VALIDATION_FAILED', 'Invalid payment', issues);
+
       const g = await this.gateway.record({
         tenantId,
         subscriptionId: sub.id,
@@ -702,27 +781,37 @@ export class SubscriptionsService {
           method: input.method,
           reference: input.reference ?? null,
           notes: input.notes ?? null,
-          periodStart: dayToDate(input.periodStart ?? dateToDay(sub.startDate)),
-          periodEnd: dayToDate(input.periodEnd ?? dateToDay(sub.endDate)),
+          periodStart: dayToDate(periodStart),
+          periodEnd: dayToDate(periodEndDay),
           gateway: g.gateway,
           gatewayRef: g.gatewayRef,
           recordedBy: actorId(actor),
         },
       });
+      const sum = await tx.subscriptionPayment.aggregate({
+        where: { subscriptionId: sub.id, periodStart: sub.startDate, periodEnd: sub.endDate },
+        _sum: { amount: true },
+      });
+      const paid = sum._sum.amount;
+      const forCurrentPeriod = periodStart === dateToDay(sub.startDate) && periodEndDay === dateToDay(sub.endDate);
+      const covered = sub.priceAmount === null || (paid !== null && paid.greaterThanOrEqualTo(sub.priceAmount));
       let after = sub;
-      if (input.markPaid && sub.paymentStatus !== 'PAID') {
-        after = await tx.tenantSubscription.update({
-          where: { id: sub.id },
-          data: { paymentStatus: 'PAID', version: { increment: 1 } },
-        });
+      if (input.markPaid && forCurrentPeriod && covered && sub.paymentStatus !== 'PAID') {
+        after = await this.writeSub(tx, sub, { paymentStatus: 'PAID' });
       }
       await this.record(tx, tenantId, after, 'PAYMENT_RECORDED', sub, after, input.reason, actor, input.paidOn, {
         paymentId: p.id,
         amount: input.amount,
         currency: input.currency,
         method: input.method,
+        paidForPeriod: paid?.toFixed(2) ?? '0.00',
       });
-      return paymentRow(p);
+      return {
+        ...paymentRow(p),
+        paidForPeriod: paid?.toFixed(2) ?? '0.00',
+        priceAmount: sub.priceAmount?.toFixed(2) ?? null,
+        paymentStatus: after.paymentStatus,
+      };
     });
   }
 

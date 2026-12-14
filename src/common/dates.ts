@@ -51,6 +51,51 @@ export function periodEnd(start: IsoDay, cycle: Cycle): IsoDay {
   return addDays(addMonths(start, CYCLE_MONTHS[cycle]), -1);
 }
 
+function lastDayOfMonth(y: number, m1: number): number {
+  return new Date(Date.UTC(y, m1, 0)).getUTCDate();
+}
+
+/** Adds calendar months keeping the anniversary day `anchor` (1–31), clamped to the target month's last day. */
+export function addMonthsAnchored(day: IsoDay, months: number, anchor: number): IsoDay {
+  const [y, m] = day.split('-').map(Number) as [number, number, number];
+  const total = y * 12 + (m - 1) + months;
+  const ty = Math.floor(total / 12);
+  const tm = total % 12;
+  return dateToDay(new Date(Date.UTC(ty, tm, Math.min(anchor, lastDayOfMonth(ty, tm + 1)))));
+}
+
+/**
+ * Anniversary day of a subscription period [start, end] (F10 / F11 / C-M2): the day of month the next period starts
+ * on. A period that ends just before a clamped month end (31 Jan → 28 Feb) keeps the original day (31), so monthly
+ * renewals go 31 Jan → 28 Feb → 31 Mar → 30 Apr … instead of drifting to the 28th.
+ */
+export function anniversaryDay(start: IsoDay, end: IsoDay): number {
+  const next = addDays(end, 1);
+  const [y, m, d] = next.split('-').map(Number) as [number, number, number];
+  return d === lastDayOfMonth(y, m) ? Math.max(d, Number(start.slice(8, 10))) : d;
+}
+
+/** Last day of the period that starts on `start` and keeps anniversary day `anchor`. */
+export function periodEndAnchored(start: IsoDay, cycle: Cycle, anchor: number): IsoDay {
+  return addDays(addMonthsAnchored(start, CYCLE_MONTHS[cycle], anchor), -1);
+}
+
+/**
+ * Next billing period after [start, end] (renewal of an ACTIVE / TRIAL subscription): always starts on end + 1
+ * (continuous service, grace days are not free) and keeps the anniversary day; rolls forward period by period until
+ * the period contains `asOf` (a renewal that is processed late never leaves a gap).
+ */
+export function nextPeriod(start: IsoDay, end: IsoDay, cycle: Cycle, asOf: IsoDay): { start: IsoDay; end: IsoDay } {
+  const anchor = anniversaryDay(start, end);
+  let s = addDays(end, 1);
+  let e = periodEndAnchored(s, cycle, anchor);
+  for (let i = 0; e < asOf && i < 1200; i++) {
+    s = addDays(e, 1);
+    e = periodEndAnchored(s, cycle, anchor);
+  }
+  return { start: s, end: e };
+}
+
 export function isValidTimeZone(tz: string): boolean {
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz });

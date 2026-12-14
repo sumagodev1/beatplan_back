@@ -72,3 +72,14 @@ export async function withTenantTx<T>(
     { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
   );
 }
+
+/**
+ * Switches an open transaction to one tenant (`app.current_tenant_id`, transaction-local) with platform access off,
+ * so every following statement is RLS-filtered to that tenant. Used by platform changes that must update several
+ * organizations atomically in ONE transaction (e.g. a catalogue edit: entitlement history + version + config bump of
+ * every affected organization commit together with the catalogue row).
+ */
+export async function scopeTxToTenant(tx: Tx, tenantId: string): Promise<void> {
+  if (!UUID.test(tenantId)) throw new Error('scopeTxToTenant: tenantId must be a UUID');
+  await tx.$executeRaw`SELECT set_config('app.platform_access', 'off', true), set_config('app.current_tenant_id', ${tenantId}, true)`;
+}

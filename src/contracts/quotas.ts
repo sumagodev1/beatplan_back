@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Email, Mobile } from './auth.js';
-import { IsoDate, PageQuery } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery } from './common.js';
 import { FeatureKindValue, PlanPreflight } from './billing.js';
 import { LevelQuotaInput, Reason, TreeKey } from './tenants.js';
 
@@ -14,6 +14,8 @@ export const EntitlementItem = z
   .object({
     key: z.string(),
     kind: FeatureKindValue,
+    /** Display names from the feature catalogue ({en, hi?, mr?}) — D2 */
+    labels: LanguageLabels,
     /** MODULE / FEATURE: on or off. LIMIT: limit > 0 or unlimited */
     enabled: z.boolean(),
     /** LIMIT only; null = unlimited */
@@ -31,7 +33,8 @@ export const OverrideRow = z
     enabled: z.boolean().nullable(),
     limitValue: z.number().int().nullable(),
     unlimited: z.boolean(),
-    reason: z.string().nullable(),
+    /** Super Admin reason — platform view only; never sent to the organization (GET /admin/entitlements, D2 / L5) */
+    reason: z.string().nullable().optional(),
     updatedAt: z.string(),
   })
   .meta({ id: 'OverrideRow' });

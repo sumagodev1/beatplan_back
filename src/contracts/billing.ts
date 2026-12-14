@@ -114,11 +114,21 @@ export const PlanUpdateRequest = z
     isActive: z.boolean().optional(),
     /** Replaces the plan's entitlement set (all tenants on the plan get the new entitlements at once) */
     entitlements: z.array(PlanEntitlementInput).max(500).optional(),
-    /** Replaces the price list (existing subscriptions keep their period price until renewal) */
+    /**
+     * Replaces the price list (existing subscriptions keep their period price until renewal). Refused (400) when an
+     * organization on the plan — or scheduled to move to it — would have no price for its cycle and depth band.
+     */
     prices: z.array(PlanPriceInput).max(200).optional(),
+    /** A new entitlement set below some organization's usage → 409 QUOTA_EXCEEDED unless force + remediationPlan */
+    force: z.boolean().default(false),
+    remediationPlan: z.string().trim().min(10).max(2000).optional(),
     reason: Reason,
   })
   .strict()
+  .superRefine((o, ctx) => {
+    if (o.force && !o.remediationPlan)
+      ctx.addIssue({ code: 'custom', path: ['remediationPlan'], message: 'required when force is true' });
+  })
   .meta({ id: 'PlanUpdateRequest' });
 export const PlanRow = z
   .object({
@@ -236,7 +246,11 @@ export const PlanChangeRequest = z
   .object({
     planKey: z.string().trim().min(1).max(64),
     billingCycle: BillingCycleValue.optional(),
-    /** Default NEXT_CYCLE (C.1 #7). IMMEDIATE applies the new entitlements now (price from next cycle). */
+    /**
+     * Default NEXT_CYCLE (C.1 #7). IMMEDIATE applies the plan now and re-prices the current period from the catalogue
+     * (price, currency, depth band; 400 when the plan has no price). A billing-cycle change is only possible with
+     * NEXT_CYCLE (or on a TRIAL).
+     */
     effective: z.enum(['NEXT_CYCLE', 'IMMEDIATE']).default('NEXT_CYCLE'),
     /** Downgrade with violations: only with force + remediationPlan (S04-121) */
     force: z.boolean().default(false),
@@ -338,11 +352,19 @@ export const PaymentRecordRequest = z
     notes: z.string().trim().max(1000).optional(),
     periodStart: IsoDate.optional(),
     periodEnd: IsoDate.optional(),
-    /** Sets the subscription paymentStatus to PAID (default true) */
+    /**
+     * Sets the subscription paymentStatus to PAID (default true) — only once the payments recorded for the current
+     * period add up to its price; a partial payment keeps PENDING / OVERDUE.
+     */
     markPaid: z.boolean().default(true),
     reason: Reason,
   })
   .strict()
+  .superRefine((o, ctx) => {
+    if (!(Number(o.amount) > 0)) ctx.addIssue({ code: 'custom', path: ['amount'], message: 'must be greater than 0' });
+    if (o.periodStart && o.periodEnd && o.periodStart > o.periodEnd)
+      ctx.addIssue({ code: 'custom', path: ['periodEnd'], message: 'must not be before periodStart' });
+  })
   .meta({ id: 'PaymentRecordRequest' });
 export const PaymentRow = z
   .object({
@@ -362,6 +384,14 @@ export const PaymentRow = z
   })
   .meta({ id: 'PaymentRow' });
 export const PaymentList = z.array(PaymentRow).meta({ id: 'PaymentList' });
+export const PaymentRecordResponse = PaymentRow.extend({
+  /** Sum of the payments recorded for this subscription period (this one included) */
+  paidForPeriod: z.string(),
+  /** Price of the current period (null for a trial) */
+  priceAmount: z.string().nullable(),
+  /** Subscription payment status after this payment */
+  paymentStatus: z.enum(['NOT_REQUIRED', 'PENDING', 'PAID', 'OVERDUE', 'WAIVED']),
+}).meta({ id: 'PaymentRecordResponse' });
 
 // ── Renewal reminders ──
 export const ReminderRow = z
@@ -374,8 +404,11 @@ export const ReminderRow = z
     periodEnd: IsoDate,
     daysBefore: z.number().int(),
     dueOn: IsoDate,
-    /** SCHEDULED (future, computed) | SENT | FAILED | SKIPPED */
-    status: z.enum(['SCHEDULED', 'SENT', 'FAILED', 'SKIPPED']),
+    /**
+     * SCHEDULED (upcoming, computed — not stored; id null) | SENDING (claimed, delivery in progress) | SENT | FAILED |
+     * SKIPPED (superseded after a missed run)
+     */
+    status: z.enum(['SCHEDULED', 'SENDING', 'SENT', 'FAILED', 'SKIPPED']),
     sentAt: z.string().nullable(),
   })
   .meta({ id: 'ReminderRow' });
@@ -387,33 +420,45 @@ export const ReminderQuery = PageQuery.extend({
 });
 
 // ── Jobs ──
+export const JobRunRow = z
+  .object({
+    id: z.uuid(),
+    jobKey: z.string(),
+    runFor: IsoDate,
+    trigger: z.enum(['SCHEDULE', 'MANUAL']),
+    /** RUNNING | SUCCEEDED | FAILED (FAILED also when every organization failed) */
+    status: z.enum(['RUNNING', 'SUCCEEDED', 'FAILED']),
+    summary: z.unknown().nullable(),
+    error: z.string().nullable(),
+    attempt: z.number().int(),
+    tenantId: z.uuid().nullable(),
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    heartbeatAt: z.string().nullable(),
+    nextRetryAt: z.string().nullable(),
+  })
+  .meta({ id: 'JobRunRow' });
 export const JobRow = z
   .object({
     key: z.string(),
     description: z.string(),
     schedule: z.string(),
-    lastRun: z
-      .object({
-        id: z.uuid(),
-        runFor: IsoDate,
-        trigger: z.string(),
-        status: z.string(),
-        summary: z.unknown().nullable(),
-        error: z.string().nullable(),
-        startedAt: z.string(),
-        finishedAt: z.string().nullable(),
-      })
-      .nullable(),
+    lastRun: JobRunRow.nullable(),
   })
   .meta({ id: 'JobRow' });
 export const JobList = z.array(JobRow).meta({ id: 'JobList' });
 export const JobRunRequest = z
-  .object({ asOf: IsoDate.optional(), reason: Reason })
+  .object({
+    /** Business date to run for; must not be later than today in JOBS_TIMEZONE (default today) */
+    asOf: IsoDate.optional(),
+    /** Run for one organization only (default: all) */
+    tenantId: z.uuid().optional(),
+    reason: Reason,
+  })
   .strict()
   .meta({ id: 'JobRunRequest' });
-export const JobRunResponse = z
-  .object({ id: z.uuid(), jobKey: z.string(), runFor: IsoDate, status: z.string(), summary: z.unknown() })
-  .meta({ id: 'JobRunResponse' });
+/** Manual runs are asynchronous: the run is claimed (status RUNNING) and audited; poll GET /platform/jobs/runs/:id */
+export const JobRunResponse = JobRunRow.meta({ id: 'JobRunResponse' });
 
 export const BillingPolicy = z
   .object({

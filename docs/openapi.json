@@ -1238,6 +1238,62 @@
         ]
       }
     },
+    "/api/v1/admin/roles": {
+      "get": {
+        "operationId": "AdminController_roles",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AdminRoleList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Roles of the organization (key, name, login channel) for role pickers, sorted by name",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "operationId": "AdminController_listUsers",
@@ -3434,7 +3490,7 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/PaymentRow"
+                      "$ref": "#/components/schemas/PaymentRecordResponse"
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -3460,7 +3516,7 @@
             "bearer": []
           }
         ],
-        "summary": "Record a manual / offline payment (no gateway; append-only)",
+        "summary": "Record a manual / offline payment (append-only; Idempotency-Key honoured). amount > 0, paidOn not in the future, currency = subscription currency; PAID only once the period is fully paid",
         "tags": [
           "platform-billing"
         ]
@@ -3550,7 +3606,7 @@
             "bearer": []
           }
         ],
-        "summary": "Renewal reminders sent / failed / skipped, newest first (filters: tenant, due date range)",
+        "summary": "Renewal reminders: upcoming (SCHEDULED, computed) then sent / failed / skipped, newest due date first (filters: tenant, due date range)",
         "tags": [
           "platform-billing"
         ]
@@ -3607,6 +3663,71 @@
           }
         ],
         "summary": "Nightly jobs with their last run",
+        "tags": [
+          "platform-billing"
+        ]
+      }
+    },
+    "/api/v1/platform/jobs/runs/{runId}": {
+      "get": {
+        "operationId": "PlatformBillingController_jobRun",
+        "parameters": [
+          {
+            "name": "runId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/JobRunRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One job run (poll a manual run until it is no longer RUNNING)",
         "tags": [
           "platform-billing"
         ]
@@ -3681,7 +3802,7 @@
             "bearer": []
           }
         ],
-        "summary": "Run a job now (optionally for a given business date); idempotent per date; audited",
+        "summary": "Run a job now, asynchronously (D4): asOf ≤ today in JOBS_TIMEZONE (else 400), optional tenantId scope; the run is claimed and audited first (409 CONFLICT JOB_RUNNING while one runs) and its id returned — poll GET /platform/jobs/runs/:id",
         "tags": [
           "platform-billing"
         ]
@@ -4748,7 +4869,7 @@
             "bearer": []
           }
         ],
-        "summary": "Re-send the Org Admin invitation (default: the first admin created by onboarding)",
+        "summary": "Re-send the Org Admin invitation (reason required; target must hold an admin role; default: the first admin)",
         "tags": [
           "platform-tenants"
         ]
@@ -5653,6 +5774,79 @@
         ]
       }
     },
+    "/api/v1/platform/tenants/{id}/config-versions/{version}/rollback-preview": {
+      "get": {
+        "operationId": "PlatformSettingsController_rollbackPreview",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RollbackPreviewResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "What a rollback to this version would change ({area,key,from,to}) and whether it touches security settings (auth / device policy, role permissions / channel); changes nothing",
+        "tags": [
+          "platform-tenant-settings"
+        ]
+      }
+    },
     "/api/v1/platform/tenants/{id}/config-versions/{version}/rollback": {
       "post": {
         "operationId": "PlatformSettingsController_rollback",
@@ -5730,7 +5924,7 @@
             "bearer": []
           }
         ],
-        "summary": "Restore the configuration of a version in one transaction; recorded as a new version; business data untouched",
+        "summary": "Restore the configuration of a version in one transaction; recorded as a new version; business data untouched. Security-relevant changes need confirmSecurityChanges: true (else 409 SECURITY_CHANGES_REQUIRE_CONFIRMATION)",
         "tags": [
           "platform-tenant-settings"
         ]
@@ -6717,7 +6911,7 @@
             "bearer": []
           }
         ],
-        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Operations of a module the organization does not have → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (kept in the outbox, never lost).",
+        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost).",
         "tags": [
           "mobile"
         ]
@@ -6795,7 +6989,7 @@
             "bearer": []
           }
         ],
-        "summary": "Delta pull for one dataset with an opaque cursor. A dataset of a module the organization does not have → 403 MODULE_NOT_ENABLED",
+        "summary": "Delta pull for one dataset with an opaque cursor. A dataset of a module the organization does not have → 403 MODULE_NOT_ENABLED; inactive subscription → 403 SUBSCRIPTION_EXPIRED (every dataset, masters and terminology included)",
         "tags": [
           "mobile"
         ]
@@ -9097,6 +9291,9 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "subscriptionActive": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -9104,7 +9301,8 @@
               "name",
               "code",
               "branding",
-              "configVersion"
+              "configVersion",
+              "subscriptionActive"
             ]
           },
           "modules": {
@@ -9990,6 +10188,9 @@
           "requiresReason": {
             "type": "boolean"
           },
+          "requiresActiveSubscription": {
+            "type": "boolean"
+          },
           "labels": {
             "$ref": "#/components/schemas/LanguageLabels"
           }
@@ -9999,6 +10200,7 @@
           "action",
           "revokesSessions",
           "requiresReason",
+          "requiresActiveSubscription",
           "labels"
         ]
       },
@@ -10479,6 +10681,9 @@
           "requiresReason": {
             "type": "boolean"
           },
+          "requiresActiveSubscription": {
+            "type": "boolean"
+          },
           "labels": {
             "$ref": "#/components/schemas/LanguageLabels"
           }
@@ -10489,6 +10694,7 @@
           "action",
           "revokesSessions",
           "requiresReason",
+          "requiresActiveSubscription",
           "labels"
         ]
       },
@@ -10526,8 +10732,16 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
           }
         },
+        "required": [
+          "reason"
+        ],
         "additionalProperties": false
       },
       "FeatureRow": {
@@ -10856,6 +11070,15 @@
             "items": {
               "$ref": "#/components/schemas/PlanPriceInput"
             }
+          },
+          "force": {
+            "default": false,
+            "type": "boolean"
+          },
+          "remediationPlan": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000
           },
           "reason": {
             "type": "string",
@@ -11852,6 +12075,99 @@
           "$ref": "#/components/schemas/PaymentRow"
         }
       },
+      "PaymentRecordResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "subscriptionId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "paidOn": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "method": {
+            "type": "string"
+          },
+          "reference": {
+            "nullable": true,
+            "type": "string"
+          },
+          "notes": {
+            "nullable": true,
+            "type": "string"
+          },
+          "periodStart": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "periodEnd": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "gateway": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "paidForPeriod": {
+            "type": "string"
+          },
+          "priceAmount": {
+            "nullable": true,
+            "type": "string"
+          },
+          "paymentStatus": {
+            "type": "string",
+            "enum": [
+              "NOT_REQUIRED",
+              "PENDING",
+              "PAID",
+              "OVERDUE",
+              "WAIVED"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "subscriptionId",
+          "amount",
+          "currency",
+          "paidOn",
+          "method",
+          "reference",
+          "notes",
+          "periodStart",
+          "periodEnd",
+          "gateway",
+          "recordedBy",
+          "createdAt",
+          "paidForPeriod",
+          "priceAmount",
+          "paymentStatus"
+        ]
+      },
       "ReminderRow": {
         "type": "object",
         "properties": {
@@ -11894,6 +12210,7 @@
             "type": "string",
             "enum": [
               "SCHEDULED",
+              "SENDING",
               "SENT",
               "FAILED",
               "SKIPPED"
@@ -11923,6 +12240,86 @@
           "$ref": "#/components/schemas/ReminderRow"
         }
       },
+      "JobRunRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "jobKey": {
+            "type": "string"
+          },
+          "runFor": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "SCHEDULE",
+              "MANUAL"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ]
+          },
+          "summary": {
+            "nullable": true
+          },
+          "error": {
+            "nullable": true,
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "tenantId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "finishedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "heartbeatAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "nextRetryAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "jobKey",
+          "runFor",
+          "trigger",
+          "status",
+          "summary",
+          "error",
+          "attempt",
+          "tenantId",
+          "startedAt",
+          "finishedAt",
+          "heartbeatAt",
+          "nextRetryAt"
+        ]
+      },
       "JobRow": {
         "type": "object",
         "properties": {
@@ -11937,47 +12334,10 @@
           },
           "lastRun": {
             "nullable": true,
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "runFor": {
-                "type": "string",
-                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-              },
-              "trigger": {
-                "type": "string"
-              },
-              "status": {
-                "type": "string"
-              },
-              "summary": {
-                "nullable": true
-              },
-              "error": {
-                "nullable": true,
-                "type": "string"
-              },
-              "startedAt": {
-                "type": "string"
-              },
-              "finishedAt": {
-                "nullable": true,
-                "type": "string"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JobRunRow"
               }
-            },
-            "required": [
-              "id",
-              "runFor",
-              "trigger",
-              "status",
-              "summary",
-              "error",
-              "startedAt",
-              "finishedAt"
             ]
           }
         },
@@ -12001,6 +12361,11 @@
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "reason": {
             "type": "string",
             "minLength": 1,
@@ -12013,31 +12378,10 @@
         "additionalProperties": false
       },
       "JobRunResponse": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "jobKey": {
-            "type": "string"
-          },
-          "runFor": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "status": {
-            "type": "string"
-          },
-          "summary": {}
-        },
-        "required": [
-          "id",
-          "jobKey",
-          "runFor",
-          "status",
-          "summary"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JobRunRow"
+          }
         ]
       },
       "BillingPolicy": {
@@ -12080,6 +12424,9 @@
               "FEATURE"
             ]
           },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -12108,6 +12455,7 @@
         "required": [
           "key",
           "kind",
+          "labels",
           "enabled",
           "limit",
           "used",
@@ -12146,7 +12494,6 @@
           "enabled",
           "limitValue",
           "unlimited",
-          "reason",
           "updatedAt"
         ]
       },
@@ -13316,12 +13663,81 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "confirmSecurityChanges": {
+            "type": "boolean"
           }
         },
         "required": [
           "reason"
         ],
         "additionalProperties": false
+      },
+      "RollbackChange": {
+        "type": "object",
+        "properties": {
+          "area": {
+            "type": "string",
+            "enum": [
+              "branding",
+              "policies",
+              "terminology",
+              "masterLists",
+              "masterValues",
+              "workflows",
+              "roles",
+              "permissions"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "from": {},
+          "to": {}
+        },
+        "required": [
+          "area",
+          "key",
+          "from",
+          "to"
+        ]
+      },
+      "RollbackPreviewResponse": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "currentVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RollbackChange"
+            }
+          },
+          "securityChanges": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "version",
+          "currentVersion",
+          "changes",
+          "securityChanges",
+          "warnings"
+        ]
       },
       "RollbackResponse": {
         "type": "object",
@@ -14982,6 +15398,31 @@
           "status",
           "checks"
         ]
+      },
+      "AdminRoleRow": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "channel"
+        ]
+      },
+      "AdminRoleList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/AdminRoleRow"
+        }
       }
     }
   }

@@ -8,11 +8,14 @@ export type JobContext = {
   /** true when asOf was given explicitly (jobs then use it for every organization instead of its local date) */
   asOfFixed: boolean;
   trigger: JobTrigger;
+  /** Manual run scoped to one organization (undefined / null = all) */
+  tenantId?: string | null;
 };
 
 /**
  * A nightly job. Jobs are idempotent per business date (re-running the same date never sends a reminder twice or
- * double-counts usage), so a missed or repeated tick is harmless.
+ * double-counts usage), so a missed or repeated tick is harmless. The summary should carry `attempted` and `failed`
+ * counts: a run where every attempted organization failed is recorded as FAILED (and retried when scheduled).
  */
 export interface ScheduledJob {
   readonly key: string;
@@ -24,14 +27,40 @@ export interface ScheduledJob {
 
 export const SCHEDULED_JOBS = Symbol('SCHEDULED_JOBS');
 
+export type JobRunView = {
+  id: string;
+  jobKey: string;
+  runFor: IsoDay;
+  trigger: JobTrigger;
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  summary: unknown;
+  error: string | null;
+  attempt: number;
+  tenantId: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  heartbeatAt: string | null;
+  nextRetryAt: string | null;
+};
+
+export type RunOptions = {
+  asOf?: IsoDay;
+  trigger: JobTrigger;
+  triggeredBy?: string | null;
+  tenantId?: string | null;
+  reason?: string | null;
+  /** MANUAL runs are asynchronous unless wait = true (scheduled ticks always wait) */
+  wait?: boolean;
+};
+
 /**
- * Scheduler boundary. Today: InProcessJobScheduler (interval tick + platform_job_runs as the run ledger, a PostgreSQL
- * advisory lock against double runs). Tomorrow: a BullMQ repeatable-job implementation (GAPS: Redis / BullMQ).
+ * Scheduler boundary. Today: InProcessJobScheduler (interval tick + platform_job_runs as the run ledger with a lease /
+ * heartbeat, a PostgreSQL advisory lock per job key against double starts). Tomorrow: a BullMQ repeatable-job
+ * implementation (GAPS: Redis / BullMQ).
  */
 export abstract class JobScheduler {
   abstract jobs(): ScheduledJob[];
-  abstract runNow(
-    key: string,
-    opts: { asOf?: IsoDay; trigger: JobTrigger; triggeredBy?: string | null },
-  ): Promise<{ id: string; jobKey: string; runFor: IsoDay; status: string; summary: unknown }>;
+  /** Claims a run (409 CONFLICT JOB_RUNNING when one is in progress) and executes it. */
+  abstract runNow(key: string, opts: RunOptions): Promise<JobRunView>;
+  abstract getRun(id: string): Promise<JobRunView | null>;
 }

@@ -12,7 +12,18 @@ export type EntitlementChange = {
   source: 'PLAN_CHANGE' | 'ADDON' | 'OVERRIDE' | 'RENEWAL' | 'SUBSCRIPTION' | 'PLAN_EDIT' | 'EXPIRY';
   reason?: string | null;
   actor: { type: 'PLATFORM_USER'; id: string } | { type: 'SYSTEM' };
+  /**
+   * Bump config_version even when no effective value changed — used when the subscription becomes active / inactive
+   * (assign, renew, extend, expire): bootstrap `subscriptionActive` / `modules` change for the phones (Da).
+   */
+  forceConfigBump?: boolean;
 };
+
+/** Hierarchy depth that a resolved max_hierarchy_levels value stands for (null = unlimited). */
+export function depthOf(levels: number | null | undefined, fallback: number): number {
+  if (levels === undefined) return fallback;
+  return levels === null ? UNLIMITED_LEVELS : Math.max(1, levels);
+}
 
 type Flat = Map<string, unknown>;
 const flatten = (e: EffectiveEntitlements): Flat =>
@@ -33,8 +44,9 @@ const flatten = (e: EffectiveEntitlements): Flat =>
 export class EntitlementSyncService {
   constructor(private readonly config: TenantConfigService) {}
 
-  before(tx: Tx, tenantId: string) {
-    return loadEntitlements(tx, tenantId).then((s) => s.entitlements);
+  /** Effective entitlements now, or — with `what` — as they would be on another plan / without some add-ons. */
+  before(tx: Tx, tenantId: string, what?: { planId?: string; excludeAddonIds?: string[] }) {
+    return loadEntitlements(tx, tenantId, what).then((s) => s.entitlements);
   }
 
   async after(tx: Tx, tenantId: string, before: EffectiveEntitlements, change: EntitlementChange): Promise<string[]> {
@@ -70,9 +82,11 @@ export class EntitlementSyncService {
         maxHierarchyLevels: levels === null || levels === undefined ? UNLIMITED_LEVELS : Math.max(1, levels),
       },
     });
-    if (changed.length) {
+    if (changed.length || change.forceConfigBump) {
       await this.config.bump(tx, tenantId, {
-        changeType: `entitlements.${change.source.toLowerCase()}`,
+        changeType: changed.length
+          ? `entitlements.${change.source.toLowerCase()}`
+          : `subscription.${change.source.toLowerCase()}`,
         reason: change.reason,
         actor: actorId ? { type: 'PLATFORM_USER', id: actorId } : { type: 'SYSTEM' },
       });

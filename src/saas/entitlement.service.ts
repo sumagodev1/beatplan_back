@@ -107,8 +107,11 @@ export class EntitlementService {
       return e.features[key]
         ? { key, kind, allowed: true }
         : { key, kind, allowed: false, code: 'FEATURE_NOT_INCLUDED' };
-    const limit = e.limits[key] ?? 0;
-    return { key, kind, allowed: limit === null || limit > 0, limit, code: limit === 0 ? 'QUOTA_EXCEEDED' : undefined };
+    // null = unlimited (never coerce it to 0); a missing value = not granted (0).
+    const limit = key in e.limits ? (e.limits[key] ?? null) : 0;
+    return limit === null || limit > 0
+      ? { key, kind, allowed: true, limit }
+      : { key, kind, allowed: false, limit, code: 'QUOTA_EXCEEDED' };
   }
 
   /** Throws MODULE_NOT_ENABLED / FEATURE_NOT_INCLUDED / ENTITLEMENT_NOT_AVAILABLE / SUBSCRIPTION_EXPIRED. */

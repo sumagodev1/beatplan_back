@@ -44,6 +44,8 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     RATE_LIMIT_MAX: '100000',
     AUTH_RATE_LIMIT_MAX: '100000',
     REFRESH_RATE_LIMIT_MAX: '100000',
+    // Billing tests simulate future period ends with manual job runs (asOf > today); production refuses this flag.
+    JOBS_ALLOW_FUTURE_AS_OF: 'true',
     ...env,
   });
   process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';
@@ -210,4 +212,33 @@ export async function webOtpLogin(h: Harness, orgCode: string, mobile: string): 
     .expect(200);
   const { accessToken, refreshToken } = v.body.data as { accessToken: string; refreshToken: string };
   return { accessToken, refreshToken, headers: { ...WEB, Authorization: `Bearer ${accessToken}` } };
+}
+
+/**
+ * Manual job runs are asynchronous (D4): POST /platform/jobs/:key/run returns the claimed run (RUNNING); this helper
+ * polls GET /platform/jobs/runs/:id until the run has finished and returns it in the same `{status, body}` shape.
+ */
+export async function runJobAndWait(
+  h: Harness,
+  headers: Record<string, string>,
+  key: string,
+  body: Record<string, unknown>,
+): Promise<{
+  status: number;
+  body: {
+    success: boolean;
+    data: Record<string, unknown> & { status: string; summary: Record<string, number> };
+    error?: { code: string };
+  };
+}> {
+  const r = await h.http().post(`/api/v1/platform/jobs/${key}/run`).set(headers).send(body);
+  if (r.status !== 200) return r;
+  const id = (r.body as { data: { id: string } }).data.id;
+  for (let i = 0; i < 600; i++) {
+    const g = await h.http().get(`/api/v1/platform/jobs/runs/${id}`).set(headers);
+    if (g.status !== 200) return g;
+    if ((g.body as { data: { status: string } }).data.status !== 'RUNNING') return g;
+    await new Promise((res) => setTimeout(res, 25));
+  }
+  throw new Error(`job run ${id} did not finish`);
 }

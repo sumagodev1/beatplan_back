@@ -20,18 +20,18 @@ import {
   SubscriptionUpdateRequest,
 } from '../contracts/billing.js';
 import { PageQuery } from '../contracts/common.js';
-import { dateToDay, dayToDate } from '../common/dates.js';
-import { PlatformRoles, PlatformRoute } from '../common/decorators/route-flags.js';
+import { Idempotent, PlatformRoles, PlatformRoute } from '../common/decorators/route-flags.js';
 import { AppError } from '../common/errors/app-error.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { JobScheduler } from '../jobs/scheduled-job.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
-import { PlatformRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { jobRunView } from '../jobs/in-process-scheduler.js';
 import { CatalogueService } from './catalogue.service.js';
+import { RenewalRemindersService } from './reminders.service.js';
 import { SubscriptionsService } from './subscriptions.service.js';
 
 const actor = (ctx: PlatformAuthContext) => ({ type: 'PLATFORM_USER' as const, id: ctx.platformUserId });
@@ -53,8 +53,8 @@ export class PlatformBillingController {
     private readonly catalogue: CatalogueService,
     private readonly subscriptions: SubscriptionsService,
     private readonly scheduler: JobScheduler,
+    private readonly reminderList: RenewalRemindersService,
     private readonly prisma: PrismaService,
-    private readonly audit: PlatformAuditService,
   ) {}
 
   // ── entitlement catalogue ──
@@ -79,8 +79,8 @@ export class PlatformBillingController {
   @ApiOperation({ summary: 'Edit labels / description / order, or deactivate an entitlement key' })
   @ApiZodBody('FeatureUpdateRequest')
   @ApiEnvelope('FeatureRow')
-  updateFeature(@Param('key') key: string, @Body() body: unknown) {
-    return this.catalogue.updateFeature(key, parseOrThrow(FeatureUpdateRequest, body));
+  updateFeature(@PlatformAuth() ctx: PlatformAuthContext, @Param('key') key: string, @Body() body: unknown) {
+    return this.catalogue.updateFeature(key, parseOrThrow(FeatureUpdateRequest, body), ctx.platformUserId);
   }
 
   // ── plans ──
@@ -143,13 +143,13 @@ export class PlatformBillingController {
   @ApiOperation({ summary: 'Edit or deactivate an add-on' })
   @ApiZodBody('AddonUpdateRequest')
   @ApiEnvelope('AddonRow')
-  updateAddon(@Param('id') id: string, @Body() body: unknown) {
-    return this.catalogue.updateAddon(uuidParam(id), parseOrThrow(AddonUpdateRequest, body));
+  updateAddon(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.catalogue.updateAddon(uuidParam(id), parseOrThrow(AddonUpdateRequest, body), ctx.platformUserId);
   }
 
   // ── tenant subscription ──
   @Get('tenants/:id/subscription')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Current subscription, add-ons, reminder schedule' })
   @ApiEnvelope('TenantSubscriptionView')
   subscription(@Param('id') id: string) {
@@ -158,6 +158,7 @@ export class PlatformBillingController {
 
   @Post('tenants/:id/subscription')
   @HttpCode(200)
+  @Idempotent()
   @ApiOperation({ summary: 'Assign a plan to an organization without a current subscription (paid or trial)' })
   @ApiZodBody('SubscriptionAssignRequest')
   @ApiEnvelope('SubscriptionSummary')
@@ -174,7 +175,7 @@ export class PlatformBillingController {
   }
 
   @Get('tenants/:id/subscription/preflight')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Plan-change preflight: limits usage would exceed, modules lost / gained (no change made)' })
   @ApiQuery({ name: 'planKey', required: true })
   @ApiEnvelope('PlanPreflight')
@@ -184,6 +185,7 @@ export class PlatformBillingController {
 
   @Post('tenants/:id/subscription/change-plan')
   @HttpCode(200)
+  @Idempotent()
   @ApiOperation({
     summary:
       'Upgrade / downgrade. Default NEXT_CYCLE (C.1 #7). Downgrade below usage → 409 QUOTA_EXCEEDED with ' +
@@ -210,6 +212,7 @@ export class PlatformBillingController {
 
   @Post('tenants/:id/subscription/renew')
   @HttpCode(200)
+  @Idempotent()
   @ApiOperation({ summary: 'Start the next period now (trial → paid conversion, or restart after expiry)' })
   @ApiZodBody('SubscriptionRenewRequest')
   @ApiEnvelope('SubscriptionSummary')
@@ -227,7 +230,7 @@ export class PlatformBillingController {
   }
 
   @Get('tenants/:id/subscription/history')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Subscription history (assign, plan changes, renewals, add-ons, payments, expiry)' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
@@ -240,6 +243,7 @@ export class PlatformBillingController {
 
   @Post('tenants/:id/subscription/addons')
   @HttpCode(200)
+  @Idempotent()
   @ApiOperation({ summary: 'Attach an add-on (quantity adds up when already attached)' })
   @ApiZodBody('AddonAttachRequest')
   @ApiEnvelope('TenantSubscriptionView')
@@ -268,7 +272,7 @@ export class PlatformBillingController {
 
   // ── payments ──
   @Get('tenants/:id/payments')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Manual payment records, newest first' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
@@ -281,18 +285,25 @@ export class PlatformBillingController {
 
   @Post('tenants/:id/payments')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Record a manual / offline payment (no gateway; append-only)' })
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'Record a manual / offline payment (append-only; Idempotency-Key honoured). amount > 0, paidOn not in the ' +
+      'future, currency = subscription currency; PAID only once the period is fully paid',
+  })
   @ApiZodBody('PaymentRecordRequest')
-  @ApiEnvelope('PaymentRow')
+  @ApiEnvelope('PaymentRecordResponse')
   recordPayment(@PlatformAuth() ctx: PlatformAuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.subscriptions.recordPayment(uuidParam(id), parseOrThrow(PaymentRecordRequest, body), actor(ctx));
   }
 
   // ── reminders ──
   @Get('renewal-reminders')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({
-    summary: 'Renewal reminders sent / failed / skipped, newest first (filters: tenant, due date range)',
+    summary:
+      'Renewal reminders: upcoming (SCHEDULED, computed) then sent / failed / skipped, newest due date first ' +
+      '(filters: tenant, due date range)',
   })
   @ApiQuery({ name: 'tenantId', required: false })
   @ApiQuery({ name: 'from', required: false })
@@ -302,48 +313,8 @@ export class PlatformBillingController {
   @ApiEnvelope('ReminderList', { paginated: true })
   async reminders(@Query() query: unknown) {
     const q = parseOrThrow(ReminderQuery, query);
-    const where = {
-      ...(q.tenantId ? { tenantId: q.tenantId } : {}),
-      ...(q.from || q.to
-        ? { dueOn: { ...(q.from ? { gte: dayToDate(q.from) } : {}), ...(q.to ? { lte: dayToDate(q.to) } : {}) } }
-        : {}),
-    };
-    const [rows, total] = await this.prisma.withPlatform((tx) =>
-      Promise.all([
-        tx.renewalReminder.findMany({
-          where,
-          orderBy: [{ dueOn: 'desc' }, { sentAt: 'desc' }],
-          skip: (q.page - 1) * q.pageSize,
-          take: q.pageSize,
-        }),
-        tx.renewalReminder.count({ where }),
-      ]),
-    );
-    const tenants = new Map(
-      (
-        await this.prisma.client.tenant.findMany({
-          where: { id: { in: [...new Set(rows.map((r) => r.tenantId))] } },
-          select: { id: true, code: true, name: true },
-        })
-      ).map((t) => [t.id, t]),
-    );
-    return paged(
-      rows.map((r) => ({
-        id: r.id,
-        tenantId: r.tenantId,
-        tenantCode: tenants.get(r.tenantId)?.code ?? '',
-        tenantName: tenants.get(r.tenantId)?.name ?? '',
-        subscriptionId: r.subscriptionId,
-        periodEnd: dateToDay(r.periodEnd),
-        daysBefore: r.daysBefore,
-        dueOn: dateToDay(r.dueOn),
-        status: r.status as 'SENT' | 'FAILED' | 'SKIPPED',
-        sentAt: r.sentAt.toISOString(),
-      })),
-      q.page,
-      q.pageSize,
-      total,
-    );
+    const r = await this.reminderList.list(q);
+    return paged(r.items, q.page, q.pageSize, r.total);
   }
 
   // ── jobs ──
@@ -362,40 +333,41 @@ export class PlatformBillingController {
         key: j.key,
         description: j.description,
         schedule: `daily after ${j.runAt}`,
-        lastRun: last
-          ? {
-              id: last.id,
-              runFor: dateToDay(last.runFor),
-              trigger: last.trigger,
-              status: last.status,
-              summary: last.summary ?? null,
-              error: last.error,
-              startedAt: last.startedAt.toISOString(),
-              finishedAt: last.finishedAt?.toISOString() ?? null,
-            }
-          : null,
+        lastRun: last ? jobRunView(last) : null,
       });
     }
     return out;
   }
 
+  @Get('jobs/runs/:runId')
+  @PlatformRead()
+  @ApiOperation({ summary: 'One job run (poll a manual run until it is no longer RUNNING)' })
+  @ApiEnvelope('JobRunRow')
+  async jobRun(@Param('runId') runId: string) {
+    const r = await this.scheduler.getRun(uuidParam(runId));
+    if (!r) throw new AppError('NOT_FOUND', 'Job run not found');
+    return r;
+  }
+
   @Post('jobs/:key/run')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Run a job now (optionally for a given business date); idempotent per date; audited' })
+  @ApiOperation({
+    summary:
+      'Run a job now, asynchronously (D4): asOf ≤ today in JOBS_TIMEZONE (else 400), optional tenantId scope; the run ' +
+      'is claimed and audited first (409 CONFLICT JOB_RUNNING while one runs) and its id returned — poll ' +
+      'GET /platform/jobs/runs/:id',
+  })
   @ApiZodBody('JobRunRequest')
   @ApiEnvelope('JobRunResponse')
   async runJob(@PlatformAuth() ctx: PlatformAuthContext, @Param('key') key: string, @Body() body: unknown) {
-    const { asOf, reason } = parseOrThrow(JobRunRequest, body);
+    const { asOf, reason, tenantId } = parseOrThrow(JobRunRequest, body);
     if (!this.scheduler.jobs().some((j) => j.key === key)) throw new AppError('NOT_FOUND', 'Unknown job');
-    const r = await this.scheduler.runNow(key, { asOf, trigger: 'MANUAL', triggeredBy: ctx.platformUserId });
-    await this.audit.record(this.prisma.client, {
-      actorPlatformUserId: ctx.platformUserId,
-      action: 'platform.job.run',
-      entity: 'platform_job',
-      entityId: key,
+    return this.scheduler.runNow(key, {
+      asOf,
+      tenantId: tenantId ?? null,
       reason,
-      after: { runId: r.id, runFor: r.runFor, status: r.status },
+      trigger: 'MANUAL',
+      triggeredBy: ctx.platformUserId,
     });
-    return r;
   }
 }

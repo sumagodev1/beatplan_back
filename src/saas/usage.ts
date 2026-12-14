@@ -9,6 +9,8 @@ import { LIMIT_KEYS } from './entitlements.js';
  */
 export interface HierarchyLevelSource {
   usersAtLevel(tx: Tx, treeKey: string, levelOrder: number): Promise<number>;
+  /** Active users per `${treeKey}:${levelOrder}` in one query */
+  usersPerLevel(tx: Tx): Promise<Map<string, number>>;
   depthUsed(tx: Tx): Promise<number>;
 }
 
@@ -18,6 +20,14 @@ export const interimLevelSource: HierarchyLevelSource = {
       SELECT count(*)::bigint AS n FROM interim_user_levels l JOIN users u ON u.tenant_id = l.tenant_id AND u.id = l.user_id
       WHERE l.tree_key = ${treeKey} AND l.level_order = ${levelOrder} AND u.status = 'ACTIVE'`;
     return Number(rows[0]?.n ?? 0);
+  },
+  async usersPerLevel(tx) {
+    const rows = await tx.$queryRaw<{ tree_key: string; level_order: number; n: bigint }[]>`
+      SELECT l.tree_key, l.level_order, count(*)::bigint AS n
+        FROM interim_user_levels l JOIN users u ON u.tenant_id = l.tenant_id AND u.id = l.user_id
+       WHERE u.status = 'ACTIVE'
+       GROUP BY l.tree_key, l.level_order`;
+    return new Map(rows.map((r) => [`${r.tree_key}:${r.level_order}`, Number(r.n)]));
   },
   async depthUsed(tx) {
     const rows = await tx.$queryRaw<{ d: number | null }[]>`
@@ -29,14 +39,29 @@ export const interimLevelSource: HierarchyLevelSource = {
   },
 };
 
-/** Module → number of stored business records (for downgrade preflight "affected records"). Technical mapping. */
-async function moduleData(tx: Tx): Promise<Record<string, number>> {
+/** Stored business records per metric (technical: the metric set is closed — one per business table). */
+async function recordMetrics(tx: Tx): Promise<Record<string, number>> {
   const [visits, attendance, customers] = await Promise.all([
     tx.visit.count({ where: { deletedAt: null } }),
     tx.attendanceDay.count({ where: { deletedAt: null } }),
     tx.customer.count({ where: { deletedAt: null } }),
   ]);
-  return { visits, attendance, customers, beat_planning: visits };
+  return { visits, attendance, customers };
+}
+
+/**
+ * Module → number of stored business records (downgrade preflight "affected records"). Which metric belongs to which
+ * module is data: feature_catalogue.usage_metric (C-L6; e.g. beat_planning → visits).
+ */
+async function moduleData(tx: Tx): Promise<Record<string, number>> {
+  const [metrics, modules] = await Promise.all([
+    recordMetrics(tx),
+    tx.featureCatalogue.findMany({
+      where: { kind: 'MODULE', usageMetric: { not: null } },
+      select: { key: true, usageMetric: true },
+    }),
+  ]);
+  return Object.fromEntries(modules.map((m) => [m.key, metrics[m.usageMetric!] ?? 0]));
 }
 
 export type TenantUsage = {

@@ -6,6 +6,7 @@ import {
   type Harness,
   login,
   platformLogin,
+  runJobAndWait,
   type Session,
   seedTestTenant,
   syncOp,
@@ -282,12 +283,12 @@ describeDb('Phase 3 — entitlements and quotas: module blocking, user quotas, o
   it('usage and dashboard endpoints; tenant tokens and unknown tenants are refused', async () => {
     const T = await seedTestTenant(h, 'DSH');
     await login(h, T.code);
-    await h
-      .http()
-      .post(`${api}/platform/jobs/usage.metering/run`)
-      .set(sa.headers)
-      .send({ asOf: todayIn('Asia/Kolkata'), reason: 'Dashboard test' })
-      .expect(200);
+    // D4: manual runs are asynchronous — wait for the run to finish.
+    const run = await runJobAndWait(h, sa.headers, 'usage.metering', {
+      asOf: todayIn('Asia/Kolkata'),
+      reason: 'Dashboard test',
+    });
+    expect(run.body.data.status).toBe('SUCCEEDED');
     const usage = await platform.get(`/tenants/${T.tenantId}/usage`, viewer).expect(200);
     expect(usage.body.data.current).toMatchObject({ activeUsers: expect.any(Number) });
     const dash = await platform.get('/dashboard', viewer).expect(200);

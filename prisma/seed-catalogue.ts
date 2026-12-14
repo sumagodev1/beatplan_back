@@ -91,11 +91,19 @@ export const SYSTEM_ROLES = [
 
 type Kind = 'MODULE' | 'LIMIT' | 'FEATURE';
 /** Entitlement catalogue (C-17 module union; S04-117 dimensions). */
-export const FEATURE_CATALOGUE: { key: string; kind: Kind; category: string; en: string; unit?: string }[] = [
-  { key: 'beat_planning', kind: 'MODULE', category: 'CORE', en: 'Beat planning' },
-  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits' },
-  { key: 'attendance', kind: 'MODULE', category: 'CORE', en: 'Attendance' },
-  { key: 'customers', kind: 'MODULE', category: 'CORE', en: 'Customers' },
+export const FEATURE_CATALOGUE: {
+  key: string;
+  kind: Kind;
+  category: string;
+  en: string;
+  unit?: string;
+  /** MODULE: stored-record metric telling the module holds data (downgrade preflight) */
+  usageMetric?: 'visits' | 'attendance' | 'customers';
+}[] = [
+  { key: 'beat_planning', kind: 'MODULE', category: 'CORE', en: 'Beat planning', usageMetric: 'visits' },
+  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits' },
+  { key: 'attendance', kind: 'MODULE', category: 'CORE', en: 'Attendance', usageMetric: 'attendance' },
+  { key: 'customers', kind: 'MODULE', category: 'CORE', en: 'Customers', usageMetric: 'customers' },
   { key: 'gps_tracking', kind: 'MODULE', category: 'CORE', en: 'GPS tracking' },
   { key: 'targets', kind: 'MODULE', category: 'CORE', en: 'Targets' },
   { key: 'tasks', kind: 'MODULE', category: 'CORE', en: 'Tasks' },
@@ -269,8 +277,26 @@ export const STANDARD_TEMPLATE_BUNDLE = {
 /** Upserts the whole platform catalogue. Existing rows keep Super Admin edits except the seeded definitions. */
 export async function seedPlatformCatalogue(prisma: PrismaClient) {
   for (const [i, f] of FEATURE_CATALOGUE.entries()) {
-    const data = { kind: f.kind, category: f.category, labels: { en: f.en }, unit: f.unit ?? null, sortOrder: i + 1 };
-    await prisma.featureCatalogue.upsert({ where: { key: f.key }, create: { key: f.key, ...data }, update: {} });
+    const data = {
+      kind: f.kind,
+      category: f.category,
+      labels: { en: f.en },
+      unit: f.unit ?? null,
+      sortOrder: i + 1,
+      usageMetric: f.usageMetric ?? null,
+    };
+    await prisma.featureCatalogue.upsert({
+      where: { key: f.key },
+      create: { key: f.key, ...data },
+      // Existing rows keep Super Admin edits; only a missing usage metric is filled in.
+      update: {},
+    });
+    if (f.usageMetric) {
+      await prisma.featureCatalogue.updateMany({
+        where: { key: f.key, usageMetric: null },
+        data: { usageMetric: f.usageMetric },
+      });
+    }
   }
   for (const p of PLANS) {
     const id = seedUuid(`plan:${p.key}`);

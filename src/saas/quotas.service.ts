@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
 import type { z } from 'zod';
 import type {
   EntitlementHistoryQuery,
@@ -22,6 +24,9 @@ import { currentUsage, interimLevelSource, type TenantUsage, usedFor } from './u
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
 
+/** A latest usage row older than this is stale (metering stopped) and not summed on the dashboard. */
+const USAGE_STALE_DAYS = 3;
+
 const usageNow = (u: TenantUsage) => ({
   activeUsers: u.activeUsers,
   totalUsers: u.totalUsers,
@@ -29,6 +34,11 @@ const usageNow = (u: TenantUsage) => ({
   maxDevicesOfOneUser: u.maxDevicesOfOneUser,
   storageGb: u.storageGb,
 });
+
+const labelsOf = (j: unknown): Record<string, string> =>
+  j && typeof j === 'object'
+    ? Object.fromEntries(Object.entries(j).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
 
 function valueOf(e: EffectiveEntitlements, key: string): unknown {
   if (key in e.limits) return e.limits[key];
@@ -49,6 +59,7 @@ export class QuotasService {
     private readonly config: TenantConfigService,
     private readonly platformAudit: PlatformAuditService,
     private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly appConfig: AppConfig,
   ) {}
 
   private async tenant(tenantId: string): Promise<Tenant> {
@@ -57,25 +68,28 @@ export class QuotasService {
     return t;
   }
 
+  /** Level quotas with the active users per level — one grouped query, not one per level (C-L4). */
   private async levelQuotaRows(tx: Tx) {
-    const rows = await tx.tenantHierarchyQuota.findMany({ orderBy: [{ treeKey: 'asc' }, { levelOrder: 'asc' }] });
-    const out = [];
-    for (const q of rows) {
-      out.push({
-        treeKey: q.treeKey,
-        levelOrder: q.levelOrder,
-        levelName: q.levelName,
-        maxUsersInLevel: q.maxUsersInLevel,
-        maxUsersPerNode: q.maxUsersPerNode,
-        maxChildNodes: q.maxChildNodes,
-        usersAtLevel: await interimLevelSource.usersAtLevel(tx, q.treeKey, q.levelOrder),
-      });
-    }
-    return out;
+    const [rows, counts] = await Promise.all([
+      tx.tenantHierarchyQuota.findMany({ orderBy: [{ treeKey: 'asc' }, { levelOrder: 'asc' }] }),
+      interimLevelSource.usersPerLevel(tx),
+    ]);
+    return rows.map((q) => ({
+      treeKey: q.treeKey,
+      levelOrder: q.levelOrder,
+      levelName: q.levelName,
+      maxUsersInLevel: q.maxUsersInLevel,
+      maxUsersPerNode: q.maxUsersPerNode,
+      maxChildNodes: q.maxChildNodes,
+      usersAtLevel: counts.get(`${q.treeKey}:${q.levelOrder}`) ?? 0,
+    }));
   }
 
-  /** Effective entitlements of one organization, each with its deciding layer (PLAN / ADDON / OVERRIDE). */
-  async entitlements(tenantId: string) {
+  /**
+   * Effective entitlements of one organization, each with its deciding layer (PLAN / ADDON / OVERRIDE) and catalogue
+   * labels. `forOrganization` (GET /admin/entitlements): the Super Admin's override reasons are left out (D2 / L5).
+   */
+  async entitlements(tenantId: string, opts: { forOrganization?: boolean } = {}) {
     const tenant = await this.tenant(tenantId);
     const snap = await this.entitlementService.snapshot(tenant);
     return this.prisma.withTenant(tenantId, async (tx) => {
@@ -115,6 +129,7 @@ export class QuotasService {
         return {
           key: c.key,
           kind,
+          labels: labelsOf(c.labels),
           enabled: kind === 'LIMIT' ? limit === null || limit > 0 : v === true,
           limit,
           used: kind === 'LIMIT' ? usedFor(c.key, usage) : null,
@@ -134,7 +149,7 @@ export class QuotasService {
           enabled: o.enabled,
           limitValue: o.limitValue,
           unlimited: o.unlimited,
-          reason: o.reason,
+          ...(opts.forOrganization ? {} : { reason: o.reason }),
           updatedAt: o.updatedAt.toISOString(),
         })),
         levelQuotas,
@@ -425,9 +440,15 @@ export class QuotasService {
     });
   }
 
-  /** Super Admin dashboard (SA-01): organizations, subscriptions, renewals due, billable users, device builds. */
+  /**
+   * Super Admin dashboard (SA-01): organizations, subscriptions, renewals due, billable users, device builds. "Today"
+   * is the platform business day (JOBS_TIMEZONE). Usage sums take the latest usage_daily row of each organization that
+   * is not ARCHIVED and whose row is recent (≤ USAGE_STALE_DAYS old) — archived / long-unmetered organizations are not
+   * billed (C-L8).
+   */
   async dashboard() {
-    const today = todayIn('UTC');
+    const today = todayIn(this.appConfig.JOBS_TIMEZONE);
+    const usageFrom = dayToDate(addDays(today, -USAGE_STALE_DAYS));
     const horizon = addDays(today, 30);
     const [byStatus, plans, maintenance] = await Promise.all([
       this.prisma.client.tenant.groupBy({ by: ['status'], _count: { _all: true } }),
@@ -454,8 +475,11 @@ export class QuotasService {
             active_devices: number;
             device_builds: Record<string, Record<string, number>>;
           }[]
-        >`SELECT DISTINCT ON (tenant_id) date, active_users_period, active_users_day, active_devices, device_builds
-            FROM usage_daily ORDER BY tenant_id, date DESC`,
+        >`SELECT DISTINCT ON (u.tenant_id) u.date, u.active_users_period, u.active_users_day, u.active_devices,
+                  u.device_builds
+             FROM usage_daily u JOIN tenants t ON t.id = u.tenant_id
+            WHERE t.status <> 'ARCHIVED' AND u.date >= ${usageFrom}::date
+            ORDER BY u.tenant_id, u.date DESC`,
       ]);
       const tenants = new Map(
         (

@@ -11,7 +11,6 @@ import type {
   PlanUpdateRequest,
 } from '../contracts/billing.js';
 import { AppError } from '../common/errors/app-error.js';
-import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type {
   Addon,
@@ -21,9 +20,24 @@ import type {
   SubscriptionPlan,
 } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
-import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { EntitlementSyncService } from './entitlement-sync.service.js';
-import type { EffectiveEntitlements } from './entitlements.js';
+import { PrismaService, scopeTxToTenant, type Tx } from '../prisma/prisma.service.js';
+import { loadCurrentSubscription } from './subscription-view.js';
+import { depthOf, type EntitlementChange, EntitlementSyncService } from './entitlement-sync.service.js';
+import { type EffectiveEntitlements, LIMIT_KEYS } from './entitlements.js';
+import { findPrice } from './pricing.js';
+import { currentUsage, usedFor } from './usage.js';
+
+type CatalogueChange = {
+  /** Catalogue writes (platform tables) */
+  apply: (tx: Tx) => Promise<void>;
+  source: EntitlementChange['source'];
+  reason: string;
+  actorId: string | null;
+  /** Plan edits: refuse limits lowered below an organization's usage unless forced (409 QUOTA_EXCEEDED) */
+  preflight?: { force: boolean };
+  /** Plan price edits: every organization on / scheduled to the plan must still have a price (400) */
+  priceCheckPlanId?: string;
+};
 
 const labels = (j: unknown): Record<string, string> =>
   j && typeof j === 'object'
@@ -110,22 +124,142 @@ export class CatalogueService {
     }
   }
 
-  async updateFeature(key: string, input: z.infer<typeof FeatureUpdateRequest>) {
-    return this.prisma.client.$transaction(async (tx) => {
-      const f = await tx.featureCatalogue.findUnique({ where: { key } });
-      if (!f) throw new AppError('NOT_FOUND', 'Feature not found');
-      const { reason, ...data } = input;
-      const updated = await tx.featureCatalogue.update({ where: { key }, data });
-      await this.audit.record(tx, {
-        action: 'platform.feature.updated',
-        entity: 'feature_catalogue',
-        entityId: key,
-        before: featureRow(f),
-        after: featureRow(updated),
-        reason,
-      });
-      return featureRow(updated);
+  /**
+   * Edits a catalogue key. (De)activating it changes the effective entitlements of every organization (inactive keys
+   * are ignored by the resolver), so every organization with a current subscription gets entitlement history, a new
+   * entitlement_version and a config bump in the SAME transaction (S-M6 / F7).
+   */
+  async updateFeature(key: string, input: z.infer<typeof FeatureUpdateRequest>, actorId: string | null = null) {
+    const f = await this.prisma.client.featureCatalogue.findUnique({ where: { key } });
+    if (!f) throw new AppError('NOT_FOUND', 'Feature not found');
+    const { reason, ...data } = input;
+    const affectsEntitlements = input.isActive !== undefined && input.isActive !== f.isActive;
+    const tenantIds = affectsEntitlements ? await this.tenantsWithCurrentSubscription() : [];
+    let updated: FeatureCatalogue = f;
+    await this.changeCatalogue(tenantIds, {
+      source: 'PLAN_EDIT',
+      reason,
+      actorId,
+      apply: async (tx) => {
+        updated = await tx.featureCatalogue.update({ where: { key }, data });
+        await this.audit.record(tx, {
+          actorPlatformUserId: actorId,
+          action: 'platform.feature.updated',
+          entity: 'feature_catalogue',
+          entityId: key,
+          before: featureRow(f),
+          after: featureRow(updated),
+          reason,
+          metadata: { affectedTenants: tenantIds.length },
+        });
+      },
     });
+    return featureRow(updated);
+  }
+
+  private async tenantsWithCurrentSubscription(where: { planId?: string } = {}) {
+    const rows = await this.prisma.withPlatform((tx) =>
+      tx.tenantSubscription.findMany({
+        where: {
+          status: { in: ['TRIAL', 'ACTIVE'] },
+          ...(where.planId ? { OR: [{ planId: where.planId }, { scheduledPlanId: where.planId }] } : {}),
+        },
+        select: { tenantId: true },
+      }),
+    );
+    return [...new Set(rows.map((r) => r.tenantId))];
+  }
+
+  /**
+   * One transaction for a catalogue change and its effect on every affected organization (S-M6 / C-M5 / F7 / F8):
+   * effective entitlements of each organization before → catalogue write → (preflight / price check) → entitlement
+   * history + entitlement_version + config bump per organization. Nothing is left half-applied: a failure (or a
+   * refused preflight) rolls the catalogue change back too.
+   */
+  private async changeCatalogue(tenantIds: string[], change: CatalogueChange) {
+    await this.prisma.client.$transaction(
+      async (tx) => {
+        const before = new Map<string, EffectiveEntitlements>();
+        for (const t of tenantIds) {
+          await scopeTxToTenant(tx, t);
+          before.set(t, await this.sync.before(tx, t));
+        }
+        await change.apply(tx);
+        const refused: { tenantId: string; code: string; violations: unknown[] }[] = [];
+        const noPrice: { path: string; message: string }[] = [];
+        for (const t of tenantIds) {
+          await scopeTxToTenant(tx, t);
+          if (change.preflight) {
+            const v = await this.limitViolations(tx, before.get(t)!, await this.sync.before(tx, t));
+            if (v.length) {
+              const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: t }, select: { code: true } });
+              refused.push({ tenantId: t, code: tenant.code, violations: v });
+            }
+          }
+          if (change.priceCheckPlanId) noPrice.push(...(await this.missingPrices(tx, t, change.priceCheckPlanId)));
+        }
+        if (noPrice.length) {
+          throw new AppError('VALIDATION_FAILED', 'Organizations on this plan would have no price', noPrice);
+        }
+        if (refused.length && !change.preflight?.force) {
+          throw new AppError(
+            'QUOTA_EXCEEDED',
+            'The new limits are below the usage of some organizations; fix them or force with a remediation plan',
+            { preflight: { ok: false, organizations: refused, dataDeleted: false } },
+          );
+        }
+        if (refused.length) {
+          await this.audit.record(tx, {
+            actorPlatformUserId: change.actorId,
+            action: 'platform.plan.downgrade_forced',
+            entity: 'subscription_plan',
+            entityId: change.priceCheckPlanId ?? null,
+            after: { organizations: refused },
+            reason: change.reason,
+          });
+        }
+        const actor: EntitlementChange['actor'] = change.actorId
+          ? { type: 'PLATFORM_USER', id: change.actorId }
+          : { type: 'SYSTEM' };
+        for (const t of tenantIds) {
+          await scopeTxToTenant(tx, t);
+          await this.sync.after(tx, t, before.get(t)!, { source: change.source, reason: change.reason, actor });
+        }
+      },
+      { timeout: Math.max(15_000, tenantIds.length * 2_000), maxWait: 5_000 },
+    );
+  }
+
+  private async limitViolations(tx: Tx, before: EffectiveEntitlements, after: EffectiveEntitlements) {
+    const usage = await currentUsage(tx);
+    const out: { featureKey: string; used: number; currentLimit: number | null; newLimit: number }[] = [];
+    for (const [key, next] of Object.entries(after.limits)) {
+      const prev = before.limits[key];
+      const used = usedFor(key, usage);
+      if (next === null || used === null || used <= next) continue;
+      if (prev !== null && prev !== undefined && prev <= next) continue; // not lowered by this change
+      out.push({ featureKey: key, used, currentLimit: prev ?? null, newLimit: next });
+    }
+    return out;
+  }
+
+  /** Price check of one organization against a plan it is on or scheduled to (cycle + depth band on that plan). */
+  private async missingPrices(tx: Tx, tenantId: string, planId: string) {
+    const sub = await loadCurrentSubscription(tx, tenantId);
+    if (!sub || (sub.status !== 'TRIAL' && sub.status !== 'ACTIVE')) return [];
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+    const wants: { cycle: typeof sub.billingCycle }[] = [];
+    if (sub.planId === planId) wants.push({ cycle: sub.billingCycle });
+    if (sub.scheduledPlanId === planId) wants.push({ cycle: sub.scheduledBillingCycle ?? sub.billingCycle });
+    const out: { path: string; message: string }[] = [];
+    for (const w of wants) {
+      const e = await this.sync.before(tx, tenantId, { planId });
+      const levels = depthOf(e.limits[LIMIT_KEYS.maxHierarchyLevels], tenant.maxHierarchyLevels);
+      if (!(await findPrice(tx, planId, w.cycle, levels))) {
+        out.push({ path: 'prices', message: `no ${w.cycle} price for ${levels} levels (organization ${tenant.code})` });
+      }
+    }
+    return out;
   }
 
   // ── plans ──
@@ -293,7 +427,10 @@ export class CatalogueService {
 
   /**
    * Edits a plan. A new entitlement set applies to every organization on the plan at once: each one gets
-   * entitlement_history rows, a new entitlement_version and (if anything changed) a config_version bump.
+   * entitlement_history rows, a new entitlement_version and (if anything changed) a config_version bump — in the same
+   * transaction as the plan change (C-M5). Limits lowered below an organization's usage → 409 QUOTA_EXCEEDED
+   * (details.preflight) unless force + remediationPlan. A price list that leaves an organization on (or scheduled to)
+   * the plan without a price for its cycle and depth band → 400 (C-M9).
    */
   async updatePlan(id: string, input: z.infer<typeof PlanUpdateRequest>, actorId: string) {
     const plan = await this.prisma.client.subscriptionPlan.findUnique({
@@ -303,54 +440,36 @@ export class CatalogueService {
     if (!plan) throw new AppError('NOT_FOUND', 'Plan not found');
     if (input.entitlements) await this.validateEntitlements(input.entitlements);
     if (input.prices) this.validatePrices(input.prices);
-
-    const tenantIds = input.entitlements
-      ? (
-          await this.prisma.withPlatform((tx) =>
-            tx.tenantSubscription.findMany({
-              where: { planId: id, status: { in: ['TRIAL', 'ACTIVE'] } },
-              select: { tenantId: true },
-            }),
-          )
-        ).map((s) => s.tenantId)
-      : [];
-    const before = new Map<string, EffectiveEntitlements>();
-    for (const t of tenantIds) before.set(t, await this.prisma.withTenant(t, (tx) => this.sync.before(tx, t)));
-
-    await this.prisma.client.$transaction(async (tx) => {
-      const { reason, entitlements, prices, ...fields } = input;
-      await tx.subscriptionPlan.update({
-        where: { id },
-        data: { ...fields, ...(entitlements || prices ? { version: { increment: 1 } } : {}) },
-      });
-      await this.writeChildren(tx, id, entitlements, prices);
-      await this.audit.record(tx, {
-        action: 'platform.plan.updated',
-        entity: 'subscription_plan',
-        entityId: id,
-        before: {
-          ...fields,
-          entitlements: entitlements ? plan.entitlements : undefined,
-          prices: prices ? plan.prices.map((p) => ({ ...p, amount: p.amount.toFixed(2) })) : undefined,
-        },
-        after: input,
-        reason,
-        metadata: { affectedTenants: tenantIds.length },
-      });
+    const { reason, entitlements, prices, force, remediationPlan, ...fields } = input;
+    const tenantIds = entitlements || prices ? await this.tenantsWithCurrentSubscription({ planId: id }) : [];
+    await this.changeCatalogue(tenantIds, {
+      source: 'PLAN_EDIT',
+      reason,
+      actorId,
+      preflight: entitlements ? { force } : undefined,
+      priceCheckPlanId: id,
+      apply: async (tx) => {
+        await tx.subscriptionPlan.update({
+          where: { id },
+          data: { ...fields, ...(entitlements || prices ? { version: { increment: 1 } } : {}) },
+        });
+        await this.writeChildren(tx, id, entitlements, prices);
+        await this.audit.record(tx, {
+          actorPlatformUserId: actorId,
+          action: 'platform.plan.updated',
+          entity: 'subscription_plan',
+          entityId: id,
+          before: {
+            ...fields,
+            entitlements: entitlements ? plan.entitlements : undefined,
+            prices: prices ? plan.prices.map((p) => ({ ...p, amount: p.amount.toFixed(2) })) : undefined,
+          },
+          after: { ...input, remediationPlan: remediationPlan ?? undefined },
+          reason,
+          metadata: { affectedTenants: tenantIds.length },
+        });
+      },
     });
-    for (const t of tenantIds) {
-      try {
-        await this.prisma.withTenant(t, (tx) =>
-          this.sync.after(tx, t, before.get(t)!, {
-            source: 'PLAN_EDIT',
-            reason: input.reason,
-            actor: { type: 'PLATFORM_USER', id: actorId },
-          }),
-        );
-      } catch (e) {
-        logger.error({ err: e, tenantId: t, planId: id }, 'entitlement sync after plan edit failed');
-      }
-    }
     return this.getPlan(id);
   }
 
@@ -397,24 +516,51 @@ export class CatalogueService {
     }
   }
 
-  async updateAddon(id: string, input: z.infer<typeof AddonUpdateRequest>) {
-    return this.prisma.client.$transaction(async (tx) => {
-      const a = await tx.addon.findUnique({ where: { id } });
-      if (!a) throw new AppError('NOT_FOUND', 'Add-on not found');
-      const { reason, prices, ...fields } = input;
-      const updated = await tx.addon.update({
-        where: { id },
-        data: { ...fields, ...(prices ? { prices: prices } : {}) },
-      });
-      await this.audit.record(tx, {
-        action: 'platform.addon.updated',
-        entity: 'addon',
-        entityId: id,
-        before: addonRow(a),
-        after: addonRow(updated),
-        reason,
-      });
-      return addonRow(updated);
+  /**
+   * Edits an add-on. A new limitIncrement changes the effective limit of every organization holding the add-on, so
+   * those organizations get history + entitlement_version + config bump in the same transaction (S-M6 / F8).
+   */
+  async updateAddon(id: string, input: z.infer<typeof AddonUpdateRequest>, actorId: string | null = null) {
+    const a = await this.prisma.client.addon.findUnique({ where: { id } });
+    if (!a) throw new AppError('NOT_FOUND', 'Add-on not found');
+    const { reason, prices, ...fields } = input;
+    const affects = input.limitIncrement !== undefined && input.limitIncrement !== a.limitIncrement;
+    const tenantIds = affects
+      ? [
+          ...new Set(
+            (
+              await this.prisma.withPlatform((tx) =>
+                tx.tenantSubscriptionAddon.findMany({
+                  where: { addonId: id, status: 'ACTIVE' },
+                  select: { tenantId: true },
+                }),
+              )
+            ).map((r) => r.tenantId),
+          ),
+        ]
+      : [];
+    let updated: Addon = a;
+    await this.changeCatalogue(tenantIds, {
+      source: 'ADDON',
+      reason,
+      actorId,
+      apply: async (tx) => {
+        updated = await tx.addon.update({
+          where: { id },
+          data: { ...fields, ...(prices ? { prices: prices } : {}) },
+        });
+        await this.audit.record(tx, {
+          actorPlatformUserId: actorId,
+          action: 'platform.addon.updated',
+          entity: 'addon',
+          entityId: id,
+          before: addonRow(a),
+          after: addonRow(updated),
+          reason,
+          metadata: { affectedTenants: tenantIds.length },
+        });
+      },
     });
+    return addonRow(updated);
   }
 }

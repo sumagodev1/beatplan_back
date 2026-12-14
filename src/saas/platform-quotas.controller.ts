@@ -11,7 +11,7 @@ import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
-import { PlatformRead, SUPER_ADMIN } from '../platform/platform-roles.js';
+import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { QuotasService } from './quotas.service.js';
 
 /** Super Admin: effective entitlements, overrides, level quotas, entitlement history, usage, dashboard. */
@@ -32,7 +32,7 @@ export class PlatformQuotasController {
   }
 
   @Get('tenants/:id/entitlements')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Effective modules / limits / features with source layer, usage, overrides, level quotas' })
   @ApiEnvelope('TenantEntitlements')
   entitlements(@Param('id') id: string) {
@@ -55,7 +55,7 @@ export class PlatformQuotasController {
   }
 
   @Get('tenants/:id/entitlements/history')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Entitlement history: key, previous / new value, source, effective date, actor' })
   @ApiQuery({ name: 'featureKey', required: false })
   @ApiQuery({ name: 'page', required: false })
@@ -68,7 +68,7 @@ export class PlatformQuotasController {
   }
 
   @Get('tenants/:id/quotas')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Per-level user quotas with current users at each level' })
   @ApiEnvelope('LevelQuotaList')
   levelQuotas(@Param('id') id: string) {
@@ -91,7 +91,7 @@ export class PlatformQuotasController {
   }
 
   @Get('tenants/:id/usage')
-  @PlatformRead()
+  @PlatformTenantRead()
   @ApiOperation({ summary: 'Current usage and daily metering rows (default: last 30 days)' })
   @ApiQuery({ name: 'from', required: false })
   @ApiQuery({ name: 'to', required: false })

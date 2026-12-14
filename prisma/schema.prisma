@@ -70,6 +70,8 @@ model TenantStatusTransition {
   action          String
   revokesSessions Boolean      @default(false) @map("revokes_sessions")
   requiresReason  Boolean      @default(true) @map("requires_reason")
+  /// The organization must hold a current (TRIAL / ACTIVE) subscription to take this transition (e.g. → ACTIVE)
+  requiresActiveSubscription Boolean @default(false) @map("requires_active_subscription")
   labels          Json         @default("{}")
 
   @@id([fromStatus, toStatus])
@@ -103,6 +105,9 @@ model FeatureCatalogue {
   unit        String?
   sortOrder   Int      @default(0) @map("sort_order")
   isActive    Boolean  @default(true) @map("is_active")
+  /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
+  /// used by the downgrade preflight. Data, not code (C-L6).
+  usageMetric String?  @map("usage_metric")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -182,6 +187,7 @@ model PlatformIdempotencyRecord {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([platformUserId, key])
+  @@index([expiresAt])
   @@map("platform_idempotency_records")
 }
 
@@ -632,6 +638,7 @@ model LoginHistory {
 
   /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (login_history_user_fk)
   @@index([tenantId, userId, createdAt])
+  @@index([tenantId, createdAt])
   @@map("login_history")
 }
 
@@ -645,11 +652,16 @@ model Role {
   /// Login channel of the role: WEB / MOBILE / BOTH (until the Phase 4 permission → channel calculation).
   channel        String   @default("MOBILE")
   isSystem       Boolean  @default(false) @map("is_system_role")
+  /// Row version (+1 on every change, incl. configuration rollback) for delta sync / optimistic checks.
+  version        Int      @default(1)
+  /// Soft delete (configuration rollback never hard-deletes a role). Key uniqueness is a partial unique index
+  /// roles_tenant_key_live_uq (tenant_id, key) WHERE deleted_at IS NULL — raw SQL in 20261214160100_phase3_review_settings.
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
-  @@unique([tenantId, key])
+  @@index([tenantId, key])
   @@map("roles")
 }
 
@@ -838,6 +850,7 @@ model ProcessedSyncOperation {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
+  @@index([tenantId, createdAt])
   @@map("processed_sync_operations")
 }
 
@@ -1074,7 +1087,7 @@ model RenewalReminder {
   periodEnd      DateTime @map("period_end") @db.Date
   daysBefore     Int      @map("days_before")
   dueOn          DateTime @map("due_on") @db.Date
-  /// SENT | FAILED | SKIPPED (superseded by a later reminder after a missed run)
+  /// SENDING (claimed, delivery in progress) | SENT | FAILED | SKIPPED (superseded by a later reminder after a missed run)
   status         String
   channel        String   @default("EMAIL")
   recipient      String?
@@ -1098,6 +1111,15 @@ model PlatformJobRun {
   startedAt   DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
   finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
   triggeredBy String?   @map("triggered_by") @db.Uuid
+  /// Lease of a RUNNING run, extended by the heartbeat; an expired lease = crashed run (may be taken over)
+  heartbeatAt DateTime? @map("heartbeat_at") @db.Timestamptz(3)
+  leaseUntil  DateTime? @map("lease_until") @db.Timestamptz(3)
+  attempt     Int       @default(1)
+  /// FAILED scheduled runs are retried with backoff from this time
+  nextRetryAt DateTime? @map("next_retry_at") @db.Timestamptz(3)
+  /// Manual run scoped to one organization (null = all). Not named tenant_id: platform table without RLS
+  scopeTenantId String? @map("scope_tenant_id") @db.Uuid
+  reason      String?
 
   @@index([jobKey, startedAt])
   @@map("platform_job_runs")
@@ -1171,4 +1193,17 @@ model SupportAccessGrant {
   @@index([tenantId, expiresAt])
   @@index([platformUserId, expiresAt])
   @@map("support_access_grants")
+}
+
+/// Notification templates per key and locale (C-L6: user-facing text is data, en / hi / mr). Placeholders {{name}}.
+model NotificationTemplate {
+  key       String
+  locale    String
+  subject   String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([key, locale])
+  @@map("notification_templates")
 }

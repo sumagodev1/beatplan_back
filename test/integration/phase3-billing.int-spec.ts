@@ -10,6 +10,7 @@ import {
   type Harness,
   login,
   platformLogin,
+  runJobAndWait,
   seedTestTenant,
   uniqueCode,
   wizardPayload,
@@ -42,8 +43,12 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
   const get = (path: string, who: SA = sa) => h.http().get(`${api}/platform${path}`).set(who.headers);
   const post = (path: string, body: object, who: SA = sa) =>
     h.http().post(`${api}/platform${path}`).set(who.headers).send(body);
-  const runJob = (key: string, asOf: string) =>
-    post(`/jobs/${key}/run`, { asOf, reason: 'Integration test run' }).expect(200);
+  // D4: manual runs are asynchronous — wait for the run to finish.
+  const runJob = async (key: string, asOf: string) => {
+    const r = await runJobAndWait(h, sa.headers, key, { asOf, reason: 'Integration test run' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r;
+  };
 
   it('catalogue: viewers read plans / features / add-ons; only Super Admin creates; duplicates refused', async () => {
     const plans = await get('/plans', viewer).expect(200);
@@ -95,9 +100,11 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
 
   it('upgrade takes effect from the next cycle; the expiry job applies it on renewal (C.1 #7)', async () => {
     const t = await onboard({ subscription: { startDate: '2027-01-01' } });
+    // D5: paidOn must not be in the future and PAID needs the full period price.
+    const price = (await get(`/tenants/${t.id}/subscription`).expect(200)).body.data.current.priceAmount as string;
     await post(`/tenants/${t.id}/payments`, {
-      amount: '4999',
-      paidOn: '2027-01-02',
+      amount: price,
+      paidOn: '2026-12-01',
       method: 'BANK_TRANSFER',
       reference: 'NEFT-1',
       reason: 'January invoice paid',
@@ -251,9 +258,20 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
       reason: 'December payment',
     }).expect(200);
     expect(p.body.data).toMatchObject({ amount: '1999.50', currency: 'INR', method: 'UPI', gateway: 'MANUAL' });
+    // D5: a partial payment keeps PENDING; PAID once the period price is covered.
+    const price = (await get(`/tenants/${t.id}/subscription`).expect(200)).body.data.current.priceAmount as string;
+    expect(p.body.data).toMatchObject({ paidForPeriod: '1999.50', priceAmount: price, paymentStatus: 'PENDING' });
+    const rest = (Number(price) - 1999.5).toFixed(2);
+    const p2 = await post(`/tenants/${t.id}/payments`, {
+      amount: rest,
+      paidOn: '2026-12-10',
+      method: 'UPI',
+      reason: 'December balance',
+    }).expect(200);
+    expect(p2.body.data).toMatchObject({ paidForPeriod: price, paymentStatus: 'PAID' });
     expect((await get(`/tenants/${t.id}/subscription`).expect(200)).body.data.current.paymentStatus).toBe('PAID');
     const list = await get(`/tenants/${t.id}/payments`, viewer).expect(200);
-    expect(list.body.pagination).toMatchObject({ total: 1 });
+    expect(list.body.pagination).toMatchObject({ total: 2 });
     const bad = await post(`/tenants/${t.id}/payments`, {
       amount: '-1',
       paidOn: '2026-12-10',
@@ -297,8 +315,10 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
       [7, 'SENT'],
     ]);
     const list = await get(`/renewal-reminders?tenantId=${t.id}`, viewer).expect(200);
-    expect(list.body.pagination.total).toBe(3);
-    expect(list.body.data[0]).toMatchObject({ tenantCode: t.code, daysBefore: 7, dueOn: '2027-03-24' });
+    // D8: the upcoming 1-day reminder is listed as a computed SCHEDULED row before the stored ones.
+    expect(list.body.pagination.total).toBe(4);
+    expect(list.body.data[0]).toMatchObject({ id: null, status: 'SCHEDULED', daysBefore: 1, dueOn: '2027-03-30' });
+    expect(list.body.data[1]).toMatchObject({ tenantCode: t.code, daysBefore: 7, dueOn: '2027-03-24' });
   });
 
   it('usage metering counts users with a login or synced action in the period (C.2 #6), idempotently', async () => {
