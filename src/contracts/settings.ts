@@ -61,6 +61,9 @@ export const DomainRow = z
   })
   .meta({ id: 'DomainRow' });
 export const DomainList = z.array(DomainRow).meta({ id: 'DomainList' });
+export const DomainRemoveResponse = z
+  .object({ id: z.uuid(), removed: z.literal(true) })
+  .meta({ id: 'DomainRemoveResponse' });
 export const DomainCreateRequest = z
   .object({ domain: DomainName, reason: Reason })
   .strict()

@@ -72,6 +72,7 @@ export class PlatformSettingsController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Remove a custom domain (e-mail discovery stops resolving it)' })
   @ApiZodBody('ReasonRequest')
+  @ApiEnvelope('DomainRemoveResponse')
   removeDomain(
     @PlatformAuth() ctx: PlatformAuthContext,
     @Param('id') id: string,

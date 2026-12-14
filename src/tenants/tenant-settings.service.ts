@@ -185,7 +185,7 @@ export class TenantSettingsService {
         reason,
       });
     });
-    return { id: d.id, removed: true };
+    return { id: d.id, removed: true as const };
   }
 
   // ── configuration snapshots ──
