@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { TokenService } from '../../auth/token.service.js';
 import { RequestContext } from '../context/request-context.js';
 import { AppError } from '../errors/app-error.js';
-import { httpRequest, isPublicRoute } from './guard-utils.js';
+import { httpRequest, skipsTenantChain } from './guard-utils.js';
 
 /** F.1 step: authenticate (JWT access token, 15 min). */
 @Injectable()
@@ -14,7 +14,7 @@ export class AuthGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    if (isPublicRoute(this.reflector, ctx)) return true;
+    if (skipsTenantChain(this.reflector, ctx)) return true;
     const header = httpRequest(ctx).header('authorization') ?? '';
     const [scheme, token] = header.split(' ');
     if (scheme?.toLowerCase() !== 'bearer' || !token) {

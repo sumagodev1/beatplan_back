@@ -11,7 +11,7 @@ export function toSuccessEnvelope<T>(value: T | Paginated<T>, requestId: string,
       success: true,
       data: value.data,
       meta,
-      pagination: { nextCursor: value.nextCursor, hasMore: value.hasMore },
+      pagination: { nextCursor: value.nextCursor, hasMore: value.hasMore, ...(value.page ?? {}) },
     };
   }
   return { success: true, data: value, meta };

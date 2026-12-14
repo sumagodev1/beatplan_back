@@ -2,12 +2,12 @@ import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/com
 import { Reflector } from '@nestjs/core';
 import { AppVersionService } from '../../app-config/app-version.service.js';
 import { RequestContext } from '../context/request-context.js';
-import { httpRequest, isPublicRoute } from './guard-utils.js';
+import { httpRequest, skipsTenantChain } from './guard-utils.js';
 
 /**
- * F.1 step: app version / maintenance for mobile clients (X-App-Platform + X-App-Build).
- * build < minimumSupportedBuild or in blockedBuilds → FORCE_UPDATE_REQUIRED (426); maintenanceMode →
- * MAINTENANCE_BLOCKED (503); build < latestBuild (recommended) passes. Web clients send no platform header.
+ * F.1 step: app version / maintenance. Mobile (X-App-Platform android/ios + X-App-Build): build below the effective
+ * minimum or blocked → FORCE_UPDATE_REQUIRED (426); active maintenance (legacy flag, global window or this tenant's
+ * window) → MAINTENANCE_BLOCKED (503); recommended update passes. Web: only windows that list `web` apply.
  */
 @Injectable()
 export class AppVersionGuard implements CanActivate {
@@ -17,12 +17,16 @@ export class AppVersionGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    if (isPublicRoute(this.reflector, ctx)) return true;
+    if (skipsTenantChain(this.reflector, ctx)) return true;
     const req = httpRequest(ctx);
+    const tenantId = RequestContext.get()?.tenantId ?? null;
     const client = this.versions.parseClient(req.header('x-app-platform'), req.header('x-app-build'));
-    if (!client) return true;
+    if (!client) {
+      await this.versions.enforceWeb(tenantId);
+      return true;
+    }
     RequestContext.set({ platform: client.platform, appBuild: client.build });
-    await this.versions.enforce(client);
+    await this.versions.enforce(client, tenantId);
     return true;
   }
 }

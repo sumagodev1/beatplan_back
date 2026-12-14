@@ -24,6 +24,7 @@ jobs:
       MIGRATION_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/beatplan_test
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/beatplan_test
       JWT_ACCESS_SECRET: ci-only-jwt-secret-0123456789abcdef0123
+      PLATFORM_JWT_ACCESS_SECRET: ci-only-platform-jwt-secret-0123456789abcd
       OTP_PEPPER: ci-only-otp-pepper-0123456789abcdef01234
       SYNC_CURSOR_SECRET: ci-only-cursor-secret-0123456789abcdef0
       OTP_DEV_FIXED_CODE: '123456'

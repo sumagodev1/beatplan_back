@@ -27,7 +27,8 @@ enum TenantStatus {
 
 model Tenant {
   id             String       @id @default(uuid()) @db.Uuid
-  code           String       @unique
+  /// v2.0 column name tenant_code (A2.9)
+  code           String       @unique @map("tenant_code")
   name           String
   legalName      String?      @map("legal_name")
   industry       String?
@@ -36,13 +37,26 @@ model Tenant {
   status         TenantStatus @default(TRIAL)
   configVersion  Int          @default(1) @map("config_version")
   /// e.g. { "primaryColor": "#2457D6" }
-  branding       Json         @default("{}")
-  /// Default policies, e.g. { "allowOfflineAttendance": false, "visitRadiusMeters": 200 }
-  policyDefaults Json         @default("{}") @map("policy_defaults")
+  branding       Json         @default("{}") @map("branding_settings")
+  /// Policies (data, not code), e.g. { "allowOfflineAttendance": false, "visitRadiusMeters": 200,
+  /// "auth": { "loginMethods": [...], "password": {...}, "lockout": {...} }, "device": { "maxPerUser": 1 } }
+  policyDefaults Json         @default("{}") @map("policy_settings")
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("tenants")
+}
+
+/// E-mail domain → tenant lookup for discovery by e-mail (S05-033). Platform table: read before authentication.
+model TenantDomain {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  domain     String    @unique
+  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId])
+  @@map("tenant_domains")
 }
 
 enum AppPlatform {
@@ -70,29 +84,255 @@ model AppVersion {
   @@map("app_versions")
 }
 
+/// Release catalogue (G.1 app_platform_versions): one row per published build. A release with forceUpdate raises
+/// the effective minimum supported build to its buildNumber once its grace period (if any) has passed.
+model AppRelease {
+  id               String      @id @default(uuid()) @db.Uuid
+  platform         AppPlatform
+  versionName      String      @map("version_name")
+  buildNumber      Int         @map("build_number")
+  releaseNotes     String?     @map("release_notes")
+  storeUrl         String      @map("store_url")
+  forceUpdate      Boolean     @default(false) @map("force_update")
+  gracePeriodHours Int?        @map("grace_period_hours")
+  createdBy        String?     @map("created_by") @db.Uuid
+  updatedBy        String?     @map("updated_by") @db.Uuid
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([platform, buildNumber])
+  @@map("app_platform_versions")
+}
+
+enum MaintenanceScope {
+  GLOBAL
+  TENANT
+}
+
+/// Global or tenant-scoped maintenance (G.1 maintenance_windows). platforms: android / ios / web.
+model MaintenanceWindow {
+  id         String           @id @default(uuid()) @db.Uuid
+  scope      MaintenanceScope
+  tenantId   String?          @map("tenant_id") @db.Uuid
+  platforms  String[]         @default([])
+  /// Localised message { en, hi, mr }
+  message    Json
+  startsAt   DateTime         @map("starts_at") @db.Timestamptz(3)
+  endsAt     DateTime?        @map("ends_at") @db.Timestamptz(3)
+  allowLogin Boolean          @default(false) @map("allow_login")
+  disabledAt DateTime?        @map("disabled_at") @db.Timestamptz(3)
+  disabledBy String?          @map("disabled_by") @db.Uuid
+  createdBy  String?          @map("created_by") @db.Uuid
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([disabledAt, startsAt])
+  @@map("maintenance_windows")
+}
+
+// ───────────────────────────── Platform identity (separate boundary, no RLS) ─────────────────────────────
+
+enum PlatformUserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model PlatformUser {
+  id                String             @id @default(uuid()) @db.Uuid
+  email             String             @unique
+  fullName          String             @map("full_name")
+  passwordHash      String             @map("password_hash")
+  /// Platform role keys (data). Full platform RBAC tables come with Phase 4.
+  roleKeys          String[]           @default([]) @map("role_keys")
+  status            PlatformUserStatus @default(ACTIVE)
+  failedLoginCount  Int                @default(0) @map("failed_login_count")
+  lockedUntil       DateTime?          @map("locked_until") @db.Timestamptz(3)
+  mfaEnabled        Boolean            @default(false) @map("mfa_enabled")
+  lastLoginAt       DateTime?          @map("last_login_at") @db.Timestamptz(3)
+  passwordChangedAt DateTime?          @map("password_changed_at") @db.Timestamptz(3)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  sessions PlatformSession[]
+
+  @@map("platform_users")
+}
+
+model PlatformSession {
+  id             String    @id @default(uuid()) @db.Uuid
+  platformUserId String    @map("platform_user_id") @db.Uuid
+  ip             String?
+  userAgent      String?   @map("user_agent")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt     DateTime? @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason   String?   @map("revoke_reason")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user          PlatformUser           @relation(fields: [platformUserId], references: [id])
+  refreshTokens PlatformRefreshToken[]
+
+  @@index([platformUserId])
+  @@map("platform_sessions")
+}
+
+model PlatformRefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  sessionId String    @map("session_id") @db.Uuid
+  tokenHash String    @map("token_hash")
+  parentId  String?   @map("parent_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session PlatformSession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId])
+  @@map("platform_refresh_tokens")
+}
+
+model PlatformLoginHistory {
+  id             String   @id @default(uuid()) @db.Uuid
+  platformUserId String?  @map("platform_user_id") @db.Uuid
+  email          String
+  success        Boolean
+  failureReason  String?  @map("failure_reason")
+  ip             String?
+  userAgent      String?  @map("user_agent")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([platformUserId, createdAt])
+  @@map("platform_login_history")
+}
+
+model PlatformSecurityEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  platformUserId String?  @map("platform_user_id") @db.Uuid
+  type           String
+  ip             String?
+  metadata       Json?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([type, createdAt])
+  @@map("platform_security_events")
+}
+
+model PlatformPasswordReset {
+  id             String    @id @default(uuid()) @db.Uuid
+  platformUserId String    @map("platform_user_id") @db.Uuid
+  tokenHash      String    @map("token_hash")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt         DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([platformUserId])
+  @@map("platform_password_resets")
+}
+
+/// Append-only platform audit (UPDATE/DELETE revoked from the API role).
+model PlatformAuditLog {
+  id                  String   @id @default(uuid()) @db.Uuid
+  actorPlatformUserId String?  @map("actor_platform_user_id") @db.Uuid
+  action              String
+  entity              String
+  entityId            String?  @map("entity_id")
+  tenantId            String?  @map("tenant_id") @db.Uuid
+  requestId           String?  @map("request_id")
+  ip                  String?
+  userAgent           String?  @map("user_agent")
+  channel             String?
+  reason              String?
+  before              Json?
+  after               Json?
+  metadata            Json?
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("platform_audit_logs")
+}
+
+/// Versioned platform settings (e.g. security.lockout, platform.mfa, security.password).
+model PlatformSetting {
+  key       String   @id
+  value     Json
+  version   Int      @default(1)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_settings")
+}
+
 // ───────────────────────────── Identity (RLS) ─────────────────────────────
 
 enum UserStatus {
   ACTIVE
   INACTIVE
   LOCKED
+  SUSPENDED
+  EXITED
 }
 
 model User {
-  id           String     @id @default(uuid()) @db.Uuid
-  tenantId     String     @map("tenant_id") @db.Uuid
-  employeeCode String     @map("employee_code")
-  name         String
-  mobile       String
-  email        String?
-  status       UserStatus @default(ACTIVE)
-  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                 String     @id @default(uuid()) @db.Uuid
+  tenantId           String     @map("tenant_id") @db.Uuid
+  employeeCode       String     @map("employee_code")
+  /// v2.0 column name full_name (A2.9)
+  name               String     @map("full_name")
+  mobile             String
+  email              String?
+  status             UserStatus @default(ACTIVE)
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
+  lockedUntil        DateTime?  @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt        DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  profileConfirmedAt DateTime?  @map("profile_confirmed_at") @db.Timestamptz(3)
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  /// Partial unique indexes (raw SQL, not expressible here): idx_users_active_mobile (tenant_id, mobile),
+  /// idx_users_active_email (tenant_id, lower(email)), idx_users_active_employee_code (tenant_id, lower(employee_code)),
+  /// all WHERE status = 'ACTIVE'.
   @@unique([tenantId, id])
   @@unique([tenantId, employeeCode])
   @@index([tenantId, mobile])
   @@map("users")
+}
+
+/// Password credential (G.3 user_credentials). Argon2id hash only.
+model UserCredential {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  passwordHash      String   @map("password_hash")
+  passwordChangedAt DateTime @default(now()) @map("password_changed_at") @db.Timestamptz(3)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId])
+  @@map("user_credentials")
+}
+
+/// Every tenant login attempt (success or failure).
+model LoginHistory {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  userId        String?  @map("user_id") @db.Uuid
+  /// Masked identifier as typed (never the full mobile / e-mail)
+  identifier    String
+  method        String
+  channel       String
+  success       Boolean
+  failureReason String?  @map("failure_reason")
+  ip            String?
+  userAgent     String?  @map("user_agent")
+  deviceKey     String?  @map("device_key")
+  sessionId     String?  @map("session_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (login_history_user_fk)
+  @@index([tenantId, userId, createdAt])
+  @@map("login_history")
 }
 
 /// Minimal role store until the full RBAC engine (Phase 4). Permission keys are data, never code.
@@ -102,7 +342,9 @@ model Role {
   key            String
   name           String
   permissionKeys String[] @default([]) @map("permission_keys")
-  isSystem       Boolean  @default(false) @map("is_system")
+  /// Login channel of the role: WEB / MOBILE / BOTH (until the Phase 4 permission → channel calculation).
+  channel        String   @default("MOBILE")
+  isSystem       Boolean  @default(false) @map("is_system_role")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -126,6 +368,8 @@ model OtpChallenge {
   id         String    @id @default(uuid()) @db.Uuid
   tenantId   String    @map("tenant_id") @db.Uuid
   userId     String    @map("user_id") @db.Uuid
+  /// LOGIN / PASSWORD_RESET
+  purpose    String    @default("LOGIN")
   codeHash   String    @map("code_hash")
   attempts   Int       @default(0)
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
@@ -143,22 +387,28 @@ enum DeviceStatus {
 }
 
 model Device {
-  id          String       @id @default(uuid()) @db.Uuid
-  tenantId    String       @map("tenant_id") @db.Uuid
-  userId      String       @map("user_id") @db.Uuid
+  id                 String       @id @default(uuid()) @db.Uuid
+  tenantId           String       @map("tenant_id") @db.Uuid
+  userId             String       @map("user_id") @db.Uuid
   /// Client-generated installation id (sent as X-Device-Id)
-  deviceKey   String       @map("device_key")
-  platform    AppPlatform
-  model       String?
-  osVersion   String?      @map("os_version")
-  appVersion  String?      @map("app_version")
-  appBuild    Int?         @map("app_build")
-  pushToken   String?      @map("push_token")
-  status      DeviceStatus @default(ACTIVE)
-  lastSeenAt  DateTime?    @map("last_seen_at") @db.Timestamptz(3)
-  revokedAt   DateTime?    @map("revoked_at") @db.Timestamptz(3)
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deviceKey          String       @map("device_key")
+  platform           AppPlatform
+  model              String?
+  osVersion          String?      @map("os_version")
+  appVersion         String?      @map("app_version")
+  appBuild           Int?         @map("app_build")
+  pushToken          String?      @map("push_token")
+  status             DeviceStatus @default(ACTIVE)
+  batteryLevel       Int?         @map("battery_level")
+  locationPermission String?      @map("location_permission")
+  lastSeenAt         DateTime?    @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt          DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  revokedBy          String?      @map("revoked_by") @db.Uuid
+  revokeReason       String?      @map("revoke_reason")
+  /// Set by an admin revoke: the app must wipe its local data
+  wipeRequested      Boolean      @default(false) @map("wipe_requested")
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@unique([tenantId, userId, deviceKey])
@@ -171,6 +421,9 @@ model Session {
   userId       String    @map("user_id") @db.Uuid
   deviceId     String?   @map("device_id") @db.Uuid
   channel      String    @default("MOBILE")
+  method       String?
+  ip           String?
+  userAgent    String?   @map("user_agent")
   expiresAt    DateTime  @map("expires_at") @db.Timestamptz(3)
   lastSeenAt   DateTime? @map("last_seen_at") @db.Timestamptz(3)
   revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
@@ -179,6 +432,7 @@ model Session {
 
   @@unique([tenantId, id])
   @@index([tenantId, userId])
+  @@index([tenantId, deviceId])
   @@map("sessions")
 }
 
@@ -208,6 +462,13 @@ model AuditLog {
   entity      String
   entityId    String?  @map("entity_id")
   requestId   String?  @map("request_id")
+  ip          String?
+  userAgent   String?  @map("user_agent")
+  /// Verified device PK (devices.id) when known; the raw X-Device-Id header is in metadata.clientDeviceId
+  deviceId    String?  @map("device_id")
+  channel     String?
+  /// Mandatory for admin actions (revoke, suspend, …)
+  reason      String?
   before      Json?
   after       Json?
   metadata    Json?
@@ -263,18 +524,18 @@ model IdempotencyRecord {
 }
 
 model ProcessedSyncOperation {
-  id            String   @id @default(uuid()) @db.Uuid
-  tenantId      String   @map("tenant_id") @db.Uuid
-  userId        String   @map("user_id") @db.Uuid
-  operationId   String   @map("operation_id") @db.Uuid
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  operationId   String    @map("operation_id") @db.Uuid
   entity        String
-  entityId      String   @map("entity_id") @db.Uuid
+  entityId      String    @map("entity_id") @db.Uuid
   op            String
   action        String?
   status        String
-  serverVersion Int?     @map("server_version")
+  serverVersion Int?      @map("server_version")
   clientTime    DateTime? @map("client_time") @db.Timestamptz(3)
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
   @@map("processed_sync_operations")
@@ -324,7 +585,8 @@ model MasterValue {
 model TenantTerminology {
   id        String    @id @default(uuid()) @db.Uuid
   tenantId  String    @map("tenant_id") @db.Uuid
-  key       String
+  /// v2.0 column name term_key (A2.9)
+  key       String    @map("term_key")
   labels    Json
   version   Int       @default(1)
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

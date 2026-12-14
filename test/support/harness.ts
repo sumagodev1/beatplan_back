@@ -6,7 +6,13 @@ import request from 'supertest';
 import { inject } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
-import { seedAppVersions, seedTenant, type SeedTenantInput } from '../../prisma/seed-demo.js';
+import {
+  seedAppVersions,
+  seedPlatformSettings,
+  seedPlatformUser,
+  seedTenant,
+  type SeedTenantInput,
+} from '../../prisma/seed-demo.js';
 
 export const dbAvailable = inject('dbAvailable');
 export const dbSkipReason = inject('dbSkipReason');
@@ -22,7 +28,8 @@ export type Harness = {
   close: () => Promise<void>;
 };
 
-export async function createHarness(): Promise<Harness> {
+/** `env` overrides the test defaults below (e.g. a real OTP resend timer for rate-limit tests). */
+export async function createHarness(env: Record<string, string> = {}): Promise<Harness> {
   const appUrl = inject('appUrl');
   Object.assign(process.env, {
     NODE_ENV: 'test',
@@ -35,7 +42,10 @@ export async function createHarness(): Promise<Harness> {
     APP_VERSION_CACHE_SECONDS: '0',
     RATE_LIMIT_MAX: '100000',
     AUTH_RATE_LIMIT_MAX: '100000',
+    REFRESH_RATE_LIMIT_MAX: '100000',
+    ...env,
   });
+  process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';
   const { AppModule } = await import('../../src/app.module.js');
   const { configureApp } = await import('../../src/app.factory.js');
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -44,6 +54,7 @@ export async function createHarness(): Promise<Harness> {
   await app.init();
   const owner = createPrismaClient(inject('ownerUrl'));
   await seedAppVersions(owner);
+  await seedPlatformSettings(owner);
   return {
     app,
     http: () => request(app.getHttpServer()),
@@ -66,6 +77,8 @@ export async function seedTestTenant(h: Harness, prefix: string, over: Partial<S
     mobile: '9876543210',
     employeeCode: 'EMP-1',
     employeeName: 'Field User',
+    // Tests log the same user in from many fresh device ids; the binding policy (default 1) is tested explicitly.
+    security: { maxDevicesPerUser: 20 },
     ...over,
   });
   return { ...r, code };
@@ -79,10 +92,18 @@ export const ANDROID = (build = 1) => ({
 
 export type Session = { accessToken: string; refreshToken: string; deviceId: string; headers: Record<string, string> };
 
+export const WEB = { 'X-App-Platform': 'web' };
+export const DEMO_PASSWORD = 'Demo@1234';
+
 /** Full mobile login: OTP request → verify → device registration. */
 export async function login(h: Harness, orgCode: string, mobile = '9876543210', register = true): Promise<Session> {
-  await h.http().post('/api/v1/auth/otp/request').send({ orgCode, mobile }).expect(200);
-  const v = await h.http().post('/api/v1/auth/otp/verify').send({ orgCode, mobile, otp: '123456' }).expect(200);
+  await h.http().post('/api/v1/auth/otp/request').set(ANDROID()).send({ orgCode, mobile }).expect(200);
+  const v = await h
+    .http()
+    .post('/api/v1/auth/otp/verify')
+    .set(ANDROID())
+    .send({ orgCode, mobile, otp: '123456' })
+    .expect(200);
   const { accessToken, refreshToken } = v.body.data as { accessToken: string; refreshToken: string };
   const deviceId = `test-device-${randomUUID()}`;
   const headers = { ...ANDROID(), Authorization: `Bearer ${accessToken}`, 'X-Device-Id': deviceId };
@@ -105,3 +126,41 @@ export const syncOp = (o: Record<string, unknown>) => ({
   payload: {},
   ...o,
 });
+
+export type WebSession = { accessToken: string; refreshToken: string; headers: Record<string, string> };
+
+/** Web password login (X-App-Platform: web → WEB channel). */
+export async function webLogin(
+  h: Harness,
+  orgCode: string,
+  identifier: string,
+  password = DEMO_PASSWORD,
+): Promise<WebSession> {
+  const r = await h
+    .http()
+    .post('/api/v1/auth/password/login')
+    .set(WEB)
+    .send({ orgCode, identifier, password })
+    .expect(200);
+  const { accessToken, refreshToken } = r.body.data as { accessToken: string; refreshToken: string };
+  return { accessToken, refreshToken, headers: { ...WEB, Authorization: `Bearer ${accessToken}` } };
+}
+
+/** Creates a fresh platform user (unique e-mail) and logs in on the web. */
+export async function platformUser(h: Harness, roles = ['SUPER_ADMIN'], password = 'Platform@Pass1') {
+  const email = `sa-${randomUUID().slice(0, 8)}@beatplan.test`;
+  const user = await seedPlatformUser(h.owner, { email, name: 'Test SA', password, roles });
+  return { email, password, id: user.id };
+}
+
+export async function platformLogin(h: Harness, roles = ['SUPER_ADMIN']) {
+  const u = await platformUser(h, roles);
+  const r = await h
+    .http()
+    .post('/api/v1/platform/auth/login')
+    .set(WEB)
+    .send({ email: u.email, password: u.password })
+    .expect(200);
+  const data = r.body.data as { accessToken: string; refreshToken: string };
+  return { ...u, ...data, headers: { ...WEB, Authorization: `Bearer ${data.accessToken}` } };
+}

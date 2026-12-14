@@ -4,11 +4,11 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { RequestContext } from '../context/request-context.js';
 import { SKIP_DEVICE } from '../decorators/route-flags.js';
 import { AppError } from '../errors/app-error.js';
-import { flag, httpRequest, isPublicRoute } from './guard-utils.js';
+import { flag, httpRequest, skipsTenantChain } from './guard-utils.js';
 
 /**
  * F.1 step: device validation for mobile clients. The X-Device-Id must be a device registered by this user in this
- * tenant, ACTIVE, and — once the session is bound to a device — the same device. Revoked → DEVICE_REVOKED.
+ * tenant, ACTIVE, and — once the session is bound to a device — the same device. Revoked → DEVICE_REVOKED with details.wipe.
  */
 @Injectable()
 export class DeviceGuard implements CanActivate {
@@ -18,7 +18,7 @@ export class DeviceGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    if (isPublicRoute(this.reflector, ctx) || flag(this.reflector, ctx, SKIP_DEVICE)) return true;
+    if (skipsTenantChain(this.reflector, ctx) || flag(this.reflector, ctx, SKIP_DEVICE)) return true;
     const c = RequestContext.get();
     if (!c?.platform) return true; // web / non-mobile client
     const req = httpRequest(ctx);
@@ -31,7 +31,9 @@ export class DeviceGuard implements CanActivate {
       tx.device.findUnique({ where: { tenantId_userId_deviceKey: { tenantId, userId, deviceKey } } }),
     );
     if (!device) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered for this user');
-    if (device.status === 'REVOKED') throw new AppError('DEVICE_REVOKED', 'This device has been revoked');
+    if (device.status === 'REVOKED') {
+      throw new AppError('DEVICE_REVOKED', 'This device has been revoked', { wipe: device.wipeRequested });
+    }
     if (device.status !== 'ACTIVE') throw new AppError('DEVICE_NOT_ALLOWED', 'This device is not allowed');
     const bound = req.beatplan?.sessionDeviceId;
     if (bound && bound !== device.id) throw new AppError('DEVICE_NOT_ALLOWED', 'Session belongs to another device');

@@ -1,31 +1,72 @@
 import { Injectable } from '@nestjs/common';
-import type { DeviceRegisterRequest } from '../contracts/auth.js';
+import { AppVersionService } from '../app-config/app-version.service.js';
+import type { DeviceHeartbeatRequest, DeviceRegisterRequest } from '../contracts/auth.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { AppError } from '../common/errors/app-error.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { tenantSecurityPolicy } from '../security/security-policy.js';
+import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
+
+/**
+ * Serializes device-binding decisions of one user (registration, admin reactivation): the user row is locked
+ * FOR NO KEY UPDATE until the transaction ends, so two concurrent "count ACTIVE devices → insert" sequences can
+ * never both pass the device limit.
+ */
+export async function lockUserForDeviceBinding(tx: Tx, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
+}
 
 @Injectable()
 export class DevicesService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly tenants: TenantDirectoryService,
+    private readonly versions: AppVersionService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
   ) {}
 
   /**
-   * Registers (or refreshes) the caller's device and binds the current session to it. A revoked device can't
-   * re-register itself — an admin must restore it (Phase 2 device admin, see GAPS).
+   * Registers (or refreshes) the caller's device and binds the current session to it. Binding policy: at most
+   * `device.maxPerUser` ACTIVE devices per user (tenant policy data) → DEVICE_LIMIT_REACHED; re-registering the same
+   * device id is idempotent. A revoked device cannot re-register itself (DEVICE_REVOKED + wipe). Contract C8: the
+   * body deviceId must equal the X-Device-Id header (checked by the controller) and a session already bound to
+   * another device is never re-bound (DEVICE_NOT_ALLOWED).
    */
   async register(auth: AuthContext, input: DeviceRegisterRequest) {
+    const tenant = await this.tenants.findById(auth.tenantId);
+    if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
+    const maxDevices = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await lockUserForDeviceBinding(tx, auth.userId);
       const key = {
         tenantId_userId_deviceKey: { tenantId: auth.tenantId, userId: auth.userId, deviceKey: input.deviceId },
       };
       const existing = await tx.device.findUnique({ where: key });
-      if (existing?.status === 'REVOKED') throw new AppError('DEVICE_REVOKED', 'This device has been revoked');
+      if (existing?.status === 'REVOKED') {
+        throw new AppError('DEVICE_REVOKED', 'This device has been revoked', { wipe: existing.wipeRequested });
+      }
       if (existing?.status === 'BLOCKED') throw new AppError('DEVICE_NOT_ALLOWED', 'This device is not allowed');
+      const session = await tx.session.findUnique({ where: { id: auth.sessionId }, select: { deviceId: true } });
+      if (!session) throw unauthenticated('TOKEN_INVALID', 'Session not found');
+      if (session.deviceId && session.deviceId !== existing?.id) {
+        throw new AppError('DEVICE_NOT_ALLOWED', 'This session is already bound to another device', {
+          reason: 'SESSION_BOUND_TO_OTHER_DEVICE',
+        });
+      }
+      if (!existing) {
+        const active = await tx.device.count({ where: { userId: auth.userId, status: 'ACTIVE' } });
+        if (active >= maxDevices) {
+          throw new AppError(
+            'DEVICE_LIMIT_REACHED',
+            'The device limit for your account is reached. Ask your administrator to revoke the old device.',
+            { maxDevices },
+          );
+        }
+      }
       const now = new Date();
       const fields = {
         platform: input.platform,
@@ -42,6 +83,7 @@ export class DevicesService {
             data: { tenantId: auth.tenantId, userId: auth.userId, deviceKey: input.deviceId, ...fields },
           });
       await tx.session.update({ where: { id: auth.sessionId }, data: { deviceId: device.id, lastSeenAt: now } });
+      RequestContext.set({ devicePk: device.id });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
@@ -58,8 +100,98 @@ export class DevicesService {
           eventType: 'device.registered',
           payload: { userId: auth.userId, platform: device.platform },
         });
+        await this.outbox.enqueue(tx, {
+          tenantId: auth.tenantId,
+          aggregateType: 'user',
+          aggregateId: auth.userId,
+          eventType: 'security.new_device_login',
+          payload: { deviceId: device.id, platform: device.platform, model: device.model, sessionId: auth.sessionId },
+        });
       }
       return { deviceId: device.deviceKey, status: device.status };
+    });
+  }
+
+  /** Heartbeat on launch / resume: refreshes device facts and tells the app the current configurationVersion. */
+  async heartbeat(auth: AuthContext, input: DeviceHeartbeatRequest) {
+    if (!auth.devicePk) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered');
+    const devicePk = auth.devicePk;
+    const device = await this.prisma.withTenant(auth.tenantId, (tx) =>
+      tx.device.update({
+        where: { id: devicePk },
+        data: {
+          appVersion: input.appVersion,
+          appBuild: input.appBuild,
+          ...(input.osVersion !== undefined ? { osVersion: input.osVersion } : {}),
+          ...(input.pushToken !== undefined ? { pushToken: input.pushToken } : {}),
+          ...(input.batteryLevel !== undefined ? { batteryLevel: input.batteryLevel } : {}),
+          ...(input.locationPermission !== undefined ? { locationPermission: input.locationPermission } : {}),
+          lastSeenAt: new Date(),
+        },
+      }),
+    );
+    return {
+      // Defence in depth, not dead code: DeviceGuard only admits ACTIVE devices, but an admin revoke that commits
+      // between the guard and this update is reported here as REVOKED (+ wipe) instead of a stale ACTIVE.
+      status: device.status === 'ACTIVE' ? ('ACTIVE' as const) : ('REVOKED' as const),
+      wipe: device.wipeRequested,
+      configurationVersion: await this.versions.configurationVersion(device.platform),
+      serverTime: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * MB-05 one-time profile confirmation (contract C9). The name may be corrected at any time through this call; the
+   * e-mail only until the profile is confirmed (afterwards a different e-mail → 409 INVALID_TRANSITION; an admin
+   * changes it). An e-mail used by another ACTIVE user of the organization → 409 DUPLICATE (also enforced by the
+   * partial unique index idx_users_active_email).
+   */
+  async confirmProfile(auth: AuthContext, input: { name?: string; email?: string }) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const before = await tx.user.findUnique({ where: { id: auth.userId } });
+      if (!before) throw unauthenticated('TOKEN_INVALID', 'User not found');
+      const emailChanges =
+        input.email !== undefined && input.email.toLowerCase() !== (before.email ?? '').toLowerCase();
+      if (emailChanges && before.profileConfirmedAt) {
+        throw new AppError(
+          'INVALID_TRANSITION',
+          'The profile is already confirmed; ask your administrator to change the e-mail',
+          {
+            field: 'email',
+            profileConfirmedAt: before.profileConfirmedAt.toISOString(),
+          },
+        );
+      }
+      if (emailChanges) {
+        const taken = await tx.user.count({
+          where: {
+            id: { not: auth.userId },
+            status: 'ACTIVE',
+            email: { equals: input.email, mode: 'insensitive' },
+          },
+        });
+        if (taken > 0)
+          throw new AppError('DUPLICATE', 'This e-mail is already used by another user', { field: 'email' });
+      }
+      const now = new Date();
+      const user = await tx.user.update({
+        where: { id: auth.userId },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(emailChanges ? { email: input.email } : {}),
+          profileConfirmedAt: before.profileConfirmedAt ?? now,
+        },
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'user.profile_confirmed',
+        entity: 'user',
+        entityId: auth.userId,
+        before: { name: before.name, email: before.email },
+        after: { name: user.name, email: user.email },
+      });
+      return { profileConfirmedAt: user.profileConfirmedAt!.toISOString() };
     });
   }
 }

@@ -10,5 +10,17 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
   const requestId = incoming && SAFE_REQUEST_ID.test(incoming) ? incoming : randomUUID();
   (req as Request & { id: string }).id = requestId;
   res.setHeader('X-Request-Id', requestId);
-  RequestContext.run({ requestId, ip: req.ip }, () => next());
+  const platform = (req.header('x-app-platform') ?? '').trim().toLowerCase();
+  const channel =
+    platform === 'android' || platform === 'ios' ? 'MOBILE' : platform === '' || platform === 'web' ? 'WEB' : undefined;
+  RequestContext.run(
+    {
+      requestId,
+      ip: req.ip,
+      userAgent: req.header('user-agent')?.slice(0, 512),
+      deviceKey: req.header('x-device-id')?.trim().slice(0, 128) || undefined,
+      channel,
+    },
+    () => next(),
+  );
 }

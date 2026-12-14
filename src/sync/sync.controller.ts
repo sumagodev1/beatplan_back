@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PULL_DATASETS, SyncPullQuery, SyncPushRequest, type SyncPushResponse } from '../contracts/sync.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent } from '../common/decorators/route-flags.js';
+import { Idempotent, RequireChannel } from '../common/decorators/route-flags.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { SyncPullService } from './sync-pull.service.js';
@@ -11,6 +11,7 @@ import { SyncPushService } from './sync-push.service.js';
 @ApiTags('mobile')
 @ApiBearerAuth()
 @Controller('mobile/sync')
+@RequireChannel('MOBILE')
 export class SyncController {
   constructor(
     private readonly pushService: SyncPushService,

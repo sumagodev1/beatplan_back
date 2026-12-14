@@ -1,26 +1,57 @@
-import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Patch, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { DeviceRegisterRequest } from '../contracts/auth.js';
+import { DeviceHeartbeatRequest, DeviceRegisterRequest, ProfileConfirmRequest } from '../contracts/auth.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, SkipDevice } from '../common/decorators/route-flags.js';
+import { AllowArchivedWrite, Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import { AppError } from '../common/errors/app-error.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { DevicesService } from './devices.service.js';
 
 @ApiTags('mobile')
 @ApiBearerAuth()
-@Controller('mobile/devices')
+@Controller('mobile')
+@RequireChannel('MOBILE')
 export class DevicesController {
   constructor(private readonly devices: DevicesService) {}
 
-  @Post('register')
+  @Post('devices/register')
   @HttpCode(200)
   @SkipDevice()
   @Idempotent()
-  @ApiOperation({ summary: 'Register this installation (deviceId = X-Device-Id) and bind the session to it' })
+  @AllowArchivedWrite()
+  @ApiOperation({
+    summary:
+      'Register this installation and bind the session to it (MOBILE only; body deviceId must equal X-Device-Id; a session bound to another device is refused)',
+  })
   @ApiZodBody('DeviceRegisterRequest')
   @ApiEnvelope('DeviceRegisterResponse')
-  register(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.devices.register(auth, parseOrThrow(DeviceRegisterRequest, body));
+  register(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
+    const input = parseOrThrow(DeviceRegisterRequest, body);
+    if (input.deviceId !== req.header('x-device-id')?.trim()) {
+      throw new AppError('VALIDATION_FAILED', 'deviceId must equal the X-Device-Id header', [
+        { path: 'deviceId', message: 'must equal X-Device-Id' },
+      ]);
+    }
+    return this.devices.register(auth, input);
+  }
+
+  @Post('devices/heartbeat')
+  @HttpCode(200)
+  @AllowArchivedWrite()
+  @ApiOperation({ summary: 'Device heartbeat (launch / resume): device facts in, status + configurationVersion out' })
+  @ApiZodBody('DeviceHeartbeatRequest')
+  @ApiEnvelope('DeviceHeartbeatResponse')
+  heartbeat(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.devices.heartbeat(auth, parseOrThrow(DeviceHeartbeatRequest, body));
+  }
+
+  @Patch('profile/confirm')
+  @ApiOperation({ summary: 'One-time profile confirmation after first login (MB-05)' })
+  @ApiZodBody('ProfileConfirmRequest')
+  @ApiEnvelope('ProfileConfirmResponse')
+  confirmProfile(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.devices.confirmProfile(auth, parseOrThrow(ProfileConfirmRequest, body ?? {}));
   }
 }

@@ -71,4 +71,20 @@ describe('standard success envelope', () => {
       pagination: { nextCursor: 'c2', hasMore: true },
     });
   });
+  it('maps a database unique violation to DUPLICATE (409), never a 500', () => {
+    const m = toErrorEnvelope(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }), 'r');
+    expect(m).toMatchObject({ status: 409, unexpected: false, body: { error: { code: 'DUPLICATE' } } });
+  });
+  it('maps a serialization failure (P2034 / 40001) to CONFLICT 409 retryable, never a 500', () => {
+    for (const e of [
+      Object.assign(new Error('Transaction failed due to a write conflict or a deadlock'), { code: 'P2034' }),
+      Object.assign(new Error('could not serialize access due to concurrent update'), { code: '40001' }),
+    ]) {
+      expect(toErrorEnvelope(e, 'r')).toMatchObject({
+        status: 409,
+        unexpected: false,
+        body: { error: { code: 'CONFLICT', retryable: true } },
+      });
+    }
+  });
 });
