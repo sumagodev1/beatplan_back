@@ -6,15 +6,18 @@ import { RenewalReminderJob, SubscriptionExpiryJob, UsageMeteringJob } from './b
 import { CatalogueService } from './catalogue.service.js';
 import { ManualPaymentGateway, PaymentGateway } from './payment-gateway.js';
 import { PlatformBillingController } from './platform-billing.controller.js';
+import { PlatformQuotasController } from './platform-quotas.controller.js';
+import { QuotasService } from './quotas.service.js';
 import { SubscriptionsService } from './subscriptions.service.js';
 
 /** Plans & billing (Phase 3 module 2): catalogue, subscriptions, manual payments, reminders, nightly jobs. */
 @Module({
   imports: [TenantsModule],
-  controllers: [PlatformBillingController],
+  controllers: [PlatformBillingController, PlatformQuotasController],
   providers: [
     CatalogueService,
     SubscriptionsService,
+    QuotasService,
     { provide: PaymentGateway, useClass: ManualPaymentGateway },
     RenewalReminderJob,
     SubscriptionExpiryJob,
@@ -26,6 +29,6 @@ import { SubscriptionsService } from './subscriptions.service.js';
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },
   ],
-  exports: [CatalogueService, SubscriptionsService, JobScheduler, UsageMeteringJob],
+  exports: [CatalogueService, SubscriptionsService, QuotasService, JobScheduler, UsageMeteringJob],
 })
 export class BillingModule {}

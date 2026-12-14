@@ -5,6 +5,8 @@ import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel } from '../common/decorators/route-flags.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { RequiresModule } from '../saas/entitlement.guard.js';
+import { moduleOfDataset } from '../saas/module-keys.js';
 import { SyncPullService } from './sync-pull.service.js';
 import { SyncPushService } from './sync-push.service.js';
 
@@ -23,7 +25,9 @@ export class SyncController {
   @Idempotent()
   @ApiOperation({
     summary:
-      'Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId.',
+      'Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. ' +
+      'Operations of a module the organization does not have → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (kept in the ' +
+      'outbox, never lost).',
   })
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')
@@ -33,7 +37,12 @@ export class SyncController {
   }
 
   @Get('pull')
-  @ApiOperation({ summary: 'Delta pull for one dataset with an opaque cursor' })
+  @RequiresModule((req) => moduleOfDataset(req.query.dataset))
+  @ApiOperation({
+    summary:
+      'Delta pull for one dataset with an opaque cursor. A dataset of a module the organization does not have → ' +
+      '403 MODULE_NOT_ENABLED',
+  })
   @ApiQuery({ name: 'dataset', enum: PULL_DATASETS })
   @ApiQuery({ name: 'cursor', required: false })
   @ApiEnvelope('SyncPullResponse')

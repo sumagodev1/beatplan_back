@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -16,6 +16,8 @@ import {
 import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
 import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
@@ -59,17 +61,25 @@ export class SyncPushService {
   constructor(
     private readonly uow: SyncUnitOfWork,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
+    @Optional() private readonly entitlements?: EntitlementService,
   ) {}
 
   async push(actor: Actor, operations: unknown[], now: () => Date = () => new Date()): Promise<SyncPushResult[]> {
+    // Entitlements are read once per push (cached by entitlement_version); null = not wired (unit tests).
+    const modules = this.entitlements ? new Set(await this.entitlements.enabledModules(actor.tenantId)) : null;
     const results: SyncPushResult[] = [];
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now()));
+      results.push(await this.pushOne(actor, raw, now(), modules));
     }
     return results;
   }
 
-  async pushOne(actor: Actor, raw: unknown, now: Date): Promise<SyncPushResult> {
+  async pushOne(
+    actor: Actor,
+    raw: unknown,
+    now: Date,
+    modules: ReadonlySet<string> | null = null,
+  ): Promise<SyncPushResult> {
     const rawId = (raw as { operationId?: unknown }).operationId;
     const operationId = typeof rawId === 'string' ? rawId : '';
     const parsed = SyncOperation.safeParse(raw);
@@ -85,6 +95,16 @@ export class SyncPushService {
       };
     }
     const op = parsed.data;
+    const moduleKey = SYNC_ENTITY_MODULE[op.entity];
+    if (modules && !modules.has(moduleKey)) {
+      // Not processed and not recorded: the operation stays in the device outbox and succeeds once the module is
+      // enabled again (no data loss).
+      return {
+        operationId: op.operationId,
+        status: 'BLOCKED_BY_POLICY',
+        error: { code: 'MODULE_NOT_ENABLED', message: `The ${moduleKey} module is not enabled for your organization` },
+      };
+    }
 
     try {
       return await this.uow.run(actor.tenantId, actor.userId, async (store) => {

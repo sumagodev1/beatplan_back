@@ -28,6 +28,7 @@ import { SyncModule } from './sync/sync.module.js';
 import { TenantsModule } from './tenants/tenants.module.js';
 import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
+import { EntitlementGuard } from './saas/entitlement.guard.js';
 
 @Module({
   imports: [
@@ -83,6 +84,7 @@ import { BillingModule } from './saas/billing.module.js';
     { provide: APP_GUARD, useClass: DeviceGuard },
     { provide: APP_GUARD, useClass: ChannelGuard },
     { provide: APP_GUARD, useClass: RoleGuard },
+    { provide: APP_GUARD, useClass: EntitlementGuard },
     // Outer → inner: envelope wraps everything; idempotency replays raw handler output.
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },

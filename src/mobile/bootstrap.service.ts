@@ -3,6 +3,8 @@ import { type BootstrapResponse, TenantPolicies } from '../contracts/bootstrap.j
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { readBranding } from '../tenants/branding.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { loadPublishedWorkflow } from './workflow.js';
 
@@ -11,6 +13,7 @@ export class BootstrapService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tenants: TenantDirectoryService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -18,7 +21,7 @@ export class BootstrapService {
     if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
     const policies = TenantPolicies.safeParse(tenant.policyDefaults);
     if (!policies.success) throw new AppError('INTERNAL_ERROR', 'Organization policies are not configured');
-    const branding = tenant.branding as { primaryColor?: unknown } | null;
+    const modules = await this.entitlements.enabledModules(tenant);
 
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
@@ -34,8 +37,10 @@ export class BootstrapService {
           id: tenant.id,
           name: tenant.name,
           code: tenant.code,
-          branding: { primaryColor: typeof branding?.primaryColor === 'string' ? branding.primaryColor : '' },
+          branding: readBranding(tenant.branding),
+          configVersion: tenant.configVersion,
         },
+        modules,
         permissions,
         policies: policies.data,
         workflows: { visit: visit.definition },

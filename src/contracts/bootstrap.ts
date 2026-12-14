@@ -26,8 +26,18 @@ export const BootstrapResponse = z
       id: z.uuid(),
       name: z.string(),
       code: z.string(),
-      branding: z.object({ primaryColor: z.string() }),
+      /** Phase 3: full tenant branding (primaryColor always set; platform default when the tenant has none) */
+      branding: z.object({
+        primaryColor: z.string(),
+        secondaryColor: z.string().nullable(),
+        logoUrl: z.string().nullable(),
+        appName: z.string().nullable(),
+      }),
+      /** Re-fetch bootstrap when a response carries a higher config version */
+      configVersion: z.number().int(),
     }),
+    /** Enabled entitlement module keys (plan + add-ons + overrides); empty when the subscription has expired */
+    modules: z.array(z.string()),
     permissions: z.array(z.string()),
     policies: TenantPolicies,
     workflows: z.object({ visit: WorkflowDefinition }),
