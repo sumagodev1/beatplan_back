@@ -13302,6 +13302,9 @@
           "discardDraft": {
             "type": "boolean"
           },
+          "active": {
+            "type": "boolean"
+          },
           "reason": {
             "type": "string",
             "minLength": 1,
@@ -14203,6 +14206,30 @@
               "name",
               "children"
             ]
+          },
+          "mostDirectReports": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "count"
+            ]
           }
         },
         "required": [
@@ -14217,7 +14244,8 @@
           "maxChildNodes",
           "directReportLimit",
           "busiestNode",
-          "widestNode"
+          "widestNode",
+          "mostDirectReports"
         ]
       },
       "HierarchyQuotaUsage": {
@@ -22162,7 +22190,8 @@
           }
         },
         "required": [
-          "reason"
+          "reason",
+          "version"
         ],
         "additionalProperties": false
       },
