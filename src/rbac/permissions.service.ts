@@ -17,7 +17,7 @@ export class PermissionsService {
   }
 
   async list(tenantId: string): Promise<PermissionCatalogueResponse> {
-    const [cat, modules] = await Promise.all([this.catalogue.load(), this.modules(tenantId)]);
+    const [cat, modules] = await Promise.all([this.catalogue.load(tenantId), this.modules(tenantId)]);
     const groups = cat.groups
       .map((g) => ({
         key: g.key,

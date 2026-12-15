@@ -181,9 +181,11 @@ const fieldArb: fc.Arbitrary<Field> = fc
     if (vis) f.visibleIf = { '!!': { var: vis } };
     return f;
   });
+// Only schemas the studio would save (no calculation / visibility cycles): the invariants hold for those.
 const schemaArb = fc
   .uniqueArray(fieldArb, { selector: (f) => f.key, minLength: 1, maxLength: 6 })
-  .map((fields): FormSchema => ({ schemaVersion: 1, fields }));
+  .map((fields): FormSchema => ({ schemaVersion: 1, fields }))
+  .filter((schema) => checkSchema(schema).length === 0);
 const valueArb = fc.oneof(
   fc.string({ maxLength: 8 }),
   fc.integer(),

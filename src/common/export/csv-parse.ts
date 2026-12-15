@@ -14,7 +14,10 @@ export class CsvError extends Error {
   }
 }
 
-export function parseCsv(text: string, opts: { maxRows?: number; maxCells?: number } = {}): CsvTable {
+export function parseCsv(
+  text: string,
+  opts: { maxRows?: number; maxCells?: number; lowercaseHeader?: boolean } = {},
+): CsvTable {
   const maxRows = opts.maxRows ?? 10_000;
   const maxCells = opts.maxCells ?? 200;
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -69,7 +72,7 @@ export function parseCsv(text: string, opts: { maxRows?: number; maxCells?: numb
   if (cell !== '' || row.length) pushRow();
   const [header, ...rows] = records;
   if (!header) throw new CsvError('CSV_EMPTY', 'The file has no header row');
-  return { header: header.map((h) => h.trim().toLowerCase()), rows };
+  return { header: header.map((h) => (opts.lowercaseHeader === false ? h.trim() : h.trim().toLowerCase())), rows };
 }
 
 /** Rows as objects keyed by the (lower-cased) header; missing cells are ''. */

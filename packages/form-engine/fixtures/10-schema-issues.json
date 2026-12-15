@@ -8,7 +8,9 @@
           "key": "a",
           "type": "text",
           "visibleIf": {
-            "eval": ["1+1"]
+            "eval": [
+              "1+1"
+            ]
           }
         },
         {
@@ -96,7 +98,83 @@
     },
     "values": {},
     "expected": {
-      "schemaIssues": ["fields.0.expression:CALCULATION_CYCLE", "fields.1.expression:CALCULATION_CYCLE"]
+      "schemaIssues": [
+        "fields.0.expression:CALCULATION_CYCLE",
+        "fields.1.expression:CALCULATION_CYCLE"
+      ]
+    }
+  },
+  {
+    "name": "visibility may not depend on itself through other fields (a value-only self reference is allowed)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "b",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "a"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "a",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "b"
+            }
+          }
+        },
+        {
+          "key": "c",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "d"
+            }
+          }
+        },
+        {
+          "key": "d",
+          "type": "text",
+          "visibleIf": {
+            "!": {
+              "var": "c"
+            }
+          }
+        },
+        {
+          "key": "e",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "e"
+            }
+          }
+        },
+        {
+          "key": "f",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "a"
+            }
+          }
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.1.visibleIf:VISIBILITY_CYCLE",
+        "fields.2.visibleIf:VISIBILITY_CYCLE",
+        "fields.3.visibleIf:VISIBILITY_CYCLE"
+      ]
     }
   }
 ]

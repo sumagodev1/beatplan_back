@@ -610,6 +610,8 @@ model User {
   /// Sync-cursor binding of scoped datasets: +1 when a user with scoped records moves into / out of this user's
   /// reporting subtree (Phase 4 review M4)
   scopeVersion                 Int        @default(1) @map("scope_version")
+  /// Organization custom fields of employees (custom_field_schemas target `user`, Phase 6)
+  customData                   Json       @default("{}") @map("custom_data")
   createdAt                    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1066,6 +1068,8 @@ model Customer {
   lat            Float?
   lng            Float?
   assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
+  customData     Json      @default("{}") @map("custom_data")
   version        Int       @default(1)
   createdBy      String?   @map("created_by") @db.Uuid
   updatedBy      String?   @map("updated_by") @db.Uuid
@@ -1691,4 +1695,168 @@ model RestructurePreview {
 
   @@index([tenantId, createdAt])
   @@map("restructure_previews")
+}
+
+// ───────────────────────────── Phase 6: Entity Engine (RLS) ─────────────────────────────
+
+enum DynamicEntityStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+}
+
+/// Organization-defined business object (PHASE6_CONTRACT §2). `draft` is the editable definition; published
+/// definitions are immutable rows of dynamic_entity_versions.
+model DynamicEntity {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  pluralLabels     Json                @default("{}") @map("plural_labels")
+  icon             String?
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  draft            Json                @default("{}")
+  /// Draft differs from the published definition
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("dynamic_entities")
+}
+
+/// Published entity definitions (append-only: no UPDATE / DELETE grant).
+model DynamicEntityVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  entityId    String   @map("entity_id") @db.Uuid
+  entityKey   String   @map("entity_key")
+  version     Int
+  definition  Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, entityKey, version])
+  @@map("dynamic_entity_versions")
+}
+
+model EntityRecord {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @map("tenant_id") @db.Uuid
+  entityKey                String    @map("entity_key")
+  entityVersion            Int       @map("entity_version")
+  title                    String    @default("")
+  data                     Json      @default("{}")
+  nodeId                   String?   @map("node_id") @db.Uuid
+  ownerUserId              String?   @map("owner_user_id") @db.Uuid
+  workflowKey              String?   @map("workflow_key")
+  workflowVersion          Int?      @map("workflow_version")
+  stateKey                 String?   @map("state_key")
+  pendingApprovalRequestId String?   @map("pending_approval_request_id") @db.Uuid
+  version                  Int       @default(1)
+  createdBy                String?   @map("created_by") @db.Uuid
+  updatedBy                String?   @map("updated_by") @db.Uuid
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
+  @@unique([tenantId, id])
+  @@map("entity_records")
+}
+
+/// DB-enforced uniqueness of `unique` fields (one row per live record and unique field).
+model EntityRecordUniqueKey {
+  tenantId  String @map("tenant_id") @db.Uuid
+  entityKey String @map("entity_key")
+  fieldKey  String @map("field_key")
+  valueNorm String @map("value_norm")
+  recordId  String @map("record_id") @db.Uuid
+
+  @@id([tenantId, entityKey, fieldKey, valueNorm])
+  @@index([tenantId, recordId])
+  @@map("entity_record_unique_keys")
+}
+
+model EntityRelation {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  entityKey    String    @map("entity_key")
+  relationKey  String    @map("relation_key")
+  fromRecordId String    @map("from_record_id") @db.Uuid
+  /// entity record, customer or user id (target of the relation definition)
+  toId         String    @map("to_id") @db.Uuid
+  target       String
+  createdBy    String?   @map("created_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@index([tenantId, fromRecordId])
+  @@index([tenantId, toId])
+  @@map("entity_relations")
+}
+
+/// Custom fields of core objects (customer, user, visit, task, claim, plan): versions, append-only.
+model CustomFieldSchema {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  target      String
+  version     Int
+  schema      Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, target, version])
+  @@map("custom_field_schemas")
+}
+
+/// Tenant extension of the permission catalogue: generated entity.<key>.<action> keys (Phase 6).
+model TenantPermission {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String
+  entityKey String   @map("entity_key")
+  action    String
+  groupKey  String   @default("records") @map("group_key")
+  moduleKey String?  @default("dynamic_entities") @map("module_key")
+  labels    Json     @default("{}")
+  channel   String
+  sensitive Boolean  @default(false)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@map("tenant_permissions")
+}
+
+enum DataJobStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+/// Import / export jobs of entity records (report kept for the error download).
+model DataJob {
+  id         String        @id @default(uuid()) @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  kind       String
+  entityKey  String        @map("entity_key")
+  status     DataJobStatus @default(QUEUED)
+  dryRun     Boolean       @default(true) @map("dry_run")
+  result     Json          @default("{}")
+  createdBy  String?       @map("created_by") @db.Uuid
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt DateTime?     @map("finished_at") @db.Timestamptz(3)
+
+  @@index([tenantId, entityKey, createdAt])
+  @@map("data_jobs")
 }

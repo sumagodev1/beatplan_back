@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -64,7 +65,20 @@ export class AdminUsersService {
     private readonly scope: ScopeService,
     private readonly hierarchy: HierarchyService,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
+    @Optional() private readonly customFields?: CustomFieldsService,
   ) {}
+
+  /** Phase 6 custom fields of employees (custom_field_schemas target `user`). */
+  private async userCustomData(
+    tx: Tx,
+    tenantId: string,
+    values: Record<string, unknown> | undefined,
+    existing: unknown,
+  ) {
+    if (values === undefined || !this.customFields) return undefined;
+    const cur = (existing && typeof existing === 'object' ? existing : {}) as Record<string, unknown>;
+    return (await this.customFields.prepare(tx, tenantId, 'user', values, cur)) as Prisma.InputJsonValue;
+  }
 
   /** 403 SCOPE_ESCALATION: `wanted` (for `key`) covers more than the actor's own scope for that permission (CR-006). */
   private assertScopeWithin(actor: EffectiveAuthz, key: string, wanted: ScopeGrant, message: string) {
@@ -175,6 +189,10 @@ export class AdminUsersService {
           (await this.scope.isVisible(tx, this.scope.visible(auth, PERM.employeeView), user.reportsToUserId)))
           ? await tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
           : null,
+      customData: (user.customData && typeof user.customData === 'object' ? user.customData : {}) as Record<
+        string,
+        unknown
+      >,
       version: user.version,
     };
   }
@@ -242,6 +260,7 @@ export class AdminUsersService {
         const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
         await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
       }
+      const customData = await this.userCustomData(tx, auth.tenantId, input.customData, user.customData);
       const write = () =>
         tx.user.update({
           where: { id: user.id },
@@ -249,6 +268,7 @@ export class AdminUsersService {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.email !== undefined ? { email: input.email } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(customData !== undefined ? { customData } : {}),
             version: { increment: 1 },
           },
         });
@@ -523,6 +543,7 @@ export class AdminUsersService {
           select: { id: true },
         });
         if (clash) throw new AppError('DUPLICATE', 'A user with this mobile number already exists');
+        const customData = await this.userCustomData(tx, auth.tenantId, input.customData, {});
         const user = await tx.user.create({
           data: {
             tenantId: auth.tenantId,
@@ -530,6 +551,7 @@ export class AdminUsersService {
             name: input.name,
             mobile: input.mobile,
             email: input.email ?? null,
+            ...(customData !== undefined ? { customData } : {}),
           },
         });
         await tx.userRole.createMany({

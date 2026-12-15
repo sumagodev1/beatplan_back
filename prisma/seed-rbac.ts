@@ -25,6 +25,8 @@ export const PERMISSION_GROUPS: { key: string; labels: L3 }[] = [
   },
   { key: 'hierarchy', labels: L('Hierarchy engine', 'पदानुक्रम इंजन', 'पदानुक्रम इंजिन') },
   { key: 'studio', labels: L('Metadata studio', 'मेटाडेटा स्टूडियो', 'मेटाडेटा स्टुडिओ') },
+  // Phase 6: holds the generated entity.<key>.<action> permissions of each organization (tenant_permissions)
+  { key: 'records', labels: L('Custom records', 'कस्टम रिकॉर्ड', 'कस्टम नोंदी') },
   { key: 'customer', labels: L('Territory & customers', 'क्षेत्र और ग्राहक', 'क्षेत्र आणि ग्राहक') },
   { key: 'bpl', labels: L('Beat plans', 'बीट प्लान', 'बीट प्लॅन') },
   { key: 'gps', labels: L('GPS & live location', 'GPS और लाइव लोकेशन', 'GPS आणि थेट स्थान') },

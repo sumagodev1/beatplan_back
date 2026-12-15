@@ -6,7 +6,8 @@ import type { SyncEntity } from '../contracts/sync.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import type { AttendanceDay, Customer, Visit } from '../generated/prisma/client.js';
+import type { AttendanceDay, Customer, Prisma, Visit } from '../generated/prisma/client.js';
+import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import type {
@@ -34,6 +35,7 @@ export const customerRow = (c: Customer): CustomerRow => ({
   address: c.address,
   lat: c.lat,
   lng: c.lng,
+  customData: (c.customData && typeof c.customData === 'object' ? c.customData : {}) as Record<string, unknown>,
   version: c.version,
   assignedUserId: c.assignedUserId,
   deletedAt: iso(c.deletedAt),
@@ -78,7 +80,17 @@ export class PrismaSyncStore implements SyncStore {
     private readonly auditSvc: AuditService,
     private readonly outboxSvc: OutboxService,
     private readonly policy: Pick<PolicyService, 'effectiveFor' | 'fields'>,
+    private readonly customFields?: CustomFieldsService,
   ) {}
+
+  async prepareCustomData(
+    target: 'customer',
+    values: Record<string, unknown> | undefined,
+    existing: Record<string, unknown>,
+  ) {
+    if (!this.customFields) return existing;
+    return this.customFields.prepare(this.tx, this.tenantId, target, values, existing);
+  }
 
   async findProcessed(operationId: string) {
     const p = await this.tx.processedSyncOperation.findUnique({
@@ -122,6 +134,7 @@ export class PrismaSyncStore implements SyncStore {
     const c = await this.tx.customer.create({
       data: {
         ...row,
+        customData: (row.customData ?? {}) as Prisma.InputJsonValue,
         tenantId: this.tenantId,
         version: 1,
         createdBy: actorId,
@@ -133,11 +146,12 @@ export class PrismaSyncStore implements SyncStore {
     return customerRow(c);
   }
   async updateCustomer(id: string, expectedVersion: number, patch: CustomerPatch, actorId: string) {
-    const { deleted, ...fields } = patch;
+    const { deleted, customData, ...fields } = patch;
     const n = await this.tx.customer.updateMany({
       where: { id, version: expectedVersion },
       data: {
         ...fields,
+        ...(customData !== undefined ? { customData: customData as Prisma.InputJsonValue } : {}),
         ...(deleted ? { deletedAt: new Date() } : {}),
         version: { increment: 1 },
         updatedBy: actorId,
@@ -286,13 +300,14 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly auditSvc: AuditService,
     private readonly outboxSvc: OutboxService,
     private readonly policy: PolicyService,
+    private readonly customFields: CustomFieldsService,
   ) {
     super();
   }
 
   run<T>(tenantId: string, actorUserId: string, fn: (store: SyncStore) => Promise<T>): Promise<T> {
     return this.prisma.withTenant(tenantId, (tx) =>
-      fn(new PrismaSyncStore(tx, tenantId, actorUserId, this.auditSvc, this.outboxSvc, this.policy)),
+      fn(new PrismaSyncStore(tx, tenantId, actorUserId, this.auditSvc, this.outboxSvc, this.policy, this.customFields)),
     );
   }
 }

@@ -569,6 +569,8 @@ export function checkSchema(input: unknown): SchemaIssue[] {
   walk(input.fields, 'fields', 0);
   for (const c of calculationCycles(input.fields as Field[]))
     issues.push({ path: `fields.${c.index}.expression`, code: 'CALCULATION_CYCLE', params: { field: c.key } });
+  for (const c of visibilityCycles(input.fields as Field[]))
+    issues.push({ path: `fields.${c.index}.visibleIf`, code: 'VISIBILITY_CYCLE', params: { field: c.key } });
   if (count > SCHEMA_LIMITS.maxFields)
     issues.push({ path: 'fields', code: 'TOO_MANY_FIELDS', params: { max: SCHEMA_LIMITS.maxFields } });
   if (input.rules !== undefined) {
@@ -624,6 +626,51 @@ function calculationCycles(fields: Field[]): { index: number; key: string }[] {
       if (seen.has(k) || !calc.has(k)) continue;
       seen.add(k);
       stack.push(...(calc.get(k) ?? []));
+    }
+  }
+  return fields.flatMap((f, index) => (cyclic.has(f?.key) ? [{ index, key: f.key }] : []));
+}
+
+/**
+ * Fields whose visibility depends (through other fields' visibleIf / section visibleIf / calculated expressions)
+ * on themselves. Such forms have no stable answer (hiding a value can show it again), so they are refused at save
+ * time. A field whose visibleIf reads only its own value is allowed; pure calculation cycles are CALCULATION_CYCLE.
+ */
+function visibilityCycles(fields: Field[]): { index: number; key: string }[] {
+  if (!Array.isArray(fields)) return [];
+  const sections = new Map<string, Set<string>>();
+  fields.forEach((f) => {
+    if (isPlainObject(f) && f.type === 'section' && typeof f.key === 'string')
+      sections.set(f.key, referencedKeys(f.visibleIf));
+  });
+  const deps = new Map<string, Set<string>>();
+  const visDeps = new Map<string, Set<string>>();
+  fields.forEach((f) => {
+    if (!isPlainObject(f) || typeof f.key !== 'string') return;
+    const vis = new Set<string>([
+      ...referencedKeys(f.visibleIf),
+      ...(typeof f.section === 'string' ? (sections.get(f.section) ?? []) : []),
+    ]);
+    vis.delete(f.key);
+    visDeps.set(f.key, vis);
+    const all = new Set<string>(vis);
+    if (f.type === 'calculated') for (const k of referencedKeys(f.expression)) if (k !== f.key) all.add(k);
+    deps.set(f.key, all);
+  });
+  const cyclic = new Set<string>();
+  // A visibility cycle starts at a field's visibleIf dependency and comes back to the field.
+  for (const [start, vis] of visDeps) {
+    const seen = new Set<string>();
+    const stack = [...vis];
+    while (stack.length) {
+      const k = stack.pop()!;
+      if (k === start) {
+        cyclic.add(start);
+        break;
+      }
+      if (seen.has(k) || !deps.has(k)) continue;
+      seen.add(k);
+      stack.push(...(deps.get(k) ?? []));
     }
   }
   return fields.flatMap((f, index) => (cyclic.has(f?.key) ? [{ index, key: f.key }] : []));
@@ -992,6 +1039,24 @@ export function clean(
   values: Record<string, unknown> = {},
   ctx: EngineContext = {},
 ): Record<string, unknown> {
+  // Dropping a hidden value can hide another field (visibleIf on the dropped value, or on a calculated field that
+  // used it): repeat until nothing changes. Each pass only removes values, so this ends (bounded by the field count).
+  let current = cleanOnce(schema, values, ctx);
+  for (let i = 0; i < 64; i++) {
+    const next = cleanOnce(schema, current, ctx);
+    if (stableJson(next) === stableJson(current)) return next;
+    current = next;
+  }
+  return current;
+}
+
+function stableJson(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) =>
+    isPlainObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x,
+  );
+}
+
+function cleanOnce(schema: FormSchema, values: Record<string, unknown>, ctx: EngineContext): Record<string, unknown> {
   const ev = evaluate(schema, values, ctx);
   const level = (fields: readonly Field[], vals: Record<string, unknown>, base: string): Record<string, unknown> => {
     const out: Record<string, unknown> = {};

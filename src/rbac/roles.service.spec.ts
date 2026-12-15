@@ -170,7 +170,7 @@ function setup(opts: { modules?: string[]; managers?: { total: number; actor: bo
   const modules = new Set(opts.modules ?? ALL_MODULES);
   const svc = new RolesService(
     prisma,
-    { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
+    { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
     { modules: () => Promise.resolve(modules) } as unknown as PermissionsService,
     authz as unknown as AuthzService,
     audit,

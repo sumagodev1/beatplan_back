@@ -40,12 +40,44 @@ export class NavigationService {
   async surface(tenantId: string, authz: Pick<EffectiveAuthz, 'permissions'>, surface: string): Promise<NavItem[]> {
     const def = await this.gates.surface(surface);
     if (!def || !authz.permissions.has(def.accessPermissionKey)) return [];
-    const [rows, modules] = await Promise.all([this.rows(), this.entitlements.enabledModules(tenantId)]);
+    const [rows, modules, entityRows] = await Promise.all([
+      this.rows(),
+      this.entitlements.enabledModules(tenantId),
+      this.entityRows(tenantId, surface),
+    ]);
     return buildNavigation(
-      rows.filter((r) => r.surface === surface),
+      [...rows.filter((r) => r.surface === surface), ...entityRows],
       authz.permissions,
       new Set(modules),
     );
+  }
+
+  /**
+   * Phase 6: one item per ACTIVE organization entity (PHASE6_CONTRACT §2 "a generic Records item per active entity"):
+   * WEB_ORG under the `org.records` group (/org/records/<key>), MOBILE_DRAWER at the top level (records/<key>). Visible
+   * with entity.<key>.view and module dynamic_entities, like any item.
+   */
+  private async entityRows(tenantId: string, surface: string): Promise<Row[]> {
+    if (surface !== 'WEB_ORG' && surface !== 'MOBILE_DRAWER') return [];
+    const entities = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.dynamicEntity.findMany({
+        where: { status: 'ACTIVE' },
+        select: { key: true, pluralLabels: true, icon: true },
+        orderBy: { key: 'asc' },
+      }),
+    );
+    return entities.map((e, i) => ({
+      key: surface === 'WEB_ORG' ? `org-records-${e.key}` : `records-${e.key}`,
+      surface,
+      parentKey: surface === 'WEB_ORG' ? 'org.records' : null,
+      labels: e.pluralLabels,
+      icon: e.icon ?? 'Database',
+      route: surface === 'WEB_ORG' ? `/org/records/${e.key}` : `records/${e.key}`,
+      order: 1000 + (i + 1) * 10,
+      permissionKeys: [`entity.${e.key}.view`],
+      moduleKey: 'dynamic_entities',
+      gateKey: null,
+    }));
   }
 
   /** Mobile tabs (capped by the surface's max_items; extra tabs move to the top of the drawer). */

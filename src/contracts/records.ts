@@ -12,6 +12,8 @@ export const CustomerRecord = z
     address: z.string().nullable(),
     lat: z.number().nullable(),
     lng: z.number().nullable(),
+    /** Organization custom fields (Phase 6, optional): values of the published `customer` custom-field schema */
+    customData: z.record(z.string(), z.unknown()).optional(),
     version: z.number().int(),
   })
   .meta({ id: 'CustomerRecord' });
@@ -85,6 +87,8 @@ export const CustomerCreatePayload = z.object({
   address: z.string().trim().max(500).nullish(),
   lat: Lat.nullish(),
   lng: Lng.nullish(),
+  /** Phase 6: custom-field values (UPDATE merges; null clears a key); validated against the published schema */
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 export const CustomerUpdatePayload = CustomerCreatePayload.partial();
 
