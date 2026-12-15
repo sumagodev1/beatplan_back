@@ -513,6 +513,12 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       expect(stale.status).toBe(409);
       expect(stale.body.error.details.reason).toBe('STALE_PREVIEW');
       const pv2 = (await post(admin, '/trees/ORG_REPORTING/restructure/preview', body).expect(200)).body.data;
+      const versionsOf = () =>
+        h.owner.tenant.findUniqueOrThrow({
+          where: { id: T.tenantId },
+          select: { configVersion: true, authzVersion: true },
+        });
+      const before = await versionsOf();
       const opRes = await post(admin, '/trees/ORG_REPORTING/restructure/apply', {
         ...body,
         previewToken: pv2.previewToken,
@@ -520,6 +526,20 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       expect(opRes.status).toBe(200);
       const op = opRes.body.data;
       expect(op).toMatchObject({ operation: 'INSERT_MIDDLE_LEVEL', status: 'APPLIED', reason: 'zones' });
+      // P5-S3: config + authz versions bumped, sensitive audit row with the reason
+      const after = await versionsOf();
+      expect(after.configVersion).toBeGreaterThan(before.configVersion);
+      expect(after.authzVersion).toBeGreaterThan(before.authzVersion);
+      const snapshot = await h.owner.tenantConfigSnapshot.findFirst({
+        where: { tenantId: T.tenantId, configVersion: after.configVersion },
+      });
+      expect(snapshot).toMatchObject({ changeType: 'hierarchy.restructured', reason: 'zones' });
+      const auditRows = await h.owner.auditLog.findMany({
+        where: { tenantId: T.tenantId, action: 'hierarchy.restructured', entityId: op.id },
+      });
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]).toMatchObject({ actorUserId: T.adminId, reason: 'zones' });
+      expect(auditRows[0]!.metadata).toMatchObject({ treeKey: 'ORG_REPORTING', sensitive: true });
       expect((await get(admin, `/restructure-operations/${op.id}`).expect(200)).body.data.impact.nodesCreated).toBe(1);
       // the token is single-use
       expect(
