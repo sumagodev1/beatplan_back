@@ -482,14 +482,35 @@ describeDb('Phase 5 security regression (auditor attack suite)', () => {
         previewToken: pv.previewToken,
       });
       expect(tampered.status).toBe(409);
+      expect(tampered.body.error.details.reason).toBe('STALE_PREVIEW');
+      // any other change of the reviewed body is still refused (labels, effectiveFrom)
+      for (const change of [{ level: { key: 'L7', labels: { en: 'Other' } } }, { effectiveFrom: T.today }]) {
+        const r = await post(admin, '/trees/ORG_REPORTING/restructure/apply', {
+          ...body,
+          ...change,
+          previewToken: pv.previewToken,
+        });
+        expect(r.status, JSON.stringify(change)).toBe(409);
+      }
       const otherTree = await post(admin, '/trees/TERRITORY/restructure/apply', {
         ...body,
         previewToken: pv.previewToken,
       });
       expect(otherTree.status).toBe(409);
-      await post(admin, '/trees/ORG_REPORTING/restructure/apply', { ...body, previewToken: pv.previewToken }).expect(
-        200,
-      );
+      // client review H3: the reason is the apply's audit text, not part of the reviewed change — a different
+      // non-empty reason is accepted with the reviewed token (and recorded on the operation / audit row)
+      const applied = (
+        await post(admin, '/trees/ORG_REPORTING/restructure/apply', {
+          ...body,
+          reason: 'the real reason',
+          previewToken: pv.previewToken,
+        }).expect(200)
+      ).body.data as { id: string; reason: string };
+      expect(applied.reason).toBe('the real reason');
+      const audit = await h.owner.auditLog.findFirstOrThrow({
+        where: { tenantId: T.tenantId, action: 'hierarchy.restructured', entityId: applied.id },
+      });
+      expect(audit.reason).toBe('the real reason');
       const replay = await h
         .http()
         .post(`${api}/admin/hierarchy/trees/ORG_REPORTING/restructure/apply`)

@@ -36,9 +36,14 @@ type Plan = {
 };
 type QuotaRowRef = { levelOrder: number; levelName: string | null };
 
-/** Canonical JSON (sorted keys) of the request without its token — what a preview token is bound to. */
+/**
+ * Canonical JSON (sorted keys) of the request without its token and its `reason` — what a preview token is bound to.
+ * The reason is the audit text of the apply, not part of the reviewed change: apply may carry a different non-empty
+ * reason than the preview (client review H3 — the web previews once). Actor, expiry, single use and the tree version
+ * are still checked on apply.
+ */
 export function paramsHash(req: RestructureRequest): string {
-  const { previewToken: _t, ...rest } = req;
+  const { previewToken: _t, reason: _r, ...rest } = req;
   const canon = (v: unknown): unknown =>
     Array.isArray(v)
       ? v.map(canon)
@@ -77,7 +82,7 @@ const overlaps = (aFrom: IsoDay, aTo: IsoDay | null, bFrom: IsoDay, bTo: IsoDay 
 /**
  * Restructuring (PHASE5_CONTRACT §6): ADD_BOTTOM_LEVEL, INSERT_MIDDLE_LEVEL, COLLAPSE_MIDDLE_LEVEL, REMOVE_LEVEL.
  * Preview runs the very same code inside a SAVEPOINT that is rolled back, so the impact it shows is exactly what apply
- * will do; apply needs the preview token (15 min, bound to the tree version, the request body AND the actor). One
+ * will do; apply needs the preview token (15 min, bound to the tree version, the request body (reason excepted) AND the actor). One
  * transaction under the organization's hierarchy lock; closure rebuilt in SQL; old assignments closed (effective_to =
  * start − 1), new ones opened set-based; quota rows follow their level positions; structure history,
  * restructure_operations + hierarchy_versions snapshot; versions bumped; outbox `hierarchy.nodes_removed` (escalation
