@@ -598,37 +598,24 @@ const TEAM = [
   'hierarchy.node.view',
   'territory.node.view',
 ];
-const ORG_ADMIN = [
-  'portal.org.access',
-  'org.profile.view',
-  'org.profile.manage',
-  'org.policy.manage',
-  'org.calendar.manage',
-  'org.terminology.manage',
-  'config.version.view',
-  'config.version.rollback',
-  'employee.record.view',
-  'employee.record.create',
-  'employee.record.edit',
-  'employee.record.deactivate',
-  'employee.record.import',
-  'role.record.view',
-  'role.record.manage',
-  'device.record.view',
-  'device.record.revoke',
-  'device.record.wipe',
-  'hierarchy.node.view',
-  'hierarchy.node.manage',
-  'hierarchy.level.manage',
-  'hierarchy.assignment.manage',
-  'hierarchy.restructure.execute',
-  'territory.node.manage',
-  'customer.record.verify',
-  'customer.record.export',
-  'report.standard.view',
-  'report.export.run',
-  'audit.log.view',
-];
+/**
+ * Organization Admin (I.11, UI review H1): every tenant WEB / BOTH key — configuration plus the views and approval
+ * actions behind each organization-portal screen (dashboard, field operations, customers, territories, approvals,
+ * studio …), so a held manage key always comes with its view. Left out: the other portals (manager / employee web)
+ * and a field worker's own requests (plan submit, attendance correction, leave). The BOTH keys make the calculated
+ * channel Web + Mobile — I.11 "Web (+ Mobile if approval permissions given)": the Org Admin is the approval fallback
+ * (BUILD_GUIDE approval_rules / Approvals), so it holds approval permissions (DECISIONS_LOG 2026-12-15).
+ */
+const ORG_ADMIN_LEFT_OUT = new Set([
+  'portal.manager.access',
+  'portal.employee.access',
+  'bpl.plan.submit',
+  'att.correction.request',
+  'leave.request.create',
+]);
+const ORG_ADMIN = PERMISSIONS.filter(
+  (p) => (p.channel === 'WEB' || p.channel === 'BOTH') && !ORG_ADMIN_LEFT_OUT.has(p.key),
+).map((p) => p.key);
 const VIEWER = [
   'portal.org.access',
   'org.profile.view',

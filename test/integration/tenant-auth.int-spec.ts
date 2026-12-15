@@ -53,27 +53,25 @@ describeDb('Phase 2 tenant auth: password, channels, lockout, reset, sessions, d
     expect(bad.body.error.code).toBe('VALIDATION_FAILED');
   });
 
-  it('password login by mobile, employee code or e-mail; org admin is WEB only', async () => {
+  it('password login by mobile, employee code or e-mail; org admin is Web + Mobile (I.11, approval keys)', async () => {
     const byEmail = await webLogin(h, T.code, T.adminEmail);
     const me = await h.http().get(`${api}/auth/me`).set(byEmail.headers).expect(200);
     expect(me.body.data).toMatchObject({
       user: { id: T.adminId, email: T.adminEmail, profileConfirmedAt: null },
       tenant: { id: T.tenantId, orgCode: T.code, status: 'ACTIVE' },
-      channels: ['WEB'],
+      channels: ['WEB', 'MOBILE'],
       roles: [{ key: 'ORG_ADMIN', name: 'Organization Admin' }],
     });
     await webLogin(h, T.code, '9876543212');
     await webLogin(h, T.code, 'emp-1-a'); // employee code, case-insensitive
+    // The Org Admin holds BOTH keys (dashboards, approvals) → calculated and seeded channel Web + Mobile.
     const mob = await h
       .http()
       .post(`${api}/auth/password/login`)
       .set(ANDROID())
-      .send({ orgCode: T.code, identifier: T.adminEmail, password: DEMO_PASSWORD })
-      .expect(403);
-    expect(mob.body.error).toMatchObject({
-      code: 'CHANNEL_NOT_ALLOWED',
-      details: { channel: 'MOBILE', allowed: ['WEB'] },
-    });
+      .send({ orgCode: T.code, identifier: T.adminEmail, password: DEMO_PASSWORD });
+    expect(mob.body.error?.code).not.toBe('CHANNEL_NOT_ALLOWED');
+    expect(mob.status).toBe(200);
   });
 
   it('field employee cannot log in on web (CHANNEL_NOT_ALLOWED) but can on mobile; manager can use both', async () => {

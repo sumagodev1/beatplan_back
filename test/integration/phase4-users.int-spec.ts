@@ -37,7 +37,7 @@ describeDb('Phase 4 — user roles, login channel, me / bootstrap, location disc
 
   it('/auth/me and mobile bootstrap carry permissions, channels, dataScope, roles, authzVersion', async () => {
     const me = (await h.http().get(`${api}/auth/me`).set(admin.headers).expect(200)).body.data;
-    expect(me).toMatchObject({ channels: ['WEB'], dataScope: 'ORG', roles: [{ key: 'ORG_ADMIN' }] });
+    expect(me).toMatchObject({ channels: ['WEB', 'MOBILE'], dataScope: 'ORG', roles: [{ key: 'ORG_ADMIN' }] });
     expect(me.permissions).toContain('role.record.manage');
     expect(typeof me.authzVersion).toBe('number');
     const field = await login(h, T.code);

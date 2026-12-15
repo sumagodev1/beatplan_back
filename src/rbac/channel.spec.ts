@@ -122,7 +122,8 @@ describe('seeded catalogue consistency', () => {
     expect(ch).toMatchObject({
       SUPER_ADMIN: 'WEB',
       PARTNER_ADMIN: 'WEB',
-      ORG_ADMIN: 'WEB',
+      // I.11 "Web (+ Mobile if approval permissions given)": the Org Admin holds the approval / dashboard keys (H1)
+      ORG_ADMIN: 'BOTH',
       BUSINESS_HEAD: 'BOTH',
       REGIONAL_MANAGER: 'BOTH',
       MANAGER: 'BOTH',
