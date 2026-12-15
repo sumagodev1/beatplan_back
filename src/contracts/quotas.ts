@@ -340,8 +340,8 @@ export const AdminUserUpdateRequest = z
     /** Read-only since Phase 5 (derived from the tree): sending it → 400 with a pointer to the hierarchy endpoints */
     reportsToUserId: z.uuid().nullable().optional(),
     reason: z.string().trim().min(1).max(500),
-    /** Optional optimistic lock: when sent, a different current version → 409 VERSION_CONFLICT */
-    version: z.number().int().min(1).optional(),
+    /** Optimistic lock (required since Phase 5): a different current version → 409 VERSION_CONFLICT */
+    version: z.number().int().min(1),
   })
   .strict()
   .meta({ id: 'AdminUserUpdateRequest' });

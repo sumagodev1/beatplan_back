@@ -116,7 +116,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
       const deact = await http()
         .patch(`${api}/admin/users/${T.adminId}`)
         .set(hrS.headers)
-        .send({ status: 'INACTIVE', reason: 'x' });
+        .send({
+          status: 'INACTIVE',
+          reason: 'x',
+          version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.adminId } })).version,
+        });
       expect(deact.status).toBe(403);
       // the Org Admin still manages roles
       await http().get(`${api}/admin/roles`).set(admin.headers).expect(200);
@@ -124,7 +128,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
       const field = await http()
         .patch(`${api}/admin/users/${T.userId}`)
         .set(hrS.headers)
-        .send({ name: 'Renamed', reason: 'x' });
+        .send({
+          name: 'Renamed',
+          reason: 'x',
+          version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+        });
       expect(field.status).toBe(403);
       expect(typeof field.body.error.details.permission).toBe('string');
     });
@@ -212,11 +220,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
       const ro1 = await http()
         .patch(`${api}/admin/users/${T.userId}`)
         .set(mgr.headers)
-        .send({ reportsToUserId: randomUUID(), reason: 'x' });
+        .send({ reportsToUserId: randomUUID(), reason: 'x', version: 1 });
       const ro2 = await http()
         .patch(`${api}/admin/users/${T.userId}`)
         .set(mgr.headers)
-        .send({ reportsToUserId: T.adminId, reason: 'x' });
+        .send({ reportsToUserId: T.adminId, reason: 'x', version: 1 });
       expect(ro1.status).toBe(400);
       expect(ro2.body.error).toEqual(ro1.body.error);
       await detail(mgr, T.userId).expect(200); // still in the manager's team
@@ -264,7 +272,7 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
     const rp = await http()
       .patch(`${api}/admin/users/${A.userId}`)
       .set(a.headers)
-      .send({ reportsToUserId: B.adminId, reason: 'x' });
+      .send({ reportsToUserId: B.adminId, reason: 'x', version: 1 });
     expect(rp.status).toBe(400);
     const ses = await http().get(`${api}/admin/sessions?userId=${B.userId}`).set(a.headers).expect(200);
     expect(ses.body.data).toEqual([]);
@@ -277,7 +285,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
     const r = await http()
       .patch(`${api}/admin/users/${T.userId}`)
       .set(admin.headers)
-      .send({ status: 'ACTIVE', reason: 'x' });
+      .send({
+        status: 'ACTIVE',
+        reason: 'x',
+        version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+      });
     expect(r.status).toBe(409);
     expect(r.body.error).toMatchObject({ code: 'INVALID_TRANSITION', details: { from: 'EXITED' } });
     await grantToRole(h, T.tenantId, 'MANAGER', ['employee.record.edit']);
@@ -286,7 +298,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
     const re = await http()
       .patch(`${api}/admin/users/${T.userId}`)
       .set(mgr.headers)
-      .send({ status: 'ACTIVE', reason: 'x' });
+      .send({
+        status: 'ACTIVE',
+        reason: 'x',
+        version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+      });
     expect(re.status).toBe(403);
     expect(re.body.error.details.permission).toBe('employee.record.deactivate');
   });

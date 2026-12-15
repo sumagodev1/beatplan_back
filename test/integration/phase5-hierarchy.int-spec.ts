@@ -383,9 +383,17 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
         .http()
         .patch(`${api}/admin/users/${x}`)
         .set(admin.headers)
-        .send({ reportsToUserId: T.managerId, reason: 'x' });
+        .send({ reportsToUserId: T.managerId, reason: 'x', version: 1 });
       expect(ro.status).toBe(400);
       expect(ro.body.error.details[0].reason).toBe('READ_ONLY_FIELD');
+      // P5-S5: PATCH /admin/users/:id needs `version`
+      const noVersion = await h
+        .http()
+        .patch(`${api}/admin/users/${x}`)
+        .set(admin.headers)
+        .send({ name: 'n', reason: 'x' });
+      expect(noVersion.status).toBe(400);
+      expect(noVersion.body.error.details.map((d: { path: string }) => d.path)).toContain('version');
       // reports_to derived from the tree
       expect((await h.owner.user.findUniqueOrThrow({ where: { id: x } })).reportsToUserId).toBe(T.managerId);
     });

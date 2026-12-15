@@ -120,7 +120,12 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
         ).status,
       ).toBe(404);
       expect(
-        (await http().patch(`${api}/admin/users/${B.userId}`).set(a.headers).send({ name: 'x', reason: 'x' })).status,
+        (
+          await http()
+            .patch(`${api}/admin/users/${B.userId}`)
+            .set(a.headers)
+            .send({ name: 'x', reason: 'x', version: 1 })
+        ).status,
       ).toBe(404);
       // delete
       expect(
@@ -254,7 +259,7 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
           .set(aud.headers)
           .send({ key: 'X1', name: 'x', dataScope: 'OWN', permissionKeys: [], reason: 'x' }),
         http().put(`${api}/admin/policies`).set(aud.headers).send({ policy: {}, reason: 'x', version: 1 }),
-        http().patch(`${api}/admin/users/${T.userId}`).set(aud.headers).send({ name: 'x', reason: 'x' }),
+        http().patch(`${api}/admin/users/${T.userId}`).set(aud.headers).send({ name: 'x', reason: 'x', version: 1 }),
         http().get(`${api}/admin/users/export.csv`).set(aud.headers),
       ];
       for (const w of await Promise.all(writes)) {
@@ -359,7 +364,11 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
       const back = await http()
         .patch(`${api}/admin/users/${T.userId}`)
         .set(a.headers)
-        .send({ status: 'ACTIVE', reason: 'back' });
+        .send({
+          status: 'ACTIVE',
+          reason: 'back',
+          version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+        });
       expect(back.status).toBe(409);
       expect(back.body.error.code).toBe('USER_LIMIT_EXCEEDED');
     });
