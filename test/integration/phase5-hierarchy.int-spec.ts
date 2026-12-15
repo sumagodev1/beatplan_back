@@ -89,7 +89,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       // breadcrumb: root first, the node excluded
       expect((await node(admin, team)).breadcrumb.map((b) => b.id)).toEqual([root, mgr]);
       // no level below the bottom level
-      const deep = await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: team, code: 'X', name: 'X' });
+      const deep = await post(admin, '/nodes', {
+        treeKey: 'ORG_REPORTING',
+        parentId: team,
+        code: 'X',
+        name: 'X',
+        reason: 'test',
+      });
       expect(deep.status).toBe(409);
       expect(deep.body.error.details.reason).toBe('NO_LEVEL_BELOW');
       // the level must be the one directly below the parent
@@ -99,14 +105,27 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
         levelId: lv[2]!.id,
         code: 'SKIP',
         name: 'Skip',
+        reason: 'test',
       });
       expect(skip.status).toBe(409);
       expect(skip.body.error.details.reason).toBe('LEVEL_MISMATCH');
       const t2 = (
-        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: mgr, code: 'T2', name: 'Team 2' }).expect(200)
+        await post(admin, '/nodes', {
+          treeKey: 'ORG_REPORTING',
+          parentId: mgr,
+          code: 'T2',
+          name: 'Team 2',
+          reason: 'test',
+        }).expect(200)
       ).body.data as NodeDetail;
       expect(t2.levelId).toBe(lv[2]!.id);
-      const dup = await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: mgr, code: 't2', name: 'Dup' });
+      const dup = await post(admin, '/nodes', {
+        treeKey: 'ORG_REPORTING',
+        parentId: mgr,
+        code: 't2',
+        name: 'Dup',
+        reason: 'test',
+      });
       expect(dup.status).toBe(409);
       expect(dup.body.error.code).toBe('DUPLICATE');
       // rename with optimistic version
@@ -160,9 +179,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
     it('move: closure rewritten for the subtree only, cycle refused, maxChildNodes quota enforced', async () => {
       const { T, admin, root, mgr, team } = await setup('P5M');
       const m2 = (
-        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: root, code: 'M2', name: 'Manager 2' }).expect(
-          200,
-        )
+        await post(admin, '/nodes', {
+          treeKey: 'ORG_REPORTING',
+          parentId: root,
+          code: 'M2',
+          name: 'Manager 2',
+          reason: 'test',
+        }).expect(200)
       ).body.data as NodeDetail;
       // the team (with the field user) moves from the manager to Manager 2
       const moved = (
@@ -191,14 +214,26 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
         create: { tenantId: T.tenantId, treeKey: 'ORG_REPORTING', levelOrder: 2, maxChildNodes: 1 },
         update: { maxChildNodes: 1 },
       });
-      const over = await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: m2.id, code: 'T9', name: 'T9' });
+      const over = await post(admin, '/nodes', {
+        treeKey: 'ORG_REPORTING',
+        parentId: m2.id,
+        code: 'T9',
+        name: 'T9',
+        reason: 'test',
+      });
       expect(over.status).toBe(409);
       expect(over.body.error).toMatchObject({
         code: 'QUOTA_EXCEEDED',
         details: { quota: 'maxChildNodes', limit: 1, current: 2, nodeId: m2.id, upgradeHint: true },
       });
       // the manager node (no children since the move) may take one; renames are never quota-checked
-      await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: mgr, code: 'T5', name: 'T5' }).expect(200);
+      await post(admin, '/nodes', {
+        treeKey: 'ORG_REPORTING',
+        parentId: mgr,
+        code: 'T5',
+        name: 'T5',
+        reason: 'test',
+      }).expect(200);
       await h
         .http()
         .patch(`${api}/admin/hierarchy/nodes/${mgr}`)
@@ -241,7 +276,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       expect(renamed.body.data.labels.en).toBe('Area Manager');
       // a second team with one person → 2 direct reports below the manager node
       const t2 = (
-        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: mgr, code: 'T2', name: 'Team 2' }).expect(200)
+        await post(admin, '/nodes', {
+          treeKey: 'ORG_REPORTING',
+          parentId: mgr,
+          code: 'T2',
+          name: 'Team 2',
+          reason: 'test',
+        }).expect(200)
       ).body.data as NodeDetail;
       await newUser(admin, '9822220041', { nodeId: t2.id });
       // draft: at most 1 direct report below a manager node → preview shows the violation, nothing applied
@@ -360,9 +401,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       // grandchild below the field user's team
       const team = T.nodeIds.ORG_REPORTING!.team!;
       const beat = (
-        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: team, code: 'B1', name: 'Beat 1' }).expect(
-          200,
-        )
+        await post(admin, '/nodes', {
+          treeKey: 'ORG_REPORTING',
+          parentId: team,
+          code: 'B1',
+          name: 'Beat 1',
+          reason: 'test',
+        }).expect(200)
       ).body.data as NodeDetail;
       const g = await newUser(admin, '9822220011', { nodeId: beat.id });
       const m = await webLogin(h, T.code, '9876543211', DEMO_PASSWORD);
@@ -432,7 +477,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       };
       // orphans refused: a group must hold every child of the upper level
       const other = (
-        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: root, code: 'M2', name: 'M2' }).expect(200)
+        await post(admin, '/nodes', {
+          treeKey: 'ORG_REPORTING',
+          parentId: root,
+          code: 'M2',
+          name: 'M2',
+          reason: 'test',
+        }).expect(200)
       ).body.data as NodeDetail;
       const orphan = await post(admin, '/trees/ORG_REPORTING/restructure/preview', insert);
       expect(orphan.status).toBe(400);
@@ -448,7 +499,13 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       expect((await levels(admin)).length).toBe(3);
       // apply without token → 400; with a token after a tree change → 409 STALE_PREVIEW
       expect((await post(admin, '/trees/ORG_REPORTING/restructure/apply', body)).status).toBe(400);
-      await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: other.id, code: 'T7', name: 'T7' }).expect(200);
+      await post(admin, '/nodes', {
+        treeKey: 'ORG_REPORTING',
+        parentId: other.id,
+        code: 'T7',
+        name: 'T7',
+        reason: 'test',
+      }).expect(200);
       const stale = await post(admin, '/trees/ORG_REPORTING/restructure/apply', {
         ...body,
         previewToken: pv.previewToken,
@@ -626,7 +683,7 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       reason: 'x',
       version: (await node(A.admin, A.team)).version,
     });
-    expect(mv.status).toBe(400);
+    expect(mv.status).toBe(404); // unknown / other-tenant parent → 404 (no existence oracle, audit L2)
     const nodes = (await get(A.admin, '/trees/ORG_REPORTING/nodes?pageSize=500').expect(200)).body.data as {
       id: string;
     }[];
