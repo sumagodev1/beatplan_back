@@ -127,7 +127,14 @@ export class InProcessJobScheduler extends JobScheduler implements OnApplication
           where: { jobKey: job.key, runFor: dayToDate(today), trigger: 'SCHEDULE' },
           orderBy: { startedAt: 'desc' },
         });
-        if (last?.status === 'SUCCEEDED') continue;
+        if (last?.status === 'SUCCEEDED') {
+          const every = job.repeatEveryMinutes;
+          if (!every || last.startedAt.getTime() > now.getTime() - every * 60_000) continue;
+          await this.runNow(job.key, { trigger: 'SCHEDULE' }, 1).catch((err: unknown) =>
+            logger.error({ err, job: job.key }, 'scheduled job failed'),
+          );
+          continue;
+        }
         if (last?.status === 'RUNNING' && last.leaseUntil && last.leaseUntil > now) continue;
         if (last?.status === 'FAILED' && (last.attempt >= MAX_ATTEMPTS || !last.nextRetryAt || last.nextRetryAt > now))
           continue;

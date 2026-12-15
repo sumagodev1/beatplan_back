@@ -22,6 +22,11 @@ export interface ScheduledJob {
   readonly description: string;
   /** Local time (JOBS_TIMEZONE) after which the daily run is due, HH:MM */
   readonly runAt: string;
+  /**
+   * Optional: run again this many minutes after the last successful run of the same day (jobs that handle each
+   * organization at ITS local midnight, e.g. hierarchy.maintenance hourly). Omitted = once a day.
+   */
+  readonly repeatEveryMinutes?: number;
   run(ctx: JobContext): Promise<Record<string, unknown>>;
 }
 
