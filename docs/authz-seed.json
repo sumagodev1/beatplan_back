@@ -1056,6 +1056,18 @@
         "hi": "प्लेटफ़ॉर्म ऑडिट ट्रेल",
         "mr": "प्लॅटफॉर्म लेखापरीक्षण नोंदी"
       }
+    },
+    {
+      "key": "audit.log.export",
+      "groupKey": "audit",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Export the audit trail",
+        "hi": "ऑडिट ट्रेल निर्यात करें",
+        "mr": "लेखापरीक्षण नोंदी निर्यात करणे"
+      }
     }
   ],
   "groups": [
@@ -2593,6 +2605,7 @@
       "unit": null,
       "default": "PERIODIC",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Tracking mode"
       }
@@ -2608,6 +2621,7 @@
       "unit": "min",
       "default": 15,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Periodic interval"
       }
@@ -2623,6 +2637,7 @@
       "unit": "sec",
       "default": 60,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Live interval"
       }
@@ -2638,6 +2653,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Track only inside work window"
       }
@@ -2656,6 +2672,7 @@
       "unit": null,
       "default": "FLAG",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Mock location detected"
       }
@@ -2671,6 +2688,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Selfie at check-in"
       }
@@ -2686,6 +2704,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Geofence check"
       }
@@ -2704,6 +2723,7 @@
       "unit": null,
       "default": "FIRST_CUSTOMER",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Geofence anchor"
       }
@@ -2719,6 +2739,7 @@
       "unit": "m",
       "default": 300,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Geofence radius"
       }
@@ -2734,6 +2755,7 @@
       "unit": null,
       "default": false,
       "legacyKey": "allowOfflineAttendance",
+      "orgOnly": false,
       "labels": {
         "en": "Offline attendance"
       }
@@ -2749,6 +2771,7 @@
       "unit": null,
       "default": "22:00",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Auto check-out at"
       }
@@ -2764,6 +2787,7 @@
       "unit": "min",
       "default": 15,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Late grace"
       }
@@ -2779,6 +2803,7 @@
       "unit": "h",
       "default": 4,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Half-day below"
       }
@@ -2794,6 +2819,7 @@
       "unit": "h",
       "default": 8,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Full day from"
       }
@@ -2809,6 +2835,7 @@
       "unit": "days",
       "default": 7,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Correction window"
       }
@@ -2824,6 +2851,7 @@
       "unit": "m",
       "default": 200,
       "legacyKey": "visitRadiusMeters",
+      "orgOnly": false,
       "labels": {
         "en": "Check-in radius"
       }
@@ -2842,6 +2870,7 @@
       "unit": null,
       "default": "FLAG",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Out of radius"
       }
@@ -2857,6 +2886,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Allow unplanned visits"
       }
@@ -2872,6 +2902,7 @@
       "unit": null,
       "default": false,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Unplanned visits need approval"
       }
@@ -2887,6 +2918,7 @@
       "unit": "min",
       "default": 5,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Minimum duration"
       }
@@ -2902,6 +2934,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Photo required"
       }
@@ -2917,6 +2950,7 @@
       "unit": null,
       "default": false,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Customer signature required"
       }
@@ -2932,6 +2966,7 @@
       "unit": null,
       "default": false,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Customer OTP confirmation (future)"
       }
@@ -2947,6 +2982,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Plans need approval"
       }
@@ -2962,6 +2998,7 @@
       "unit": null,
       "default": "18:00",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Lock time"
       }
@@ -2977,6 +3014,7 @@
       "unit": "days",
       "default": 1,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Lock days before start"
       }
@@ -2992,6 +3030,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Allow ad-hoc stops"
       }
@@ -3007,6 +3046,7 @@
       "unit": null,
       "default": 12,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Max stops per day"
       }
@@ -3022,6 +3062,7 @@
       "unit": null,
       "default": 1,
       "legacyKey": "device.maxPerUser",
+      "orgOnly": false,
       "labels": {
         "en": "Devices per user"
       }
@@ -3037,6 +3078,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Device binding"
       }
@@ -3052,6 +3094,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Biometric unlock"
       }
@@ -3067,6 +3110,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Mobile onboarding needs verification"
       }
@@ -3082,6 +3126,7 @@
       "unit": "m",
       "default": 200,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Duplicate check radius"
       }
@@ -3097,6 +3142,7 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Fuzzy name matching"
       }
@@ -3112,6 +3158,7 @@
       "unit": null,
       "default": "21:00",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Quiet hours from"
       }
@@ -3127,6 +3174,7 @@
       "unit": null,
       "default": "07:00",
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Quiet hours to"
       }
@@ -3142,8 +3190,110 @@
       "unit": null,
       "default": true,
       "legacyKey": null,
+      "orgOnly": false,
       "labels": {
         "en": "Daily digest email"
+      }
+    },
+    {
+      "path": "gps.trackingDays",
+      "section": "gps",
+      "type": "select",
+      "options": [
+        "WORK_DAYS",
+        "ALL_DAYS",
+        "MON_FRI",
+        "MON_SAT"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "WORK_DAYS",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking days"
+      }
+    },
+    {
+      "path": "gps.trackingStart",
+      "section": "gps",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "09:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking from"
+      }
+    },
+    {
+      "path": "gps.trackingEnd",
+      "section": "gps",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "19:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking to"
+      }
+    },
+    {
+      "path": "gps.accuracyThresholdM",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 5,
+      "max": 500,
+      "integer": true,
+      "unit": "m",
+      "default": 50,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Accuracy threshold (points less accurate are flagged)"
+      }
+    },
+    {
+      "path": "overrides.roleLayerEnabled",
+      "section": "overrides",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Allow role policy overrides"
+      }
+    },
+    {
+      "path": "overrides.employeeLayerEnabled",
+      "section": "overrides",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Allow employee policy overrides"
       }
     }
   ],
@@ -3161,6 +3311,7 @@
         "mr": "सुमागो प्लॅटफॉर्म मालक: संस्था, प्लॅन, रिलीज, सहाय्य."
       },
       "dataScope": "PLATFORM",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "platform.tenant.view",
         "platform.tenant.manage",
@@ -3189,6 +3340,7 @@
         "mr": "नेमून दिलेल्या संस्था सांभाळणारा भागीदार."
       },
       "dataScope": "PARTNER",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.org.access",
         "org.profile.view",
@@ -3212,6 +3364,7 @@
         "mr": "संस्था सेट करतो: कर्मचारी, भूमिका, धोरणे, उपकरणे."
       },
       "dataScope": "ORG",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.org.access",
         "org.profile.view",
@@ -3278,7 +3431,8 @@
         "notify.channel.manage",
         "integration.webhook.manage",
         "integration.apikey.manage",
-        "audit.log.view"
+        "audit.log.view",
+        "audit.log.export"
       ],
       "calculatedChannel": "BOTH",
       "platformOnly": false,
@@ -3297,6 +3451,7 @@
         "mr": "संपूर्ण संस्थेची कामगिरी आणि अहवाल पाहतो."
       },
       "dataScope": "ORG",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.manager.access",
         "dashboard.team.view",
@@ -3328,7 +3483,8 @@
         "report.standard.view",
         "report.builder.use",
         "report.export.run",
-        "customer.record.export"
+        "customer.record.export",
+        "portal.mobile.access"
       ],
       "calculatedChannel": "BOTH",
       "platformOnly": false,
@@ -3347,6 +3503,7 @@
         "mr": "विभागातील व्यवस्थापक आणि टीम सांभाळतो."
       },
       "dataScope": "TERRITORY_SUBTREE",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.manager.access",
         "dashboard.team.view",
@@ -3393,6 +3550,7 @@
         "mr": "टीमच्या कामाचे नियोजन व मंजुरी; फील्डमध्येही काम करू शकतो."
       },
       "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.manager.access",
         "dashboard.team.view",
@@ -3445,6 +3603,7 @@
         "mr": "छोटी टीम पाहणारा फील्ड कर्मचारी."
       },
       "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": 1,
       "permissionKeys": [
         "portal.mobile.access",
         "att.record.mark",
@@ -3453,6 +3612,7 @@
         "customer.field.create",
         "task.record.execute",
         "exp.claim.submit",
+        "portal.manager.access",
         "dashboard.team.view",
         "visit.record.view",
         "att.record.view",
@@ -3475,6 +3635,7 @@
         "mr": "फक्त मोबाइल ॲपवरून फील्डमध्ये काम करतो."
       },
       "dataScope": "OWN",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.mobile.access",
         "att.record.mark",
@@ -3501,6 +3662,7 @@
         "mr": "डीलर किंवा वितरक, स्वतःच्या ऑर्डर व ग्राहकांपर्यंत प्रवेश."
       },
       "dataScope": "OWN",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.employee.access",
         "portal.mobile.access",
@@ -3526,6 +3688,7 @@
         "mr": "नोंदी व ऑडिट लॉग फक्त वाचण्यासाठी."
       },
       "dataScope": "ORG",
+      "scopeMaxDepth": null,
       "permissionKeys": [
         "portal.org.access",
         "org.profile.view",
@@ -3667,8 +3830,160 @@
         "notify.channel.manage",
         "integration.webhook.manage",
         "integration.apikey.manage",
-        "audit.log.view"
+        "audit.log.view",
+        "audit.log.export"
       ]
+    }
+  ],
+  "demoRoles": [
+    {
+      "key": "NATIONAL_HEAD",
+      "name": "National Head",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "report.standard.view",
+        "report.export.run",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "ZONAL_HEAD",
+      "name": "Zonal Head",
+      "dataScope": "TERRITORY_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "report.standard.view",
+        "report.export.run",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "CLUSTER_MANAGER",
+      "name": "Cluster Manager",
+      "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.create",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "report.standard.view",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "SENIOR_SALES_EXECUTIVE",
+      "name": "Senior Sales Executive",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit",
+        "visit.joint.create"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "SALES_EXECUTIVE",
+      "name": "Sales Executive",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "MERCHANDISER",
+      "name": "Merchandiser",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "task.record.execute"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "MIS_ANALYST",
+      "name": "MIS Analyst",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "report.standard.view",
+        "report.builder.use",
+        "report.export.run",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "HR_ADMIN",
+      "name": "HR Administrator",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "portal.mobile.access",
+        "employee.record.view",
+        "employee.record.create",
+        "employee.record.edit",
+        "employee.record.deactivate",
+        "employee.record.import",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
     }
   ],
   "roleStatusTransitions": [

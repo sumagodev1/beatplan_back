@@ -2733,6 +2733,13 @@
             "schema": {}
           },
           {
+            "name": "roleId",
+            "required": false,
+            "in": "query",
+            "description": "Holders of this role only",
+            "schema": {}
+          },
+          {
             "name": "status",
             "required": false,
             "in": "query",
@@ -2868,6 +2875,12 @@
       "get": {
         "operationId": "AdminController_exportUsers",
         "parameters": [
+          {
+            "name": "roleId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
           {
             "name": "status",
             "required": false,
@@ -3564,6 +3577,134 @@
           }
         ],
         "summary": "Revoke a session",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-logs": {
+      "get": {
+        "operationId": "AdminController_auditLogList",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "actorUserId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entityId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entity",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "action",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AdminAuditList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Audit trail of the organization (newest first, paged; action = prefix; from inclusive / to exclusive). Data scope of audit.log.view: ORG = every row; narrower = rows whose actor or subject user is in scope",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-logs/export.csv": {
+      "get": {
+        "operationId": "AdminController_auditLogExport",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "CSV export of the audit trail (same filters and scope; needs audit.log.export too; > EXPORT_MAX_ROWS → 400 TOO_MANY_ROWS); audited audit.exported",
         "tags": [
           "admin"
         ]
@@ -10892,6 +11033,1148 @@
       }
     },
     "schemas": {
+      "LanguageLabels": {
+        "type": "object",
+        "properties": {
+          "en": {
+            "type": "string"
+          },
+          "hi": {
+            "type": "string"
+          },
+          "mr": {
+            "type": "string"
+          }
+        }
+      },
+      "ResponseMeta": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "timestamp"
+        ]
+      },
+      "Pagination": {
+        "type": "object",
+        "properties": {
+          "nextCursor": {
+            "nullable": true,
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "nextCursor",
+          "hasMore"
+        ]
+      },
+      "ErrorBody": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNAUTHENTICATED",
+              "TOKEN_EXPIRED",
+              "FORBIDDEN",
+              "CHANNEL_NOT_ALLOWED",
+              "SCOPE_VIOLATION",
+              "TENANT_SUSPENDED",
+              "SUBSCRIPTION_EXPIRED",
+              "ENTITLEMENT_NOT_AVAILABLE",
+              "MODULE_NOT_ENABLED",
+              "FEATURE_NOT_INCLUDED",
+              "USER_LIMIT_EXCEEDED",
+              "HIERARCHY_LIMIT_EXCEEDED",
+              "QUOTA_EXCEEDED",
+              "STORAGE_LIMIT_EXCEEDED",
+              "VALIDATION_FAILED",
+              "INVALID_TRANSITION",
+              "EVIDENCE_REQUIRED",
+              "CONFLICT",
+              "DUPLICATE",
+              "NOT_FOUND",
+              "RATE_LIMITED",
+              "FORCE_UPDATE_REQUIRED",
+              "MAINTENANCE_BLOCKED",
+              "DEVICE_NOT_ALLOWED",
+              "DEVICE_REVOKED",
+              "INTERNAL_ERROR",
+              "INVALID_CREDENTIALS",
+              "ACCOUNT_INACTIVE",
+              "ACCOUNT_LOCKED",
+              "DEVICE_LIMIT_REACHED",
+              "PASSWORD_POLICY_FAILED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {},
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ]
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "requestId"
+            ]
+          }
+        },
+        "required": [
+          "success",
+          "error",
+          "meta"
+        ]
+      },
+      "ScopesByPermission": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "dataScope": {
+              "type": "string",
+              "enum": [
+                "OWN",
+                "REPORTING_SUBTREE",
+                "TERRITORY_SUBTREE",
+                "ORG"
+              ]
+            },
+            "maxDepth": {
+              "nullable": true,
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "dataScope",
+            "maxDepth"
+          ]
+        }
+      },
+      "AdminRoleRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "PENDING_CHANNEL_CONFIRMATION",
+              "ACTIVE",
+              "RECONFIRMATION_REQUIRED",
+              "INACTIVE"
+            ]
+          },
+          "dataScope": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "REPORTING_SUBTREE",
+              "TERRITORY_SUBTREE",
+              "ORG"
+            ]
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "calculatedChannel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedChannel": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "confirmedBy": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "isSystem": {
+            "type": "boolean"
+          },
+          "templateKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policyPriority": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissionCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "userCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "overrideCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "name",
+          "description",
+          "status",
+          "dataScope",
+          "scopeMaxDepth",
+          "calculatedChannel",
+          "confirmedChannel",
+          "channel",
+          "confirmedAt",
+          "confirmedBy",
+          "isSystem",
+          "templateKey",
+          "policyPriority",
+          "permissionCount",
+          "userCount",
+          "overrideCount",
+          "version",
+          "updatedAt"
+        ]
+      },
+      "AdminRoleList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/AdminRoleRow"
+        }
+      },
+      "AdminRoleDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "PENDING_CHANNEL_CONFIRMATION",
+              "ACTIVE",
+              "RECONFIRMATION_REQUIRED",
+              "INACTIVE"
+            ]
+          },
+          "dataScope": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "REPORTING_SUBTREE",
+              "TERRITORY_SUBTREE",
+              "ORG"
+            ]
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "calculatedChannel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedChannel": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "confirmedBy": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "isSystem": {
+            "type": "boolean"
+          },
+          "templateKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policyPriority": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissionCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "userCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "overrideCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "permissionKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "policyOverrides": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "name",
+          "description",
+          "status",
+          "dataScope",
+          "scopeMaxDepth",
+          "calculatedChannel",
+          "confirmedChannel",
+          "channel",
+          "confirmedAt",
+          "confirmedBy",
+          "isSystem",
+          "templateKey",
+          "policyPriority",
+          "permissionCount",
+          "userCount",
+          "overrideCount",
+          "version",
+          "updatedAt",
+          "permissionKeys",
+          "policyOverrides"
+        ]
+      },
+      "RoleWriteResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "PENDING_CHANNEL_CONFIRMATION",
+              "ACTIVE",
+              "RECONFIRMATION_REQUIRED",
+              "INACTIVE"
+            ]
+          },
+          "dataScope": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "REPORTING_SUBTREE",
+              "TERRITORY_SUBTREE",
+              "ORG"
+            ]
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "calculatedChannel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedChannel": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          },
+          "confirmedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "confirmedBy": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "isSystem": {
+            "type": "boolean"
+          },
+          "templateKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policyPriority": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissionCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "userCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "overrideCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "permissionKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "policyOverrides": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "revokedSessions": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "name",
+          "description",
+          "status",
+          "dataScope",
+          "scopeMaxDepth",
+          "calculatedChannel",
+          "confirmedChannel",
+          "channel",
+          "confirmedAt",
+          "confirmedBy",
+          "isSystem",
+          "templateKey",
+          "policyPriority",
+          "permissionCount",
+          "userCount",
+          "overrideCount",
+          "version",
+          "updatedAt",
+          "permissionKeys",
+          "policyOverrides",
+          "revokedSessions"
+        ]
+      },
+      "RoleCreateRequest": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "dataScope": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "REPORTING_SUBTREE",
+              "TERRITORY_SUBTREE",
+              "ORG"
+            ]
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "permissionKeys": {
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "policyPriority": {
+            "type": "integer",
+            "minimum": -1000,
+            "maximum": 1000
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "dataScope",
+          "permissionKeys",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "RoleFromTemplateRequest": {
+        "type": "object",
+        "properties": {
+          "templateKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "key": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "templateKey",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "RoleCloneRequest": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64,
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "RoleUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 500
+          },
+          "dataScope": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "REPORTING_SUBTREE",
+              "TERRITORY_SUBTREE",
+              "ORG"
+            ]
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "permissionKeys": {
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "policyPriority": {
+            "type": "integer",
+            "minimum": -1000,
+            "maximum": 1000
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "reason",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "RoleConfirmChannelRequest": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "channel",
+          "reason",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "RoleDeactivateRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "reassignToRoleId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "reason",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "RoleVersionedReasonRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "reason",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "RoleHistoryRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "action": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "actorUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "action",
+          "snapshot",
+          "actorUserId",
+          "actorName",
+          "reason",
+          "createdAt"
+        ]
+      },
+      "RoleHistoryList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/RoleHistoryRow"
+        }
+      },
+      "RoleTemplateRow": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "descriptionLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "dataScope": {
+            "type": "string"
+          },
+          "scopeMaxDepth": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissionKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "calculatedChannel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "NONE"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "descriptionLabels",
+          "dataScope",
+          "scopeMaxDepth",
+          "permissionKeys",
+          "calculatedChannel"
+        ]
+      },
+      "RoleTemplateList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/RoleTemplateRow"
+        }
+      },
+      "RoleMatrix": {
+        "type": "object",
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "DRAFT",
+                    "PENDING_CHANNEL_CONFIRMATION",
+                    "ACTIVE",
+                    "RECONFIRMATION_REQUIRED",
+                    "INACTIVE"
+                  ]
+                },
+                "permissionKeys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "key",
+                "name",
+                "status",
+                "permissionKeys"
+              ]
+            }
+          }
+        },
+        "required": [
+          "permissions",
+          "roles"
+        ]
+      },
+      "RoleDeleteResponse": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "revokedSessions": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "deleted",
+          "id",
+          "revokedSessions"
+        ]
+      },
+      "AdminAuditRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "action": {
+            "type": "string"
+          },
+          "entity": {
+            "type": "string"
+          },
+          "entityId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actorUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "channel": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ip": {
+            "nullable": true,
+            "type": "string"
+          },
+          "before": {
+            "nullable": true
+          },
+          "after": {
+            "nullable": true
+          },
+          "metadata": {
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "entity",
+          "entityId",
+          "actorUserId",
+          "actorName",
+          "channel",
+          "reason",
+          "ip",
+          "before",
+          "after",
+          "metadata",
+          "createdAt"
+        ]
+      },
+      "AdminAuditList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/AdminAuditRow"
+        }
+      },
       "UnauthenticatedDetails": {
         "type": "object",
         "properties": {
@@ -11442,11 +12725,28 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "dataScope": {
+                  "type": "string",
+                  "enum": [
+                    "OWN",
+                    "REPORTING_SUBTREE",
+                    "TERRITORY_SUBTREE",
+                    "ORG"
+                  ]
+                },
+                "scopeMaxDepth": {
+                  "nullable": true,
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
                 }
               },
               "required": [
                 "key",
-                "name"
+                "name",
+                "dataScope",
+                "scopeMaxDepth"
               ]
             }
           },
@@ -11465,6 +12765,9 @@
               "ORG"
             ]
           },
+          "scopesByPermission": {
+            "$ref": "#/components/schemas/ScopesByPermission"
+          },
           "authzVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -11478,6 +12781,7 @@
           "roles",
           "permissions",
           "dataScope",
+          "scopesByPermission",
           "authzVersion"
         ]
       },
@@ -11974,149 +13278,6 @@
           "$ref": "#/components/schemas/AdminSession"
         }
       },
-      "LanguageLabels": {
-        "type": "object",
-        "properties": {
-          "en": {
-            "type": "string"
-          },
-          "hi": {
-            "type": "string"
-          },
-          "mr": {
-            "type": "string"
-          }
-        }
-      },
-      "ResponseMeta": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          },
-          "timestamp": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "requestId",
-          "timestamp"
-        ]
-      },
-      "Pagination": {
-        "type": "object",
-        "properties": {
-          "nextCursor": {
-            "nullable": true,
-            "type": "string"
-          },
-          "hasMore": {
-            "type": "boolean"
-          },
-          "page": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "pageSize": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "total": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "nextCursor",
-          "hasMore"
-        ]
-      },
-      "ErrorBody": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "enum": [
-              "UNAUTHENTICATED",
-              "TOKEN_EXPIRED",
-              "FORBIDDEN",
-              "CHANNEL_NOT_ALLOWED",
-              "SCOPE_VIOLATION",
-              "TENANT_SUSPENDED",
-              "SUBSCRIPTION_EXPIRED",
-              "ENTITLEMENT_NOT_AVAILABLE",
-              "MODULE_NOT_ENABLED",
-              "FEATURE_NOT_INCLUDED",
-              "USER_LIMIT_EXCEEDED",
-              "HIERARCHY_LIMIT_EXCEEDED",
-              "QUOTA_EXCEEDED",
-              "STORAGE_LIMIT_EXCEEDED",
-              "VALIDATION_FAILED",
-              "INVALID_TRANSITION",
-              "EVIDENCE_REQUIRED",
-              "CONFLICT",
-              "DUPLICATE",
-              "NOT_FOUND",
-              "RATE_LIMITED",
-              "FORCE_UPDATE_REQUIRED",
-              "MAINTENANCE_BLOCKED",
-              "DEVICE_NOT_ALLOWED",
-              "DEVICE_REVOKED",
-              "INTERNAL_ERROR",
-              "INVALID_CREDENTIALS",
-              "ACCOUNT_INACTIVE",
-              "ACCOUNT_LOCKED",
-              "DEVICE_LIMIT_REACHED",
-              "PASSWORD_POLICY_FAILED"
-            ]
-          },
-          "message": {
-            "type": "string"
-          },
-          "details": {},
-          "retryable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "retryable"
-        ]
-      },
-      "ErrorEnvelope": {
-        "type": "object",
-        "properties": {
-          "success": {
-            "type": "boolean",
-            "enum": [
-              false
-            ]
-          },
-          "error": {
-            "$ref": "#/components/schemas/ErrorBody"
-          },
-          "meta": {
-            "type": "object",
-            "properties": {
-              "requestId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "requestId"
-            ]
-          }
-        },
-        "required": [
-          "success",
-          "error",
-          "meta"
-        ]
-      },
       "PermissionItem": {
         "type": "object",
         "properties": {
@@ -12512,6 +13673,9 @@
               "ORG"
             ]
           },
+          "scopesByPermission": {
+            "$ref": "#/components/schemas/ScopesByPermission"
+          },
           "roles": {
             "type": "array",
             "items": {
@@ -12594,6 +13758,7 @@
           "permissions",
           "channels",
           "dataScope",
+          "scopesByPermission",
           "roles",
           "authzVersion",
           "mustAcceptLocationDisclosure",
@@ -16880,6 +18045,9 @@
               "ORG"
             ]
           },
+          "scopesByPermission": {
+            "$ref": "#/components/schemas/ScopesByPermission"
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -16934,6 +18102,7 @@
           "roles",
           "channels",
           "dataScope",
+          "scopesByPermission",
           "permissions",
           "locationDisclosureAcceptedAt",
           "reportsToUserId",
@@ -17132,6 +18301,9 @@
               "ORG"
             ]
           },
+          "scopesByPermission": {
+            "$ref": "#/components/schemas/ScopesByPermission"
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -17191,6 +18363,7 @@
           "roles",
           "channels",
           "dataScope",
+          "scopesByPermission",
           "permissions",
           "locationDisclosureAcceptedAt",
           "reportsToUserId",
@@ -20173,845 +21346,6 @@
         "items": {
           "$ref": "#/components/schemas/SecurityEventRow"
         }
-      },
-      "AdminRoleRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "key": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "description": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "DRAFT",
-              "PENDING_CHANNEL_CONFIRMATION",
-              "ACTIVE",
-              "RECONFIRMATION_REQUIRED",
-              "INACTIVE"
-            ]
-          },
-          "dataScope": {
-            "type": "string",
-            "enum": [
-              "OWN",
-              "REPORTING_SUBTREE",
-              "TERRITORY_SUBTREE",
-              "ORG"
-            ]
-          },
-          "calculatedChannel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedChannel": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH"
-            ]
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "confirmedBy": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "isSystem": {
-            "type": "boolean"
-          },
-          "templateKey": {
-            "nullable": true,
-            "type": "string"
-          },
-          "policyPriority": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "permissionCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "userCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "updatedAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "name",
-          "description",
-          "status",
-          "dataScope",
-          "calculatedChannel",
-          "confirmedChannel",
-          "channel",
-          "confirmedAt",
-          "confirmedBy",
-          "isSystem",
-          "templateKey",
-          "policyPriority",
-          "permissionCount",
-          "userCount",
-          "version",
-          "updatedAt"
-        ]
-      },
-      "AdminRoleList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/AdminRoleRow"
-        }
-      },
-      "AdminRoleDetail": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "key": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "description": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "DRAFT",
-              "PENDING_CHANNEL_CONFIRMATION",
-              "ACTIVE",
-              "RECONFIRMATION_REQUIRED",
-              "INACTIVE"
-            ]
-          },
-          "dataScope": {
-            "type": "string",
-            "enum": [
-              "OWN",
-              "REPORTING_SUBTREE",
-              "TERRITORY_SUBTREE",
-              "ORG"
-            ]
-          },
-          "calculatedChannel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedChannel": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH"
-            ]
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "confirmedBy": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "isSystem": {
-            "type": "boolean"
-          },
-          "templateKey": {
-            "nullable": true,
-            "type": "string"
-          },
-          "policyPriority": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "permissionCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "userCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "updatedAt": {
-            "type": "string"
-          },
-          "permissionKeys": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "policyOverrides": {
-            "type": "object",
-            "additionalProperties": {}
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "name",
-          "description",
-          "status",
-          "dataScope",
-          "calculatedChannel",
-          "confirmedChannel",
-          "channel",
-          "confirmedAt",
-          "confirmedBy",
-          "isSystem",
-          "templateKey",
-          "policyPriority",
-          "permissionCount",
-          "userCount",
-          "version",
-          "updatedAt",
-          "permissionKeys",
-          "policyOverrides"
-        ]
-      },
-      "RoleWriteResponse": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "key": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "description": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "DRAFT",
-              "PENDING_CHANNEL_CONFIRMATION",
-              "ACTIVE",
-              "RECONFIRMATION_REQUIRED",
-              "INACTIVE"
-            ]
-          },
-          "dataScope": {
-            "type": "string",
-            "enum": [
-              "OWN",
-              "REPORTING_SUBTREE",
-              "TERRITORY_SUBTREE",
-              "ORG"
-            ]
-          },
-          "calculatedChannel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedChannel": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH"
-            ]
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          },
-          "confirmedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "confirmedBy": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "isSystem": {
-            "type": "boolean"
-          },
-          "templateKey": {
-            "nullable": true,
-            "type": "string"
-          },
-          "policyPriority": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "permissionCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "userCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "updatedAt": {
-            "type": "string"
-          },
-          "permissionKeys": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "policyOverrides": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "revokedSessions": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "name",
-          "description",
-          "status",
-          "dataScope",
-          "calculatedChannel",
-          "confirmedChannel",
-          "channel",
-          "confirmedAt",
-          "confirmedBy",
-          "isSystem",
-          "templateKey",
-          "policyPriority",
-          "permissionCount",
-          "userCount",
-          "version",
-          "updatedAt",
-          "permissionKeys",
-          "policyOverrides",
-          "revokedSessions"
-        ]
-      },
-      "RoleCreateRequest": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 64,
-            "pattern": "^[A-Z][A-Z0-9_]*$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 500
-          },
-          "dataScope": {
-            "type": "string",
-            "enum": [
-              "OWN",
-              "REPORTING_SUBTREE",
-              "TERRITORY_SUBTREE",
-              "ORG"
-            ]
-          },
-          "permissionKeys": {
-            "maxItems": 500,
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          },
-          "policyPriority": {
-            "type": "integer",
-            "minimum": -1000,
-            "maximum": 1000
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "dataScope",
-          "permissionKeys",
-          "reason"
-        ],
-        "additionalProperties": false
-      },
-      "RoleFromTemplateRequest": {
-        "type": "object",
-        "properties": {
-          "templateKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "key": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 64,
-            "pattern": "^[A-Z][A-Z0-9_]*$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "templateKey",
-          "reason"
-        ],
-        "additionalProperties": false
-      },
-      "RoleCloneRequest": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 64,
-            "pattern": "^[A-Z][A-Z0-9_]*$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "reason"
-        ],
-        "additionalProperties": false
-      },
-      "RoleUpdateRequest": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "description": {
-            "nullable": true,
-            "type": "string",
-            "maxLength": 500
-          },
-          "dataScope": {
-            "type": "string",
-            "enum": [
-              "OWN",
-              "REPORTING_SUBTREE",
-              "TERRITORY_SUBTREE",
-              "ORG"
-            ]
-          },
-          "permissionKeys": {
-            "maxItems": 500,
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          },
-          "policyPriority": {
-            "type": "integer",
-            "minimum": -1000,
-            "maximum": 1000
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "reason",
-          "version"
-        ],
-        "additionalProperties": false
-      },
-      "RoleConfirmChannelRequest": {
-        "type": "object",
-        "properties": {
-          "channel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH"
-            ]
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "channel",
-          "reason",
-          "version"
-        ],
-        "additionalProperties": false
-      },
-      "RoleDeactivateRequest": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "reassignToRoleId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          }
-        },
-        "required": [
-          "reason",
-          "version"
-        ],
-        "additionalProperties": false
-      },
-      "RoleVersionedReasonRequest": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "reason",
-          "version"
-        ],
-        "additionalProperties": false
-      },
-      "RoleHistoryRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "action": {
-            "type": "string"
-          },
-          "snapshot": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "actorUserId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "actorName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "reason": {
-            "nullable": true,
-            "type": "string"
-          },
-          "createdAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "version",
-          "action",
-          "snapshot",
-          "actorUserId",
-          "actorName",
-          "reason",
-          "createdAt"
-        ]
-      },
-      "RoleHistoryList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/RoleHistoryRow"
-        }
-      },
-      "RoleTemplateRow": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "descriptionLabels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "dataScope": {
-            "type": "string"
-          },
-          "permissionKeys": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "calculatedChannel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "NONE"
-            ]
-          }
-        },
-        "required": [
-          "key",
-          "labels",
-          "descriptionLabels",
-          "dataScope",
-          "permissionKeys",
-          "calculatedChannel"
-        ]
-      },
-      "RoleTemplateList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/RoleTemplateRow"
-        }
-      },
-      "RoleMatrix": {
-        "type": "object",
-        "properties": {
-          "permissions": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                },
-                "key": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "DRAFT",
-                    "PENDING_CHANNEL_CONFIRMATION",
-                    "ACTIVE",
-                    "RECONFIRMATION_REQUIRED",
-                    "INACTIVE"
-                  ]
-                },
-                "permissionKeys": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              },
-              "required": [
-                "id",
-                "key",
-                "name",
-                "status",
-                "permissionKeys"
-              ]
-            }
-          }
-        },
-        "required": [
-          "permissions",
-          "roles"
-        ]
-      },
-      "RoleDeleteResponse": {
-        "type": "object",
-        "properties": {
-          "deleted": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "revokedSessions": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "deleted",
-          "id",
-          "revokedSessions"
-        ]
       },
       "PolicyDocument": {
         "type": "object",
