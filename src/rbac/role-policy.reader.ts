@@ -7,6 +7,6 @@ export class RolePolicyReader {
   async roleOverride(tx: Tx, roleId: string): Promise<Record<string, unknown>> {
     const o = await tx.rolePolicyOverride.findFirst({ where: { roleId }, select: { policy: true } });
     const p = o?.policy;
-    return p && typeof p === 'object' && !Array.isArray(p) ? (p) : {};
+    return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
   }
 }

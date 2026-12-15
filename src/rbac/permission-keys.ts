@@ -60,3 +60,15 @@ export const SYNC_PULL_PERMISSIONS: Record<'customers' | 'visits' | 'attendance'
   visits: [PERM.visitView, PERM.visitExecute],
   attendance: [PERM.attendanceView, PERM.attendanceMark],
 };
+
+/**
+ * Portal access permission of each navigation surface (contract identifiers of the catalogue): a user sees a surface
+ * only while holding its portal key; items then filter by their own any-of keys + module.
+ */
+export const NAV_SURFACE_ACCESS: Record<string, string> = {
+  WEB_ORG: 'portal.org.access',
+  WEB_MANAGER: 'portal.manager.access',
+  WEB_EMPLOYEE: 'portal.employee.access',
+  MOBILE_TAB: PERM.mobileAccess,
+  MOBILE_DRAWER: PERM.mobileAccess,
+};

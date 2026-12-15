@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { BootstrapResponse } from '../contracts/bootstrap.js';
 import { PolicyService } from '../policy/policy.service.js';
+import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -20,6 +21,7 @@ export class BootstrapService {
     private readonly entitlements: EntitlementService,
     private readonly authz: AuthzService,
     private readonly policy: PolicyService,
+    private readonly navigation: NavigationService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -57,6 +59,8 @@ export class BootstrapService {
         roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
         authzVersion: authz.authzVersion,
         mustAcceptLocationDisclosure: user.locationDisclosureAcceptedAt === null,
+        // Menu as data, so it works offline (max 4 tabs; extra → drawer)
+        navigation: await this.navigation.mobile(tenant.id, authz),
         policy: effective as BootstrapResponse['policy'],
         policies: {
           allowOfflineAttendance: effective.attendance?.offlineAllowed === true,

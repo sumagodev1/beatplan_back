@@ -1509,6 +1509,78 @@
         ]
       }
     },
+    "/api/v1/me/navigation": {
+      "get": {
+        "operationId": "NavigationController_get",
+        "parameters": [
+          {
+            "name": "surface",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "WEB_ORG",
+                "WEB_MANAGER",
+                "WEB_EMPLOYEE",
+                "MOBILE_TAB",
+                "MOBILE_DRAWER"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/NavigationList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Menu items the caller may see on a surface (portal access + any-of permission + enabled module), nested; empty list when the caller has no access to the surface",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/app-config": {
       "get": {
         "operationId": "AppConfigController_get",
@@ -12045,6 +12117,200 @@
           "meta"
         ]
       },
+      "PermissionItem": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "descriptionLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "PLATFORM"
+            ]
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "moduleKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selectable": {
+            "type": "boolean"
+          },
+          "unavailableReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "MODULE_NOT_ENABLED"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "descriptionLabels",
+          "channel",
+          "sensitive",
+          "moduleKey",
+          "selectable",
+          "unavailableReason"
+        ]
+      },
+      "PermissionGroupView": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionItem"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "sortOrder",
+          "permissions"
+        ]
+      },
+      "PermissionCatalogueResponse": {
+        "type": "object",
+        "properties": {
+          "catalogueVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionGroupView"
+            }
+          }
+        },
+        "required": [
+          "catalogueVersion",
+          "groups"
+        ]
+      },
+      "NavigationQuery": {
+        "type": "object",
+        "properties": {
+          "surface": {
+            "type": "string",
+            "enum": [
+              "WEB_ORG",
+              "WEB_MANAGER",
+              "WEB_EMPLOYEE",
+              "MOBILE_TAB",
+              "MOBILE_DRAWER"
+            ]
+          }
+        },
+        "required": [
+          "surface"
+        ]
+      },
+      "NavigationItem": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
+          "route": {
+            "nullable": true,
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissionKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moduleKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationItem"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "icon",
+          "route",
+          "order",
+          "permissionKeys",
+          "moduleKey",
+          "children"
+        ]
+      },
+      "NavigationList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/NavigationItem"
+        }
+      },
+      "MobileNavigation": {
+        "type": "object",
+        "properties": {
+          "tabs": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationItem"
+            }
+          },
+          "drawer": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationItem"
+            }
+          }
+        },
+        "required": [
+          "tabs",
+          "drawer"
+        ]
+      },
       "WorkflowState": {
         "type": "object",
         "properties": {
@@ -12272,6 +12538,9 @@
           "mustAcceptLocationDisclosure": {
             "type": "boolean"
           },
+          "navigation": {
+            "$ref": "#/components/schemas/MobileNavigation"
+          },
           "policy": {
             "type": "object",
             "additionalProperties": {
@@ -12316,6 +12585,7 @@
           "roles",
           "authzVersion",
           "mustAcceptLocationDisclosure",
+          "navigation",
           "policy",
           "policies",
           "workflows"
@@ -20946,104 +21216,6 @@
         "required": [
           "status",
           "checks"
-        ]
-      },
-      "PermissionItem": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "descriptionLabels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "WEB",
-              "MOBILE",
-              "BOTH",
-              "PLATFORM"
-            ]
-          },
-          "sensitive": {
-            "type": "boolean"
-          },
-          "moduleKey": {
-            "nullable": true,
-            "type": "string"
-          },
-          "selectable": {
-            "type": "boolean"
-          },
-          "unavailableReason": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "MODULE_NOT_ENABLED"
-            ]
-          }
-        },
-        "required": [
-          "key",
-          "labels",
-          "descriptionLabels",
-          "channel",
-          "sensitive",
-          "moduleKey",
-          "selectable",
-          "unavailableReason"
-        ]
-      },
-      "PermissionGroupView": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "sortOrder": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "permissions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PermissionItem"
-            }
-          }
-        },
-        "required": [
-          "key",
-          "labels",
-          "sortOrder",
-          "permissions"
-        ]
-      },
-      "PermissionCatalogueResponse": {
-        "type": "object",
-        "properties": {
-          "catalogueVersion": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "groups": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PermissionGroupView"
-            }
-          }
-        },
-        "required": [
-          "catalogueVersion",
-          "groups"
         ]
       }
     }

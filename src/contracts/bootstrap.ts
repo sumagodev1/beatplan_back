@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LanguageLabels } from './common.js';
+import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
 
@@ -50,6 +51,8 @@ export const BootstrapResponse = z
     authzVersion: z.number().int(),
     /** true until POST /mobile/me/location-disclosure; field sync operations are BLOCKED_BY_POLICY meanwhile */
     mustAcceptLocationDisclosure: z.boolean(),
+    /** §8: mobile menu (permission + module filtered), max 4 tabs */
+    navigation: MobileNavigation,
     /** Effective policy of the user (Organization → Role → Employee, §6), web field names e.g. attendance.offlineAllowed */
     policy: z.record(z.string(), z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))),
     /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */

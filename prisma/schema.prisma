@@ -1414,3 +1414,23 @@ model UserPolicyOverride {
   @@unique([tenantId, userId])
   @@map("user_policy_overrides")
 }
+
+/// Navigation items (platform data, Phase 4 §8): web menus + mobile tabs / drawer.
+model NavigationItem {
+  key            String
+  /// WEB_ORG | WEB_MANAGER | WEB_EMPLOYEE | MOBILE_TAB | MOBILE_DRAWER
+  surface        String
+  parentKey      String?  @map("parent_key")
+  labels         Json     @default("{}")
+  icon           String?
+  route          String?
+  order          Int      @default(0)
+  /// any-of; empty = no permission beyond the surface's portal access
+  permissionKeys String[] @default([]) @map("permission_keys")
+  moduleKey      String?  @map("module_key")
+  isActive       Boolean  @default(true) @map("is_active")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([surface, key], name: "surface_key")
+  @@map("navigation_items")
+}

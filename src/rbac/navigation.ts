@@ -1,0 +1,61 @@
+/** Pure navigation filter (unit tested): permission any-of + enabled module, nested; empty groups are dropped. */
+export type NavRow = {
+  key: string;
+  parentKey: string | null;
+  labels: unknown;
+  icon: string | null;
+  route: string | null;
+  order: number;
+  permissionKeys: string[];
+  moduleKey: string | null;
+};
+export type NavItem = {
+  key: string;
+  labels: Record<string, string>;
+  icon: string | null;
+  route: string | null;
+  order: number;
+  permissionKeys: string[];
+  moduleKey: string | null;
+  children: NavItem[];
+};
+
+export function buildNavigation(
+  rows: readonly NavRow[],
+  permissions: ReadonlySet<string>,
+  modules: ReadonlySet<string>,
+): NavItem[] {
+  const allowed = (r: NavRow) =>
+    (!r.permissionKeys.length || r.permissionKeys.some((k) => permissions.has(k))) &&
+    (!r.moduleKey || modules.has(r.moduleKey));
+  const byParent = new Map<string | null, NavRow[]>();
+  for (const r of rows) {
+    const list = byParent.get(r.parentKey) ?? [];
+    list.push(r);
+    byParent.set(r.parentKey, list);
+  }
+  const build = (parent: string | null, depth: number): NavItem[] =>
+    depth > 4
+      ? []
+      : (byParent.get(parent) ?? [])
+          .filter(allowed)
+          .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key))
+          .map((r) => ({
+            key: r.key,
+            labels: (r.labels && typeof r.labels === 'object' ? r.labels : {}) as Record<string, string>,
+            icon: r.icon,
+            route: r.route,
+            order: r.order,
+            permissionKeys: [...r.permissionKeys],
+            moduleKey: r.moduleKey,
+            children: build(r.key, depth + 1),
+          }))
+          // a group (no route) without visible children is not shown
+          .filter((i) => i.route !== null || i.children.length > 0);
+  return build(null, 0);
+}
+
+/** Mobile: at most `max` tabs; extra tabs move to the top of the drawer. */
+export function splitMobile(tabs: NavItem[], drawer: NavItem[], max = 4): { tabs: NavItem[]; drawer: NavItem[] } {
+  return { tabs: tabs.slice(0, max), drawer: [...tabs.slice(max), ...drawer] };
+}

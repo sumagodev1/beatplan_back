@@ -1328,4 +1328,26 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       update: { labels: tr.labels },
     });
   }
+  const order = new Map<string, number>();
+  for (const n of NAVIGATION) {
+    const scope = `${n.surface}:${n.parent ?? ''}`;
+    const o = (order.get(scope) ?? 0) + 10;
+    order.set(scope, o);
+    const data = {
+      surface: n.surface,
+      parentKey: n.parent ?? null,
+      labels: n.labels,
+      icon: n.icon ?? null,
+      route: n.route ?? null,
+      order: o,
+      permissionKeys: n.perms ?? [],
+      moduleKey: n.module ?? null,
+      isActive: true,
+    };
+    await prisma.navigationItem.upsert({
+      where: { surface_key: { surface: n.surface, key: n.key } },
+      create: { key: n.key, ...data },
+      update: data,
+    });
+  }
 }

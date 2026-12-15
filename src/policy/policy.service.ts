@@ -158,7 +158,7 @@ export class PolicyService {
           if (Object.keys(kept).length) base[k] = kept;
         }
       }
-      for (const [s, vals] of Object.entries(policy)) base[s] = { ...((base[s]) ?? {}), ...vals };
+      for (const [s, vals] of Object.entries(policy)) base[s] = { ...(base[s] ?? {}), ...vals };
       const next = withLegacyKeys(fields, base, policy);
       await tx.tenant.update({ where: { id: auth.tenantId }, data: { policyDefaults: next as Prisma.InputJsonValue } });
       await this.record(tx, auth, 'policy.org_updated', 'tenant', auth.tenantId, before, policy, input.reason);
