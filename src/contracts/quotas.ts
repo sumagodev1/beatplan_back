@@ -304,8 +304,23 @@ export const AdminUserDetail = AdminUserRow.extend({
   dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
   permissions: z.array(z.string()),
   locationDisclosureAcceptedAt: z.string().nullable(),
+  /** Interim data-scope source until Phase 5 (the user's manager) */
+  reportsToUserId: z.uuid().nullable(),
   version: z.number().int(),
 }).meta({ id: 'AdminUserDetail' });
+
+export const AdminUserUpdateRequest = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    email: Email.nullable().optional(),
+    /** INACTIVE needs employee.record.deactivate (sessions revoked); ACTIVE re-checks the plan user limit */
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    reportsToUserId: z.uuid().nullable().optional(),
+    reason: z.string().trim().min(1).max(500),
+    version: z.number().int().min(1),
+  })
+  .strict()
+  .meta({ id: 'AdminUserUpdateRequest' });
 export type AdminUserDetail = z.infer<typeof AdminUserDetail>;
 
 export const AdminUserRolesRequest = z

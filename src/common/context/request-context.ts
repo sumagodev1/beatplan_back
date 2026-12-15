@@ -14,6 +14,8 @@ export type RequestContextStore = {
   appBuild?: number;
   ip?: string;
   userAgent?: string;
+  /** Effective data scope of the caller (TenantGuard, from the database — Phase 4 §5) */
+  dataScope?: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG';
   /** X-Device-Id as sent by the client (mobile) */
   deviceKey?: string;
 };

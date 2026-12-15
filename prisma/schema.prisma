@@ -600,6 +600,9 @@ model User {
   locationDisclosureVersion    String?    @map("location_disclosure_version")
   /// Row version: +1 on every role / status / scope / override change (authorization cache key, optimistic locking)
   version                      Int        @default(1)
+  /// Interim data-scope source (Phase 4 §5) until the Phase 5 hierarchy: the user's manager (same tenant, FK + no
+  /// self in raw SQL; cycles refused by the API)
+  reportsToUserId              String?    @map("reports_to_user_id") @db.Uuid
   createdAt                    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -609,6 +612,7 @@ model User {
   @@unique([tenantId, id])
   @@unique([tenantId, employeeCode])
   @@index([tenantId, mobile])
+  @@index([tenantId, reportsToUserId])
   @@map("users")
 }
 

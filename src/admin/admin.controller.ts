@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
-import type { Request } from 'express';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
@@ -13,11 +13,17 @@ import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { AllowArchivedWrite, Idempotent, SkipDevice } from '../common/decorators/route-flags.js';
 import { RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { assertHeld } from '../rbac/assert-permission.js';
+import { assertHeld, authzOf } from '../rbac/assert-permission.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { AdminUserCreateRequest, AdminUserQuery, AdminUserRolesRequest } from '../contracts/quotas.js';
+import {
+  AdminUserCreateRequest,
+  AdminUserQuery,
+  AdminUserRolesRequest,
+  AdminUserUpdateRequest,
+} from '../contracts/quotas.js';
+import { sendCsv, toCsv } from '../common/export/csv.js';
 import { QuotasService } from '../saas/quotas.service.js';
 import { AdminSecurityService } from './admin-security.service.js';
 import { AdminUsersService } from './admin-users.service.js';
@@ -72,6 +78,53 @@ export class AdminController {
   @ApiEnvelope('AdminUserRow')
   createUser(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.users.create(auth, parseOrThrow(AdminUserCreateRequest, body));
+  }
+
+  // Declared before `users/:id` so the literal path wins.
+  @RequirePermissions(PERM.employeeView, PERM.reportExport)
+  @Get('users/export.csv')
+  @ApiOperation({
+    summary:
+      'CSV export of the users the caller may see (data scope), list filters apply (> EXPORT_MAX_ROWS → 400 ' +
+      'TOO_MANY_ROWS); audited user.exported',
+  })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  async exportUsers(@Auth() auth: AuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(AdminUserQuery, query);
+    const r = await this.users.list(auth, q, { export: true });
+    sendCsv(
+      res,
+      `users-${new Date().toISOString().slice(0, 10)}.csv`,
+      toCsv(
+        ['id', 'employeeCode', 'name', 'mobile', 'email', 'status', 'roleKeys', 'lastLoginAt', 'createdAt'],
+        r.items.map((u) => [
+          u.id,
+          u.employeeCode,
+          u.name,
+          u.mobile,
+          u.email,
+          u.status,
+          u.roleKeys.join(' '),
+          u.lastLoginAt,
+          u.createdAt,
+        ]),
+      ),
+    );
+  }
+
+  @RequirePermissions(PERM.employeeEdit)
+  @Patch('users/:id')
+  @ApiOperation({
+    summary:
+      'Edit a user: name, e-mail, status (INACTIVE needs employee.record.deactivate, revokes sessions), manager ' +
+      '(reportsToUserId — interim scope source; cycle → 400 details.reason CYCLE). version → 409 VERSION_CONFLICT; ' +
+      'out of scope → 404',
+  })
+  @ApiZodBody('AdminUserUpdateRequest')
+  @ApiEnvelope('AdminUserDetail')
+  updateUser(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.users.update(auth, uuidParam(id), parseOrThrow(AdminUserUpdateRequest, body), authzOf(req).permissions);
   }
 
   @RequirePermissions(PERM.employeeView)

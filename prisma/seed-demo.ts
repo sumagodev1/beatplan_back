@@ -229,6 +229,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       update: {},
     });
   }
+  // Interim reporting line (Phase 4 §5): field → manager → admin, so the manager's REPORTING_SUBTREE sees the field user.
+  await prisma.user.update({ where: { id: userIds.field! }, data: { reportsToUserId: userIds.manager! } });
+  await prisma.user.update({ where: { id: userIds.manager! }, data: { reportsToUserId: userIds.admin! } });
   const userId = userIds.field!;
   const roleId = roleIds.FIELD_EMPLOYEE!;
   if (input.domain) {

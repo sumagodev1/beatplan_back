@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import { assertExportSize } from '../common/export/csv.js';
+import { ScopeService } from '../rbac/scope.service.js';
+import { wouldCycle } from '../rbac/scope.js';
 import type { z } from 'zod';
 import type { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -15,7 +20,7 @@ import { interimLevelSource } from '../saas/usage.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { AuthzService, GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import type { AdminUserDetail, AdminUserRolesRequest } from '../contracts/quotas.js';
+import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
 import type { Role } from '../generated/prisma/client.js';
 
 /**
@@ -34,6 +39,8 @@ export class AdminUsersService {
     private readonly outbox: OutboxService,
     private readonly quotaAlerts: QuotaAlertsService,
     private readonly authz: AuthzService,
+    private readonly scope: ScopeService,
+    @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
   ) {}
 
   /** The actor's effective authorization (fresh from the database; never from the token). */
@@ -85,8 +92,135 @@ export class AdminUsersService {
       dataScope: eff.dataScope,
       permissions: [...eff.permissions].sort(),
       locationDisclosureAcceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
+      reportsToUserId: user.reportsToUserId,
       version: user.version,
     };
+  }
+
+  /** Row lock + scope (404) + optimistic version (409 VERSION_CONFLICT). */
+  private async lockedUser(tx: Tx, auth: AuthContext, id: string, version: number): Promise<User> {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
+    const user = await tx.user.findUnique({ where: { id } });
+    if (!user) throw new AppError('NOT_FOUND', 'User not found');
+    this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
+    if (user.version !== version) {
+      throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
+        reason: 'VERSION_CONFLICT',
+        currentVersion: user.version,
+      });
+    }
+    return user;
+  }
+
+  /**
+   * PATCH /admin/users/:id — name, e-mail, status (ACTIVE / INACTIVE; INACTIVE needs employee.record.deactivate and
+   * revokes the user's sessions; reactivation re-checks the user limit and runs the quota alerts) and the interim
+   * scope source `reportsToUserId` (same tenant, no cycle → 400 details.reason CYCLE). Bumps the user version and,
+   * for a status / manager change, authz_version (scopes of managers change).
+   */
+  async update(
+    auth: AuthContext,
+    id: string,
+    input: z.infer<typeof AdminUserUpdateRequest>,
+    held: ReadonlySet<string>,
+  ) {
+    if (input.status === 'INACTIVE' && !held.has(PERM.employeeDeactivate)) {
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+        permission: PERM.employeeDeactivate,
+      });
+    }
+    const tenant = await this.tenantRef(auth.tenantId);
+    const out = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // Serialize manager changes per organization: two concurrent moves cannot together build a cycle.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-tree:${auth.tenantId}`}, 0))`;
+      const user = await this.lockedUser(tx, auth, id, input.version);
+      if (input.status === 'INACTIVE' && user.id === auth.userId) {
+        throw new AppError('CONFLICT', 'You cannot deactivate yourself', { reason: 'SELF_LOCKOUT' });
+      }
+      if (input.reportsToUserId !== undefined && input.reportsToUserId !== null) {
+        const manager = await tx.user.findUnique({ where: { id: input.reportsToUserId } });
+        if (!manager) {
+          throw new AppError('VALIDATION_FAILED', 'Unknown manager', [
+            { path: 'reportsToUserId', message: 'unknown user' },
+          ]);
+        }
+        const edges = await tx.user.findMany({ select: { id: true, reportsToUserId: true } });
+        const managerOf = new Map(edges.map((e) => [e.id, e.reportsToUserId]));
+        if (wouldCycle(managerOf, user.id, manager.id)) {
+          throw new AppError('VALIDATION_FAILED', 'This manager reports to the user (cycle)', {
+            reason: 'CYCLE',
+            path: 'reportsToUserId',
+          });
+        }
+      }
+      const reactivating = input.status === 'ACTIVE' && user.status !== 'ACTIVE';
+      if (reactivating) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
+        const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
+        await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
+      }
+      const updated = await tx.user.update({
+        where: { id: user.id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.email !== undefined ? { email: input.email } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.reportsToUserId !== undefined ? { reportsToUserId: input.reportsToUserId } : {}),
+          version: { increment: 1 },
+        },
+      });
+      const treeChanged = input.reportsToUserId !== undefined && input.reportsToUserId !== user.reportsToUserId;
+      const statusChanged = input.status !== undefined && input.status !== user.status;
+      const ref = treeChanged || statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
+      let revokedSessions = 0;
+      if (statusChanged && input.status === 'INACTIVE') {
+        const now = new Date();
+        const sessions = await tx.session.findMany({
+          where: { userId: user.id, revokedAt: null },
+          select: { id: true },
+        });
+        const ids = sessions.map((x) => x.id);
+        if (ids.length) {
+          await tx.session.updateMany({
+            where: { id: { in: ids } },
+            data: { revokedAt: now, revokeReason: 'USER_DEACTIVATED' },
+          });
+          await tx.refreshToken.updateMany({
+            where: { sessionId: { in: ids }, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        }
+        revokedSessions = ids.length;
+      }
+      const view = (u: User) => ({
+        name: u.name,
+        email: u.email,
+        status: u.status,
+        reportsToUserId: u.reportsToUserId,
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: statusChanged ? `user.${input.status === 'INACTIVE' ? 'deactivated' : 'reactivated'}` : 'user.updated',
+        entity: 'user',
+        entityId: user.id,
+        before: view(user),
+        after: view(updated),
+        reason: input.reason,
+        metadata: { sensitive: treeChanged || statusChanged, revokedSessions },
+      });
+      await this.outbox.enqueue(tx, {
+        tenantId: auth.tenantId,
+        aggregateType: 'user',
+        aggregateId: user.id,
+        eventType: 'user.updated',
+        payload: { userId: user.id, status: updated.status, reportsToUserId: updated.reportsToUserId },
+      });
+      return { detail: await this.detailOf(tx, ref, updated), reactivating };
+    });
+    // Quota threshold alerts after a reactivation (GAPS: Phase 3 close-out), never fails the update.
+    if (out.reactivating) await this.quotaAlerts.check(auth.tenantId);
+    return out.detail;
   }
 
   private async tenantRef(tenantId: string) {
@@ -101,6 +235,7 @@ export class AdminUsersService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id } });
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
+      this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
       return this.detailOf(tx, tenant, user);
     });
   }
@@ -114,14 +249,7 @@ export class AdminUsersService {
     const roleIds = [...new Set(input.roleIds)];
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
-      const user = await tx.user.findUnique({ where: { id } });
-      if (!user) throw new AppError('NOT_FOUND', 'User not found');
-      if (user.version !== input.version) {
-        throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
-          reason: 'VERSION_CONFLICT',
-          currentVersion: user.version,
-        });
-      }
+      const user = await this.lockedUser(tx, auth, id, input.version);
       const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
       const issues = roleIds.flatMap((rid, i) => {
         const r = roles.find((x) => x.id === rid);
@@ -207,9 +335,11 @@ export class AdminUsersService {
     });
   }
 
-  async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>) {
+  async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>, opts: { export?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const visible = await this.scope.visible(tx, auth);
       const where: Prisma.UserWhereInput = {
+        ...this.scope.where(visible, 'id'),
         ...(q.status ? { status: q.status } : {}),
         ...(q.search
           ? {
@@ -221,8 +351,29 @@ export class AdminUsersService {
             }
           : {}),
       };
+      if (opts.export) {
+        const total = await tx.user.count({ where });
+        assertExportSize(total, this.config.EXPORT_MAX_ROWS);
+        const users = await tx.user.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        const rows = await this.rows(tx, users);
+        await this.audit.record(tx, {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          action: 'user.exported',
+          entity: 'export',
+          entityId: 'users',
+          reason: 'CSV export of users',
+          metadata: { rows: rows.length, scope: visible.scope, filters: { search: q.search, status: q.status } },
+        });
+        return { total, items: rows };
+      }
       const [users, total] = await Promise.all([
-        tx.user.findMany({ where, orderBy: { createdAt: 'asc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+        tx.user.findMany({
+          where,
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
         tx.user.count({ where }),
       ]);
       return { total, items: await this.rows(tx, users) };
