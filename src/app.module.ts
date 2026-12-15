@@ -5,12 +5,11 @@ import { AdminModule } from './admin/admin.module.js';
 import { AppConfigModule } from './app-config/app-config.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CommonModule } from './common/common.module.js';
-import { THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
+import { authAttemptTracker, THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
 import { AppVersionGuard } from './common/guards/app-version.guard.js';
 import { AuthGuard } from './common/guards/auth.guard.js';
 import { ChannelGuard } from './common/guards/channel.guard.js';
-import { RoleGuard } from './common/guards/role.guard.js';
 import { DeviceGuard } from './common/guards/device.guard.js';
 import { OrgStatusGuard } from './common/guards/org-status.guard.js';
 import { TenantGuard } from './common/guards/tenant.guard.js';
@@ -30,6 +29,8 @@ import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
 import { EntitlementGuard } from './saas/entitlement.guard.js';
 import { SupportModule } from './support/support.module.js';
+import { RbacModule } from './rbac/rbac.module.js';
+import { PermissionGuard } from './rbac/permission.guard.js';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { SupportModule } from './support/support.module.js';
     PrismaModule,
     CommonModule,
     SaasCoreModule,
+    RbacModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {
@@ -47,10 +49,19 @@ import { SupportModule } from './support/support.module.js';
         return [
           { name: 'default', ttl: c.RATE_LIMIT_TTL_SECONDS * 1000, limit: c.RATE_LIMIT_MAX },
           {
+            // Higher per-IP ceiling over all auth attempts from one address (checked first, so every attempt counts)
+            name: 'authIp',
+            ttl: c.AUTH_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.AUTH_IP_RATE_LIMIT_MAX,
+            skipIf: only('auth'),
+          },
+          {
+            // Per IP + organization code + identifier (one person's attempts)
             name: 'auth',
             ttl: c.AUTH_RATE_LIMIT_TTL_SECONDS * 1000,
             limit: c.AUTH_RATE_LIMIT_MAX,
             skipIf: only('auth'),
+            getTracker: authAttemptTracker,
           },
           {
             name: 'refresh',
@@ -75,8 +86,8 @@ import { SupportModule } from './support/support.module.js';
   controllers: [HealthController],
   providers: [
     // Guard chain — order matters (BUILD_GUIDE F.1). Platform routes are handled by PlatformGuard only; the tenant
-    // chain skips them. RoleGuard is the interim authorization step until the Phase 4 permission / scope /
-    // entitlement guards.
+    // chain skips them. PermissionGuard checks catalogue permissions (Phase 4); data scope is applied in the repository
+    // layer (ScopeResolver); EntitlementGuard checks modules.
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: PlatformGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
@@ -85,7 +96,7 @@ import { SupportModule } from './support/support.module.js';
     { provide: APP_GUARD, useClass: AppVersionGuard },
     { provide: APP_GUARD, useClass: DeviceGuard },
     { provide: APP_GUARD, useClass: ChannelGuard },
-    { provide: APP_GUARD, useClass: RoleGuard },
+    { provide: APP_GUARD, useClass: PermissionGuard },
     { provide: APP_GUARD, useClass: EntitlementGuard },
     // Outer → inner: envelope wraps everything; idempotency replays raw handler output.
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },

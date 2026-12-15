@@ -1,0 +1,79 @@
+/**
+ * Permission keys the CODE refers to (route decorators, sync entity checks, recipients). They are contract
+ * identifiers of the permission catalogue (platform data, prisma/seed-rbac.ts), like error codes: which ROLE holds
+ * them is tenant data, never code. A key listed here must exist in the catalogue (unit test).
+ */
+export const PERM = {
+  mobileAccess: 'portal.mobile.access',
+  orgProfileView: 'org.profile.view',
+  orgProfileManage: 'org.profile.manage',
+  orgPolicyManage: 'org.policy.manage',
+  employeeView: 'employee.record.view',
+  employeeCreate: 'employee.record.create',
+  employeeEdit: 'employee.record.edit',
+  employeeDeactivate: 'employee.record.deactivate',
+  roleView: 'role.record.view',
+  roleManage: 'role.record.manage',
+  deviceView: 'device.record.view',
+  deviceRevoke: 'device.record.revoke',
+  deviceWipe: 'device.record.wipe',
+  customerView: 'customer.record.view',
+  customerCreate: 'customer.record.create',
+  customerFieldCreate: 'customer.field.create',
+  customerEdit: 'customer.record.edit',
+  visitView: 'visit.record.view',
+  visitExecute: 'visit.record.create',
+  visitUnplanned: 'visit.unplanned.create',
+  attendanceView: 'att.record.view',
+  attendanceMark: 'att.record.mark',
+  reportExport: 'report.export.run',
+  auditView: 'audit.log.view',
+  auditExport: 'audit.log.export',
+} as const;
+export type PermKey = (typeof PERM)[keyof typeof PERM];
+
+/**
+ * Gate keys (contract identifiers) of the any-of permission sets shared by sync push / pull and the mobile navigation
+ * (PHASE4_CONTRACT §11). WHICH permissions open a gate is platform data (`permission_gates`, prisma/seed-rbac.ts) —
+ * only the keys live in code, like PERM. A key listed here must exist in the seed (unit test).
+ */
+export const GATE = {
+  customers: 'mobile.customers',
+  visits: 'mobile.visits',
+  attendance: 'mobile.attendance',
+  customerCreate: 'mobile.customer.create',
+  customerEdit: 'mobile.customer.edit',
+  visitCreate: 'mobile.visit.create',
+  visitEdit: 'mobile.visit.edit',
+  attendanceMark: 'mobile.attendance.mark',
+} as const;
+export type GateKey = (typeof GATE)[keyof typeof GATE];
+
+/** Gate of each sync push operation (entity × op). */
+export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record<string, GateKey>> = {
+  customer: {
+    CREATE: GATE.customerCreate,
+    UPDATE: GATE.customerEdit,
+    DELETE: GATE.customerEdit,
+    ACTION: GATE.customerEdit,
+  },
+  visit: { CREATE: GATE.visitCreate, UPDATE: GATE.visitEdit, DELETE: GATE.visitEdit, ACTION: GATE.visitEdit },
+  attendance: {
+    CREATE: GATE.attendanceMark,
+    UPDATE: GATE.attendanceMark,
+    DELETE: GATE.attendanceMark,
+    ACTION: GATE.attendanceMark,
+  },
+};
+/** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */
+export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
+  customers: GATE.customers,
+  visits: GATE.visits,
+  attendance: GATE.attendance,
+};
+
+/**
+ * The permission that marks an organization administrator for system messages (onboarding invitation resend, quota
+ * alerts): role.record.manage, which only the Org Admin template holds (review L5 / audit L-9).
+ */
+export const ORG_ADMIN_MARKER = PERM.roleManage;

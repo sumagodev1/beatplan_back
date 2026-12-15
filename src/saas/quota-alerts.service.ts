@@ -1,3 +1,5 @@
+import { tenantLocale } from '../tenants/tenant-locale.js';
+import { ORG_ADMIN_MARKER } from '../rbac/permission-keys.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
@@ -18,8 +20,8 @@ import { currentUsage, type TenantUsage } from './usage.js';
 export const QUOTA_ALERTS_KEY = 'quota.alerts';
 /** Fallback when platform_settings has no valid quota.alerts row (the stored default is seeded by migration). */
 export const DEFAULT_QUOTA_THRESHOLDS = [80, 90, 100];
-/** Permission key that marks an organization administrator role (data on roles.permission_keys). */
-const ADMIN_PERMISSION = 'org.admin';
+/** Quota alerts go to the organization administrators: holders of the shared marker permission (review L5). */
+const ADMIN_PERMISSION = ORG_ADMIN_MARKER;
 
 /** LIMIT keys watched for threshold alerts and the usage figure each is compared with. */
 const METRICS: { key: string; used: (u: TenantUsage) => number }[] = [
@@ -29,12 +31,6 @@ const METRICS: { key: string; used: (u: TenantUsage) => number }[] = [
 ];
 
 type NewAlert = { id: string; metric: string; thresholdPct: number; usage: number; limit: number };
-
-const tenantLocale = (t: Tenant): string => {
-  const p = t.policyDefaults as { locale?: unknown; language?: unknown } | null;
-  const l = p?.locale ?? p?.language;
-  return typeof l === 'string' && /^[a-z]{2}$/.test(l) ? l : DEFAULT_LOCALE;
-};
 
 /**
  * Quota threshold alerts (close-out E7, P3-B6). Thresholds are data (platform setting quota.alerts.thresholdsPct,

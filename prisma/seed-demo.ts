@@ -2,6 +2,7 @@
  * Demo seed (idempotent). Everything here is DATA, not code: masters, terminology, workflow, policies and the
  * release catalogue are what the Super Admin / Org Admin will later edit. Runs as the schema owner.
  */
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../src/rbac/disclosure-version.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_PLATFORM_SETTINGS } from '../src/platform/platform-settings.service.js';
 import { hashPassword } from '../src/security/password.js';
@@ -16,6 +17,7 @@ import {
   TERMINOLOGY,
   VISIT_WORKFLOW,
 } from './seed-catalogue.js';
+import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -155,12 +157,19 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   for (const r of SYSTEM_ROLES) {
     const id = k(`role:${r.key.toLowerCase()}`);
     roleIds[r.key] = id;
+    // System roles: ACTIVE with confirmed = calculated channel (Org Admin web, Manager both, Field Employee mobile).
     const data = {
       tenantId,
       key: r.key,
       name: r.name,
-      channel: r.channel,
       permissionKeys: [...r.permissionKeys],
+      dataScope: r.dataScope,
+      status: 'ACTIVE' as const,
+      calculatedChannel: r.channel,
+      confirmedChannel: r.channel,
+      confirmedAt: new Date(),
+      templateKey: r.key,
+      deletedAt: null,
       isSystem: true,
     };
     await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
@@ -205,6 +214,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       mobile: p.mobile,
       email: p.email,
       status: 'ACTIVE' as const,
+      // Demo / test users have accepted the background-location disclosure (Phase 4 §7) so field actions work.
+      locationDisclosureAcceptedAt: new Date('2026-01-01T00:00:00Z'),
+      locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
     };
     await prisma.user.upsert({ where: { id }, create: { id, ...data }, update: data });
     await prisma.userCredential.upsert({
@@ -219,6 +231,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       update: {},
     });
   }
+  // Interim reporting line (Phase 4 §5): field → manager → admin, so the manager's REPORTING_SUBTREE sees the field user.
+  await prisma.user.update({ where: { id: userIds.field! }, data: { reportsToUserId: userIds.manager! } });
+  await prisma.user.update({ where: { id: userIds.manager! }, data: { reportsToUserId: userIds.admin! } });
   const userId = userIds.field!;
   const roleId = roleIds.FIELD_EMPLOYEE!;
   if (input.domain) {
@@ -377,13 +392,44 @@ export async function seedPlatformUser(
   });
 }
 
+/**
+ * BUILD_GUIDE A2.4 example roles in one organization (demo data, idempotent): custom (non-system) roles, ACTIVE with
+ * confirmed = calculated channel — as if the Org Admin had created and confirmed them. Returns role ids by key.
+ */
+export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Promise<Record<string, string>> {
+  const ids: Record<string, string> = {};
+  for (const r of DEMO_ROLES) {
+    const id = seedUuid(`${tenantId}:demo-role:${r.key}`);
+    ids[r.key] = id;
+    const channel = demoRoleChannel(r);
+    if (channel === 'NONE') throw new Error(`[seed] demo role ${r.key} has no permission`);
+    const data = {
+      tenantId,
+      key: r.key,
+      name: r.name,
+      description: 'BUILD_GUIDE A2.4 example role (demo data)',
+      permissionKeys: [...new Set(r.permissionKeys)].sort(),
+      dataScope: r.dataScope,
+      scopeMaxDepth: r.scopeMaxDepth ?? null,
+      status: 'ACTIVE' as const,
+      calculatedChannel: channel,
+      confirmedChannel: channel,
+      confirmedAt: new Date(),
+      deletedAt: null,
+      isSystem: false,
+    };
+    await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
+  }
+  return ids;
+}
+
 export async function seedDemo(prisma: PrismaClient) {
   await seedPlatformCatalogue(prisma);
   await seedAppVersions(prisma);
   await seedPlatformSettings(prisma);
   const password = process.env.SEED_SUPERADMIN_PASSWORD || 'ChangeMe!2026';
   await seedPlatformUser(prisma, { email: DEV_SUPER_ADMIN.email, name: DEV_SUPER_ADMIN.name, password });
-  return seedTenant(prisma, {
+  const demo = await seedTenant(prisma, {
     code: DEMO.orgCode,
     name: 'Sumago Demo FMCG',
     mobile: DEMO.mobile,
@@ -392,4 +438,6 @@ export async function seedDemo(prisma: PrismaClient) {
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
   });
+  await seedDemoRoles(prisma, demo.tenantId);
+  return demo;
 }

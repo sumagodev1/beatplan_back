@@ -104,6 +104,12 @@ export const ConfigSchema = z
     /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, discover, forgot / reset, logout). */
     AUTH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    /**
+     * AUTH_RATE_LIMIT_MAX counts per IP + organization code + identifier (mobile / e-mail): one person's guesses are
+     * limited without blocking everybody behind the same IP (office NAT, local development). This separate, higher
+     * ceiling still bounds everything one IP sends to the auth endpoints (same TTL).
+     */
+    AUTH_IP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(200),
     /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
     REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),

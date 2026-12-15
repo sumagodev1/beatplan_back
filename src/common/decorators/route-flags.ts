@@ -13,7 +13,6 @@ export const Idempotent = () => SetMetadata(IDEMPOTENT, true);
 
 export const IS_PLATFORM = 'beatplan:isPlatform';
 export const ALLOW_ARCHIVED_WRITE = 'beatplan:allowArchivedWrite';
-export const REQUIRE_ROLES = 'beatplan:requireRoles';
 export const PLATFORM_ROLES = 'beatplan:platformRoles';
 
 /**
@@ -23,21 +22,30 @@ export const PLATFORM_ROLES = 'beatplan:platformRoles';
 export const PlatformRoute = () => SetMetadata(IS_PLATFORM, true);
 /** Write allowed for an ARCHIVED (read-only) organization — session / device housekeeping only. */
 export const AllowArchivedWrite = () => SetMetadata(ALLOW_ARCHIVED_WRITE, true);
-/**
- * Tenant role keys required (any of). Interim authorization until the Phase 4 permission engine; role keys are
- * seeded data (see DECISIONS_LOG).
- */
-export const RequireRoles = (...roleKeys: string[]) => SetMetadata(REQUIRE_ROLES, roleKeys);
 /** Platform role keys required (any of). */
 export const PlatformRoles = (...roleKeys: string[]) => SetMetadata(PLATFORM_ROLES, roleKeys);
 
 export const THROTTLE_CLASS = 'beatplan:throttleClass';
 export type ThrottleClass = 'auth' | 'refresh';
 /**
- * Per-IP throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_*) for unauthenticated login / OTP /
- * password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
+ * Throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_* per IP + org + identifier, plus the
+ * AUTH_IP_RATE_LIMIT_MAX per-IP ceiling) for unauthenticated login / OTP / password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
  */
 export const AuthThrottle = () => SetMetadata(THROTTLE_CLASS, 'auth' satisfies ThrottleClass);
+
+/**
+ * Tracker of the `auth` throttle: IP + organization code + identifier (`identifier` / `mobile` / `email` of the body,
+ * normalized), so the limit is per person and per address; the `authIp` throttle keeps a per-IP ceiling. Bodies without
+ * an identifier (logout, discover by domain) share the per-IP bucket `ip||`.
+ */
+export function authAttemptTracker(req: Record<string, unknown>): string {
+  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const org = str(b.orgCode).toUpperCase();
+  const who = (str(b.identifier) || str(b.mobile) || str(b.email)).toLowerCase();
+  return `${ip}|${org}|${who}`;
+}
 export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satisfies ThrottleClass);
 
 export const REQUIRE_CHANNEL = 'beatplan:requireChannel';

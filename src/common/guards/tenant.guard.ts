@@ -1,6 +1,8 @@
 import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { AuthzService } from '../../rbac/authz.service.js';
+import { DisclosureService } from '../../rbac/disclosure.service.js';
 import { assertTenantAccessible } from '../../tenancy/tenant-access.js';
 import { TenantDirectoryService } from '../../tenancy/tenant-directory.service.js';
 import { RequestContext } from '../context/request-context.js';
@@ -13,7 +15,7 @@ export { DEVICE_REVOKED_REASON } from './session-state.js';
 /**
  * F.1 step: resolve tenant — ONLY from the verified token (tid claim). Body / query / X-Organization-Code are never
  * used to pick the tenant. Also confirms the session is live and the user is active inside that tenant (RLS tx),
- * and loads the session channel + role keys for the channel and role guards.
+ * and loads the session channel + the effective authorization (AuthzService) for the channel / permission guards.
  */
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -21,6 +23,8 @@ export class TenantGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly tenants: TenantDirectoryService,
     private readonly prisma: PrismaService,
+    private readonly authz: AuthzService,
+    private readonly disclosure: DisclosureService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -47,13 +51,11 @@ export class TenantGuard implements CanActivate {
           error: unauthenticated('SESSION_EXPIRED', 'Session expired. Please sign in again.'),
         } as const;
       }
-      const user = await tx.user.findFirst({ where: { id: userId }, select: { status: true } });
-      const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
-      const roles = await tx.role.findMany({
-        where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
-        select: { key: true, channel: true },
+      const user = await tx.user.findFirst({
+        where: { id: userId },
+        select: { status: true, version: true, locationDisclosureAcceptedAt: true, locationDisclosureVersion: true },
       });
-      return { kind: 'ok', session, user, roles } as const;
+      return { kind: 'ok', session, user } as const;
     });
     if (found.kind === 'error') throw found.error;
     if (!found.user) throw new AppError('UNAUTHENTICATED', 'User not found');
@@ -61,15 +63,16 @@ export class TenantGuard implements CanActivate {
       throw new AppError('ACCOUNT_INACTIVE', 'This account is not active', { status: found.user.status });
     }
 
-    RequestContext.set({ tenantCode: tenant.code });
+    const authz = await this.authz.get(tenant, userId, found.user.version);
+    RequestContext.set({ tenantCode: tenant.code, dataScope: authz.dataScope, scopes: authz.scopes });
     const req = httpRequest(ctx);
     req.beatplan = {
       ...req.beatplan,
       tenant,
       sessionDeviceId: found.session.deviceId,
       sessionChannel: found.session.channel,
-      roleKeys: found.roles.map((r) => r.key),
-      roleChannels: found.roles.map((r) => r.channel),
+      authz,
+      locationDisclosureAccepted: await this.disclosure.accepted(found.user),
     };
     return true;
   }

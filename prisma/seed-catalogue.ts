@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
+import { seedPolicyFields } from './seed-policy.js';
+import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
 
 /** Deterministic UUID (v5-like) so re-running the seed updates instead of duplicating. */
 export function seedUuid(name: string): string {
@@ -73,21 +75,29 @@ export const VISIT_WORKFLOW = {
   ],
 };
 
-export const FIELD_EMPLOYEE_PERMISSIONS = [
-  'attendance.self.mark',
-  'visit.self.execute',
-  'customer.self.create',
-  'sync.self.use',
-];
-export const MANAGER_PERMISSIONS = [...FIELD_EMPLOYEE_PERMISSIONS, 'team.view', 'visit.team.view'];
-export const ORG_ADMIN_PERMISSIONS = ['org.admin', 'device.manage', 'session.manage', 'user.view'];
+const systemTemplate = (key: string) => {
+  const t = ROLE_TEMPLATES.find((r) => r.key === key);
+  if (!t) throw new Error(`role template ${key} missing`);
+  return t;
+};
+export const FIELD_EMPLOYEE_PERMISSIONS = systemTemplate('FIELD_EMPLOYEE').permissionKeys;
+export const MANAGER_PERMISSIONS = systemTemplate('MANAGER').permissionKeys;
+export const ORG_ADMIN_PERMISSIONS = systemTemplate('ORG_ADMIN').permissionKeys;
 
-/** Seeded system roles with their login channel (until Phase 4 calculates channels from permissions). */
-export const SYSTEM_ROLES = [
-  { key: 'FIELD_EMPLOYEE', name: 'Field Employee', channel: 'MOBILE', permissionKeys: FIELD_EMPLOYEE_PERMISSIONS },
-  { key: 'MANAGER', name: 'Manager', channel: 'BOTH', permissionKeys: MANAGER_PERMISSIONS },
-  { key: 'ORG_ADMIN', name: 'Organization Admin', channel: 'WEB', permissionKeys: ORG_ADMIN_PERMISSIONS },
-] as const;
+/**
+ * Seeded system roles every organization starts with: copies of the I.11 role templates (prisma/seed-rbac.ts). The
+ * channel is CALCULATED from the permissions (F.6) — never typed by hand.
+ */
+export const SYSTEM_ROLES = SYSTEM_ROLE_TEMPLATE_KEYS.map((key) => {
+  const t = systemTemplate(key);
+  return {
+    key: t.key,
+    name: t.labels.en,
+    channel: templateChannel(t) as 'WEB' | 'MOBILE' | 'BOTH',
+    dataScope: t.dataScope as 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG',
+    permissionKeys: t.permissionKeys,
+  };
+});
 
 type Kind = 'MODULE' | 'LIMIT' | 'FEATURE';
 /** Entitlement catalogue (C-17 module union; S04-117 dimensions). */
@@ -260,7 +270,7 @@ export const STANDARD_TEMPLATE_BUNDLE = {
   roles: SYSTEM_ROLES.map((r) => ({
     key: r.key,
     name: r.name,
-    channel: r.channel,
+    dataScope: r.dataScope,
     permissionKeys: [...r.permissionKeys],
   })),
   adminRoleKey: 'ORG_ADMIN',
@@ -276,6 +286,8 @@ export const STANDARD_TEMPLATE_BUNDLE = {
 
 /** Upserts the whole platform catalogue. Existing rows keep Super Admin edits except the seeded definitions. */
 export async function seedPlatformCatalogue(prisma: PrismaClient) {
+  await seedRbacCatalogue(prisma);
+  await seedPolicyFields(prisma);
   for (const [i, f] of FEATURE_CATALOGUE.entries()) {
     const data = {
       kind: f.kind,

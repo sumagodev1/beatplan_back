@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
+import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
 
@@ -40,7 +42,25 @@ export const BootstrapResponse = z
     }),
     /** Enabled entitlement module keys (plan + add-ons + overrides); empty when the subscription has expired */
     modules: z.array(z.string()),
+    /** Effective permission keys (union of the user's ACTIVE / RECONFIRMATION_REQUIRED roles, plan modules only) */
     permissions: z.array(z.string()),
+    /** Phase 4 §8 */
+    channels: z.array(z.enum(['WEB', 'MOBILE'])),
+    /** Broadest scope — display only; filtering uses scopesByPermission (CR-006) */
+    dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+    scopesByPermission: ScopesByPermission,
+    roles: z.array(z.object({ key: z.string(), name: z.string() })),
+    /** tenants.authz_version (also in the device heartbeat) */
+    authzVersion: z.number().int(),
+    /** true until POST /mobile/me/location-disclosure; field sync operations are BLOCKED_BY_POLICY meanwhile */
+    mustAcceptLocationDisclosure: z.boolean(),
+    /** Platform setting location_disclosure.current_version: send it as textVersion when accepting (§11); null = any */
+    locationDisclosure: z.object({ currentVersion: z.string().nullable() }),
+    /** §8: mobile menu (permission + module filtered), max 4 tabs */
+    navigation: MobileNavigation,
+    /** Effective policy of the user (Organization → Role → Employee, §6), web field names e.g. attendance.offlineAllowed */
+    policy: z.record(z.string(), z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))),
+    /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */
     policies: TenantPolicies,
     workflows: z.object({ visit: WorkflowDefinition }),
   })

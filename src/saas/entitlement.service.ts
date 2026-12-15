@@ -5,7 +5,6 @@ import { AppError } from '../common/errors/app-error.js';
 import type { ErrorCode } from '../contracts/error-codes.js';
 import type { Tenant } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { tenantSecurityPolicy } from '../security/security-policy.js';
 import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
 import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
 
@@ -100,13 +99,14 @@ export class EntitlementService {
   }
 
   /**
-   * Effective device limit per user (close-out E6, P3-B5): min(tenant policy `device.maxPerUser`, entitlement
-   * `max_devices_per_user` when it is not null / unlimited). Used by mobile device registration and admin reactivation.
+   * Effective device limit per user (close-out E6, P3-B5; review M10): min(the USER's effective policy
+   * `device.maxDevicesPerUser` — organization → role → employee overrides, bounded by policy_fields — and the
+   * entitlement `max_devices_per_user` when it is not null / unlimited). Used by device registration and reactivation.
    */
   async maxDevicesPerUser(
-    tenant: TenantRef & Pick<Tenant, 'policyDefaults'>,
+    tenant: TenantRef,
+    policyLimit: number,
   ): Promise<{ maxDevices: number; policyLimit: number; entitlementLimit: number | null }> {
-    const policyLimit = tenantSecurityPolicy(tenant.policyDefaults).device.maxPerUser;
     const c = await this.load(tenant);
     const v = c.snapshot.entitlements.limits[LIMIT_KEYS.maxDevicesPerUser];
     const entitlementLimit = v === undefined ? null : v;

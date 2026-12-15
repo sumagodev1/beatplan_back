@@ -1,11 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { MasterValueRecord, TerminologyRecord } from '../contracts/records.js';
 import type { PullChange, PullDataset, SyncPullResponse } from '../contracts/sync.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { type CursorPosition, decodeCursor, encodeCursor } from './cursor.js';
+import { type CursorCheck, type CursorPosition, decodeCursor, encodeCursor } from './cursor.js';
 import { attendanceRow, customerRow, visitRow } from './prisma-sync.store.js';
 import { toClientRecord } from './sync-push.service.js';
 
@@ -22,16 +24,37 @@ const labels = (j: unknown): Record<string, string> =>
  * Delta pull by dataset (F.7). Ordered by (updated_at, id); tombstones for soft-deleted rows; opaque HMAC cursor
  * bound to tenant + user + dataset. Invalid / expired cursor → resetRequired (client wipes dataset, pulls again).
  */
+const SCOPED_DATASETS: ReadonlySet<PullDataset> = new Set(['customers', 'visits', 'attendance']);
+
 @Injectable()
 export class SyncPullService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly scope: ScopeService,
   ) {}
 
-  async pull(auth: AuthContext, dataset: PullDataset, cursor: string | undefined): Promise<SyncPullResponse> {
+  /**
+   * `anyOf` = the dataset's gate (any-of permission set, §11): the scope is the broadest among the roles holding one of
+   * those keys (CR-006) — a role without any of them adds nothing.
+   */
+  async pull(
+    auth: AuthContext,
+    dataset: PullDataset,
+    cursor: string | undefined,
+    anyOf: readonly string[] = [],
+  ): Promise<SyncPullResponse> {
     const now = Date.now();
-    const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset };
+    const scoped = SCOPED_DATASETS.has(dataset);
+    const visible = scoped ? this.scope.visible(auth, anyOf, 'any') : null;
+    // The cursor is bound to the scope + the caller's scope_version (M4): when the visible set changes in a way that
+    // matters (role scope change, a user WITH records moved into / out of the subtree) the client gets resetRequired
+    // and pulls the dataset again, so newly visible history is never skipped.
+    const binding = visible
+      ? await this.prisma.withTenant(auth.tenantId, (tx) => this.scope.cursorBinding(tx, visible))
+      : null;
+    const boundDataset: CursorCheck['dataset'] = binding ? `${dataset}|${binding}` : dataset;
+    const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
     let position: CursorPosition = null;
     if (cursor) {
       const decoded = decodeCursor(cursor, this.config.SYNC_CURSOR_SECRET, {
@@ -46,14 +69,14 @@ export class SyncPullService {
     const limit = this.config.SYNC_PULL_PAGE_SIZE;
     const upTo = new Date(now - this.config.SYNC_PULL_SAFETY_LAG_MS);
     const page = await this.prisma.withTenant(auth.tenantId, (tx) =>
-      this.fetch(tx, dataset, auth.userId, position, upTo, limit + 1),
+      this.fetch(tx, dataset, visible, position, upTo, limit + 1),
     );
     const hasMore = page.changes.length > limit;
     const changes = page.changes.slice(0, limit);
     const last = changes.at(-1);
     const nextPosition: CursorPosition = last ? { ts: last._ts.toISOString(), id: last.id } : position;
     const nextCursor = encodeCursor(
-      { t: auth.tenantId, u: auth.userId, d: dataset, p: nextPosition, iat: now },
+      { t: auth.tenantId, u: auth.userId, d: bind.dataset, p: nextPosition, iat: now },
       this.config.SYNC_CURSOR_SECRET,
     );
     return {
@@ -62,6 +85,37 @@ export class SyncPullService {
       hasMore,
       resetRequired: false,
     };
+  }
+
+  /**
+   * Ids of the next page of a scoped dataset: cursor window + scope as ONE SQL query (scope subquery, never an id list,
+   * review M3); the rows are then loaded by Prisma in that order.
+   */
+  private async scopedIds(
+    tx: Tx,
+    table: 'customers' | 'visits' | 'attendance_days',
+    userColumn: 'assigned_user_id' | 'user_id',
+    visible: Visible,
+    pos: CursorPosition,
+    upTo: Date,
+    take: number,
+  ): Promise<string[]> {
+    const t = Prisma.raw(table);
+    const col = Prisma.raw(`t.${userColumn}`);
+    const after = pos
+      ? Prisma.sql`AND (t.updated_at > ${new Date(pos.ts)} OR (t.updated_at = ${new Date(pos.ts)} AND t.id > ${pos.id}::uuid))`
+      : Prisma.empty;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT t.id::text AS id FROM ${t} t
+      WHERE t.updated_at <= ${upTo} ${after} AND ${this.scope.sql(visible, col)}
+      ORDER BY t.updated_at ASC, t.id ASC
+      LIMIT ${take}`;
+    return rows.map((r) => r.id);
+  }
+
+  private inOrder<R extends { id: string }>(ids: string[], rows: R[]): R[] {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((i) => byId.get(i)).filter((r): r is R => !!r);
   }
 
   private after(position: CursorPosition, upTo: Date) {
@@ -76,7 +130,8 @@ export class SyncPullService {
   private async fetch(
     tx: Tx,
     dataset: PullDataset,
-    userId: string,
+    /** Data scope (§5) of scoped datasets; null = not scoped (masters, terminology) */
+    visible: Visible | null,
     pos: CursorPosition,
     upTo: Date,
     take: number,
@@ -85,8 +140,9 @@ export class SyncPullService {
     const where = this.after(pos, upTo);
     switch (dataset) {
       case 'customers': {
-        // Scope (until the data-scope engine, Phase 4): customers assigned to the caller.
-        const rows = await tx.customer.findMany({ where: { AND: [where, { assignedUserId: userId }] }, orderBy, take });
+        // Data scope (§5): customers assigned to a visible user (ORG: every customer).
+        const ids = await this.scopedIds(tx, 'customers', 'assigned_user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(ids, ids.length ? await tx.customer.findMany({ where: { id: { in: ids } } }) : []);
         return {
           changes: rows.map((r) => {
             const row = customerRow(r);
@@ -102,7 +158,8 @@ export class SyncPullService {
         };
       }
       case 'visits': {
-        const rows = await tx.visit.findMany({ where: { AND: [where, { userId }] }, orderBy, take });
+        const ids = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
         return {
           changes: rows.map((r) => ({
             entity: 'visit',
@@ -110,12 +167,17 @@ export class SyncPullService {
             version: r.version,
             deleted: !!r.deletedAt,
             _ts: r.updatedAt,
-            ...(r.deletedAt ? {} : { record: toClientRecord(visitRow(r)) }),
+            // userId: whose visit (a manager pulls the team's records)
+            ...(r.deletedAt ? {} : { record: { ...toClientRecord(visitRow(r)), userId: r.userId } }),
           })),
         };
       }
       case 'attendance': {
-        const rows = await tx.attendanceDay.findMany({ where: { AND: [where, { userId }] }, orderBy, take });
+        const ids = await this.scopedIds(tx, 'attendance_days', 'user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(
+          ids,
+          ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
+        );
         return {
           changes: rows.map((r) => ({
             entity: 'attendance',
@@ -123,7 +185,7 @@ export class SyncPullService {
             version: r.version,
             deleted: !!r.deletedAt,
             _ts: r.updatedAt,
-            ...(r.deletedAt ? {} : { record: toClientRecord(attendanceRow(r)) }),
+            ...(r.deletedAt ? {} : { record: { ...toClientRecord(attendanceRow(r)), userId: r.userId } }),
           })),
         };
       }

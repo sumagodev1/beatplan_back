@@ -15,3 +15,5 @@ export * from './settings.js';
 export * from './support.js';
 export * from './admin.js';
 export * from './platform-admin.js';
+export * from './rbac.js';
+export * from './policy.js';

@@ -3,7 +3,9 @@ import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { PageQuery } from '../contracts/common.js';
 import { SupportRevokeRequest } from '../contracts/support.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { AllowArchivedWrite, RequireRoles, SkipDevice } from '../common/decorators/route-flags.js';
+import { AllowArchivedWrite, SkipDevice } from '../common/decorators/route-flags.js';
+import { RequirePermissions } from '../rbac/decorators.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
@@ -13,12 +15,12 @@ import { SupportAccessService } from './support-access.service.js';
 @ApiTags('admin')
 @ApiBearerAuth()
 @Controller('admin/support-access')
-@RequireRoles('ORG_ADMIN')
 @SkipDevice()
 export class AdminSupportController {
   constructor(private readonly support: SupportAccessService) {}
 
   @Get()
+  @RequirePermissions(PERM.orgProfileView)
   @ApiOperation({ summary: 'Support access grants of the organization (active and past)' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
@@ -30,6 +32,7 @@ export class AdminSupportController {
   }
 
   @Post(':id/revoke')
+  @RequirePermissions(PERM.orgProfileManage)
   @HttpCode(200)
   @AllowArchivedWrite()
   @ApiOperation({ summary: 'Revoke Sumago support access immediately; audited' })

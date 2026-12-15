@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { dayToDate, todayIn } from '../common/dates.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { RoleChannelsService } from '../rbac/role-channels.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { loadEntitlements } from './entitlement-loader.js';
-import { type EffectiveEntitlements, LIMIT_KEYS } from './entitlements.js';
+import { type EffectiveEntitlements, enabledModules, LIMIT_KEYS } from './entitlements.js';
 
 /** Hierarchy depth stored on tenants when the entitlement is unlimited. */
 export const UNLIMITED_LEVELS = 50;
@@ -42,7 +43,10 @@ const flatten = (e: EffectiveEntitlements): Flat =>
  */
 @Injectable()
 export class EntitlementSyncService {
-  constructor(private readonly config: TenantConfigService) {}
+  constructor(
+    private readonly config: TenantConfigService,
+    private readonly roleChannels: RoleChannelsService,
+  ) {}
 
   /** Effective entitlements now, or — with `what` — as they would be on another plan / without some add-ons. */
   before(tx: Tx, tenantId: string, what?: { planId?: string; excludeAddonIds?: string[] }) {
@@ -90,6 +94,16 @@ export class EntitlementSyncService {
         reason: change.reason,
         actor: actorId ? { type: 'PLATFORM_USER', id: actorId } : { type: 'SYSTEM' },
       });
+    }
+    // A module switched on / off changes which permissions are selectable, so role channels are recalculated now
+    // (stale confirmed channels never outlive the plan change; review M8).
+    if (changed.some((k) => k in before.modules || k in now.modules)) {
+      await this.roleChannels.recalculate(
+        tx,
+        tenantId,
+        new Set(enabledModules(now)),
+        change.reason ?? `Entitlements changed (${change.source})`,
+      );
     }
     return changed;
   }

@@ -19,6 +19,7 @@ import {
   LockoutPolicySchema,
   PasswordPolicySchema,
 } from '../security/security-policy.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION, DISCLOSURE_VERSION_KEY } from '../rbac/disclosure-version.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 
 /** platform_settings keys (data; defaults are written by the seed / migration and mirrored here as the fallback). */
@@ -50,6 +51,7 @@ export const DEFAULT_PLATFORM_SETTINGS: Record<string, unknown> = {
   },
   [PLATFORM_SETTING_KEYS.security]: DEFAULT_PLATFORM_SECURITY,
   [PLATFORM_SETTING_KEYS.quotaAlerts]: DEFAULT_QUOTA_ALERTS,
+  [DISCLOSURE_VERSION_KEY]: DEFAULT_LOCATION_DISCLOSURE_VERSION,
 };
 
 const MfaSetting = z.object({ enabled: z.boolean().default(false) });

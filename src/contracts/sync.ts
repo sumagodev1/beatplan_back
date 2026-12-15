@@ -52,7 +52,14 @@ export const SyncPushResult = z
     status: z.enum(SYNC_RESULT_STATUSES),
     serverVersion: z.number().int().optional(),
     serverRecord: z.record(z.string(), z.unknown()).optional(),
-    error: z.object({ code: z.string(), message: z.string() }).optional(),
+    error: z
+      .object({
+        code: z.string(),
+        message: z.string(),
+        /** Phase 4: `{ permission }` (FORBIDDEN, missing permission) or `{ reason: 'LOCATION_DISCLOSURE' }` */
+        details: z.object({ permission: z.string().optional(), reason: z.string().optional() }).optional(),
+      })
+      .optional(),
   })
   .meta({ id: 'SyncPushResult' });
 export type SyncPushResult = z.infer<typeof SyncPushResult>;

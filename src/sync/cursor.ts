@@ -8,7 +8,8 @@ export type CursorPayload = {
   v: 1;
   t: string; // tenant id
   u: string; // user id
-  d: PullDataset;
+  /** Dataset, for scoped datasets suffixed with the data-scope fingerprint (`customers|REPORTING_SUBTREE:…`) */
+  d: PullDataset | `${PullDataset}|${string}`;
   p: CursorPosition;
   iat: number; // issued at (ms)
 };
@@ -22,7 +23,13 @@ export function encodeCursor(payload: Omit<CursorPayload, 'v'>, secret: string):
   return `${body}.${sign(body, secret)}`;
 }
 
-export type CursorCheck = { tenantId: string; userId: string; dataset: PullDataset; now: number; ttlMs: number };
+export type CursorCheck = {
+  tenantId: string;
+  userId: string;
+  dataset: PullDataset | `${PullDataset}|${string}`;
+  now: number;
+  ttlMs: number;
+};
 
 /**
  * Returns the position, or null when the cursor is tampered, malformed, bound to another tenant / user / dataset,

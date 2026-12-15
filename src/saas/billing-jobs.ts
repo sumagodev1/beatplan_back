@@ -1,13 +1,10 @@
+import { tenantLocale } from '../tenants/tenant-locale.js';
 import { Injectable } from '@nestjs/common';
 import { addDays, dateToDay, dayToDate, daysBetween, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { logger } from '../common/logging/logger.js';
 import { NotificationAdapter } from '../common/notify/notification.adapter.js';
-import {
-  DEFAULT_LOCALE,
-  fillTemplate,
-  NotificationTemplateService,
-} from '../common/notify/notification-templates.service.js';
+import { fillTemplate, NotificationTemplateService } from '../common/notify/notification-templates.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { Prisma, Tenant, TenantSubscription } from '../generated/prisma/client.js';
 import type { JobContext, ScheduledJob } from '../jobs/scheduled-job.js';
@@ -43,12 +40,6 @@ const subsWhere = (ctx: JobContext): Prisma.TenantSubscriptionWhereInput => ({
 const FALLBACK_REMINDER = {
   subject: 'Your Beatplan subscription ends in {{daysLeft}} days',
   body: 'The subscription of {{tenantName}} ends on {{periodEnd}}. Please contact Sumago to renew.',
-};
-
-const tenantLocale = (t: Tenant): string => {
-  const p = t.policyDefaults as { locale?: unknown; language?: unknown } | null;
-  const l = p?.locale ?? p?.language;
-  return typeof l === 'string' && /^[a-z]{2}$/.test(l) ? l : DEFAULT_LOCALE;
 };
 
 /**

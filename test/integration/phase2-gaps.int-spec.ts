@@ -12,6 +12,7 @@ import {
   WEB,
   webLogin,
 } from '../support/harness.js';
+import { setRoleChannel } from '../support/rbac.js';
 
 /**
  * Phase 2 contract paths that the first-round suites did not cover (test-engineer review, end of Phase 2):
@@ -364,12 +365,13 @@ describeDb('Phase 2 gaps: OTP, lockout, refresh, channels, lifecycle, devices', 
     expect(inactive.body.error).toMatchObject({ code: 'ACCOUNT_INACTIVE', details: { status: 'INACTIVE' } });
     await h.owner.user.update({ where: { id: T.userId }, data: { status: 'ACTIVE' } });
 
-    await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'WEB' } });
+    // Phase 4: the login channel is the role's CONFIRMED channel; a role change always bumps authz_version.
+    await setRoleChannel(h, T.tenantId, T.roleId, 'WEB');
     try {
       const ch = await h.http().post(`${api}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(403);
       expect(ch.body.error.code).toBe('CHANNEL_NOT_ALLOWED');
     } finally {
-      await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'MOBILE' } });
+      await setRoleChannel(h, T.tenantId, T.roleId, 'MOBILE');
     }
     // the failed checks did not burn the token
     await h.http().post(`${api}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(200);

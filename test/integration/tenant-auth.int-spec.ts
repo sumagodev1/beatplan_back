@@ -12,6 +12,7 @@ import {
   WEB,
   webLogin,
 } from '../support/harness.js';
+import { setRoleChannel } from '../support/rbac.js';
 
 const api = '/api/v1';
 
@@ -52,27 +53,25 @@ describeDb('Phase 2 tenant auth: password, channels, lockout, reset, sessions, d
     expect(bad.body.error.code).toBe('VALIDATION_FAILED');
   });
 
-  it('password login by mobile, employee code or e-mail; org admin is WEB only', async () => {
+  it('password login by mobile, employee code or e-mail; org admin is Web + Mobile (I.11, approval keys)', async () => {
     const byEmail = await webLogin(h, T.code, T.adminEmail);
     const me = await h.http().get(`${api}/auth/me`).set(byEmail.headers).expect(200);
     expect(me.body.data).toMatchObject({
       user: { id: T.adminId, email: T.adminEmail, profileConfirmedAt: null },
       tenant: { id: T.tenantId, orgCode: T.code, status: 'ACTIVE' },
-      channels: ['WEB'],
+      channels: ['WEB', 'MOBILE'],
       roles: [{ key: 'ORG_ADMIN', name: 'Organization Admin' }],
     });
     await webLogin(h, T.code, '9876543212');
     await webLogin(h, T.code, 'emp-1-a'); // employee code, case-insensitive
+    // The Org Admin holds BOTH keys (dashboards, approvals) → calculated and seeded channel Web + Mobile.
     const mob = await h
       .http()
       .post(`${api}/auth/password/login`)
       .set(ANDROID())
-      .send({ orgCode: T.code, identifier: T.adminEmail, password: DEMO_PASSWORD })
-      .expect(403);
-    expect(mob.body.error).toMatchObject({
-      code: 'CHANNEL_NOT_ALLOWED',
-      details: { channel: 'MOBILE', allowed: ['WEB'] },
-    });
+      .send({ orgCode: T.code, identifier: T.adminEmail, password: DEMO_PASSWORD });
+    expect(mob.body.error?.code).not.toBe('CHANNEL_NOT_ALLOWED');
+    expect(mob.status).toBe(200);
   });
 
   it('field employee cannot log in on web (CHANNEL_NOT_ALLOWED) but can on mobile; manager can use both', async () => {
@@ -127,12 +126,13 @@ describeDb('Phase 2 tenant auth: password, channels, lockout, reset, sessions, d
     // role change takes effect immediately: manager role made WEB-only → mobile session refused
     const s = await login(h, T.code); // field employee mobile session works
     await h.http().get(`${api}/auth/me`).set(s.headers).expect(200);
-    await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'WEB' } });
+    // Phase 4: the login channel is the role's CONFIRMED channel; a role change always bumps authz_version.
+    await setRoleChannel(h, T.tenantId, T.roleId, 'WEB');
     try {
       const denied = await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(403);
       expect(denied.body.error.code).toBe('CHANNEL_NOT_ALLOWED');
     } finally {
-      await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'MOBILE' } });
+      await setRoleChannel(h, T.tenantId, T.roleId, 'MOBILE');
     }
   });
 

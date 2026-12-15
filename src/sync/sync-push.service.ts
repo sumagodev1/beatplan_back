@@ -19,10 +19,24 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
+import { SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
-type Actor = { tenantId: string; userId: string };
+/**
+ * `authz` = the caller's effective permissions + location-disclosure state (set by the controller from the request;
+ * absent in unit tests of the push engine itself).
+ */
+type Actor = {
+  tenantId: string;
+  userId: string;
+  authz?: {
+    permissions: ReadonlySet<string>;
+    locationDisclosureAccepted: boolean;
+    /** permission_gates (data): gate key → any-of permission keys */
+    gates: ReadonlyMap<string, readonly string[]>;
+  };
+};
 type Row = CustomerRow | VisitRow | AttendanceRow;
 /** Subscription + module state of the organization, read once per push. */
 type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
@@ -107,6 +121,41 @@ export class SyncPushService {
     return null;
   }
 
+  /**
+   * Permission (any-of set per entity + op) and location disclosure (Phase 4 §7 / §11). Like a module block, the
+   * operation is NOT recorded: it stays in the device outbox (pending work never disappears) and succeeds once the
+   * Org Admin gives the permission back / the user accepts the disclosure.
+   */
+  private deniedBy(op: SyncOperation, actor: Actor): SyncPushResult | null {
+    if (!actor.authz) return null;
+    const gate = SYNC_PUSH_GATES[op.entity][op.op];
+    // Unknown gate / empty set: nobody passes (fail closed).
+    const anyOf = (gate && actor.authz.gates.get(gate)) || [];
+    if (!anyOf.some((k) => actor.authz!.permissions.has(k))) {
+      return {
+        operationId: op.operationId,
+        status: 'BLOCKED_BY_POLICY',
+        error: {
+          code: 'FORBIDDEN',
+          message: 'You do not have access to this function',
+          details: { permission: anyOf[0] },
+        },
+      };
+    }
+    if (!actor.authz.locationDisclosureAccepted) {
+      return {
+        operationId: op.operationId,
+        status: 'BLOCKED_BY_POLICY',
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Accept the location disclosure first',
+          details: { reason: 'LOCATION_DISCLOSURE' },
+        },
+      };
+    }
+    return null;
+  }
+
   async pushOne(actor: Actor, raw: unknown, now: Date, policy: PushPolicy | null = null): Promise<SyncPushResult> {
     const rawId = (raw as { operationId?: unknown }).operationId;
     const operationId = typeof rawId === 'string' ? rawId : '';
@@ -131,7 +180,7 @@ export class SyncPushService {
         const seen = await store.findProcessed(op.operationId);
         if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
         // 2. Subscription / module (nothing written, nothing recorded).
-        const blocked = this.blockedBy(op, policy);
+        const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
         if (blocked) return blocked;
         // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
         //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.

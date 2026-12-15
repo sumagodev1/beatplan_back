@@ -26,7 +26,7 @@
     "prisma:migrate:dev": "prisma migrate dev && node scripts/db-roles.mjs",
     "prisma:seed": "tsx prisma/seed.ts",
     "db:embedded": "node scripts/dev-db.mjs",
-    "openapi": "nest build && node dist/openapi/generate.js"
+    "openapi": "nest build && node dist/openapi/generate.js && tsx scripts/gen-authz-seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

@@ -1,6 +1,6 @@
 import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { channelsFromRoles, requestChannel } from '../../security/channels.js';
+import { requestChannel } from '../../security/channels.js';
 import { RequestContext } from '../context/request-context.js';
 import { REQUIRE_CHANNEL } from '../decorators/route-flags.js';
 import { AppError } from '../errors/app-error.js';
@@ -8,8 +8,8 @@ import { httpRequest, skipsTenantChain } from './guard-utils.js';
 
 /**
  * F.1 step: login channel on every request. The request channel (X-App-Platform android/ios → MOBILE, web/absent →
- * WEB) must equal the channel recorded on the session, and must still be allowed for the user (union of role
- * channels until the Phase 4 permission → channel calculation). Otherwise CHANNEL_NOT_ALLOWED.
+ * WEB) must equal the channel recorded on the session, and must still be allowed for the user (union of the
+ * confirmed channels of the user's granting roles, F.6). Otherwise CHANNEL_NOT_ALLOWED.
  */
 @Injectable()
 export class ChannelGuard implements CanActivate {
@@ -36,7 +36,7 @@ export class ChannelGuard implements CanActivate {
         required,
       });
     }
-    const allowed = channelsFromRoles(req.beatplan?.roleChannels ?? []);
+    const allowed = req.beatplan?.authz?.channels ?? [];
     if (!allowed.includes(channel)) {
       throw new AppError('CHANNEL_NOT_ALLOWED', 'Your role cannot use this channel', { channel, allowed });
     }

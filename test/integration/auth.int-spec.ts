@@ -113,7 +113,7 @@ describeDb('Tenant auth, sessions, devices, org status', () => {
       tenant: { id: T.tenantId, code: T.code, branding: { primaryColor: '#0F5C57' } },
       policies: { allowOfflineAttendance: true, visitRadiusMeters: 200 },
     });
-    expect(r.body.data.permissions).toContain('visit.self.execute');
+    expect(r.body.data.permissions).toContain('visit.record.create');
     expect(r.body.data.workflows.visit.transitions).toContainEqual({
       from: 'PLANNED',
       to: 'IN_PROGRESS',

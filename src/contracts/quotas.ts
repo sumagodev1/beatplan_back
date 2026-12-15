@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScopesByPermission } from './admin.js';
 import { Email, Mobile } from './auth.js';
 import { IsoDate, LanguageLabels, PageQuery } from './common.js';
 import { FeatureKindValue, PlanPreflight } from './billing.js';
@@ -287,7 +288,61 @@ export const AdminUserRow = z
   })
   .meta({ id: 'AdminUserRow' });
 export const AdminUserList = z.array(AdminUserRow).meta({ id: 'AdminUserList' });
+
+/** Phase 4 §4 — user detail with roles (any status, so an admin sees a role awaiting confirmation) and the union. */
+export const AdminUserDetail = AdminUserRow.extend({
+  roles: z.array(
+    z.object({
+      id: z.uuid(),
+      key: z.string(),
+      name: z.string(),
+      status: z.enum(['DRAFT', 'PENDING_CHANNEL_CONFIRMATION', 'ACTIVE', 'RECONFIRMATION_REQUIRED', 'INACTIVE']),
+      confirmedChannel: z.enum(['WEB', 'MOBILE', 'BOTH']).nullable(),
+    }),
+  ),
+  /** Union of the confirmed channels of the granting roles (F.6) */
+  channels: z.array(z.enum(['WEB', 'MOBILE'])),
+  /** Broadest scope over the granting roles — display only (CR-006) */
+  dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+  /** The scope that applies, per permission (CR-006) */
+  scopesByPermission: ScopesByPermission,
+  permissions: z.array(z.string()),
+  locationDisclosureAcceptedAt: z.string().nullable(),
+  /** Interim data-scope source until Phase 5 (the user's manager) */
+  reportsToUserId: z.uuid().nullable(),
+  reportsTo: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  version: z.number().int(),
+}).meta({ id: 'AdminUserDetail' });
+
+export const AdminUserUpdateRequest = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    email: Email.nullable().optional(),
+    /** INACTIVE needs employee.record.deactivate (sessions revoked); ACTIVE re-checks the plan user limit */
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    reportsToUserId: z.uuid().nullable().optional(),
+    reason: z.string().trim().min(1).max(500),
+    /** Optional optimistic lock: when sent, a different current version → 409 VERSION_CONFLICT */
+    version: z.number().int().min(1).optional(),
+  })
+  .strict()
+  .meta({ id: 'AdminUserUpdateRequest' });
+export type AdminUserDetail = z.infer<typeof AdminUserDetail>;
+
+export const AdminUserRolesRequest = z
+  .object({
+    roleIds: z.array(z.uuid()).min(1).max(10),
+    reason: z.string().trim().min(1).max(500),
+    version: z.number().int().min(1),
+  })
+  .strict()
+  .meta({ id: 'AdminUserRolesRequest' });
+export const AdminUserRolesResponse = AdminUserDetail.extend({ revokedSessions: z.number().int() }).meta({
+  id: 'AdminUserRolesResponse',
+});
 export const AdminUserQuery = PageQuery.extend({
   search: z.string().trim().max(100).optional(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'LOCKED', 'SUSPENDED', 'EXITED']).optional(),
+  /** Holders of this role only (role editor "assigned users", S04-243) */
+  roleId: z.uuid().optional(),
 });

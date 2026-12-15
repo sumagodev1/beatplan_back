@@ -3,10 +3,44 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–3 done (tag `phase-03`, 2026-12-14): foundation, authentication / sessions / devices / app config,
-and Phase 3 Super Admin, organizations, subscriptions, quotas and entitlements. Next: Phase 4 (RBAC, permissions, data
-scopes, login channel). See `../PROGRESS.md`, `../docs/GAPS.md` and the contracts
-`../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`, `PHASE3_CLOSEOUT_CONTRACT.md`.
+Status: Phases 0–3 done (tag `phase-03`, 2026-12-14). Phase 4 (roles, permissions, data scopes, login channel) is done on
+branch `phase-04-rbac`, pending merge to `main` (2026-12-16). Next: Phase 5 (dynamic hierarchy tree). See
+`../PROGRESS.md`, `../docs/GAPS.md`, the document index `../docs/generated/README.md` and the contracts
+`../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`, `PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`.
+
+## What Phase 4 added (in plain words)
+
+* **Permission catalogue**: 89 permissions (`module.entity.action`, e.g. `customer.record.view`), each marked Web,
+  Mobile, Both or Platform, some marked sensitive. Kept by Sumago as data (`permission_catalogue`), read with
+  `GET /admin/permissions`.
+* **Roles** built by each organization from permissions: 10 templates (Org Admin, Business Head, Regional Manager,
+  Manager, Team Leader, Field Employee, Dealer, Auditor, plus platform-only Super Admin and Partner Admin), create from a
+  template, clone, edit, deactivate (move holders to another role), delete only if never used, full version history,
+  list of holders (`GET /admin/users?roleId=`). Eight A2.4 example roles (National Head … HR Administrator) are seeded
+  as demo data in the `DEMO` organization.
+* **Login channel calculated, then confirmed**: the system works out Web / Mobile / Both from a role's permissions; a new
+  or widened role works only after the Org Admin confirms (`POST /admin/roles/:id/confirm-channel`). Narrowing applies
+  at once and ends sessions on the lost channel. A plan or module change recalculates every role.
+* **Several roles per person** (`PUT /admin/users/:id/roles`): permissions and channels are the union. No role
+  switching. Nobody can give more than they hold, and the organization can never lose its last role manager.
+* **Data scope per permission** (Own, Reporting subtree with optional depth such as "direct reports only", Territory
+  subtree — same as reporting until Phase 5 — and Org). A wide scope from one role never applies to another role's
+  permissions. Rules: `../docs/generated/DATA_SCOPE_RULES.md`. Applied to users, devices, sessions, login history,
+  exports, policies, audit trail and mobile sync pull.
+* **Policies** Organization → Role → Employee (attendance, visits, GPS / tracking, devices, beat plans, customer
+  onboarding, override layers) with `GET /admin/users/:id/effective-policy`; the organization can switch the role or
+  employee override layer off. Policy fields are data (`policy_fields`).
+* **Menus from the server**: `GET /me/navigation?surface=` and inside mobile bootstrap, filtered by permission and the
+  plan's modules (`navigation_items`, `navigation_surfaces`, `permission_gates`).
+* **Tenant audit log**: `GET /admin/audit-logs` (`audit.log.view`) and `GET /admin/audit-logs/export.csv` (also needs
+  `audit.log.export`; the export itself is audited).
+* **Location disclosure** acceptance from the phone (`POST /mobile/me/location-disclosure`, text version from the server).
+* **Security**: every route must declare its permission (default deny); every API answer is sent with
+  `Cache-Control: no-store`; the sign-in limit counts per person (IP + organization + identifier) under a higher
+  per-IP ceiling.
+* **Published for the clients**: `npm run openapi` also writes `docs/authz-seed.json` (catalogue, templates, system and
+  demo roles, gates, menus, policy fields) and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (readable matrix, copied to
+  `../docs/generated/`). Unit tests fail if either file is stale.
 
 ## What Phase 3 added (in plain words)
 
@@ -52,7 +86,7 @@ Dev logins (seed data, development only):
 |---|---|---|
 | Field employee | MOBILE | org `DEMO`, mobile `9876543210`, OTP `123456` or password `Demo@1234` |
 | Manager | WEB + MOBILE | org `DEMO`, `9876543211` / `Demo@1234` |
-| Org admin | WEB | org `DEMO` (or discover by e-mail domain `demo.local`), `admin@demo.local` / `Demo@1234` |
+| Org admin | WEB + MOBILE (no mobile menu until `portal.mobile.access` is added) | org `DEMO` (or discover by e-mail domain `demo.local`), `admin@demo.local` / `Demo@1234` |
 | Super Admin (platform) | WEB only | `superadmin@beatplan.local` / `ChangeMe!2026` (`SEED_SUPERADMIN_PASSWORD`) |
 
 New platform users (Super Admin → Users) receive a set-password link; in development it is printed to the server log.
@@ -76,7 +110,7 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Jobs (Phase 3) | `JOBS_ENABLED` (on one instance only until BullMQ), `JOBS_TIMEZONE`, `JOBS_TICK_SECONDS`, `JOBS_ALLOW_FUTURE_AS_OF` (test / demo only, refused in production) |
 | Custom domains (Phase 3) | `DOMAIN_VERIFIER` = `mock` (dev / test default) or `dns` (TXT lookup; **production must set `dns`**) |
 | Sync | `SYNC_CURSOR_SECRET`, `SYNC_CURSOR_TTL_DAYS`, `SYNC_PULL_PAGE_SIZE`, `SYNC_OFFLINE_THRESHOLD_SECONDS`, `SYNC_PULL_SAFETY_LAG_MS` |
-| HTTP / security | `CORS_ORIGINS`, `RATE_LIMIT_*`, `AUTH_RATE_LIMIT_*`, `REFRESH_RATE_LIMIT_*`, `TRUST_PROXY`, `SWAGGER_ENABLED`, `SWAGGER_ALLOW_IN_PRODUCTION`, `APP_VERSION_CACHE_SECONDS` |
+| HTTP / security | `CORS_ORIGINS`, `RATE_LIMIT_*`, `AUTH_RATE_LIMIT_TTL_SECONDS` + `AUTH_RATE_LIMIT_MAX` (per IP + organization + identifier, default 20) + `AUTH_IP_RATE_LIMIT_MAX` (per-IP ceiling, default 200; new in Phase 4), `REFRESH_RATE_LIMIT_*`, `TRUST_PROXY`, `SWAGGER_ENABLED`, `SWAGGER_ALLOW_IN_PRODUCTION`, `APP_VERSION_CACHE_SECONDS` |
 | Dev services (not used by code yet) | `REDIS_URL`, `S3_*`, `SMTP_HOST`, `SMTP_PORT` |
 
 ## Test, build and contract
@@ -87,11 +121,13 @@ npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
 npm run test:e2e                # mobile HTTP journey against real PostgreSQL
 npm run build                   # compile to dist/
-npm run openapi                 # regenerate docs/openapi.json, then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
+npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.json and docs/ROLE_PERMISSION_CHANNEL_MATRIX.md,
+                                # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 3 (2026-12-14): lint and typecheck clean; 186 unit, 218 integration and 2 e2e tests pass;
-build passes. `docs/openapi.json` has 111 paths.
+Status at the end of Phase 4 (2026-12-16): lint and typecheck clean; 344 unit, 319 integration (run twice) and 2 e2e
+tests pass; build passes. `docs/openapi.json` has 132 paths. The mandatory authorization tests M.2 #1–#12 are in
+`test/integration/authz-m2.int-spec.ts`. (End of Phase 3: 186 unit, 218 integration, 111 paths.)
 
 ## Scripts
 
@@ -103,7 +139,7 @@ build passes. `docs/openapi.json` has 111 paths.
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | full mobile HTTP journey against real PostgreSQL |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
-| `openapi` | writes `docs/openapi.json` (no database needed) |
+| `openapi` | writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
 | `db:embedded` | local PostgreSQL 16 without Docker |
 
 ## Architecture (what exists now)
@@ -122,8 +158,12 @@ src/
   auth/          discover (org code / e-mail domain), OTP + resend, password login / forgot / reset / change,
                  /auth/me, own sessions, rotating refresh with reuse detection, logout, SMS adapter, token service
   devices/       register (binding policy), heartbeat, profile confirmation
-  admin/         org-admin devices (revoke + wipe, reactivate), login history, sessions, minimal users / roles /
-                 entitlements (ORG_ADMIN role until Phase 4)
+  admin/         org-admin users (list / detail / edit / roles / export, scoped), devices (revoke + wipe, reactivate),
+                 login history, sessions, entitlements, tenant audit log + export
+  rbac/          permission catalogue, roles (state machine, versions, templates, channel confirmation), AuthzService
+                 (effective permissions, channels, scope per permission, cached by version), ScopeService (SQL subtree),
+                 PermissionGuard (default deny), navigation (`/me/navigation`)
+  policy/        policy engine Organization → Role → Employee, policy fields as data, effective policy
   platform/      Super Admin boundary: platform auth (separate tables / audience / secret), app-version catalogue,
                  maintenance windows, platform users + roles, system settings, CSV exports, platform audit, PlatformGuard
   tenants/       onboarding wizard, lifecycle state machine (data), templates, branding, custom domains (DomainVerifier),
@@ -144,9 +184,10 @@ test/            support (harness, global setup, in-memory sync store), integrat
 `requestContextMiddleware` → `ThrottlerGuard` → `PlatformGuard` (platform routes only) → `AuthGuard` (JWT, 15 min) →
 `TenantGuard` (tenant **only** from the token; org status, session, user status, roles) → `OrgStatusGuard`
 (SUSPENDED/EXPIRED blocked, ARCHIVED read-only) → `AppVersionGuard` (force update, maintenance windows) →
-`DeviceGuard` (revoked → DEVICE_REVOKED + wipe) → `ChannelGuard` (request channel = session channel ∈ role channels) →
-`RoleGuard` (interim, `@RequireRoles`) → `EntitlementGuard` (module enabled + active subscription) → controller → service (tenant transaction: business change + audit + outbox) →
-`ResponseInterceptor` / `AllExceptionsFilter`. Permission / scope / entitlement guards replace `RoleGuard` in Phase 4.
+`DeviceGuard` (revoked → DEVICE_REVOKED + wipe) → `ChannelGuard` (request channel = session channel ∈ the user's
+granted channels) → `PermissionGuard` (`@RequirePermissions` / `@RequireAnyPermission`; a route without a declaration is
+refused) → `EntitlementGuard` (module enabled + active subscription) → controller → service (data scope per permission,
+validation, tenant transaction: business change + audit + outbox) → `ResponseInterceptor` / `AllExceptionsFilter`.
 
 ### Two authentication boundaries
 * **Tenant**: audience `beatplan:tenant`, `JWT_ACCESS_SECRET`, refresh `<tenantId>.<id>.<secret>`, tables `users`,
@@ -179,12 +220,18 @@ test/            support (harness, global setup, in-memory sync store), integrat
   password/reset | refresh | logout`, `POST /auth/password/change`, `GET /auth/me`, `GET /auth/sessions`,
   `DELETE /auth/sessions/:id`
 * Mobile: `POST /mobile/devices/register | devices/heartbeat` (heartbeat returns device status, wipe order,
-  `configurationVersion` and `tenantConfigVersion` so the app knows when to reload release policy or tenant settings), `PATCH /mobile/profile/confirm`, `GET /mobile/bootstrap`,
+  `configurationVersion` and `tenantConfigVersion` so the app knows when to reload release policy or tenant settings), `PATCH /mobile/profile/confirm`, `POST /mobile/me/location-disclosure`, `GET /mobile/bootstrap`
+  (permissions, channels, scope per permission, effective policy, navigation),
   `POST /mobile/sync/push`, `GET /mobile/sync/pull`
-* Org admin (`ORG_ADMIN`): `GET /admin/devices`, `POST /admin/devices/:id/revoke`,
-  `POST /admin/devices/:id/reactivate`, `GET /admin/users/:id/login-history`,
-  `GET /admin/sessions`, `POST /admin/sessions/:id/revoke`, `GET|POST /admin/users` (quota-checked), `GET /admin/roles`,
-  `GET /admin/entitlements` (modules, limits, open quota alerts), `GET /admin/support-access` + revoke
+* Organization (each route needs its permission key, data scope applies): users `GET|POST /admin/users` (quota-checked,
+  `?roleId=` lists holders), `GET|PATCH /admin/users/:id`, `PUT /admin/users/:id/roles`, `GET /admin/users/export.csv`,
+  `GET /admin/users/:id/login-history`; roles `GET|POST /admin/roles`, `GET|PATCH|DELETE /admin/roles/:id`,
+  `/admin/roles/from-template`, `/:id/clone | confirm-channel | activate | deactivate | history`, `GET /admin/roles/matrix`,
+  `GET /admin/role-templates`, `GET /admin/permissions`; policies `GET|PUT /admin/policies`,
+  `/admin/roles/:id/policy-overrides`, `/admin/users/:id/policy-overrides`, `GET /admin/users/:id/effective-policy`;
+  `GET /admin/audit-logs` (+ `export.csv`); devices `GET /admin/devices`, `POST /admin/devices/:id/revoke | reactivate`;
+  `GET /admin/sessions`, `POST /admin/sessions/:id/revoke`; `GET /admin/entitlements`; `GET /admin/support-access` + revoke
+* Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /
   devices / audit / hierarchy-summary views, branding, domains, config versions + rollback, support access,

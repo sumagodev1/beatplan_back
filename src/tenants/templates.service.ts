@@ -2,10 +2,12 @@ import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { TemplateBundle, type TemplateCreateRequest, type TemplateUpdateRequest } from '../contracts/tenants.js';
 import { AppError } from '../common/errors/app-error.js';
-import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import type { Prisma, TenantTemplate } from '../generated/prisma/client.js';
+import { DataScope, type Prisma, type TenantTemplate } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
+import { calculateChannel, isTenantPermission, PermissionCatalogueService } from '../rbac/catalogue.service.js';
+
+const TENANT_SCOPES = new Set<string>(Object.values(DataScope));
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { mergeBranding } from './branding.js';
 import type { ConfigActor } from './tenant-config.service.js';
@@ -50,7 +52,25 @@ export class TemplatesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
+    private readonly catalogue: PermissionCatalogueService,
   ) {}
+
+  /**
+   * S-L6 (closed in Phase 4): every role permission key of a bundle must be an active, tenant-assignable catalogue
+   * key (never PLATFORM) → 400 VALIDATION_FAILED with the path of each bad key.
+   */
+  private async assertPermissionKeys(bundle: { roles: { permissionKeys: string[] }[] }): Promise<void> {
+    const cat = await this.catalogue.load();
+    const issues: { path: string; message: string }[] = [];
+    bundle.roles.forEach((r, i) =>
+      r.permissionKeys.forEach((k, j) => {
+        if (!isTenantPermission(cat.byKey.get(k))) {
+          issues.push({ path: `bundle.roles.${i}.permissionKeys.${j}`, message: `unknown or not assignable: ${k}` });
+        }
+      }),
+    );
+    if (issues.length) throw new AppError('VALIDATION_FAILED', 'Unknown permission keys in the template', issues);
+  }
 
   async list() {
     const rows = await this.prisma.client.tenantTemplate.findMany({ orderBy: { key: 'asc' } });
@@ -63,9 +83,8 @@ export class TemplatesService {
     return row(t, true);
   }
 
-  // S-L6: role permissionKeys in a template are NOT validated yet — the permission catalogue arrives in Phase 4
-  // (GAPS). Until then every key is recorded in the audit metadata and logged so an unknown key can be found later.
   async create(input: z.infer<typeof TemplateCreateRequest>) {
+    await this.assertPermissionKeys(input.bundle);
     try {
       return await this.prisma.client.$transaction(async (tx) => {
         const t = await tx.tenantTemplate.create({
@@ -83,9 +102,8 @@ export class TemplatesService {
           entityId: t.id,
           after: { key: t.key, name: t.name },
           reason: input.reason,
-          metadata: { unvalidatedPermissionKeys: rolePermissionKeys(input.bundle) },
+          metadata: { permissionKeys: rolePermissionKeys(input.bundle) },
         });
-        logUnvalidatedPermissions(t.key, input.bundle);
         return row(t, true);
       });
     } catch (e) {
@@ -95,6 +113,7 @@ export class TemplatesService {
   }
 
   async update(key: string, input: z.infer<typeof TemplateUpdateRequest>) {
+    if (input.bundle) await this.assertPermissionKeys(input.bundle);
     return this.prisma.client.$transaction(async (tx) => {
       const t = await tx.tenantTemplate.findUnique({ where: { key } });
       if (!t) throw new AppError('NOT_FOUND', 'Template not found');
@@ -117,9 +136,8 @@ export class TemplatesService {
         before: { name: t.name, isActive: t.isActive, version: t.version },
         after: { name: updated.name, isActive: updated.isActive, version: updated.version },
         reason: input.reason,
-        ...(input.bundle ? { metadata: { unvalidatedPermissionKeys: rolePermissionKeys(input.bundle) } } : {}),
+        ...(input.bundle ? { metadata: { permissionKeys: rolePermissionKeys(input.bundle) } } : {}),
       });
-      if (input.bundle) logUnvalidatedPermissions(key, input.bundle);
       return row(updated, true);
     });
   }
@@ -138,16 +156,39 @@ export class TemplatesService {
   /**
    * Copies a bundle into a NEW organization (inside its withTenant transaction). Returns the role ids by key.
    */
-  async apply(tx: Tx, tenantId: string, bundle: TemplateBundle, _actor: ConfigActor): Promise<Map<string, string>> {
+  async apply(
+    tx: Tx,
+    tenantId: string,
+    bundle: TemplateBundle,
+    _actor: ConfigActor,
+    /** Enabled modules of the new organization's plan: unselectable permissions never add a channel (review L6) */
+    modules: ReadonlySet<string> | null = null,
+  ): Promise<Map<string, string>> {
     const roleIds = new Map<string, string>();
+    const cat = await this.catalogue.load();
+    const templates = new Map(
+      (await this.prisma.client.roleTemplate.findMany({ select: { key: true, dataScope: true } })).map((t) => [
+        t.key,
+        t.dataScope,
+      ]),
+    );
     for (const r of bundle.roles) {
+      // Template roles are Sumago-defined: created ACTIVE with confirmed = calculated channel (F.6, never typed).
+      const keys = [...new Set(r.permissionKeys)].sort();
+      const calc = calculateChannel(cat, keys, modules);
+      const scope = r.dataScope ?? templates.get(r.key) ?? 'OWN';
       const role = await tx.role.create({
         data: {
           tenantId,
           key: r.key,
           name: r.name,
-          channel: r.channel,
-          permissionKeys: [...new Set(r.permissionKeys)],
+          permissionKeys: keys,
+          dataScope: TENANT_SCOPES.has(scope) ? (scope as DataScope) : 'OWN',
+          calculatedChannel: calc,
+          confirmedChannel: calc === 'NONE' ? null : calc,
+          confirmedAt: calc === 'NONE' ? null : new Date(),
+          status: calc === 'NONE' ? 'DRAFT' : 'ACTIVE',
+          templateKey: templates.has(r.key) ? r.key : null,
           isSystem: true,
         },
       });
@@ -188,10 +229,3 @@ export class TemplatesService {
 
 const rolePermissionKeys = (bundle: { roles: { permissionKeys: string[] }[] }): string[] =>
   [...new Set(bundle.roles.flatMap((r) => r.permissionKeys))].sort();
-
-function logUnvalidatedPermissions(templateKey: string, bundle: { roles: { permissionKeys: string[] }[] }): void {
-  logger.warn(
-    { templateKey, permissionKeys: rolePermissionKeys(bundle) },
-    'template role permissionKeys are not validated until the Phase 4 permission catalogue',
-  );
-}

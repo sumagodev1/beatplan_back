@@ -1,0 +1,4194 @@
+{
+  "version": 1,
+  "catalogue": [
+    {
+      "key": "portal.org.access",
+      "groupKey": "portal",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Access Organization web portal",
+        "hi": "संगठन वेब पोर्टल एक्सेस",
+        "mr": "संस्था वेब पोर्टल वापरणे"
+      }
+    },
+    {
+      "key": "portal.manager.access",
+      "groupKey": "portal",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Access Manager web views",
+        "hi": "मैनेजर वेब व्यू एक्सेस",
+        "mr": "व्यवस्थापक वेब दृश्ये वापरणे"
+      }
+    },
+    {
+      "key": "portal.employee.access",
+      "groupKey": "portal",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Access Employee web",
+        "hi": "कर्मचारी वेब एक्सेस",
+        "mr": "कर्मचारी वेब वापरणे"
+      }
+    },
+    {
+      "key": "portal.mobile.access",
+      "groupKey": "portal",
+      "moduleKey": null,
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Use the mobile app",
+        "hi": "मोबाइल ऐप का उपयोग",
+        "mr": "मोबाइल ॲप वापरणे"
+      }
+    },
+    {
+      "key": "org.profile.view",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View company profile & settings",
+        "hi": "कंपनी प्रोफ़ाइल और सेटिंग देखें",
+        "mr": "कंपनी प्रोफाइल आणि सेटिंग्ज पाहणे"
+      }
+    },
+    {
+      "key": "org.profile.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Edit company profile & localization",
+        "hi": "कंपनी प्रोफ़ाइल और स्थानीयकरण बदलें",
+        "mr": "कंपनी प्रोफाइल आणि स्थानिकीकरण बदलणे"
+      }
+    },
+    {
+      "key": "org.policy.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Manage GPS / attendance / visit policies",
+        "hi": "GPS / उपस्थिति / विज़िट नीतियाँ प्रबंधित करें",
+        "mr": "GPS / उपस्थिती / भेट धोरणे व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "org.calendar.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage shifts, weekly offs & holidays",
+        "hi": "शिफ्ट, साप्ताहिक अवकाश और छुट्टियाँ प्रबंधित करें",
+        "mr": "शिफ्ट, साप्ताहिक सुट्टी आणि सुट्ट्या व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "org.terminology.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage terminology & masters",
+        "hi": "शब्दावली और मास्टर प्रबंधित करें",
+        "mr": "संज्ञा आणि मास्टर व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "config.version.view",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View configuration history",
+        "hi": "कॉन्फ़िगरेशन इतिहास देखें",
+        "mr": "संरचना इतिहास पाहणे"
+      }
+    },
+    {
+      "key": "config.version.rollback",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Roll back configuration",
+        "hi": "कॉन्फ़िगरेशन वापस लें",
+        "mr": "संरचना मागे घेणे"
+      }
+    },
+    {
+      "key": "employee.record.view",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View employees",
+        "hi": "कर्मचारी देखें",
+        "mr": "कर्मचारी पाहणे"
+      }
+    },
+    {
+      "key": "employee.record.create",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Create employees",
+        "hi": "कर्मचारी बनाएँ",
+        "mr": "कर्मचारी तयार करणे"
+      }
+    },
+    {
+      "key": "employee.record.edit",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Edit employees",
+        "hi": "कर्मचारी संपादित करें",
+        "mr": "कर्मचारी संपादित करणे"
+      }
+    },
+    {
+      "key": "employee.record.deactivate",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Deactivate & transfer dependencies",
+        "hi": "निष्क्रिय करें और ज़िम्मेदारियाँ स्थानांतरित करें",
+        "mr": "निष्क्रिय करणे आणि जबाबदाऱ्या हस्तांतरित करणे"
+      }
+    },
+    {
+      "key": "employee.record.import",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Bulk import employees",
+        "hi": "कर्मचारी बल्क इम्पोर्ट",
+        "mr": "कर्मचारी एकत्रित आयात"
+      }
+    },
+    {
+      "key": "role.record.view",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View roles & permissions",
+        "hi": "भूमिकाएँ और अनुमतियाँ देखें",
+        "mr": "भूमिका आणि परवानग्या पाहणे"
+      }
+    },
+    {
+      "key": "role.record.manage",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Create / edit / clone roles",
+        "hi": "भूमिकाएँ बनाएँ / संपादित / कॉपी करें",
+        "mr": "भूमिका तयार / संपादित / प्रत करणे"
+      }
+    },
+    {
+      "key": "device.record.view",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View devices",
+        "hi": "डिवाइस देखें",
+        "mr": "डिव्हाइस पाहणे"
+      }
+    },
+    {
+      "key": "device.record.revoke",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Revoke device binding",
+        "hi": "डिवाइस बाइंडिंग रद्द करें",
+        "mr": "डिव्हाइस बंधन रद्द करणे"
+      }
+    },
+    {
+      "key": "device.record.wipe",
+      "groupKey": "employee",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Remote wipe device data",
+        "hi": "डिवाइस डेटा दूर से मिटाएँ",
+        "mr": "डिव्हाइस डेटा दूरून पुसणे"
+      }
+    },
+    {
+      "key": "hierarchy.node.view",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View hierarchy tree",
+        "hi": "पदानुक्रम ट्री देखें",
+        "mr": "पदानुक्रम वृक्ष पाहणे"
+      }
+    },
+    {
+      "key": "hierarchy.node.manage",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Create / edit / move nodes",
+        "hi": "नोड बनाएँ / संपादित / स्थानांतरित करें",
+        "mr": "नोड तयार / संपादित / हलवणे"
+      }
+    },
+    {
+      "key": "hierarchy.level.manage",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Manage hierarchy levels",
+        "hi": "पदानुक्रम स्तर प्रबंधित करें",
+        "mr": "पदानुक्रम स्तर व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "hierarchy.assignment.manage",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Node-wise person & role assignment",
+        "hi": "नोड अनुसार व्यक्ति और भूमिका असाइनमेंट",
+        "mr": "नोडनिहाय व्यक्ती आणि भूमिका नेमणूक"
+      }
+    },
+    {
+      "key": "hierarchy.restructure.execute",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Execute restructures (insert / collapse levels)",
+        "hi": "पुनर्गठन करें (स्तर जोड़ें / हटाएँ)",
+        "mr": "पुनर्रचना करणे (स्तर जोडणे / काढणे)"
+      }
+    },
+    {
+      "key": "studio.entity.manage",
+      "groupKey": "studio",
+      "moduleKey": "dynamic_entities",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Dynamic Entity Builder",
+        "hi": "डायनामिक एंटिटी बिल्डर",
+        "mr": "डायनॅमिक एंटिटी बिल्डर"
+      }
+    },
+    {
+      "key": "studio.form.manage",
+      "groupKey": "studio",
+      "moduleKey": "dynamic_entities",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Dynamic Form Builder",
+        "hi": "डायनामिक फ़ॉर्म बिल्डर",
+        "mr": "डायनॅमिक फॉर्म बिल्डर"
+      }
+    },
+    {
+      "key": "studio.workflow.manage",
+      "groupKey": "studio",
+      "moduleKey": "dynamic_entities",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Dynamic Workflow Builder",
+        "hi": "डायनामिक वर्कफ़्लो बिल्डर",
+        "mr": "डायनॅमिक वर्कफ्लो बिल्डर"
+      }
+    },
+    {
+      "key": "approval.rule.manage",
+      "groupKey": "studio",
+      "moduleKey": "approvals",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Approval rules & routing",
+        "hi": "अनुमोदन नियम और रूटिंग",
+        "mr": "मंजुरी नियम आणि मार्ग"
+      }
+    },
+    {
+      "key": "territory.node.view",
+      "groupKey": "customer",
+      "moduleKey": null,
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View territories & map",
+        "hi": "क्षेत्र और नक्शा देखें",
+        "mr": "क्षेत्र आणि नकाशा पाहणे"
+      }
+    },
+    {
+      "key": "territory.node.manage",
+      "groupKey": "customer",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage territories, polygons & geofences",
+        "hi": "क्षेत्र, पॉलीगॉन और जियोफ़ेंस प्रबंधित करें",
+        "mr": "क्षेत्र, बहुभुज आणि जिओफेन्स व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "customer.record.view",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View customers",
+        "hi": "ग्राहक देखें",
+        "mr": "ग्राहक पाहणे"
+      }
+    },
+    {
+      "key": "customer.record.create",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Create customers",
+        "hi": "ग्राहक बनाएँ",
+        "mr": "ग्राहक तयार करणे"
+      }
+    },
+    {
+      "key": "customer.field.create",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Add customers from the field (mobile)",
+        "hi": "फ़ील्ड से ग्राहक जोड़ें (मोबाइल)",
+        "mr": "फील्डमधून ग्राहक जोडणे (मोबाइल)"
+      }
+    },
+    {
+      "key": "customer.record.edit",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Edit customers",
+        "hi": "ग्राहक संपादित करें",
+        "mr": "ग्राहक संपादित करणे"
+      }
+    },
+    {
+      "key": "customer.record.verify",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Verify onboarded customers",
+        "hi": "जोड़े गए ग्राहकों का सत्यापन",
+        "mr": "जोडलेल्या ग्राहकांची पडताळणी"
+      }
+    },
+    {
+      "key": "customer.record.export",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Export customers",
+        "hi": "ग्राहक एक्सपोर्ट करें",
+        "mr": "ग्राहक निर्यात करणे"
+      }
+    },
+    {
+      "key": "bpl.plan.view",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View beat plans",
+        "hi": "बीट प्लान देखें",
+        "mr": "बीट प्लॅन पाहणे"
+      }
+    },
+    {
+      "key": "bpl.plan.create",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Create & edit beat plans",
+        "hi": "बीट प्लान बनाएँ और संपादित करें",
+        "mr": "बीट प्लॅन तयार व संपादित करणे"
+      }
+    },
+    {
+      "key": "bpl.plan.submit",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Submit beat plans",
+        "hi": "बीट प्लान जमा करें",
+        "mr": "बीट प्लॅन सादर करणे"
+      }
+    },
+    {
+      "key": "bpl.plan.approve",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approve beat plans",
+        "hi": "बीट प्लान स्वीकृत करें",
+        "mr": "बीट प्लॅन मंजूर करणे"
+      }
+    },
+    {
+      "key": "bpl.plan.reassign",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Copy / reassign / reschedule plans",
+        "hi": "प्लान कॉपी / पुनः असाइन / पुनर्निर्धारित करें",
+        "mr": "प्लॅन प्रत / पुन्हा नेमणे / पुनर्नियोजित करणे"
+      }
+    },
+    {
+      "key": "gps.live.view",
+      "groupKey": "gps",
+      "moduleKey": "gps_tracking",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View live map",
+        "hi": "लाइव नक्शा देखें",
+        "mr": "थेट नकाशा पाहणे"
+      }
+    },
+    {
+      "key": "gps.timeline.view",
+      "groupKey": "gps",
+      "moduleKey": "gps_tracking",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View day timeline & route",
+        "hi": "दिन की टाइमलाइन और रूट देखें",
+        "mr": "दिवसाची टाइमलाइन आणि मार्ग पाहणे"
+      }
+    },
+    {
+      "key": "gps.alert.view",
+      "groupKey": "gps",
+      "moduleKey": "gps_tracking",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View geofence alerts",
+        "hi": "जियोफ़ेंस अलर्ट देखें",
+        "mr": "जिओफेन्स सूचना पाहणे"
+      }
+    },
+    {
+      "key": "att.record.view",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View attendance",
+        "hi": "उपस्थिति देखें",
+        "mr": "उपस्थिती पाहणे"
+      }
+    },
+    {
+      "key": "att.record.mark",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Mark own attendance",
+        "hi": "अपनी उपस्थिति दर्ज करें",
+        "mr": "स्वतःची उपस्थिती नोंदवणे"
+      }
+    },
+    {
+      "key": "att.correction.request",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Request missed-punch correction",
+        "hi": "छूटी पंच सुधार का अनुरोध",
+        "mr": "चुकलेल्या पंचच्या दुरुस्तीची विनंती"
+      }
+    },
+    {
+      "key": "att.correction.approve",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approve corrections",
+        "hi": "सुधार स्वीकृत करें",
+        "mr": "दुरुस्ती मंजूर करणे"
+      }
+    },
+    {
+      "key": "leave.request.create",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Apply for leave",
+        "hi": "छुट्टी के लिए आवेदन",
+        "mr": "रजेसाठी अर्ज"
+      }
+    },
+    {
+      "key": "leave.request.approve",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approve leave",
+        "hi": "छुट्टी स्वीकृत करें",
+        "mr": "रजा मंजूर करणे"
+      }
+    },
+    {
+      "key": "visit.record.view",
+      "groupKey": "visit",
+      "moduleKey": "visits",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View visits",
+        "hi": "विज़िट देखें",
+        "mr": "भेटी पाहणे"
+      }
+    },
+    {
+      "key": "visit.record.create",
+      "groupKey": "visit",
+      "moduleKey": "visits",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Execute visits",
+        "hi": "विज़िट करें",
+        "mr": "भेटी करणे"
+      }
+    },
+    {
+      "key": "visit.unplanned.create",
+      "groupKey": "visit",
+      "moduleKey": "visits",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Unplanned (ad-hoc) visits",
+        "hi": "अनियोजित विज़िट",
+        "mr": "अनियोजित भेटी"
+      }
+    },
+    {
+      "key": "visit.joint.create",
+      "groupKey": "visit",
+      "moduleKey": "visits",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Joint visits",
+        "hi": "संयुक्त विज़िट",
+        "mr": "संयुक्त भेटी"
+      }
+    },
+    {
+      "key": "task.record.view",
+      "groupKey": "task",
+      "moduleKey": "tasks",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View tasks",
+        "hi": "कार्य देखें",
+        "mr": "कामे पाहणे"
+      }
+    },
+    {
+      "key": "task.record.create",
+      "groupKey": "task",
+      "moduleKey": "tasks",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Create & assign tasks",
+        "hi": "कार्य बनाएँ और सौंपें",
+        "mr": "कामे तयार करणे व सोपवणे"
+      }
+    },
+    {
+      "key": "task.record.execute",
+      "groupKey": "task",
+      "moduleKey": "tasks",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Execute assigned tasks",
+        "hi": "सौंपे गए कार्य करें",
+        "mr": "सोपवलेली कामे करणे"
+      }
+    },
+    {
+      "key": "task.record.close",
+      "groupKey": "task",
+      "moduleKey": "tasks",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Close / return tasks",
+        "hi": "कार्य बंद / वापस करें",
+        "mr": "कामे बंद / परत करणे"
+      }
+    },
+    {
+      "key": "exp.claim.view",
+      "groupKey": "exp",
+      "moduleKey": "expenses",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "View claims",
+        "hi": "दावे देखें",
+        "mr": "दावे पाहणे"
+      }
+    },
+    {
+      "key": "exp.claim.submit",
+      "groupKey": "exp",
+      "moduleKey": "expenses",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Submit claims",
+        "hi": "दावे जमा करें",
+        "mr": "दावे सादर करणे"
+      }
+    },
+    {
+      "key": "exp.claim.approve",
+      "groupKey": "exp",
+      "moduleKey": "expenses",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approve claims",
+        "hi": "दावे स्वीकृत करें",
+        "mr": "दावे मंजूर करणे"
+      }
+    },
+    {
+      "key": "exp.claim.export",
+      "groupKey": "exp",
+      "moduleKey": "expenses",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Payroll / accounting export",
+        "hi": "पेरोल / लेखा एक्सपोर्ट",
+        "mr": "वेतन / लेखा निर्यात"
+      }
+    },
+    {
+      "key": "exp.policy.manage",
+      "groupKey": "exp",
+      "moduleKey": "expenses",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Manage grade-wise expense policy",
+        "hi": "ग्रेड अनुसार खर्च नीति प्रबंधित करें",
+        "mr": "श्रेणीनिहाय खर्च धोरण व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "approval.inbox.view",
+      "groupKey": "approval",
+      "moduleKey": "approvals",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approvals inbox",
+        "hi": "अनुमोदन इनबॉक्स",
+        "mr": "मंजुरी इनबॉक्स"
+      }
+    },
+    {
+      "key": "approval.request.act",
+      "groupKey": "approval",
+      "moduleKey": "approvals",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Approve / reject / return requests",
+        "hi": "अनुरोध स्वीकृत / अस्वीकृत / वापस करें",
+        "mr": "विनंत्या मंजूर / नामंजूर / परत करणे"
+      }
+    },
+    {
+      "key": "approval.delegation.manage",
+      "groupKey": "approval",
+      "moduleKey": "approvals",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Delegate approvals",
+        "hi": "अनुमोदन सौंपें",
+        "mr": "मंजुरी सोपवणे"
+      }
+    },
+    {
+      "key": "dashboard.org.view",
+      "groupKey": "report",
+      "moduleKey": null,
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Organization dashboard",
+        "hi": "संगठन डैशबोर्ड",
+        "mr": "संस्था डॅशबोर्ड"
+      }
+    },
+    {
+      "key": "dashboard.team.view",
+      "groupKey": "report",
+      "moduleKey": null,
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Team dashboard",
+        "hi": "टीम डैशबोर्ड",
+        "mr": "टीम डॅशबोर्ड"
+      }
+    },
+    {
+      "key": "report.standard.view",
+      "groupKey": "report",
+      "moduleKey": "reports",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Standard reports",
+        "hi": "मानक रिपोर्ट",
+        "mr": "मानक अहवाल"
+      }
+    },
+    {
+      "key": "report.builder.use",
+      "groupKey": "report",
+      "moduleKey": "report_builder",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Dynamic Report Builder",
+        "hi": "डायनामिक रिपोर्ट बिल्डर",
+        "mr": "डायनॅमिक अहवाल बिल्डर"
+      }
+    },
+    {
+      "key": "report.export.run",
+      "groupKey": "report",
+      "moduleKey": "reports",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Export reports (audited)",
+        "hi": "रिपोर्ट एक्सपोर्ट (ऑडिट सहित)",
+        "mr": "अहवाल निर्यात (लेखापरीक्षित)"
+      }
+    },
+    {
+      "key": "notify.center.view",
+      "groupKey": "notify",
+      "moduleKey": "notifications",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Notification center",
+        "hi": "सूचना केंद्र",
+        "mr": "सूचना केंद्र"
+      }
+    },
+    {
+      "key": "notify.template.manage",
+      "groupKey": "notify",
+      "moduleKey": "notifications",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Events & templates",
+        "hi": "इवेंट और टेम्पलेट",
+        "mr": "इव्हेंट आणि साचे"
+      }
+    },
+    {
+      "key": "notify.channel.manage",
+      "groupKey": "notify",
+      "moduleKey": "notifications",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Email / SMS / WhatsApp / push channels",
+        "hi": "ईमेल / SMS / WhatsApp / पुश चैनल",
+        "mr": "ईमेल / SMS / WhatsApp / पुश चॅनेल"
+      }
+    },
+    {
+      "key": "integration.webhook.manage",
+      "groupKey": "integration",
+      "moduleKey": "integrations",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Webhooks",
+        "hi": "वेबहुक",
+        "mr": "वेबहुक"
+      }
+    },
+    {
+      "key": "integration.apikey.manage",
+      "groupKey": "integration",
+      "moduleKey": "integrations",
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "API keys",
+        "hi": "API कुंजियाँ",
+        "mr": "API की"
+      }
+    },
+    {
+      "key": "audit.log.view",
+      "groupKey": "audit",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View immutable audit trail",
+        "hi": "अपरिवर्तनीय ऑडिट ट्रेल देखें",
+        "mr": "अपरिवर्तनीय लेखापरीक्षण नोंदी पाहणे"
+      }
+    },
+    {
+      "key": "platform.tenant.view",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": false,
+      "labels": {
+        "en": "View organizations",
+        "hi": "संगठन देखें",
+        "mr": "संस्था पाहणे"
+      }
+    },
+    {
+      "key": "platform.tenant.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "Onboard & manage organizations",
+        "hi": "संगठन जोड़ें और प्रबंधित करें",
+        "mr": "संस्था जोडणे व व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "platform.subscription.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "Plans, subscriptions & billing",
+        "hi": "प्लान, सदस्यता और बिलिंग",
+        "mr": "प्लॅन, सदस्यता आणि बिलिंग"
+      }
+    },
+    {
+      "key": "platform.quota.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "Quotas & entitlements",
+        "hi": "कोटा और अधिकार",
+        "mr": "कोटा आणि हक्क"
+      }
+    },
+    {
+      "key": "platform.release.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "App versions & maintenance",
+        "hi": "ऐप संस्करण और रखरखाव",
+        "mr": "ॲप आवृत्त्या आणि देखभाल"
+      }
+    },
+    {
+      "key": "platform.settings.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "System settings & templates",
+        "hi": "सिस्टम सेटिंग और टेम्पलेट",
+        "mr": "प्रणाली सेटिंग्ज आणि साचे"
+      }
+    },
+    {
+      "key": "platform.user.manage",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "Platform users & roles",
+        "hi": "प्लेटफ़ॉर्म उपयोगकर्ता और भूमिकाएँ",
+        "mr": "प्लॅटफॉर्म वापरकर्ते आणि भूमिका"
+      }
+    },
+    {
+      "key": "platform.support.access",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": true,
+      "labels": {
+        "en": "Time-boxed support access",
+        "hi": "समय-सीमित सहायता एक्सेस",
+        "mr": "मर्यादित वेळेचा सहाय्य प्रवेश"
+      }
+    },
+    {
+      "key": "platform.audit.view",
+      "groupKey": "platform",
+      "moduleKey": null,
+      "channel": "PLATFORM",
+      "sensitive": false,
+      "labels": {
+        "en": "Platform audit trail",
+        "hi": "प्लेटफ़ॉर्म ऑडिट ट्रेल",
+        "mr": "प्लॅटफॉर्म लेखापरीक्षण नोंदी"
+      }
+    },
+    {
+      "key": "audit.log.export",
+      "groupKey": "audit",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Export the audit trail",
+        "hi": "ऑडिट ट्रेल निर्यात करें",
+        "mr": "लेखापरीक्षण नोंदी निर्यात करणे"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "key": "portal",
+      "labels": {
+        "en": "Portal access",
+        "hi": "पोर्टल एक्सेस",
+        "mr": "पोर्टल प्रवेश"
+      },
+      "sortOrder": 10
+    },
+    {
+      "key": "org",
+      "labels": {
+        "en": "Organization configuration",
+        "hi": "संगठन कॉन्फ़िगरेशन",
+        "mr": "संस्था संरचना"
+      },
+      "sortOrder": 20
+    },
+    {
+      "key": "employee",
+      "labels": {
+        "en": "Employees, roles & devices",
+        "hi": "कर्मचारी, भूमिकाएँ और डिवाइस",
+        "mr": "कर्मचारी, भूमिका आणि डिव्हाइस"
+      },
+      "sortOrder": 30
+    },
+    {
+      "key": "hierarchy",
+      "labels": {
+        "en": "Hierarchy engine",
+        "hi": "पदानुक्रम इंजन",
+        "mr": "पदानुक्रम इंजिन"
+      },
+      "sortOrder": 40
+    },
+    {
+      "key": "studio",
+      "labels": {
+        "en": "Metadata studio",
+        "hi": "मेटाडेटा स्टूडियो",
+        "mr": "मेटाडेटा स्टुडिओ"
+      },
+      "sortOrder": 50
+    },
+    {
+      "key": "customer",
+      "labels": {
+        "en": "Territory & customers",
+        "hi": "क्षेत्र और ग्राहक",
+        "mr": "क्षेत्र आणि ग्राहक"
+      },
+      "sortOrder": 60
+    },
+    {
+      "key": "bpl",
+      "labels": {
+        "en": "Beat plans",
+        "hi": "बीट प्लान",
+        "mr": "बीट प्लॅन"
+      },
+      "sortOrder": 70
+    },
+    {
+      "key": "gps",
+      "labels": {
+        "en": "GPS & live location",
+        "hi": "GPS और लाइव लोकेशन",
+        "mr": "GPS आणि थेट स्थान"
+      },
+      "sortOrder": 80
+    },
+    {
+      "key": "att",
+      "labels": {
+        "en": "Attendance & leave",
+        "hi": "उपस्थिति और छुट्टी",
+        "mr": "उपस्थिती आणि रजा"
+      },
+      "sortOrder": 90
+    },
+    {
+      "key": "visit",
+      "labels": {
+        "en": "Visits",
+        "hi": "विज़िट",
+        "mr": "भेटी"
+      },
+      "sortOrder": 100
+    },
+    {
+      "key": "task",
+      "labels": {
+        "en": "Tasks & activities",
+        "hi": "कार्य और गतिविधियाँ",
+        "mr": "कामे आणि उपक्रम"
+      },
+      "sortOrder": 110
+    },
+    {
+      "key": "exp",
+      "labels": {
+        "en": "Expenses & claims",
+        "hi": "खर्च और दावे",
+        "mr": "खर्च आणि दावे"
+      },
+      "sortOrder": 120
+    },
+    {
+      "key": "approval",
+      "labels": {
+        "en": "Approvals",
+        "hi": "अनुमोदन",
+        "mr": "मंजुरी"
+      },
+      "sortOrder": 130
+    },
+    {
+      "key": "report",
+      "labels": {
+        "en": "Insights & reports",
+        "hi": "इनसाइट और रिपोर्ट",
+        "mr": "माहिती आणि अहवाल"
+      },
+      "sortOrder": 140
+    },
+    {
+      "key": "notify",
+      "labels": {
+        "en": "Notifications",
+        "hi": "सूचनाएँ",
+        "mr": "सूचना"
+      },
+      "sortOrder": 150
+    },
+    {
+      "key": "integration",
+      "labels": {
+        "en": "Integrations",
+        "hi": "इंटीग्रेशन",
+        "mr": "एकत्रीकरण"
+      },
+      "sortOrder": 160
+    },
+    {
+      "key": "audit",
+      "labels": {
+        "en": "Audit",
+        "hi": "ऑडिट",
+        "mr": "लेखापरीक्षण"
+      },
+      "sortOrder": 170
+    },
+    {
+      "key": "platform",
+      "labels": {
+        "en": "Platform administration",
+        "hi": "प्लेटफ़ॉर्म प्रशासन",
+        "mr": "प्लॅटफॉर्म प्रशासन"
+      },
+      "sortOrder": 180
+    }
+  ],
+  "gates": {
+    "mobile.customers": [
+      "customer.record.view",
+      "customer.field.create",
+      "visit.record.create"
+    ],
+    "mobile.visits": [
+      "visit.record.view",
+      "visit.record.create"
+    ],
+    "mobile.attendance": [
+      "att.record.view",
+      "att.record.mark"
+    ],
+    "mobile.customer.create": [
+      "customer.field.create",
+      "customer.record.create"
+    ],
+    "mobile.customer.edit": [
+      "customer.record.edit",
+      "customer.field.create"
+    ],
+    "mobile.visit.create": [
+      "visit.record.create",
+      "visit.unplanned.create"
+    ],
+    "mobile.visit.edit": [
+      "visit.record.create"
+    ],
+    "mobile.attendance.mark": [
+      "att.record.mark"
+    ]
+  },
+  "syncPushGates": {
+    "customer/CREATE": "mobile.customer.create",
+    "customer/UPDATE": "mobile.customer.edit",
+    "customer/DELETE": "mobile.customer.edit",
+    "customer/ACTION": "mobile.customer.edit",
+    "visit/CREATE": "mobile.visit.create",
+    "visit/UPDATE": "mobile.visit.edit",
+    "visit/DELETE": "mobile.visit.edit",
+    "visit/ACTION": "mobile.visit.edit",
+    "attendance/CREATE": "mobile.attendance.mark",
+    "attendance/UPDATE": "mobile.attendance.mark",
+    "attendance/DELETE": "mobile.attendance.mark",
+    "attendance/ACTION": "mobile.attendance.mark"
+  },
+  "syncPullGates": {
+    "customers": "mobile.customers",
+    "visits": "mobile.visits",
+    "attendance": "mobile.attendance"
+  },
+  "surfaces": [
+    {
+      "key": "WEB_ORG",
+      "accessPermissionKey": "portal.org.access",
+      "maxItems": null,
+      "overflowSurface": null,
+      "sortOrder": 10
+    },
+    {
+      "key": "WEB_MANAGER",
+      "accessPermissionKey": "portal.manager.access",
+      "maxItems": null,
+      "overflowSurface": null,
+      "sortOrder": 20
+    },
+    {
+      "key": "WEB_EMPLOYEE",
+      "accessPermissionKey": "portal.employee.access",
+      "maxItems": null,
+      "overflowSurface": null,
+      "sortOrder": 30
+    },
+    {
+      "key": "MOBILE_TAB",
+      "accessPermissionKey": "portal.mobile.access",
+      "maxItems": 4,
+      "overflowSurface": "MOBILE_DRAWER",
+      "sortOrder": 40
+    },
+    {
+      "key": "MOBILE_DRAWER",
+      "accessPermissionKey": "portal.mobile.access",
+      "maxItems": null,
+      "overflowSurface": null,
+      "sortOrder": 50
+    }
+  ],
+  "navigation": [
+    {
+      "key": "org.overview",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Overview",
+        "hi": "अवलोकन",
+        "mr": "आढावा"
+      },
+      "icon": null,
+      "route": null,
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-dash",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Dashboard",
+        "hi": "डैशबोर्ड",
+        "mr": "डॅशबोर्ड"
+      },
+      "icon": "LayoutDashboard",
+      "route": "/org",
+      "order": 10,
+      "permissionKeys": [
+        "dashboard.org.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-approvals",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Approvals",
+        "hi": "अनुमोदन",
+        "mr": "मंजुरी"
+      },
+      "icon": "Inbox",
+      "route": "/org/approvals",
+      "order": 20,
+      "permissionKeys": [
+        "approval.inbox.view",
+        "approval.request.act"
+      ],
+      "gateKey": null,
+      "moduleKey": "approvals"
+    },
+    {
+      "key": "org-notifications",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Notifications",
+        "hi": "सूचनाएँ",
+        "mr": "सूचना"
+      },
+      "icon": "Bell",
+      "route": "/org/notifications",
+      "order": 30,
+      "permissionKeys": [
+        "notify.center.view",
+        "notify.template.manage",
+        "notify.channel.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "notifications"
+    },
+    {
+      "key": "org.field",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Field operations",
+        "hi": "फ़ील्ड संचालन",
+        "mr": "फील्ड कामकाज"
+      },
+      "icon": null,
+      "route": null,
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-beat",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Beat plans",
+        "hi": "बीट प्लान",
+        "mr": "बीट प्लॅन"
+      },
+      "icon": "Route",
+      "route": "/org/beat-plans",
+      "order": 10,
+      "permissionKeys": [
+        "bpl.plan.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "beat_planning"
+    },
+    {
+      "key": "org-tracking",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Live tracking",
+        "hi": "लाइव ट्रैकिंग",
+        "mr": "थेट ट्रॅकिंग"
+      },
+      "icon": "MapPin",
+      "route": "/org/tracking",
+      "order": 20,
+      "permissionKeys": [
+        "gps.live.view",
+        "gps.timeline.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "gps_tracking"
+    },
+    {
+      "key": "org-attendance",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Attendance & leave",
+        "hi": "उपस्थिति और छुट्टी",
+        "mr": "उपस्थिती आणि रजा"
+      },
+      "icon": "CalendarCheck",
+      "route": "/org/attendance",
+      "order": 30,
+      "permissionKeys": [
+        "att.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "org-visits",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Visits",
+        "hi": "विज़िट",
+        "mr": "भेटी"
+      },
+      "icon": "ClipboardCheck",
+      "route": "/org/visits",
+      "order": 40,
+      "permissionKeys": [
+        "visit.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "visits"
+    },
+    {
+      "key": "org-tasks",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Tasks",
+        "hi": "कार्य",
+        "mr": "कामे"
+      },
+      "icon": "ListTodo",
+      "route": "/org/tasks",
+      "order": 50,
+      "permissionKeys": [
+        "task.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "tasks"
+    },
+    {
+      "key": "org-expenses",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Expenses & claims",
+        "hi": "खर्च और दावे",
+        "mr": "खर्च आणि दावे"
+      },
+      "icon": "Receipt",
+      "route": "/org/expenses",
+      "order": 60,
+      "permissionKeys": [
+        "exp.claim.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
+    },
+    {
+      "key": "org.customers",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Customers & territory",
+        "hi": "ग्राहक और क्षेत्र",
+        "mr": "ग्राहक आणि क्षेत्र"
+      },
+      "icon": null,
+      "route": null,
+      "order": 30,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-customers",
+      "surface": "WEB_ORG",
+      "parentKey": "org.customers",
+      "labels": {
+        "en": "Customers",
+        "hi": "ग्राहक",
+        "mr": "ग्राहक"
+      },
+      "icon": "Store",
+      "route": "/org/customers",
+      "order": 10,
+      "permissionKeys": [
+        "customer.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "customers"
+    },
+    {
+      "key": "org-territories",
+      "surface": "WEB_ORG",
+      "parentKey": "org.customers",
+      "labels": {
+        "en": "Territories",
+        "hi": "क्षेत्र",
+        "mr": "क्षेत्रे"
+      },
+      "icon": "Waypoints",
+      "route": "/org/territories",
+      "order": 20,
+      "permissionKeys": [
+        "territory.node.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-territory-map",
+      "surface": "WEB_ORG",
+      "parentKey": "org.customers",
+      "labels": {
+        "en": "Territory map",
+        "hi": "क्षेत्र नक्शा",
+        "mr": "क्षेत्र नकाशा"
+      },
+      "icon": "Map",
+      "route": "/org/territories/map",
+      "order": 30,
+      "permissionKeys": [
+        "territory.node.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org.people",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "People & hierarchy",
+        "hi": "लोग और पदानुक्रम",
+        "mr": "लोक आणि पदानुक्रम"
+      },
+      "icon": null,
+      "route": null,
+      "order": 40,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-employees",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Employees",
+        "hi": "कर्मचारी",
+        "mr": "कर्मचारी"
+      },
+      "icon": "Users",
+      "route": "/org/employees",
+      "order": 10,
+      "permissionKeys": [
+        "employee.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-hierarchy",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Hierarchy builder",
+        "hi": "पदानुक्रम बिल्डर",
+        "mr": "पदानुक्रम बिल्डर"
+      },
+      "icon": "Network",
+      "route": "/org/hierarchy",
+      "order": 20,
+      "permissionKeys": [
+        "hierarchy.node.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-assign",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Node assignments",
+        "hi": "नोड असाइनमेंट",
+        "mr": "नोड नेमणुका"
+      },
+      "icon": "UserCog",
+      "route": "/org/hierarchy/assignments",
+      "order": 30,
+      "permissionKeys": [
+        "hierarchy.assignment.manage",
+        "hierarchy.node.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-restructure",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Restructuring",
+        "hi": "पुनर्गठन",
+        "mr": "पुनर्रचना"
+      },
+      "icon": "GitFork",
+      "route": "/org/hierarchy/restructure",
+      "order": 40,
+      "permissionKeys": [
+        "hierarchy.restructure.execute"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-roles",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Roles",
+        "hi": "भूमिकाएँ",
+        "mr": "भूमिका"
+      },
+      "icon": "ShieldCheck",
+      "route": "/org/roles",
+      "order": 50,
+      "permissionKeys": [
+        "role.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-perms",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Permissions",
+        "hi": "अनुमतियाँ",
+        "mr": "परवानग्या"
+      },
+      "icon": "KeyRound",
+      "route": "/org/permissions",
+      "order": 60,
+      "permissionKeys": [
+        "role.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-devices",
+      "surface": "WEB_ORG",
+      "parentKey": "org.people",
+      "labels": {
+        "en": "Devices",
+        "hi": "डिवाइस",
+        "mr": "डिव्हाइस"
+      },
+      "icon": "Cpu",
+      "route": "/org/devices",
+      "order": 70,
+      "permissionKeys": [
+        "device.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org.studio",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Metadata studio",
+        "hi": "मेटाडेटा स्टूडियो",
+        "mr": "मेटाडेटा स्टुडिओ"
+      },
+      "icon": null,
+      "route": null,
+      "order": 50,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-entities",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Entity builder",
+        "hi": "एंटिटी बिल्डर",
+        "mr": "एंटिटी बिल्डर"
+      },
+      "icon": "Database",
+      "route": "/org/studio/entities",
+      "order": 10,
+      "permissionKeys": [
+        "studio.entity.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "dynamic_entities"
+    },
+    {
+      "key": "org-forms",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Form builder",
+        "hi": "फ़ॉर्म बिल्डर",
+        "mr": "फॉर्म बिल्डर"
+      },
+      "icon": "FormInput",
+      "route": "/org/studio/forms",
+      "order": 20,
+      "permissionKeys": [
+        "studio.form.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "dynamic_entities"
+    },
+    {
+      "key": "org-workflows",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Workflow builder",
+        "hi": "वर्कफ़्लो बिल्डर",
+        "mr": "वर्कफ्लो बिल्डर"
+      },
+      "icon": "Workflow",
+      "route": "/org/studio/workflows",
+      "order": 30,
+      "permissionKeys": [
+        "studio.workflow.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "dynamic_entities"
+    },
+    {
+      "key": "org-rules",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Approval rules",
+        "hi": "अनुमोदन नियम",
+        "mr": "मंजुरी नियम"
+      },
+      "icon": "GitBranch",
+      "route": "/org/studio/approval-rules",
+      "order": 40,
+      "permissionKeys": [
+        "approval.rule.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "approvals"
+    },
+    {
+      "key": "org.insights",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Insights",
+        "hi": "इनसाइट",
+        "mr": "माहिती"
+      },
+      "icon": null,
+      "route": null,
+      "order": 60,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-reports",
+      "surface": "WEB_ORG",
+      "parentKey": "org.insights",
+      "labels": {
+        "en": "Reports & analytics",
+        "hi": "रिपोर्ट और विश्लेषण",
+        "mr": "अहवाल आणि विश्लेषण"
+      },
+      "icon": "FileBarChart",
+      "route": "/org/reports",
+      "order": 10,
+      "permissionKeys": [
+        "report.standard.view",
+        "dashboard.org.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "reports"
+    },
+    {
+      "key": "org-builder",
+      "surface": "WEB_ORG",
+      "parentKey": "org.insights",
+      "labels": {
+        "en": "Report builder",
+        "hi": "रिपोर्ट बिल्डर",
+        "mr": "अहवाल बिल्डर"
+      },
+      "icon": "BarChart3",
+      "route": "/org/reports/builder",
+      "order": 20,
+      "permissionKeys": [
+        "report.builder.use"
+      ],
+      "gateKey": null,
+      "moduleKey": "report_builder"
+    },
+    {
+      "key": "org.admin",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Administration",
+        "hi": "प्रशासन",
+        "mr": "प्रशासन"
+      },
+      "icon": null,
+      "route": null,
+      "order": 70,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-subscription",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Subscription & usage",
+        "hi": "सदस्यता और उपयोग",
+        "mr": "सदस्यता आणि वापर"
+      },
+      "icon": "Gauge",
+      "route": "/org/subscription",
+      "order": 10,
+      "permissionKeys": [
+        "org.profile.view",
+        "org.profile.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-users",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Users & licences",
+        "hi": "उपयोगकर्ता और लाइसेंस",
+        "mr": "वापरकर्ते आणि परवाने"
+      },
+      "icon": "UserPlus",
+      "route": "/org/users",
+      "order": 20,
+      "permissionKeys": [
+        "employee.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-settings",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Organization settings",
+        "hi": "संगठन सेटिंग",
+        "mr": "संस्था सेटिंग्ज"
+      },
+      "icon": "Settings",
+      "route": "/org/settings",
+      "order": 30,
+      "permissionKeys": [
+        "org.profile.view",
+        "org.profile.manage",
+        "org.policy.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-integrations",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Webhooks & API",
+        "hi": "वेबहुक और API",
+        "mr": "वेबहुक आणि API"
+      },
+      "icon": "Plug",
+      "route": "/org/integrations",
+      "order": 40,
+      "permissionKeys": [
+        "integration.webhook.manage",
+        "integration.apikey.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "integrations"
+    },
+    {
+      "key": "org-audit",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Audit logs",
+        "hi": "ऑडिट लॉग",
+        "mr": "लेखापरीक्षण नोंदी"
+      },
+      "icon": "ScrollText",
+      "route": "/org/audit",
+      "order": 50,
+      "permissionKeys": [
+        "audit.log.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-config",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Config history",
+        "hi": "कॉन्फ़िगरेशन इतिहास",
+        "mr": "संरचना इतिहास"
+      },
+      "icon": "FileClock",
+      "route": "/org/config-history",
+      "order": 60,
+      "permissionKeys": [
+        "config.version.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr.team",
+      "surface": "WEB_MANAGER",
+      "parentKey": null,
+      "labels": {
+        "en": "My team",
+        "hi": "मेरी टीम",
+        "mr": "माझी टीम"
+      },
+      "icon": null,
+      "route": null,
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr-dash",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Dashboard",
+        "hi": "डैशबोर्ड",
+        "mr": "डॅशबोर्ड"
+      },
+      "icon": "LayoutDashboard",
+      "route": "/mgr",
+      "order": 10,
+      "permissionKeys": [
+        "dashboard.team.view",
+        "portal.manager.access"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr-team",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Team live status",
+        "hi": "टीम की लाइव स्थिति",
+        "mr": "टीमची थेट स्थिती"
+      },
+      "icon": "Activity",
+      "route": "/mgr/team",
+      "order": 20,
+      "permissionKeys": [
+        "gps.live.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "gps_tracking"
+    },
+    {
+      "key": "mgr-location",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Team location",
+        "hi": "टीम लोकेशन",
+        "mr": "टीमचे स्थान"
+      },
+      "icon": "MapPin",
+      "route": "/mgr/location",
+      "order": 30,
+      "permissionKeys": [
+        "gps.live.view",
+        "gps.timeline.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "gps_tracking"
+    },
+    {
+      "key": "mgr-attendance",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Attendance",
+        "hi": "उपस्थिति",
+        "mr": "उपस्थिती"
+      },
+      "icon": "CalendarCheck",
+      "route": "/mgr/attendance",
+      "order": 40,
+      "permissionKeys": [
+        "att.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "mgr.work",
+      "surface": "WEB_MANAGER",
+      "parentKey": null,
+      "labels": {
+        "en": "Work",
+        "hi": "काम",
+        "mr": "काम"
+      },
+      "icon": null,
+      "route": null,
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr-approvals",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Approvals inbox",
+        "hi": "अनुमोदन इनबॉक्स",
+        "mr": "मंजुरी इनबॉक्स"
+      },
+      "icon": "Inbox",
+      "route": "/mgr/approvals",
+      "order": 10,
+      "permissionKeys": [
+        "approval.inbox.view",
+        "approval.request.act"
+      ],
+      "gateKey": null,
+      "moduleKey": "approvals"
+    },
+    {
+      "key": "mgr-beat",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Beat plan approval",
+        "hi": "बीट प्लान अनुमोदन",
+        "mr": "बीट प्लॅन मंजुरी"
+      },
+      "icon": "Route",
+      "route": "/mgr/beat-plans",
+      "order": 20,
+      "permissionKeys": [
+        "bpl.plan.approve",
+        "bpl.plan.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "beat_planning"
+    },
+    {
+      "key": "mgr-visits",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Visit monitoring",
+        "hi": "विज़िट निगरानी",
+        "mr": "भेटींचे निरीक्षण"
+      },
+      "icon": "ClipboardCheck",
+      "route": "/mgr/visits",
+      "order": 30,
+      "permissionKeys": [
+        "visit.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "visits"
+    },
+    {
+      "key": "mgr-tasks",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Task assignment",
+        "hi": "कार्य असाइनमेंट",
+        "mr": "काम सोपवणी"
+      },
+      "icon": "ListTodo",
+      "route": "/mgr/tasks",
+      "order": 40,
+      "permissionKeys": [
+        "task.record.create",
+        "task.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "tasks"
+    },
+    {
+      "key": "mgr.performance",
+      "surface": "WEB_MANAGER",
+      "parentKey": null,
+      "labels": {
+        "en": "Performance",
+        "hi": "प्रदर्शन",
+        "mr": "कामगिरी"
+      },
+      "icon": null,
+      "route": null,
+      "order": 30,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr-perf",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.performance",
+      "labels": {
+        "en": "Employee performance",
+        "hi": "कर्मचारी प्रदर्शन",
+        "mr": "कर्मचारी कामगिरी"
+      },
+      "icon": "TrendingUp",
+      "route": "/mgr/performance",
+      "order": 10,
+      "permissionKeys": [
+        "dashboard.team.view",
+        "report.standard.view"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "mgr-reports",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.performance",
+      "labels": {
+        "en": "Team reports",
+        "hi": "टीम रिपोर्ट",
+        "mr": "टीम अहवाल"
+      },
+      "icon": "FileBarChart",
+      "route": "/mgr/reports",
+      "order": 20,
+      "permissionKeys": [
+        "report.standard.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "reports"
+    },
+    {
+      "key": "me.work",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": null,
+      "labels": {
+        "en": "My work",
+        "hi": "मेरा काम",
+        "mr": "माझे काम"
+      },
+      "icon": null,
+      "route": null,
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "me-dash",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.work",
+      "labels": {
+        "en": "My dashboard",
+        "hi": "मेरा डैशबोर्ड",
+        "mr": "माझा डॅशबोर्ड"
+      },
+      "icon": "LayoutDashboard",
+      "route": "/me",
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "me-beat",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.work",
+      "labels": {
+        "en": "My beat plan",
+        "hi": "मेरा बीट प्लान",
+        "mr": "माझा बीट प्लॅन"
+      },
+      "icon": "Route",
+      "route": "/me/beat-plan",
+      "order": 20,
+      "permissionKeys": [
+        "bpl.plan.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "beat_planning"
+    },
+    {
+      "key": "me-visits",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.work",
+      "labels": {
+        "en": "My visits",
+        "hi": "मेरी विज़िट",
+        "mr": "माझ्या भेटी"
+      },
+      "icon": "ClipboardCheck",
+      "route": "/me/visits",
+      "order": 30,
+      "permissionKeys": [
+        "visit.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "visits"
+    },
+    {
+      "key": "me-tasks",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.work",
+      "labels": {
+        "en": "My tasks",
+        "hi": "मेरे कार्य",
+        "mr": "माझी कामे"
+      },
+      "icon": "ListTodo",
+      "route": "/me/tasks",
+      "order": 40,
+      "permissionKeys": [
+        "task.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "tasks"
+    },
+    {
+      "key": "me.me",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": null,
+      "labels": {
+        "en": "Me",
+        "hi": "मैं",
+        "mr": "मी"
+      },
+      "icon": null,
+      "route": null,
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "me-attendance",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.me",
+      "labels": {
+        "en": "My attendance",
+        "hi": "मेरी उपस्थिति",
+        "mr": "माझी उपस्थिती"
+      },
+      "icon": "CalendarCheck",
+      "route": "/me/attendance",
+      "order": 10,
+      "permissionKeys": [
+        "att.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "me-leave",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.me",
+      "labels": {
+        "en": "Leave",
+        "hi": "छुट्टी",
+        "mr": "रजा"
+      },
+      "icon": "CalendarDays",
+      "route": "/me/leave",
+      "order": 20,
+      "permissionKeys": [
+        "leave.request.create"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "me-expenses",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.me",
+      "labels": {
+        "en": "My expenses",
+        "hi": "मेरे खर्च",
+        "mr": "माझे खर्च"
+      },
+      "icon": "Receipt",
+      "route": "/me/expenses",
+      "order": 30,
+      "permissionKeys": [
+        "exp.claim.submit"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
+    },
+    {
+      "key": "me-profile",
+      "surface": "WEB_EMPLOYEE",
+      "parentKey": "me.me",
+      "labels": {
+        "en": "My profile",
+        "hi": "मेरी प्रोफ़ाइल",
+        "mr": "माझी प्रोफाइल"
+      },
+      "icon": "UserRound",
+      "route": "/me/profile",
+      "order": 40,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "home",
+      "surface": "MOBILE_TAB",
+      "parentKey": null,
+      "labels": {
+        "en": "Home",
+        "hi": "होम",
+        "mr": "मुख्यपृष्ठ"
+      },
+      "icon": "home",
+      "route": "home",
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "today",
+      "surface": "MOBILE_TAB",
+      "parentKey": null,
+      "labels": {
+        "en": "Today",
+        "hi": "आज",
+        "mr": "आज"
+      },
+      "icon": "today",
+      "route": "today",
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": "mobile.visits",
+      "moduleKey": "visits"
+    },
+    {
+      "key": "outlets",
+      "surface": "MOBILE_TAB",
+      "parentKey": null,
+      "labels": {
+        "en": "Outlets",
+        "hi": "आउटलेट",
+        "mr": "आउटलेट"
+      },
+      "icon": "storefront",
+      "route": "outlets",
+      "order": 30,
+      "permissionKeys": [],
+      "gateKey": "mobile.customers",
+      "moduleKey": "customers"
+    },
+    {
+      "key": "sync",
+      "surface": "MOBILE_TAB",
+      "parentKey": null,
+      "labels": {
+        "en": "Sync",
+        "hi": "सिंक",
+        "mr": "सिंक"
+      },
+      "icon": "sync",
+      "route": "sync",
+      "order": 40,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "profile",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Profile",
+        "hi": "प्रोफ़ाइल",
+        "mr": "प्रोफाइल"
+      },
+      "icon": "person",
+      "route": "profile",
+      "order": 10,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "attendance",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Attendance",
+        "hi": "उपस्थिति",
+        "mr": "उपस्थिती"
+      },
+      "icon": "calendar",
+      "route": "attendance",
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": "mobile.attendance",
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "language",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Language",
+        "hi": "भाषा",
+        "mr": "भाषा"
+      },
+      "icon": "language",
+      "route": "language",
+      "order": 30,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "security",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Security",
+        "hi": "सुरक्षा",
+        "mr": "सुरक्षा"
+      },
+      "icon": "shield",
+      "route": "security",
+      "order": 40,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "updates",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Updates",
+        "hi": "अपडेट",
+        "mr": "अपडेट"
+      },
+      "icon": "download",
+      "route": "updates",
+      "order": 50,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "about",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "About",
+        "hi": "जानकारी",
+        "mr": "माहिती"
+      },
+      "icon": "info",
+      "route": "about",
+      "order": 60,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "logout",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Log out",
+        "hi": "लॉग आउट",
+        "mr": "लॉग आउट"
+      },
+      "icon": "logout",
+      "route": "logout",
+      "order": 70,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    }
+  ],
+  "policyFields": [
+    {
+      "path": "gps.mode",
+      "section": "gps",
+      "type": "select",
+      "options": [
+        "DISABLED",
+        "CHECKIN_ONLY",
+        "PERIODIC",
+        "LIVE",
+        "GEOFENCE"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "PERIODIC",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking mode"
+      }
+    },
+    {
+      "path": "gps.periodicMinutes",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 5,
+      "max": 60,
+      "integer": true,
+      "unit": "min",
+      "default": 15,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Periodic interval"
+      }
+    },
+    {
+      "path": "gps.liveSeconds",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 30,
+      "max": 300,
+      "integer": true,
+      "unit": "sec",
+      "default": 60,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Live interval"
+      }
+    },
+    {
+      "path": "gps.workWindowOnly",
+      "section": "gps",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Track only inside work window"
+      }
+    },
+    {
+      "path": "gps.mockLocationAction",
+      "section": "gps",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Mock location detected"
+      }
+    },
+    {
+      "path": "attendance.selfieRequired",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Selfie at check-in"
+      }
+    },
+    {
+      "path": "attendance.geofenceRequired",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Geofence check"
+      }
+    },
+    {
+      "path": "attendance.geofenceAnchor",
+      "section": "attendance",
+      "type": "select",
+      "options": [
+        "OFFICE",
+        "FIRST_CUSTOMER"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FIRST_CUSTOMER",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Geofence anchor"
+      }
+    },
+    {
+      "path": "attendance.geofenceRadiusM",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 50,
+      "max": 5000,
+      "integer": true,
+      "unit": "m",
+      "default": 300,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Geofence radius"
+      }
+    },
+    {
+      "path": "attendance.offlineAllowed",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": "allowOfflineAttendance",
+      "orgOnly": false,
+      "labels": {
+        "en": "Offline attendance"
+      }
+    },
+    {
+      "path": "attendance.autoCheckoutTime",
+      "section": "attendance",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "22:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Auto check-out at"
+      }
+    },
+    {
+      "path": "attendance.lateGraceMin",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 0,
+      "max": 120,
+      "integer": true,
+      "unit": "min",
+      "default": 15,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Late grace"
+      }
+    },
+    {
+      "path": "attendance.halfDayMinHours",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 8,
+      "integer": false,
+      "unit": "h",
+      "default": 4,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Half-day below"
+      }
+    },
+    {
+      "path": "attendance.fullDayMinHours",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 4,
+      "max": 12,
+      "integer": false,
+      "unit": "h",
+      "default": 8,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Full day from"
+      }
+    },
+    {
+      "path": "attendance.correctionWindowDays",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 31,
+      "integer": true,
+      "unit": "days",
+      "default": 7,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Correction window"
+      }
+    },
+    {
+      "path": "visit.radiusM",
+      "section": "visit",
+      "type": "number",
+      "options": [],
+      "min": 25,
+      "max": 2000,
+      "integer": true,
+      "unit": "m",
+      "default": 200,
+      "legacyKey": "visitRadiusMeters",
+      "orgOnly": false,
+      "labels": {
+        "en": "Check-in radius"
+      }
+    },
+    {
+      "path": "visit.outOfRadiusAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Out of radius"
+      }
+    },
+    {
+      "path": "visit.allowUnplanned",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Allow unplanned visits"
+      }
+    },
+    {
+      "path": "visit.unplannedNeedsApproval",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Unplanned visits need approval"
+      }
+    },
+    {
+      "path": "visit.minDurationMin",
+      "section": "visit",
+      "type": "number",
+      "options": [],
+      "min": 0,
+      "max": 120,
+      "integer": true,
+      "unit": "min",
+      "default": 5,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Minimum duration"
+      }
+    },
+    {
+      "path": "visit.photoRequired",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Photo required"
+      }
+    },
+    {
+      "path": "visit.signatureRequired",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Customer signature required"
+      }
+    },
+    {
+      "path": "visit.customerOtp",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Customer OTP confirmation (future)"
+      }
+    },
+    {
+      "path": "beat.approvalRequired",
+      "section": "beat",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Plans need approval"
+      }
+    },
+    {
+      "path": "beat.lockTime",
+      "section": "beat",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "18:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Lock time"
+      }
+    },
+    {
+      "path": "beat.lockDaysBefore",
+      "section": "beat",
+      "type": "number",
+      "options": [],
+      "min": 0,
+      "max": 7,
+      "integer": true,
+      "unit": "days",
+      "default": 1,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Lock days before start"
+      }
+    },
+    {
+      "path": "beat.allowAdhoc",
+      "section": "beat",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Allow ad-hoc stops"
+      }
+    },
+    {
+      "path": "beat.maxStopsPerDay",
+      "section": "beat",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 40,
+      "integer": true,
+      "unit": null,
+      "default": 12,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Max stops per day"
+      }
+    },
+    {
+      "path": "device.maxDevicesPerUser",
+      "section": "device",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 20,
+      "integer": true,
+      "unit": null,
+      "default": 1,
+      "legacyKey": "device.maxPerUser",
+      "orgOnly": false,
+      "labels": {
+        "en": "Devices per user"
+      }
+    },
+    {
+      "path": "device.bindingRequired",
+      "section": "device",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Device binding"
+      }
+    },
+    {
+      "path": "device.biometricUnlock",
+      "section": "device",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Biometric unlock"
+      }
+    },
+    {
+      "path": "customer.onboardingNeedsVerification",
+      "section": "customer",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Mobile onboarding needs verification"
+      }
+    },
+    {
+      "path": "customer.duplicateRadiusM",
+      "section": "customer",
+      "type": "number",
+      "options": [],
+      "min": 50,
+      "max": 1000,
+      "integer": true,
+      "unit": "m",
+      "default": 200,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Duplicate check radius"
+      }
+    },
+    {
+      "path": "customer.fuzzyNameMatch",
+      "section": "customer",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Fuzzy name matching"
+      }
+    },
+    {
+      "path": "notification.quietHoursStart",
+      "section": "notification",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "21:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Quiet hours from"
+      }
+    },
+    {
+      "path": "notification.quietHoursEnd",
+      "section": "notification",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "07:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Quiet hours to"
+      }
+    },
+    {
+      "path": "notification.dailyDigestEmail",
+      "section": "notification",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Daily digest email"
+      }
+    },
+    {
+      "path": "gps.trackingDays",
+      "section": "gps",
+      "type": "select",
+      "options": [
+        "WORK_DAYS",
+        "ALL_DAYS",
+        "MON_FRI",
+        "MON_SAT"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "WORK_DAYS",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking days"
+      }
+    },
+    {
+      "path": "gps.trackingStart",
+      "section": "gps",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "09:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking from"
+      }
+    },
+    {
+      "path": "gps.trackingEnd",
+      "section": "gps",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "19:00",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Tracking to"
+      }
+    },
+    {
+      "path": "gps.accuracyThresholdM",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 5,
+      "max": 500,
+      "integer": true,
+      "unit": "m",
+      "default": 50,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Accuracy threshold (points less accurate are flagged)"
+      }
+    },
+    {
+      "path": "overrides.roleLayerEnabled",
+      "section": "overrides",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Allow role policy overrides"
+      }
+    },
+    {
+      "path": "overrides.employeeLayerEnabled",
+      "section": "overrides",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Allow employee policy overrides"
+      }
+    }
+  ],
+  "roleTemplates": [
+    {
+      "key": "SUPER_ADMIN",
+      "labels": {
+        "en": "Super Admin",
+        "hi": "सुपर एडमिन",
+        "mr": "सुपर ॲडमिन"
+      },
+      "descriptionLabels": {
+        "en": "Sumago platform owner: organizations, plans, releases, support.",
+        "hi": "सुमागो प्लेटफ़ॉर्म स्वामी: संगठन, प्लान, रिलीज़, सहायता।",
+        "mr": "सुमागो प्लॅटफॉर्म मालक: संस्था, प्लॅन, रिलीज, सहाय्य."
+      },
+      "dataScope": "PLATFORM",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "platform.tenant.view",
+        "platform.tenant.manage",
+        "platform.subscription.manage",
+        "platform.quota.manage",
+        "platform.release.manage",
+        "platform.settings.manage",
+        "platform.user.manage",
+        "platform.support.access",
+        "platform.audit.view"
+      ],
+      "calculatedChannel": "WEB",
+      "platformOnly": true,
+      "sortOrder": 10
+    },
+    {
+      "key": "PARTNER_ADMIN",
+      "labels": {
+        "en": "Partner Admin",
+        "hi": "पार्टनर एडमिन",
+        "mr": "भागीदार ॲडमिन"
+      },
+      "descriptionLabels": {
+        "en": "Partner who manages assigned organizations.",
+        "hi": "पार्टनर जो सौंपे गए संगठनों को संभालता है।",
+        "mr": "नेमून दिलेल्या संस्था सांभाळणारा भागीदार."
+      },
+      "dataScope": "PARTNER",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "org.profile.view",
+        "employee.record.view",
+        "report.standard.view"
+      ],
+      "calculatedChannel": "WEB",
+      "platformOnly": true,
+      "sortOrder": 20
+    },
+    {
+      "key": "ORG_ADMIN",
+      "labels": {
+        "en": "Organization Admin",
+        "hi": "संगठन एडमिन",
+        "mr": "संस्था ॲडमिन"
+      },
+      "descriptionLabels": {
+        "en": "Sets up the organization: employees, roles, policies, devices.",
+        "hi": "संगठन सेट करता है: कर्मचारी, भूमिकाएँ, नीतियाँ, डिवाइस।",
+        "mr": "संस्था सेट करतो: कर्मचारी, भूमिका, धोरणे, उपकरणे."
+      },
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "org.profile.view",
+        "org.profile.manage",
+        "org.policy.manage",
+        "org.calendar.manage",
+        "org.terminology.manage",
+        "config.version.view",
+        "config.version.rollback",
+        "employee.record.view",
+        "employee.record.create",
+        "employee.record.edit",
+        "employee.record.deactivate",
+        "employee.record.import",
+        "role.record.view",
+        "role.record.manage",
+        "device.record.view",
+        "device.record.revoke",
+        "device.record.wipe",
+        "hierarchy.node.view",
+        "hierarchy.node.manage",
+        "hierarchy.level.manage",
+        "hierarchy.assignment.manage",
+        "hierarchy.restructure.execute",
+        "studio.entity.manage",
+        "studio.form.manage",
+        "studio.workflow.manage",
+        "approval.rule.manage",
+        "territory.node.view",
+        "territory.node.manage",
+        "customer.record.view",
+        "customer.record.create",
+        "customer.record.edit",
+        "customer.record.verify",
+        "customer.record.export",
+        "bpl.plan.view",
+        "bpl.plan.create",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "exp.claim.export",
+        "exp.policy.manage",
+        "approval.inbox.view",
+        "approval.request.act",
+        "approval.delegation.manage",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "report.standard.view",
+        "report.builder.use",
+        "report.export.run",
+        "notify.center.view",
+        "notify.template.manage",
+        "notify.channel.manage",
+        "integration.webhook.manage",
+        "integration.apikey.manage",
+        "audit.log.view",
+        "audit.log.export"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 30
+    },
+    {
+      "key": "BUSINESS_HEAD",
+      "labels": {
+        "en": "Business Head",
+        "hi": "बिज़नेस हेड",
+        "mr": "व्यवसाय प्रमुख"
+      },
+      "descriptionLabels": {
+        "en": "Sees the whole organization's performance and reports.",
+        "hi": "पूरे संगठन का प्रदर्शन और रिपोर्ट देखता है।",
+        "mr": "संपूर्ण संस्थेची कामगिरी आणि अहवाल पाहतो."
+      },
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "customer.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "visit.joint.create",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view",
+        "hierarchy.node.view",
+        "territory.node.view",
+        "portal.org.access",
+        "dashboard.org.view",
+        "report.standard.view",
+        "report.builder.use",
+        "report.export.run",
+        "customer.record.export",
+        "portal.mobile.access"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 40
+    },
+    {
+      "key": "REGIONAL_MANAGER",
+      "labels": {
+        "en": "Regional / Area Manager",
+        "hi": "क्षेत्रीय / एरिया मैनेजर",
+        "mr": "प्रादेशिक / क्षेत्र व्यवस्थापक"
+      },
+      "descriptionLabels": {
+        "en": "Manages managers and teams in a region.",
+        "hi": "क्षेत्र के मैनेजरों और टीमों को संभालता है।",
+        "mr": "विभागातील व्यवस्थापक आणि टीम सांभाळतो."
+      },
+      "dataScope": "TERRITORY_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "customer.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "visit.joint.create",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view",
+        "hierarchy.node.view",
+        "territory.node.view",
+        "report.standard.view",
+        "portal.mobile.access"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 50
+    },
+    {
+      "key": "MANAGER",
+      "labels": {
+        "en": "Manager",
+        "hi": "मैनेजर",
+        "mr": "व्यवस्थापक"
+      },
+      "descriptionLabels": {
+        "en": "Plans and approves the team's work; can also work in the field.",
+        "hi": "टीम का काम योजना और स्वीकृत करता है; फ़ील्ड में भी काम कर सकता है।",
+        "mr": "टीमच्या कामाचे नियोजन व मंजुरी; फील्डमध्येही काम करू शकतो."
+      },
+      "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "customer.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "visit.joint.create",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view",
+        "hierarchy.node.view",
+        "territory.node.view",
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit",
+        "report.standard.view"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 60
+    },
+    {
+      "key": "TEAM_LEADER",
+      "labels": {
+        "en": "Team Leader",
+        "hi": "टीम लीडर",
+        "mr": "टीम लीडर"
+      },
+      "descriptionLabels": {
+        "en": "Field worker who also follows a small team.",
+        "hi": "फ़ील्ड कर्मचारी जो छोटी टीम भी देखता है।",
+        "mr": "छोटी टीम पाहणारा फील्ड कर्मचारी."
+      },
+      "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": 1,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit",
+        "portal.manager.access",
+        "dashboard.team.view",
+        "visit.record.view",
+        "att.record.view",
+        "task.record.create"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 70
+    },
+    {
+      "key": "FIELD_EMPLOYEE",
+      "labels": {
+        "en": "Field Employee",
+        "hi": "फ़ील्ड कर्मचारी",
+        "mr": "फील्ड कर्मचारी"
+      },
+      "descriptionLabels": {
+        "en": "Works in the field with the mobile app only.",
+        "hi": "केवल मोबाइल ऐप से फ़ील्ड में काम करता है।",
+        "mr": "फक्त मोबाइल ॲपवरून फील्डमध्ये काम करतो."
+      },
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit"
+      ],
+      "calculatedChannel": "MOBILE",
+      "platformOnly": false,
+      "sortOrder": 80
+    },
+    {
+      "key": "DEALER",
+      "labels": {
+        "en": "Dealer / Distributor",
+        "hi": "डीलर / वितरक",
+        "mr": "डीलर / वितरक"
+      },
+      "descriptionLabels": {
+        "en": "Dealer or distributor with access to own orders and customers.",
+        "hi": "डीलर या वितरक, अपने ऑर्डर और ग्राहकों तक पहुँच।",
+        "mr": "डीलर किंवा वितरक, स्वतःच्या ऑर्डर व ग्राहकांपर्यंत प्रवेश."
+      },
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.employee.access",
+        "portal.mobile.access",
+        "customer.record.view",
+        "bpl.plan.view",
+        "visit.record.view",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH",
+      "platformOnly": false,
+      "sortOrder": 90
+    },
+    {
+      "key": "AUDITOR",
+      "labels": {
+        "en": "Auditor / Viewer",
+        "hi": "ऑडिटर / दर्शक",
+        "mr": "लेखापरीक्षक / दर्शक"
+      },
+      "descriptionLabels": {
+        "en": "Read-only access to records and audit logs.",
+        "hi": "रिकॉर्ड और ऑडिट लॉग केवल पढ़ने के लिए।",
+        "mr": "नोंदी व ऑडिट लॉग फक्त वाचण्यासाठी."
+      },
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "org.profile.view",
+        "config.version.view",
+        "employee.record.view",
+        "role.record.view",
+        "device.record.view",
+        "hierarchy.node.view",
+        "report.standard.view",
+        "audit.log.view"
+      ],
+      "calculatedChannel": "WEB",
+      "platformOnly": false,
+      "sortOrder": 100
+    }
+  ],
+  "systemRoles": [
+    {
+      "key": "FIELD_EMPLOYEE",
+      "name": "Field Employee",
+      "dataScope": "OWN",
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit"
+      ]
+    },
+    {
+      "key": "MANAGER",
+      "name": "Manager",
+      "dataScope": "REPORTING_SUBTREE",
+      "permissionKeys": [
+        "portal.manager.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "customer.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "visit.joint.create",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view",
+        "hierarchy.node.view",
+        "territory.node.view",
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit",
+        "report.standard.view"
+      ]
+    },
+    {
+      "key": "ORG_ADMIN",
+      "name": "Organization Admin",
+      "dataScope": "ORG",
+      "permissionKeys": [
+        "portal.org.access",
+        "org.profile.view",
+        "org.profile.manage",
+        "org.policy.manage",
+        "org.calendar.manage",
+        "org.terminology.manage",
+        "config.version.view",
+        "config.version.rollback",
+        "employee.record.view",
+        "employee.record.create",
+        "employee.record.edit",
+        "employee.record.deactivate",
+        "employee.record.import",
+        "role.record.view",
+        "role.record.manage",
+        "device.record.view",
+        "device.record.revoke",
+        "device.record.wipe",
+        "hierarchy.node.view",
+        "hierarchy.node.manage",
+        "hierarchy.level.manage",
+        "hierarchy.assignment.manage",
+        "hierarchy.restructure.execute",
+        "studio.entity.manage",
+        "studio.form.manage",
+        "studio.workflow.manage",
+        "approval.rule.manage",
+        "territory.node.view",
+        "territory.node.manage",
+        "customer.record.view",
+        "customer.record.create",
+        "customer.record.edit",
+        "customer.record.verify",
+        "customer.record.export",
+        "bpl.plan.view",
+        "bpl.plan.create",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "gps.alert.view",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "visit.record.view",
+        "task.record.view",
+        "task.record.create",
+        "task.record.close",
+        "exp.claim.view",
+        "exp.claim.approve",
+        "exp.claim.export",
+        "exp.policy.manage",
+        "approval.inbox.view",
+        "approval.request.act",
+        "approval.delegation.manage",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "report.standard.view",
+        "report.builder.use",
+        "report.export.run",
+        "notify.center.view",
+        "notify.template.manage",
+        "notify.channel.manage",
+        "integration.webhook.manage",
+        "integration.apikey.manage",
+        "audit.log.view",
+        "audit.log.export"
+      ]
+    }
+  ],
+  "demoRoles": [
+    {
+      "key": "NATIONAL_HEAD",
+      "name": "National Head",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "report.standard.view",
+        "report.export.run",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "ZONAL_HEAD",
+      "name": "Zonal Head",
+      "dataScope": "TERRITORY_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.approve",
+        "report.standard.view",
+        "report.export.run",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "CLUSTER_MANAGER",
+      "name": "Cluster Manager",
+      "dataScope": "REPORTING_SUBTREE",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.manager.access",
+        "portal.mobile.access",
+        "dashboard.team.view",
+        "employee.record.view",
+        "bpl.plan.view",
+        "bpl.plan.create",
+        "bpl.plan.approve",
+        "bpl.plan.reassign",
+        "gps.live.view",
+        "gps.timeline.view",
+        "report.standard.view",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "SENIOR_SALES_EXECUTIVE",
+      "name": "Senior Sales Executive",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit",
+        "visit.joint.create"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "SALES_EXECUTIVE",
+      "name": "Sales Executive",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "visit.unplanned.create",
+        "customer.field.create",
+        "task.record.execute",
+        "exp.claim.submit"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "MERCHANDISER",
+      "name": "Merchandiser",
+      "dataScope": "OWN",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.mobile.access",
+        "att.record.mark",
+        "visit.record.create",
+        "task.record.execute"
+      ],
+      "calculatedChannel": "MOBILE"
+    },
+    {
+      "key": "MIS_ANALYST",
+      "name": "MIS Analyst",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "portal.mobile.access",
+        "dashboard.org.view",
+        "report.standard.view",
+        "report.builder.use",
+        "report.export.run",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    },
+    {
+      "key": "HR_ADMIN",
+      "name": "HR Administrator",
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "portal.mobile.access",
+        "employee.record.view",
+        "employee.record.create",
+        "employee.record.edit",
+        "employee.record.deactivate",
+        "employee.record.import",
+        "att.record.view",
+        "att.correction.approve",
+        "leave.request.approve",
+        "approval.inbox.view",
+        "approval.request.act",
+        "notify.center.view"
+      ],
+      "calculatedChannel": "BOTH"
+    }
+  ],
+  "roleStatusTransitions": [
+    {
+      "from": "DRAFT",
+      "to": "DRAFT",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Edited",
+        "hi": "संपादित",
+        "mr": "संपादित"
+      }
+    },
+    {
+      "from": "PENDING_CHANNEL_CONFIRMATION",
+      "to": "PENDING_CHANNEL_CONFIRMATION",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Edited",
+        "hi": "संपादित",
+        "mr": "संपादित"
+      }
+    },
+    {
+      "from": "ACTIVE",
+      "to": "ACTIVE",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Edited",
+        "hi": "संपादित",
+        "mr": "संपादित"
+      }
+    },
+    {
+      "from": "RECONFIRMATION_REQUIRED",
+      "to": "RECONFIRMATION_REQUIRED",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Edited",
+        "hi": "संपादित",
+        "mr": "संपादित"
+      }
+    },
+    {
+      "from": "INACTIVE",
+      "to": "INACTIVE",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Edited",
+        "hi": "संपादित",
+        "mr": "संपादित"
+      }
+    },
+    {
+      "from": "ACTIVE",
+      "to": "RECONFIRMATION_REQUIRED",
+      "action": "modules_changed",
+      "labels": {
+        "en": "Plan changed, channel to reconfirm",
+        "hi": "प्लान बदला, चैनल की पुनः पुष्टि",
+        "mr": "प्लॅन बदलला, चॅनेल पुन्हा पुष्टी"
+      }
+    },
+    {
+      "from": "RECONFIRMATION_REQUIRED",
+      "to": "ACTIVE",
+      "action": "modules_changed",
+      "labels": {
+        "en": "Plan changed, channel back to confirmed",
+        "hi": "प्लान बदला, चैनल पुष्टि पर वापस",
+        "mr": "प्लॅन बदलला, चॅनेल पुष्टीवर परत"
+      }
+    },
+    {
+      "from": "DRAFT",
+      "to": "PENDING_CHANNEL_CONFIRMATION",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Permissions added",
+        "hi": "अनुमतियाँ जोड़ी गईं",
+        "mr": "परवानग्या जोडल्या"
+      }
+    },
+    {
+      "from": "PENDING_CHANNEL_CONFIRMATION",
+      "to": "DRAFT",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "All permissions removed",
+        "hi": "सभी अनुमतियाँ हटाई गईं",
+        "mr": "सर्व परवानग्या काढल्या"
+      }
+    },
+    {
+      "from": "ACTIVE",
+      "to": "RECONFIRMATION_REQUIRED",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Login channel changed",
+        "hi": "लॉगिन चैनल बदला",
+        "mr": "लॉगिन चॅनेल बदलले"
+      }
+    },
+    {
+      "from": "RECONFIRMATION_REQUIRED",
+      "to": "ACTIVE",
+      "action": "permissions_changed",
+      "labels": {
+        "en": "Channel back to the confirmed one",
+        "hi": "चैनल पुष्टि किए गए पर वापस",
+        "mr": "चॅनेल पुष्टी केलेल्यावर परत"
+      }
+    },
+    {
+      "from": "PENDING_CHANNEL_CONFIRMATION",
+      "to": "ACTIVE",
+      "action": "confirm_channel",
+      "labels": {
+        "en": "Channel confirmed",
+        "hi": "चैनल की पुष्टि",
+        "mr": "चॅनेलची पुष्टी"
+      }
+    },
+    {
+      "from": "RECONFIRMATION_REQUIRED",
+      "to": "ACTIVE",
+      "action": "confirm_channel",
+      "labels": {
+        "en": "Channel reconfirmed",
+        "hi": "चैनल की पुनः पुष्टि",
+        "mr": "चॅनेलची पुन्हा पुष्टी"
+      }
+    },
+    {
+      "from": "DRAFT",
+      "to": "INACTIVE",
+      "action": "deactivate",
+      "labels": {
+        "en": "Deactivated",
+        "hi": "निष्क्रिय",
+        "mr": "निष्क्रिय"
+      }
+    },
+    {
+      "from": "PENDING_CHANNEL_CONFIRMATION",
+      "to": "INACTIVE",
+      "action": "deactivate",
+      "labels": {
+        "en": "Deactivated",
+        "hi": "निष्क्रिय",
+        "mr": "निष्क्रिय"
+      }
+    },
+    {
+      "from": "ACTIVE",
+      "to": "INACTIVE",
+      "action": "deactivate",
+      "labels": {
+        "en": "Deactivated",
+        "hi": "निष्क्रिय",
+        "mr": "निष्क्रिय"
+      }
+    },
+    {
+      "from": "RECONFIRMATION_REQUIRED",
+      "to": "INACTIVE",
+      "action": "deactivate",
+      "labels": {
+        "en": "Deactivated",
+        "hi": "निष्क्रिय",
+        "mr": "निष्क्रिय"
+      }
+    },
+    {
+      "from": "INACTIVE",
+      "to": "ACTIVE",
+      "action": "activate",
+      "labels": {
+        "en": "Activated",
+        "hi": "सक्रिय",
+        "mr": "सक्रिय"
+      }
+    },
+    {
+      "from": "INACTIVE",
+      "to": "PENDING_CHANNEL_CONFIRMATION",
+      "action": "activate",
+      "labels": {
+        "en": "Activated, channel to confirm",
+        "hi": "सक्रिय, चैनल की पुष्टि बाकी",
+        "mr": "सक्रिय, चॅनेल पुष्टी बाकी"
+      }
+    },
+    {
+      "from": "INACTIVE",
+      "to": "DRAFT",
+      "action": "activate",
+      "labels": {
+        "en": "Activated as draft",
+        "hi": "ड्राफ़्ट के रूप में सक्रिय",
+        "mr": "मसुदा म्हणून सक्रिय"
+      }
+    }
+  ],
+  "locationDisclosure": {
+    "currentVersion": "2026-12-v1"
+  }
+}
