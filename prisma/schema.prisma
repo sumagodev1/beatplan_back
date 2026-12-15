@@ -48,6 +48,8 @@ model Tenant {
   entitlementVersion Int          @default(1) @map("entitlement_version")
   /// Bumped on every role / role assignment / scope change (Phase 4); key of the authorization cache.
   authzVersion       Int          @default(1) @map("authz_version")
+  /// Optimistic version of the organization policy (PUT /admin/policies) — its own counter, not config_version (M16)
+  policyVersion      Int          @default(1) @map("policy_version")
   contactName        String?      @map("contact_name")
   contactEmail       String?      @map("contact_email")
   contactPhone       String?      @map("contact_phone")
@@ -603,6 +605,9 @@ model User {
   /// Interim data-scope source (Phase 4 §5) until the Phase 5 hierarchy: the user's manager (same tenant, FK + no
   /// self in raw SQL; cycles refused by the API)
   reportsToUserId              String?    @map("reports_to_user_id") @db.Uuid
+  /// Sync-cursor binding of scoped datasets: +1 when a user with scoped records moves into / out of this user's
+  /// reporting subtree (Phase 4 review M4)
+  scopeVersion                 Int        @default(1) @map("scope_version")
   createdAt                    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -757,6 +762,7 @@ model UserRole {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, roleId])
+  @@index([tenantId, roleId])
   @@map("user_roles")
 }
 
@@ -1428,9 +1434,35 @@ model NavigationItem {
   /// any-of; empty = no permission beyond the surface's portal access
   permissionKeys String[] @default([]) @map("permission_keys")
   moduleKey      String?  @map("module_key")
+  /// Shared any-of set (permission_gates.key); when set it replaces permission_keys (single source with sync)
+  gateKey        String?  @map("gate_key")
   isActive       Boolean  @default(true) @map("is_active")
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@id([surface, key], name: "surface_key")
   @@map("navigation_items")
+}
+
+/// Navigation surfaces (platform data, Phase 4 review M5): the portal permission that opens a surface and its item cap
+/// (mobile tabs: 4, the rest overflows into `overflow_surface`).
+model NavigationSurface {
+  key                 String   @id
+  accessPermissionKey String   @map("access_permission_key")
+  maxItems            Int?     @map("max_items")
+  overflowSurface     String?  @map("overflow_surface")
+  sortOrder           Int      @default(0) @map("sort_order")
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("navigation_surfaces")
+}
+
+/// Any-of permission sets shared by sync push / pull and navigation (platform data, Phase 4 review M5). The code keeps
+/// only the gate keys (contract identifiers); which permissions open a gate is data.
+model PermissionGate {
+  key         String   @id
+  anyOf       String[] @default([]) @map("any_of")
+  description String?
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("permission_gates")
 }

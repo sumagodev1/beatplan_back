@@ -191,7 +191,8 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     default: 1,
     label: 'Devices per user',
     min: 1,
-    max: 5,
+    // The ONE upper bound of the device limit (review M10): the Phase 1–3 security policy allowed 20.
+    max: 20,
     integer: true,
     legacyKey: 'device.maxPerUser',
   },

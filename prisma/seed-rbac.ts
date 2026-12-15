@@ -808,6 +808,26 @@ export const SYSTEM_ROLE_TEMPLATE_KEYS = ['FIELD_EMPLOYEE', 'MANAGER', 'ORG_ADMI
 // ───────────────────────────── Role state machine (§3) ─────────────────────────────
 
 export const ROLE_STATUS_TRANSITIONS: { from: string; to: string; action: string; labels: L3 }[] = [
+  // Edits that keep the state (review L3: same-state edits are rows too, never an implicit skip).
+  ...(['DRAFT', 'PENDING_CHANNEL_CONFIRMATION', 'ACTIVE', 'RECONFIRMATION_REQUIRED', 'INACTIVE'] as const).map((st) => ({
+    from: st,
+    to: st,
+    action: 'permissions_changed',
+    labels: L('Edited', 'संपादित', 'संपादित'),
+  })),
+  // Plan / module change recalculated the channel (review M8).
+  {
+    from: 'ACTIVE',
+    to: 'RECONFIRMATION_REQUIRED',
+    action: 'modules_changed',
+    labels: L('Plan changed, channel to reconfirm', 'प्लान बदला, चैनल की पुनः पुष्टि', 'प्लॅन बदलला, चॅनेल पुन्हा पुष्टी'),
+  },
+  {
+    from: 'RECONFIRMATION_REQUIRED',
+    to: 'ACTIVE',
+    action: 'modules_changed',
+    labels: L('Plan changed, channel back to confirmed', 'प्लान बदला, चैनल पुष्टि पर वापस', 'प्लॅन बदलला, चॅनेल पुष्टीवर परत'),
+  },
   {
     from: 'DRAFT',
     to: 'PENDING_CHANNEL_CONFIRMATION',
@@ -873,6 +893,53 @@ export const ROLE_STATUS_TRANSITIONS: { from: string; to: string; action: string
   },
 ];
 
+// ───────────────────────────── Permission gates + navigation surfaces (review M5) ─────────────────────────────
+
+/**
+ * Any-of permission sets (PHASE4_CONTRACT §11) — ONE source for sync push / pull and the mobile navigation. The code
+ * names gates by key only (src/rbac/permission-keys.ts GATE); the first key is the one reported in details.permission.
+ */
+export const PERMISSION_GATES: { key: string; anyOf: string[]; description: string }[] = [
+  {
+    key: 'mobile.customers',
+    anyOf: ['customer.record.view', 'customer.field.create', 'visit.record.create'],
+    description: 'Outlets list / customers pull',
+  },
+  { key: 'mobile.visits', anyOf: ['visit.record.view', 'visit.record.create'], description: 'Today / visits pull' },
+  { key: 'mobile.attendance', anyOf: ['att.record.view', 'att.record.mark'], description: 'Attendance / pull' },
+  {
+    key: 'mobile.customer.create',
+    anyOf: ['customer.field.create', 'customer.record.create'],
+    description: 'Add outlet (push CREATE)',
+  },
+  {
+    key: 'mobile.customer.edit',
+    anyOf: ['customer.record.edit', 'customer.field.create'],
+    description: 'Edit outlet (push UPDATE / DELETE / ACTION)',
+  },
+  {
+    key: 'mobile.visit.create',
+    anyOf: ['visit.record.create', 'visit.unplanned.create'],
+    description: 'Start a visit (push CREATE)',
+  },
+  { key: 'mobile.visit.edit', anyOf: ['visit.record.create'], description: 'Visit steps (push UPDATE / ACTION)' },
+  { key: 'mobile.attendance.mark', anyOf: ['att.record.mark'], description: 'Mark attendance (push)' },
+];
+
+/** Navigation surfaces: portal permission that opens the surface + item cap (mobile: 4 tabs, rest → drawer). */
+export const NAVIGATION_SURFACES: {
+  key: 'WEB_ORG' | 'WEB_MANAGER' | 'WEB_EMPLOYEE' | 'MOBILE_TAB' | 'MOBILE_DRAWER';
+  access: string;
+  maxItems?: number;
+  overflow?: string;
+}[] = [
+  { key: 'WEB_ORG', access: 'portal.org.access' },
+  { key: 'WEB_MANAGER', access: 'portal.manager.access' },
+  { key: 'WEB_EMPLOYEE', access: 'portal.employee.access' },
+  { key: 'MOBILE_TAB', access: 'portal.mobile.access', maxItems: 4, overflow: 'MOBILE_DRAWER' },
+  { key: 'MOBILE_DRAWER', access: 'portal.mobile.access' },
+];
+
 // ───────────────────────────── Navigation (§8) ─────────────────────────────
 
 type NavSeed = {
@@ -883,6 +950,8 @@ type NavSeed = {
   icon?: string;
   route?: string;
   perms?: string[];
+  /** Shared any-of set (PERMISSION_GATES key) — replaces `perms` (single source with sync push / pull). */
+  gate?: string;
   module?: string;
 };
 const N = (
@@ -1236,13 +1305,13 @@ export const NAVIGATION: NavSeed[] = [
   N('MOBILE_TAB', 'today', L('Today', 'आज', 'आज'), {
     icon: 'today',
     route: 'today',
-    perms: ['visit.record.create', 'visit.record.view'],
+    gate: 'mobile.visits',
     module: 'visits',
   }),
   N('MOBILE_TAB', 'outlets', L('Outlets', 'आउटलेट', 'आउटलेट'), {
     icon: 'storefront',
     route: 'outlets',
-    perms: ['customer.record.view', 'customer.field.create', 'visit.record.create'],
+    gate: 'mobile.customers',
     module: 'customers',
   }),
   N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync' }),
@@ -1250,7 +1319,7 @@ export const NAVIGATION: NavSeed[] = [
   N('MOBILE_DRAWER', 'attendance', L('Attendance', 'उपस्थिति', 'उपस्थिती'), {
     icon: 'calendar',
     route: 'attendance',
-    perms: ['att.record.mark', 'att.record.view'],
+    gate: 'mobile.attendance',
     module: 'attendance',
   }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),
@@ -1328,6 +1397,19 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       update: { labels: tr.labels },
     });
   }
+  for (const g of PERMISSION_GATES) {
+    const data = { anyOf: g.anyOf, description: g.description };
+    await prisma.permissionGate.upsert({ where: { key: g.key }, create: { key: g.key, ...data }, update: data });
+  }
+  for (const [i, sf] of NAVIGATION_SURFACES.entries()) {
+    const data = {
+      accessPermissionKey: sf.access,
+      maxItems: sf.maxItems ?? null,
+      overflowSurface: sf.overflow ?? null,
+      sortOrder: (i + 1) * 10,
+    };
+    await prisma.navigationSurface.upsert({ where: { key: sf.key }, create: { key: sf.key, ...data }, update: data });
+  }
   const order = new Map<string, number>();
   for (const n of NAVIGATION) {
     const scope = `${n.surface}:${n.parent ?? ''}`;
@@ -1340,7 +1422,8 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       icon: n.icon ?? null,
       route: n.route ?? null,
       order: o,
-      permissionKeys: n.perms ?? [],
+      permissionKeys: n.gate ? [] : (n.perms ?? []),
+      gateKey: n.gate ?? null,
       moduleKey: n.module ?? null,
       isActive: true,
     };
@@ -1348,6 +1431,21 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       where: { surface_key: { surface: n.surface, key: n.key } },
       create: { key: n.key, ...data },
       update: data,
+    });
+  }
+  // Rows removed from the seed are switched off (never deleted: roles / history may still name them) — review L10.
+  await prisma.permissionCatalogue.updateMany({
+    where: { key: { notIn: PERMISSIONS.map((p) => p.key) } },
+    data: { isActive: false },
+  });
+  await prisma.roleTemplate.updateMany({
+    where: { key: { notIn: ROLE_TEMPLATES.map((t) => t.key) } },
+    data: { isActive: false },
+  });
+  for (const sf of NAVIGATION_SURFACES) {
+    await prisma.navigationItem.updateMany({
+      where: { surface: sf.key, key: { notIn: NAVIGATION.filter((n) => n.surface === sf.key).map((n) => n.key) } },
+      data: { isActive: false },
     });
   }
 }
