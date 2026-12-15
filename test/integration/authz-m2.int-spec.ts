@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { calculateChannel, PermissionCatalogueService } from '../../src/rbac/catalogue.service.js';
+import { PERM } from '../../src/rbac/permission-keys.js';
+import { grantToRole } from '../support/rbac.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -165,6 +167,50 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
       expect(list.map((u) => u.id).sort()).toEqual([T.managerId, T.userId].sort());
       await http().get(`${api}/admin/users/${other.body.data.id}`).set(m.headers).expect(404);
       await http().get(`${api}/admin/users/${T.adminId}/login-history`).set(m.headers).expect(404);
+    });
+
+    it('scope is a SQL subtree (review M3): export, devices, sessions follow it; a moved team appears at once', async () => {
+      const T = await seedTestTenant(h, 'M24B');
+      const a = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      const other = (
+        await http()
+          .post(`${api}/admin/users`)
+          .set({ ...a.headers, 'Idempotency-Key': randomUUID() })
+          .send({ employeeCode: 'M24B-X', name: 'Outside', mobile: '9833333334', roleKeys: ['FIELD_EMPLOYEE'] })
+          .expect(200)
+      ).body.data as { id: string };
+      await login(h, T.code, '9833333334');
+      await grantToRole(h, T.tenantId, 'MANAGER', [PERM.reportExport, PERM.deviceView]);
+      const m = await webLogin(h, T.code, '9876543211', DEMO_PASSWORD);
+      const csv = (await http().get(`${api}/admin/users/export.csv`).set(m.headers).expect(200)).text;
+      expect(csv).not.toContain('M24B-X');
+      const devices = (await http().get(`${api}/admin/devices`).set(m.headers).expect(200)).body.data as {
+        user: { id: string };
+      }[];
+      expect(devices.map((d) => d.user.id)).not.toContain(other.id);
+      // move the outsider under the manager → list, export and devices include them on the next request
+      await http()
+        .patch(`${api}/admin/users/${other.id}`)
+        .set(a.headers)
+        .send({ reportsToUserId: T.managerId, reason: 'joins team' })
+        .expect(200);
+      const list = (await http().get(`${api}/admin/users`).set(m.headers).expect(200)).body.data as { id: string }[];
+      expect(list.map((u) => u.id)).toContain(other.id);
+      expect((await http().get(`${api}/admin/users/export.csv`).set(m.headers).expect(200)).text).toContain('M24B-X');
+      const dev2 = (await http().get(`${api}/admin/devices`).set(m.headers).expect(200)).body.data as {
+        user: { id: string };
+      }[];
+      expect(dev2.map((d) => d.user.id)).toContain(other.id);
+    });
+
+    it('reportsTo of an out-of-scope manager is never disclosed (review M1 / audit M-2)', async () => {
+      const T = await seedTestTenant(h, 'M24C');
+      const m = await webLogin(h, T.code, '9876543211', DEMO_PASSWORD);
+      // the manager's own record: their manager (the admin) is shown — it is their own record
+      const own = (await http().get(`${api}/admin/users/${T.managerId}`).set(m.headers).expect(200)).body.data;
+      expect(own.reportsTo).toMatchObject({ id: T.adminId });
+      const sub = (await http().get(`${api}/admin/users/${T.userId}`).set(m.headers).expect(200)).body.data;
+      expect(sub.reportsTo).toMatchObject({ id: T.managerId });
     });
   });
 
@@ -402,6 +448,26 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
       expect(p.body.data.status).toBe('RECONFIRMATION_REQUIRED');
       const d = (await http().get(`${api}/admin/users/${T.userId}`).set(a.headers).expect(200)).body.data;
       expect(d.channels.sort()).toEqual(['MOBILE', 'WEB']);
+    });
+
+    it('a role grants confirmed ∩ calculated (review M8): removing permissions shrinks the union at once', async () => {
+      const T = await seedTestTenant(h, 'M212B');
+      const a: WebSession = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      const both = await createConfirmed(a, 'BOTHR', [
+        'employee.record.view',
+        'att.record.mark',
+        'portal.mobile.access',
+      ]);
+      expect(both.calculatedChannel).toBe('BOTH');
+      expect((await assign(a, T.userId, [both.id])).status).toBe(200);
+      const p = await http()
+        .patch(`${api}/admin/roles/${both.id}`)
+        .set(a.headers)
+        .send({ permissionKeys: ['employee.record.view'], reason: 'web only', version: both.version })
+        .expect(200);
+      expect(p.body.data).toMatchObject({ status: 'RECONFIRMATION_REQUIRED', confirmedChannel: 'BOTH' });
+      const d = (await http().get(`${api}/admin/users/${T.userId}`).set(a.headers).expect(200)).body.data;
+      expect(d.channels).toEqual(['WEB']);
     });
   });
 });

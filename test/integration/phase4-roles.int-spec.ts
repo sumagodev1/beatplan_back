@@ -266,13 +266,14 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
     expect(m.roles.find((x: { key: string }) => x.key === 'ORG_ADMIN').permissionKeys).toContain('role.record.manage');
   });
 
-  it('role change revokes sessions on a channel the holders lost; RECONFIRMATION keeps the previous channel', async () => {
+  it('role change revokes sessions on a channel the holders lost (granted channel = confirmed ∩ calculated, M8)', async () => {
     const R = await seedTestTenant(h, 'RREV');
     const a = await webLogin(h, R.code, R.adminEmail, DEMO_PASSWORD);
     const mgrMobile = await login(h, R.code, '9876543211');
     await h.http().get(`${api}/mobile/bootstrap`).set(mgrMobile.headers).expect(200);
     let mgr = ((await get('/roles', a).expect(200)).body.data as Role[]).find((x) => x.key === 'MANAGER')!;
-    // Web-only permissions → calculated WEB ≠ confirmed BOTH → RECONFIRMATION_REQUIRED; mobile still works.
+    // Web-only permissions → calculated WEB ≠ confirmed BOTH → RECONFIRMATION_REQUIRED. Removed permissions vanish at
+    // once, so the channel they opened goes too: the mobile session is revoked now, not at confirmation.
     const p = await h
       .http()
       .patch(`${api}/admin/roles/${mgr.id}`)
@@ -284,15 +285,8 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
       })
       .expect(200);
     mgr = p.body.data;
-    expect(mgr).toMatchObject({ status: 'RECONFIRMATION_REQUIRED', confirmedChannel: 'BOTH', revokedSessions: 0 });
-    await h.http().get(`${api}/mobile/bootstrap`).set(mgrMobile.headers).expect(200);
-    const c = await post(
-      `/roles/${mgr.id}/confirm-channel`,
-      { channel: 'WEB', reason: 'confirm', version: mgr.version },
-      a,
-    );
-    expect(c.status).toBe(200);
-    expect(c.body.data.revokedSessions).toBeGreaterThanOrEqual(1);
+    expect(mgr).toMatchObject({ status: 'RECONFIRMATION_REQUIRED', confirmedChannel: 'BOTH' });
+    expect(p.body.data.revokedSessions).toBeGreaterThanOrEqual(1);
     const gone = await h.http().get(`${api}/mobile/bootstrap`).set(mgrMobile.headers);
     expect(gone.status).toBe(401);
     expect(gone.body.error.details.reason).toBe('SESSION_REVOKED');
@@ -303,6 +297,47 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
       .send({ orgCode: R.code, identifier: '9876543211', password: DEMO_PASSWORD });
     expect(relog.status).toBe(403);
     expect(relog.body.error.code).toBe('CHANNEL_NOT_ALLOWED');
+    const c = await post(
+      `/roles/${mgr.id}/confirm-channel`,
+      { channel: 'WEB', reason: 'confirm', version: mgr.version },
+      a,
+    );
+    expect(c.status).toBe(200);
+    expect(c.body.data).toMatchObject({ status: 'ACTIVE', confirmedChannel: 'WEB', revokedSessions: 0 });
+  });
+
+  it('widening a role keeps the previous confirmed channel until the Org Admin confirms (F.6)', async () => {
+    const R = await seedTestTenant(h, 'RWID');
+    const a = await webLogin(h, R.code, R.adminEmail, DEMO_PASSWORD);
+    const web = (
+      await post(
+        '/roles',
+        { key: 'DESK', name: 'Desk', dataScope: 'OWN', permissionKeys: ['employee.record.view'], reason: 'x' },
+        a,
+      )
+    ).body.data as Role;
+    const ok = await post(`/roles/${web.id}/confirm-channel`, { channel: 'WEB', reason: 'x', version: web.version }, a);
+    expect(ok.status).toBe(200);
+    const d = (await h.http().get(`${api}/admin/users/${R.userId}`).set(a.headers).expect(200)).body.data;
+    await h
+      .http()
+      .put(`${api}/admin/users/${R.userId}/roles`)
+      .set(a.headers)
+      .send({ roleIds: [ok.body.data.id], reason: 'desk only', version: d.version })
+      .expect(200);
+    const wide = await h
+      .http()
+      .patch(`${api}/admin/roles/${web.id}`)
+      .set(a.headers)
+      .send({
+        permissionKeys: ['employee.record.view', 'portal.mobile.access', 'att.record.mark'],
+        reason: 'x',
+        version: ok.body.data.version,
+      });
+    expect(wide.status).toBe(200);
+    expect(wide.body.data).toMatchObject({ status: 'RECONFIRMATION_REQUIRED', confirmedChannel: 'WEB' });
+    const u = (await h.http().get(`${api}/admin/users/${R.userId}`).set(a.headers).expect(200)).body.data;
+    expect(u.channels).toEqual(['WEB']);
   });
 
   it('authorization: a user without role.record.view → 403 FORBIDDEN details.permission; other tenant → 404', async () => {

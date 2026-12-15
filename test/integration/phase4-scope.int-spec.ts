@@ -93,7 +93,11 @@ describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, 
     const m = await detail(admin, T.managerId);
     const cyc = await patch(admin, T.managerId, { reportsToUserId: T.userId, reason: 'x', version: m.version });
     expect(cyc.status).toBe(400);
-    expect(cyc.body.error).toMatchObject({ code: 'VALIDATION_FAILED', details: { reason: 'CYCLE' } });
+    // Standard issues list with path (review L2).
+    expect(cyc.body.error).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'reportsToUserId', message: 'CYCLE', reason: 'CYCLE' }],
+    });
     const self = await patch(admin, T.managerId, { reportsToUserId: T.managerId, reason: 'x', version: m.version });
     expect(self.status).toBe(400);
     const O = await seedTestTenant(h, 'SCPO');
