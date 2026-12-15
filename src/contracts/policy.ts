@@ -26,6 +26,8 @@ export const PolicyFieldView = z
     max: z.number().nullable(),
     integer: z.boolean(),
     unit: z.string().nullable(),
+    /** organization-level only: never accepted in role or employee overrides */
+    orgOnly: z.boolean(),
     default: z.union([z.boolean(), z.number(), z.string()]),
     labels: LanguageLabels,
   })

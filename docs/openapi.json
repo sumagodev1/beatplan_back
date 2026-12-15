@@ -3693,7 +3693,44 @@
     "/api/v1/admin/audit-logs/export.csv": {
       "get": {
         "operationId": "AdminController_auditLogExport",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "actorUserId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entityId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "entity",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "action",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -21430,6 +21467,9 @@
             "nullable": true,
             "type": "string"
           },
+          "orgOnly": {
+            "type": "boolean"
+          },
           "default": {
             "anyOf": [
               {
@@ -21456,6 +21496,7 @@
           "max",
           "integer",
           "unit",
+          "orgOnly",
           "default",
           "labels"
         ]

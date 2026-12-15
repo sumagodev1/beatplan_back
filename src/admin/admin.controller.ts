@@ -260,6 +260,12 @@ export class AdminController {
       'CSV export of the audit trail (same filters and scope; needs audit.log.export too; > EXPORT_MAX_ROWS → 400 ' +
       'TOO_MANY_ROWS); audited audit.exported',
   })
+  @ApiQuery({ name: 'action', required: false })
+  @ApiQuery({ name: 'entity', required: false })
+  @ApiQuery({ name: 'entityId', required: false })
+  @ApiQuery({ name: 'actorUserId', required: false })
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
   async auditLogExport(@Auth() auth: AuthContext, @Query() query: unknown, @Res() res: Response) {
     const q = parseOrThrow(AdminAuditQuery, query);
     const r = await this.auditLogs.list(auth, q, { export: true });
