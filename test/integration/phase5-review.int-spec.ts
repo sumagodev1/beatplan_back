@@ -549,6 +549,77 @@ describeDb('Phase 5 — review regressions', () => {
     }, 600_000);
   });
 
+  describe('level active / inactive (P5-S4)', () => {
+    it('only an empty level can be deactivated; no node is created on an inactive level; audited', async () => {
+      const { T, admin, team } = await setup('RVLA');
+      await h.owner.tenant.update({ where: { id: T.tenantId }, data: { maxHierarchyLevels: 6 } });
+      await post(admin, '/trees/ORG_REPORTING/levels', { key: 'BEAT', labels: { en: 'Beat' }, reason: 'x' }).expect(
+        200,
+      );
+      const lv = (await get(admin, '/trees/ORG_REPORTING/levels').expect(200)).body.data as {
+        id: string;
+        key: string;
+        version: number;
+        active: boolean;
+      }[];
+      const teamLevel = lv.find((l) => l.key === 'TEAM')!;
+      const beat = lv.find((l) => l.key === 'BEAT')!;
+      // a level with nodes → 409 LEVEL_IN_USE pointing to the restructure operations
+      const inUse = await patch(admin, `/trees/ORG_REPORTING/levels/${teamLevel.id}`, {
+        active: false,
+        reason: 'x',
+        version: teamLevel.version,
+      });
+      expect(inUse.status).toBe(409);
+      expect(inUse.body.error.details).toMatchObject({
+        reason: 'LEVEL_IN_USE',
+        nodes: 1,
+        operations: ['COLLAPSE_MIDDLE_LEVEL', 'REMOVE_LEVEL'],
+      });
+      // the empty BEAT level can be deactivated; then no node can be created on it
+      const off = (
+        await patch(admin, `/trees/ORG_REPORTING/levels/${beat.id}`, {
+          active: false,
+          reason: 'not yet',
+          version: beat.version,
+        }).expect(200)
+      ).body.data as { active: boolean; version: number };
+      expect(off.active).toBe(false);
+      const node = { treeKey: 'ORG_REPORTING', parentId: team, code: 'B1', name: 'Beat 1', reason: 'x' };
+      const refused = await post(admin, '/nodes', node);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.details).toMatchObject({ reason: 'LEVEL_INACTIVE', levelId: beat.id });
+      // stale version → 409; reactivate → nodes allowed again; order unchanged
+      expect(
+        (await patch(admin, `/trees/ORG_REPORTING/levels/${beat.id}`, { active: true, reason: 'x', version: 1 }))
+          .status,
+      ).toBe(409);
+      await patch(admin, `/trees/ORG_REPORTING/levels/${beat.id}`, {
+        active: true,
+        reason: 'now',
+        version: off.version,
+      }).expect(200);
+      await post(admin, '/nodes', node).expect(200);
+      const keys = ((await get(admin, '/trees/ORG_REPORTING/levels').expect(200)).body.data as { key: string }[]).map(
+        (l) => l.key,
+      );
+      expect(keys).toEqual(lv.map((l) => l.key));
+      const audit = await h.owner.auditLog.findMany({
+        where: {
+          tenantId: T.tenantId,
+          entityId: beat.id,
+          action: { in: ['hierarchy.level.deactivated', 'hierarchy.level.reactivated'] },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { action: true, reason: true },
+      });
+      expect(audit).toEqual([
+        { action: 'hierarchy.level.deactivated', reason: 'not yet' },
+        { action: 'hierarchy.level.reactivated', reason: 'now' },
+      ]);
+    });
+  });
+
   describe('navigation (Phase 5 web routes)', () => {
     it('Org Admin menu holds the tree builder, assignments, restructuring and the territory tree', async () => {
       const { admin } = await setup('RVNAV');

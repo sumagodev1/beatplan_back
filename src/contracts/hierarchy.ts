@@ -96,6 +96,12 @@ export const LevelUpdateRequest = z
     settings: LevelSettings.optional(),
     publish: z.boolean().optional(),
     discardDraft: z.boolean().optional(),
+    /**
+     * Deactivate (false) / reactivate (true) a level. Only a level without live nodes can be deactivated (409 CONFLICT
+     * reason LEVEL_IN_USE — take a level with nodes out with COLLAPSE_MIDDLE_LEVEL / REMOVE_LEVEL); no node can be
+     * created on an inactive level. Levels are never reordered here (restructure operations do that).
+     */
+    active: z.boolean().optional(),
     reason: Reason,
     version: Version,
   })

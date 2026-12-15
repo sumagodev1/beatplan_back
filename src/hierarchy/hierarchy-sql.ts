@@ -278,10 +278,11 @@ export async function liveLevels(db: Db, treeKey: string) {
       level_order: number;
       labels: Record<string, string>;
       settings: Record<string, unknown>;
+      active: boolean;
       position: number;
     }[]
   >`
-    SELECT l.id::text, l.key, l.level_order, l.labels, l.settings,
+    SELECT l.id::text, l.key, l.level_order, l.labels, l.settings, l.active,
            (row_number() OVER (ORDER BY l.level_order))::int AS position
       FROM hierarchy_levels l WHERE l.tree_key = ${treeKey} AND l.removed_at IS NULL
      ORDER BY l.level_order`;

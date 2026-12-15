@@ -1054,9 +1054,26 @@ export class HierarchyService {
       if (!level) throw new AppError('NOT_FOUND', 'Level not found');
       if (level.version !== input.version) throw this.versionConflict(level.version);
       const position = (await liveLevels(tx, treeKey)).findIndex((l) => l.id === id) + 1;
-      const before = { labels: level.labels, settings: level.settings, draftSettings: level.draftSettings };
+      const before = {
+        labels: level.labels,
+        settings: level.settings,
+        draftSettings: level.draftSettings,
+        active: level.active,
+      };
       const data: Prisma.HierarchyLevelUpdateInput = { version: { increment: 1 } };
       if (input.labels) data.labels = { ...labelsOf(level.labels), ...input.labels };
+      const activeChanged = input.active !== undefined && input.active !== level.active;
+      if (activeChanged && input.active === false) {
+        const nodes = await tx.hierarchyNode.count({ where: { levelId: id, deletedAt: null } });
+        if (nodes > 0) {
+          throw new AppError(
+            'CONFLICT',
+            'Only a level without nodes can be deactivated; use COLLAPSE_MIDDLE_LEVEL or REMOVE_LEVEL to take it out',
+            { reason: 'LEVEL_IN_USE', nodes, operations: ['COLLAPSE_MIDDLE_LEVEL', 'REMOVE_LEVEL'] },
+          );
+        }
+      }
+      if (activeChanged) data.active = input.active;
       if (input.discardDraft) data.draftSettings = Prisma.DbNull;
       let draft = input.settings ?? null;
       if (input.settings) {
@@ -1087,19 +1104,34 @@ export class HierarchyService {
       const after = await tx.hierarchyLevel.findUniqueOrThrow({ where: { id } });
       await this.finishWrite(ctx, {
         treeKey,
-        action: published ? 'level.settings_published' : input.settings ? 'level.settings_drafted' : 'level.updated',
+        action: published
+          ? 'level.settings_published'
+          : input.settings
+            ? 'level.settings_drafted'
+            : activeChanged
+              ? input.active
+                ? 'level.reactivated'
+                : 'level.deactivated'
+              : 'level.updated',
         entity: 'hierarchy_level',
         entityId: id,
         summary: published
           ? `Settings of level ${level.key} published`
           : input.settings
             ? `Draft settings of level ${level.key} saved`
-            : `Level ${level.key} renamed`,
-        params: { levelId: id, levelKey: level.key, labels: after.labels },
+            : activeChanged
+              ? `Level ${level.key} ${input.active ? 'reactivated' : 'deactivated'}`
+              : `Level ${level.key} renamed`,
+        params: { levelId: id, levelKey: level.key, labels: after.labels, active: after.active },
         affected: {},
         reason: input.reason,
         before,
-        after: { labels: after.labels, settings: after.settings, draftSettings: after.draftSettings },
+        after: {
+          labels: after.labels,
+          settings: after.settings,
+          draftSettings: after.draftSettings,
+          active: after.active,
+        },
         sensitive: published,
       });
       const [view] = await this.levelViews(tx, treeKey, id);
@@ -1137,6 +1169,12 @@ export class HierarchyService {
     const levels = await liveLevels(tx, treeKey);
     const idx = levels.findIndex((l) => l.id === levelId);
     if (idx < 0) throw new AppError('VALIDATION_FAILED', 'Unknown level', [{ path: 'levelId', message: 'unknown' }]);
+    if (!levels[idx]!.active) {
+      throw new AppError('CONFLICT', 'The level is inactive; reactivate it before adding nodes', {
+        reason: 'LEVEL_INACTIVE',
+        levelId,
+      });
+    }
     if (!parentId) {
       if (idx !== 0) {
         throw new AppError('INVALID_TRANSITION', 'Only nodes of the top level can be roots', {
