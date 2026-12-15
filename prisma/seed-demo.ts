@@ -155,12 +155,19 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   for (const r of SYSTEM_ROLES) {
     const id = k(`role:${r.key.toLowerCase()}`);
     roleIds[r.key] = id;
+    // System roles: ACTIVE with confirmed = calculated channel (Org Admin web, Manager both, Field Employee mobile).
     const data = {
       tenantId,
       key: r.key,
       name: r.name,
-      channel: r.channel,
       permissionKeys: [...r.permissionKeys],
+      dataScope: r.dataScope,
+      status: 'ACTIVE' as const,
+      calculatedChannel: r.channel,
+      confirmedChannel: r.channel,
+      confirmedAt: new Date(),
+      templateKey: r.key,
+      deletedAt: null,
       isSystem: true,
     };
     await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
@@ -205,6 +212,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       mobile: p.mobile,
       email: p.email,
       status: 'ACTIVE' as const,
+      // Demo / test users have accepted the background-location disclosure (Phase 4 §7) so field actions work.
+      locationDisclosureAcceptedAt: new Date('2026-01-01T00:00:00Z'),
+      locationDisclosureVersion: 'seed',
     };
     await prisma.user.upsert({ where: { id }, create: { id, ...data }, update: data });
     await prisma.userCredential.upsert({

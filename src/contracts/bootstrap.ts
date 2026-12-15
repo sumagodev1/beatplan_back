@@ -40,7 +40,17 @@ export const BootstrapResponse = z
     }),
     /** Enabled entitlement module keys (plan + add-ons + overrides); empty when the subscription has expired */
     modules: z.array(z.string()),
+    /** Effective permission keys (union of the user's ACTIVE / RECONFIRMATION_REQUIRED roles, plan modules only) */
     permissions: z.array(z.string()),
+    /** Phase 4 §8 */
+    channels: z.array(z.enum(['WEB', 'MOBILE'])),
+    dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+    roles: z.array(z.object({ key: z.string(), name: z.string() })),
+    /** tenants.authz_version (also in the device heartbeat) */
+    authzVersion: z.number().int(),
+    /** true until POST /mobile/me/location-disclosure; field sync operations are BLOCKED_BY_POLICY meanwhile */
+    mustAcceptLocationDisclosure: z.boolean(),
+    /** Phase 1–3 flat policies (kept for older app builds; the effective policy is `policy`) */
     policies: TenantPolicies,
     workflows: z.object({ visit: WorkflowDefinition }),
   })

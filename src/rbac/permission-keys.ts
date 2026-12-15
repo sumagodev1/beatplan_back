@@ -4,6 +4,7 @@
  * them is tenant data, never code. A key listed here must exist in the catalogue (unit test).
  */
 export const PERM = {
+  mobileAccess: 'portal.mobile.access',
   orgProfileView: 'org.profile.view',
   orgProfileManage: 'org.profile.manage',
   orgPolicyManage: 'org.policy.manage',
@@ -29,3 +30,33 @@ export const PERM = {
   auditView: 'audit.log.view',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
+
+/**
+ * Any-of permission sets of each sync push operation and pull dataset (PHASE4_CONTRACT §11 — the same sets gate the
+ * mobile screens). A Mobile-only field role holds the MOBILE keys; web / both roles hold the record keys.
+ */
+export const SYNC_PUSH_PERMISSIONS: Record<'customer' | 'visit' | 'attendance', Record<string, readonly string[]>> = {
+  customer: {
+    CREATE: [PERM.customerFieldCreate, PERM.customerCreate],
+    UPDATE: [PERM.customerEdit, PERM.customerFieldCreate],
+    DELETE: [PERM.customerEdit, PERM.customerFieldCreate],
+    ACTION: [PERM.customerEdit, PERM.customerFieldCreate],
+  },
+  visit: {
+    CREATE: [PERM.visitExecute, PERM.visitUnplanned],
+    UPDATE: [PERM.visitExecute],
+    DELETE: [PERM.visitExecute],
+    ACTION: [PERM.visitExecute],
+  },
+  attendance: {
+    CREATE: [PERM.attendanceMark],
+    UPDATE: [PERM.attendanceMark],
+    DELETE: [PERM.attendanceMark],
+    ACTION: [PERM.attendanceMark],
+  },
+};
+export const SYNC_PULL_PERMISSIONS: Record<'customers' | 'visits' | 'attendance', readonly string[]> = {
+  customers: [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute],
+  visits: [PERM.visitView, PERM.visitExecute],
+  attendance: [PERM.attendanceView, PERM.attendanceMark],
+};

@@ -13,7 +13,6 @@ export const Idempotent = () => SetMetadata(IDEMPOTENT, true);
 
 export const IS_PLATFORM = 'beatplan:isPlatform';
 export const ALLOW_ARCHIVED_WRITE = 'beatplan:allowArchivedWrite';
-export const REQUIRE_ROLES = 'beatplan:requireRoles';
 export const PLATFORM_ROLES = 'beatplan:platformRoles';
 
 /**
@@ -23,11 +22,6 @@ export const PLATFORM_ROLES = 'beatplan:platformRoles';
 export const PlatformRoute = () => SetMetadata(IS_PLATFORM, true);
 /** Write allowed for an ARCHIVED (read-only) organization — session / device housekeeping only. */
 export const AllowArchivedWrite = () => SetMetadata(ALLOW_ARCHIVED_WRITE, true);
-/**
- * Tenant role keys required (any of). Interim authorization until the Phase 4 permission engine; role keys are
- * seeded data (see DECISIONS_LOG).
- */
-export const RequireRoles = (...roleKeys: string[]) => SetMetadata(REQUIRE_ROLES, roleKeys);
 /** Platform role keys required (any of). */
 export const PlatformRoles = (...roleKeys: string[]) => SetMetadata(PLATFORM_ROLES, roleKeys);
 

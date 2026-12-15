@@ -287,6 +287,38 @@ export const AdminUserRow = z
   })
   .meta({ id: 'AdminUserRow' });
 export const AdminUserList = z.array(AdminUserRow).meta({ id: 'AdminUserList' });
+
+/** Phase 4 §4 — user detail with roles (any status, so an admin sees a role awaiting confirmation) and the union. */
+export const AdminUserDetail = AdminUserRow.extend({
+  roles: z.array(
+    z.object({
+      id: z.uuid(),
+      key: z.string(),
+      name: z.string(),
+      status: z.enum(['DRAFT', 'PENDING_CHANNEL_CONFIRMATION', 'ACTIVE', 'RECONFIRMATION_REQUIRED', 'INACTIVE']),
+      confirmedChannel: z.enum(['WEB', 'MOBILE', 'BOTH']).nullable(),
+    }),
+  ),
+  /** Union of the confirmed channels of the granting roles (F.6) */
+  channels: z.array(z.enum(['WEB', 'MOBILE'])),
+  dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+  permissions: z.array(z.string()),
+  locationDisclosureAcceptedAt: z.string().nullable(),
+  version: z.number().int(),
+}).meta({ id: 'AdminUserDetail' });
+export type AdminUserDetail = z.infer<typeof AdminUserDetail>;
+
+export const AdminUserRolesRequest = z
+  .object({
+    roleIds: z.array(z.uuid()).min(1).max(10),
+    reason: z.string().trim().min(1).max(500),
+    version: z.number().int().min(1),
+  })
+  .strict()
+  .meta({ id: 'AdminUserRolesRequest' });
+export const AdminUserRolesResponse = AdminUserDetail.extend({ revokedSessions: z.number().int() }).meta({
+  id: 'AdminUserRolesResponse',
+});
 export const AdminUserQuery = PageQuery.extend({
   search: z.string().trim().max(100).optional(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'LOCKED', 'SUSPENDED', 'EXITED']).optional(),

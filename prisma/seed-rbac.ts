@@ -7,7 +7,7 @@
  * `customer.field.create` (MOBILE, DECISIONS_LOG 2026-12-15) and the PLATFORM keys of the Super Admin console.
  * Channels follow BUILD_GUIDE I.11.1. hi / mr labels are first drafts for the i18n review.
  */
-import type { PrismaClient } from '../src/generated/prisma/client.js';
+import type { PrismaClient, RoleStatus } from '../src/generated/prisma/client.js';
 
 export type Channel = 'WEB' | 'MOBILE' | 'BOTH' | 'PLATFORM';
 type L3 = { en: string; hi: string; mr: string };
@@ -1243,5 +1243,36 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       catalogueVersion: PERMISSION_CATALOGUE_VERSION,
     };
     await prisma.permissionCatalogue.upsert({ where: { key: p.key }, create: { key: p.key, ...data }, update: data });
+  }
+  for (const t of ROLE_TEMPLATES) {
+    const data = {
+      labels: t.labels,
+      dataScope: t.dataScope,
+      permissionKeys: t.permissionKeys,
+      calculatedChannel: templateChannel(t),
+      platformOnly: t.platformOnly,
+      sortOrder: t.sortOrder,
+      isActive: true,
+    };
+    await prisma.roleTemplate.upsert({ where: { key: t.key }, create: { key: t.key, ...data }, update: data });
+  }
+  for (const tr of ROLE_STATUS_TRANSITIONS) {
+    const where = {
+      fromStatus_toStatus_action: {
+        fromStatus: tr.from as RoleStatus,
+        toStatus: tr.to as RoleStatus,
+        action: tr.action,
+      },
+    };
+    await prisma.roleStatusTransition.upsert({
+      where,
+      create: {
+        fromStatus: tr.from as RoleStatus,
+        toStatus: tr.to as RoleStatus,
+        action: tr.action,
+        labels: tr.labels,
+      },
+      update: { labels: tr.labels },
+    });
   }
 }

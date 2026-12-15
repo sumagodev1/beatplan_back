@@ -133,7 +133,7 @@ export class DevicesService {
             lastSeenAt: new Date(),
           },
         }),
-        tx.tenant.findUnique({ where: { id: auth.tenantId }, select: { configVersion: true } }),
+        tx.tenant.findUnique({ where: { id: auth.tenantId }, select: { configVersion: true, authzVersion: true } }),
       ]),
     );
     return {
@@ -144,6 +144,8 @@ export class DevicesService {
       configurationVersion: await this.versions.configurationVersion(device.platform),
       // Tenant settings version (branding, policies, …): the app re-fetches bootstrap when it changes.
       tenantConfigVersion: tenant?.configVersion ?? 1,
+      // Phase 4: roles / assignments / scopes version — re-fetch bootstrap (permissions, navigation) when it changes.
+      authzVersion: tenant?.authzVersion ?? 1,
       serverTime: new Date().toISOString(),
     };
   }

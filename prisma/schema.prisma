@@ -46,6 +46,8 @@ model Tenant {
   maxHierarchyLevels Int          @default(3) @map("max_hierarchy_levels")
   /// Bumped on every subscription / add-on / override change; key of the entitlement cache.
   entitlementVersion Int          @default(1) @map("entitlement_version")
+  /// Bumped on every role / role assignment / scope change (Phase 4); key of the authorization cache.
+  authzVersion       Int          @default(1) @map("authz_version")
   contactName        String?      @map("contact_name")
   contactEmail       String?      @map("contact_email")
   contactPhone       String?      @map("contact_phone")
@@ -64,15 +66,15 @@ model Tenant {
 
 /// Lifecycle state machine as DATA (I.1 Lifecycle, C-7): only rows here are allowed transitions.
 model TenantStatusTransition {
-  fromStatus      TenantStatus @map("from_status")
-  toStatus        TenantStatus @map("to_status")
+  fromStatus                 TenantStatus @map("from_status")
+  toStatus                   TenantStatus @map("to_status")
   /// Action key shown to Super Admins (activate, suspend, reactivate, expire, archive)
-  action          String
-  revokesSessions Boolean      @default(false) @map("revokes_sessions")
-  requiresReason  Boolean      @default(true) @map("requires_reason")
+  action                     String
+  revokesSessions            Boolean      @default(false) @map("revokes_sessions")
+  requiresReason             Boolean      @default(true) @map("requires_reason")
   /// The organization must hold a current (TRIAL / ACTIVE) subscription to take this transition (e.g. → ACTIVE)
-  requiresActiveSubscription Boolean @default(false) @map("requires_active_subscription")
-  labels          Json         @default("{}")
+  requiresActiveSubscription Boolean      @default(false) @map("requires_active_subscription")
+  labels                     Json         @default("{}")
 
   @@id([fromStatus, toStatus])
   @@map("tenant_status_transitions")
@@ -581,20 +583,25 @@ enum UserStatus {
 }
 
 model User {
-  id                 String     @id @default(uuid()) @db.Uuid
-  tenantId           String     @map("tenant_id") @db.Uuid
-  employeeCode       String     @map("employee_code")
+  id                           String     @id @default(uuid()) @db.Uuid
+  tenantId                     String     @map("tenant_id") @db.Uuid
+  employeeCode                 String     @map("employee_code")
   /// v2.0 column name full_name (A2.9)
-  name               String     @map("full_name")
-  mobile             String
-  email              String?
-  status             UserStatus @default(ACTIVE)
-  failedLoginCount   Int        @default(0) @map("failed_login_count")
-  lockedUntil        DateTime?  @map("locked_until") @db.Timestamptz(3)
-  lastLoginAt        DateTime?  @map("last_login_at") @db.Timestamptz(3)
-  profileConfirmedAt DateTime?  @map("profile_confirmed_at") @db.Timestamptz(3)
-  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  name                         String     @map("full_name")
+  mobile                       String
+  email                        String?
+  status                       UserStatus @default(ACTIVE)
+  failedLoginCount             Int        @default(0) @map("failed_login_count")
+  lockedUntil                  DateTime?  @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt                  DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  profileConfirmedAt           DateTime?  @map("profile_confirmed_at") @db.Timestamptz(3)
+  /// Background-location disclosure accepted on the phone (F.6: MOBILE needs it) and the text version accepted
+  locationDisclosureAcceptedAt DateTime?  @map("location_disclosure_accepted_at") @db.Timestamptz(3)
+  locationDisclosureVersion    String?    @map("location_disclosure_version")
+  /// Row version: +1 on every role / status / scope / override change (authorization cache key, optimistic locking)
+  version                      Int        @default(1)
+  createdAt                    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   /// Partial unique indexes (raw SQL, not expressible here): idx_users_active_mobile (tenant_id, mobile),
   /// idx_users_active_email (tenant_id, lower(email)), idx_users_active_employee_code (tenant_id, lower(employee_code)),
@@ -642,27 +649,99 @@ model LoginHistory {
   @@map("login_history")
 }
 
-/// Minimal role store until the full RBAC engine (Phase 4). Permission keys are data, never code.
+/// Role lifecycle (PHASE4_CONTRACT §3). Technical states; the allowed transitions are DATA (role_status_transitions).
+enum RoleStatus {
+  DRAFT
+  PENDING_CHANNEL_CONFIRMATION
+  ACTIVE
+  RECONFIRMATION_REQUIRED
+  INACTIVE
+}
+
+/// Data scope of a role (F.3.5). PARTNER / PLATFORM are reserved (Phase 12 / platform boundary).
+enum DataScope {
+  OWN
+  REPORTING_SUBTREE
+  TERRITORY_SUBTREE
+  ORG
+}
+
+/// Tenant roles (F.3.5): permissions are catalogue keys (data), the login channel is CALCULATED from them (F.6) and
+/// confirmed by the Org Admin. Only ACTIVE / RECONFIRMATION_REQUIRED roles grant anything.
 model Role {
-  id             String   @id @default(uuid()) @db.Uuid
-  tenantId       String   @map("tenant_id") @db.Uuid
-  key            String
-  name           String
-  permissionKeys String[] @default([]) @map("permission_keys")
-  /// Login channel of the role: WEB / MOBILE / BOTH (until the Phase 4 permission → channel calculation).
-  channel        String   @default("MOBILE")
-  isSystem       Boolean  @default(false) @map("is_system_role")
-  /// Row version (+1 on every change, incl. configuration rollback) for delta sync / optimistic checks.
-  version        Int      @default(1)
-  /// Soft delete (configuration rollback never hard-deletes a role). Key uniqueness is a partial unique index
-  /// roles_tenant_key_live_uq (tenant_id, key) WHERE deleted_at IS NULL — raw SQL in 20261214160100_phase3_review_settings.
-  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String     @id @default(uuid()) @db.Uuid
+  tenantId          String     @map("tenant_id") @db.Uuid
+  key               String
+  name              String
+  description       String?
+  permissionKeys    String[]   @default([]) @map("permission_keys")
+  status            RoleStatus @default(DRAFT)
+  dataScope         DataScope  @default(OWN) @map("data_scope")
+  /// WEB | MOBILE | BOTH | NONE — channelOf(permissions) at the last change
+  calculatedChannel String     @default("NONE") @map("calculated_channel")
+  /// Channel confirmed by the Org Admin (used for login); null until the first confirmation
+  confirmedChannel  String?    @map("confirmed_channel")
+  confirmedAt       DateTime?  @map("confirmed_at") @db.Timestamptz(3)
+  confirmedBy       String?    @map("confirmed_by") @db.Uuid
+  /// Role template (role_templates.key) the role was created from
+  templateKey       String?    @map("template_key")
+  /// Policy precedence between several roles of one user: higher wins per path (§6)
+  policyPriority    Int        @default(0) @map("policy_priority")
+  isSystem          Boolean    @default(false) @map("is_system_role")
+  /// Row version (+1 on every change, incl. configuration rollback) — optimistic locking of role edits.
+  version           Int        @default(1)
+  /// Soft delete. Key uniqueness is a partial unique index roles_tenant_key_live_uq (tenant_id, key) WHERE deleted_at IS NULL.
+  deletedAt         DateTime?  @map("deleted_at") @db.Timestamptz(3)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@index([tenantId, key])
   @@map("roles")
+}
+
+/// Append-only role history (§3): snapshot + actor + reason per change. RLS; UPDATE / DELETE revoked.
+model RoleVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  roleId      String   @map("role_id") @db.Uuid
+  version     Int
+  action      String
+  snapshot    Json
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  reason      String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, roleId, createdAt])
+  @@map("role_versions")
+}
+
+/// Allowed role status transitions (data, platform table; read-only for the API role).
+model RoleStatusTransition {
+  fromStatus RoleStatus @map("from_status")
+  toStatus   RoleStatus @map("to_status")
+  action     String
+  labels     Json       @default("{}")
+
+  @@id([fromStatus, toStatus, action])
+  @@map("role_status_transitions")
+}
+
+/// Default role templates (I.11, platform data). platform_only templates are listed to the platform console only.
+model RoleTemplate {
+  key               String   @id
+  labels            Json     @default("{}")
+  /// OWN | REPORTING_SUBTREE | TERRITORY_SUBTREE | ORG | PARTNER | PLATFORM
+  dataScope         String   @map("data_scope")
+  permissionKeys    String[] @default([]) @map("permission_keys")
+  calculatedChannel String   @map("calculated_channel")
+  platformOnly      Boolean  @default(false) @map("platform_only")
+  sortOrder         Int      @default(0) @map("sort_order")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("role_templates")
 }
 
 model UserRole {
@@ -1100,26 +1179,26 @@ model RenewalReminder {
 
 /// Scheduled job runs (in-process scheduler until BullMQ; GAPS). Platform table.
 model PlatformJobRun {
-  id          String    @id @default(uuid()) @db.Uuid
-  jobKey      String    @map("job_key")
+  id            String    @id @default(uuid()) @db.Uuid
+  jobKey        String    @map("job_key")
   /// Business date the run was for (YYYY-MM-DD)
-  runFor      DateTime  @map("run_for") @db.Date
-  trigger     String
-  status      String
-  summary     Json?
-  error       String?
-  startedAt   DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
-  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
-  triggeredBy String?   @map("triggered_by") @db.Uuid
+  runFor        DateTime  @map("run_for") @db.Date
+  trigger       String
+  status        String
+  summary       Json?
+  error         String?
+  startedAt     DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(3)
+  triggeredBy   String?   @map("triggered_by") @db.Uuid
   /// Lease of a RUNNING run, extended by the heartbeat; an expired lease = crashed run (may be taken over)
-  heartbeatAt DateTime? @map("heartbeat_at") @db.Timestamptz(3)
-  leaseUntil  DateTime? @map("lease_until") @db.Timestamptz(3)
-  attempt     Int       @default(1)
+  heartbeatAt   DateTime? @map("heartbeat_at") @db.Timestamptz(3)
+  leaseUntil    DateTime? @map("lease_until") @db.Timestamptz(3)
+  attempt       Int       @default(1)
   /// FAILED scheduled runs are retried with backoff from this time
-  nextRetryAt DateTime? @map("next_retry_at") @db.Timestamptz(3)
+  nextRetryAt   DateTime? @map("next_retry_at") @db.Timestamptz(3)
   /// Manual run scoped to one organization (null = all). Not named tenant_id: platform table without RLS
-  scopeTenantId String? @map("scope_tenant_id") @db.Uuid
-  reason      String?
+  scopeTenantId String?   @map("scope_tenant_id") @db.Uuid
+  reason        String?
 
   @@index([jobKey, startedAt])
   @@map("platform_job_runs")

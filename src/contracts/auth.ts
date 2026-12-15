@@ -142,8 +142,15 @@ export const MeResponse = z
       profileConfirmedAt: z.string().nullable(),
     }),
     tenant: z.object({ id: z.uuid(), name: z.string(), orgCode: z.string(), status: z.string() }),
+    /** Union of the confirmed channels of the user's ACTIVE / RECONFIRMATION_REQUIRED roles (F.6) */
     channels: z.array(LoginChannel),
+    /** Granting roles only (DRAFT / PENDING / INACTIVE roles grant nothing) */
     roles: z.array(z.object({ key: z.string(), name: z.string() })),
+    /** Effective permission keys (union of granting roles, modules of the plan only) — Phase 4 */
+    permissions: z.array(z.string()),
+    dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+    /** tenants.authz_version — re-read me / bootstrap when it changes */
+    authzVersion: z.number().int(),
   })
   .meta({ id: 'MeResponse' });
 export type MeResponse = z.infer<typeof MeResponse>;
@@ -182,9 +189,20 @@ export const DeviceHeartbeatResponse = z
     configurationVersion: z.number().int(),
     /** Tenant settings version; a change means bootstrap (branding, policies, terminology) should be re-fetched. */
     tenantConfigVersion: z.number().int(),
+    /** Phase 4: tenants.authz_version — a change means permissions / channels / navigation changed (re-fetch bootstrap) */
+    authzVersion: z.number().int(),
     serverTime: z.string(),
   })
   .meta({ id: 'DeviceHeartbeatResponse' });
+
+/** Phase 4 §7: background-location disclosure acceptance (mobile). */
+export const LocationDisclosureRequest = z
+  .object({ accepted: z.literal(true), textVersion: z.string().trim().min(1).max(64) })
+  .strict()
+  .meta({ id: 'LocationDisclosureRequest' });
+export const LocationDisclosureResponse = z
+  .object({ acceptedAt: z.string(), textVersion: z.string() })
+  .meta({ id: 'LocationDisclosureResponse' });
 
 export const ProfileConfirmRequest = z
   .object({ name: z.string().trim().min(1).max(120).optional(), email: Email.optional() })

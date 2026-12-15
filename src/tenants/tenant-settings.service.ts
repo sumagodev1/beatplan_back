@@ -11,7 +11,9 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { contrastWarnings, mergeBranding, readBranding } from './branding.js';
 import { DomainVerifier, verificationRecordName } from './domain-verifier.js';
-import { planRollback } from './config-rollback.js';
+import { type ChannelFor, planRollback } from './config-rollback.js';
+import { calculateChannel, PermissionCatalogueService } from '../rbac/catalogue.service.js';
+import { PermissionsService } from '../rbac/permissions.service.js';
 import { type ConfigSnapshotData, ConfigSnapshotDataSchema, TenantConfigService } from './tenant-config.service.js';
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
@@ -50,7 +52,15 @@ export class TenantSettingsService {
     private readonly verifier: DomainVerifier,
     private readonly platformAudit: PlatformAuditService,
     private readonly audit: AuditService,
+    private readonly catalogue: PermissionCatalogueService,
+    private readonly permissions: PermissionsService,
   ) {}
+
+  /** F.6 channel of a permission set in this organization (rollback restores roles through the role state machine). */
+  private async channelFor(tenantId: string): Promise<ChannelFor> {
+    const [cat, modules] = await Promise.all([this.catalogue.load(), this.permissions.modules(tenantId)]);
+    return (keys) => calculateChannel(cat, keys, modules);
+  }
 
   private async tenant(tenantId: string): Promise<Tenant> {
     const t = await this.prisma.client.tenant.findUnique({ where: { id: tenantId } });
@@ -261,8 +271,9 @@ export class TenantSettingsService {
     if (version === t.configVersion) {
       throw new AppError('INVALID_TRANSITION', 'This is already the current configuration version');
     }
+    const channelFor = await this.channelFor(tenantId);
     return this.prisma.withTenant(tenantId, async (tx) => {
-      const plan = await planRollback(tx, tenantId, version, await this.loadSnapshot(tx, version));
+      const plan = await planRollback(tx, tenantId, version, await this.loadSnapshot(tx, version), channelFor);
       return {
         version,
         currentVersion: t.configVersion,
@@ -293,11 +304,12 @@ export class TenantSettingsService {
       throw new AppError('INVALID_TRANSITION', 'This is already the current configuration version');
     }
     const { reason } = input;
+    const channelFor = await this.channelFor(tenantId);
     return this.prisma.withTenant(tenantId, async (tx) => {
       // Serialize concurrent configuration changes of this organization (FOR UPDATE on the tenant row).
       await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
       const data = await this.loadSnapshot(tx, version);
-      const plan = await planRollback(tx, tenantId, version, data);
+      const plan = await planRollback(tx, tenantId, version, data, channelFor);
       if (plan.security.length && !input.confirmSecurityChanges) {
         throw new AppError(
           'CONFLICT',
@@ -306,6 +318,8 @@ export class TenantSettingsService {
         );
       }
       const counts = await plan.apply(tx);
+      // Restored roles change who can do what: drop every cached authorization of the organization (M.2 #18).
+      if (counts.roles) await tx.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
       const warnings = plan.warnings;
       const configVersion = await this.config.bump(tx, tenantId, {
         changeType: 'rollback',

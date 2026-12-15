@@ -109,7 +109,9 @@ export const TemplateBundle = z
             .max(64)
             .regex(/^[A-Z][A-Z0-9_]*$/),
           name: z.string().min(1).max(100),
-          channel: z.enum(ROLE_CHANNELS),
+          /** Ignored since Phase 4: the channel is calculated from permissionKeys (F.6). Kept optional for old bundles. */
+          channel: z.enum(ROLE_CHANNELS).optional(),
+          dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']).optional(),
           permissionKeys: z.array(z.string().min(1).max(128)),
         }),
       )

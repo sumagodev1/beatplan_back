@@ -80,8 +80,8 @@ export class PermissionCatalogueService {
 }
 
 /** Selectability of a catalogue row for an organization with these enabled modules (F.6). */
-export function unavailableReason(e: CatalogueEntry, modules: ReadonlySet<string>): Unavailable {
-  if (e.moduleKey && !modules.has(e.moduleKey)) return 'MODULE_NOT_ENABLED';
+export function unavailableReason(e: CatalogueEntry, modules: ReadonlySet<string> | null): Unavailable {
+  if (modules && e.moduleKey && !modules.has(e.moduleKey)) return 'MODULE_NOT_ENABLED';
   return null;
 }
 
@@ -89,11 +89,14 @@ export function unavailableReason(e: CatalogueEntry, modules: ReadonlySet<string
 export const isTenantPermission = (e: CatalogueEntry | undefined): e is CatalogueEntry =>
   !!e && e.isActive && e.channel !== 'PLATFORM';
 
-/** Calculated channel of a key set in an organization (unknown / inactive / PLATFORM-on-tenant / unselectable ignored). */
+/**
+ * Calculated channel of a key set in an organization (unknown / inactive / PLATFORM-on-tenant / unselectable ignored).
+ * `modules` null = do not apply module selectability (template definitions, onboarding).
+ */
 export function calculateChannel(
   catalogue: Catalogue,
   keys: Iterable<string>,
-  modules: ReadonlySet<string>,
+  modules: ReadonlySet<string> | null,
   opts: { allowPlatform?: boolean } = {},
 ): RoleChannel {
   const entries: ChannelEntry[] = [];

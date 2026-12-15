@@ -1,4 +1,5 @@
-import { channelsFromRoles, isMobilePlatformHeader, requestChannel } from './channels.js';
+import { unionChannels as channelsFromRoles } from '../rbac/channel.js';
+import { isMobilePlatformHeader, requestChannel } from './channels.js';
 import { maskIdentifier } from './client-info.js';
 import { lockRemainingSeconds, registerFailure } from './lockout.js';
 import { checkPasswordPolicy, hashPassword, publicPasswordPolicy, verifyPassword } from './password.js';
@@ -64,7 +65,7 @@ describe('lockout', () => {
 });
 
 describe('login channel', () => {
-  it('union of role channels', () => {
+  it('union of confirmed role channels (Phase 4: rbac/channel unionChannels)', () => {
     expect(channelsFromRoles(['MOBILE'])).toEqual(['MOBILE']);
     expect(channelsFromRoles(['WEB'])).toEqual(['WEB']);
     expect(channelsFromRoles(['BOTH'])).toEqual(['WEB', 'MOBILE']);

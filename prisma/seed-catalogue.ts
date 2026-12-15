@@ -269,7 +269,7 @@ export const STANDARD_TEMPLATE_BUNDLE = {
   roles: SYSTEM_ROLES.map((r) => ({
     key: r.key,
     name: r.name,
-    channel: r.channel,
+    dataScope: r.dataScope,
     permissionKeys: [...r.permissionKeys],
   })),
   adminRoleKey: 'ORG_ADMIN',

@@ -52,8 +52,12 @@ export const ConfigSnapshotDataSchema = z
         id: z.uuid(),
         key: z.string().min(1),
         name: z.string().min(1),
-        channel: z.string().min(1),
+        /** Phase 1–3 snapshots: the role channel (ignored since Phase 4 — the channel is calculated) */
+        channel: z.string().optional(),
         permissionKeys: z.array(z.string()),
+        dataScope: z.string().nullish(),
+        status: z.string().nullish(),
+        confirmedChannel: z.string().nullish(),
         isSystem: z.boolean(),
         deletedAt: Stamp.optional(),
       }),
@@ -94,8 +98,11 @@ export type ConfigSnapshotData = {
     id: string;
     key: string;
     name: string;
-    channel: string;
+    channel?: string;
     permissionKeys: string[];
+    dataScope?: string | null;
+    status?: string | null;
+    confirmedChannel?: string | null;
     isSystem: boolean;
     deletedAt?: string | null;
   }[];
@@ -159,8 +166,10 @@ export class TenantConfigService {
         id: r.id,
         key: r.key,
         name: r.name,
-        channel: r.channel,
         permissionKeys: r.permissionKeys,
+        dataScope: r.dataScope,
+        status: r.status,
+        confirmedChannel: r.confirmedChannel,
         isSystem: r.isSystem,
         deletedAt: iso(r.deletedAt),
       })),

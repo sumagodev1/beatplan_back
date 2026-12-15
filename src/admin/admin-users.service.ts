@@ -13,6 +13,10 @@ import { LIMIT_KEYS } from '../saas/entitlements.js';
 import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
 import { interimLevelSource } from '../saas/usage.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
+import { AuthzService, GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import type { AdminUserDetail, AdminUserRolesRequest } from '../contracts/quotas.js';
+import type { Role } from '../generated/prisma/client.js';
 
 /**
  * Minimal Org Admin user creation with the Phase 3 quota checks (the full user module — invitations, edit,
@@ -29,7 +33,147 @@ export class AdminUsersService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly quotaAlerts: QuotaAlertsService,
+    private readonly authz: AuthzService,
   ) {}
+
+  /** The actor's effective authorization (fresh from the database; never from the token). */
+  private async actorAuthz(auth: AuthContext) {
+    const tenant = await this.tenants.findById(auth.tenantId);
+    if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
+    return this.prisma.withTenant(auth.tenantId, (tx) => this.authz.resolve(tx, tenant, auth.userId));
+  }
+
+  /**
+   * No privilege escalation: an actor without role.record.manage may only give roles whose permissions they hold
+   * themselves (403 FORBIDDEN details.permission = first key they lack).
+   */
+  private async assertNoEscalation(auth: AuthContext, roles: Pick<Role, 'permissionKeys'>[]) {
+    const mine = await this.actorAuthz(auth);
+    if (mine.permissions.has(PERM.roleManage)) return;
+    for (const r of roles) {
+      const lacking = r.permissionKeys.find((k) => !mine.permissions.has(k));
+      if (lacking) {
+        throw new AppError('FORBIDDEN', 'You cannot give a role with permissions you do not have', {
+          permission: lacking,
+        });
+      }
+    }
+  }
+
+  private async detailOf(
+    tx: Tx,
+    tenant: { id: string; authzVersion: number; entitlementVersion: number },
+    user: User,
+  ): Promise<AdminUserDetail> {
+    const [row] = await this.rows(tx, [user]);
+    const links = await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } });
+    const roles = await tx.role.findMany({
+      where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
+      orderBy: { key: 'asc' },
+    });
+    const eff = await this.authz.resolve(tx, tenant, user.id);
+    return {
+      ...row!,
+      roles: roles.map((r) => ({
+        id: r.id,
+        key: r.key,
+        name: r.name,
+        status: r.status,
+        confirmedChannel: (r.confirmedChannel ?? null) as 'WEB' | 'MOBILE' | 'BOTH' | null,
+      })),
+      channels: eff.channels,
+      dataScope: eff.dataScope,
+      permissions: [...eff.permissions].sort(),
+      locationDisclosureAcceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
+      version: user.version,
+    };
+  }
+
+  private async tenantRef(tenantId: string) {
+    const t = await this.tenants.findById(tenantId);
+    if (!t) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
+    return t;
+  }
+
+  /** GET /admin/users/:id — out of the caller's scope or another tenant → 404. */
+  async get(auth: AuthContext, id: string): Promise<AdminUserDetail> {
+    const tenant = await this.tenantRef(auth.tenantId);
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const user = await tx.user.findUnique({ where: { id } });
+      if (!user) throw new AppError('NOT_FOUND', 'User not found');
+      return this.detailOf(tx, tenant, user);
+    });
+  }
+
+  /**
+   * PUT /admin/users/:id/roles — replaces the user's roles (≥ 1, granting roles only), optimistic user version,
+   * self-lockout protection, no escalation; bumps authz_version + user version and revokes sessions on a channel the
+   * user no longer has (count returned). Audited (sensitive) with reason.
+   */
+  async setRoles(auth: AuthContext, id: string, input: z.infer<typeof AdminUserRolesRequest>) {
+    const roleIds = [...new Set(input.roleIds)];
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id } });
+      if (!user) throw new AppError('NOT_FOUND', 'User not found');
+      if (user.version !== input.version) {
+        throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
+          reason: 'VERSION_CONFLICT',
+          currentVersion: user.version,
+        });
+      }
+      const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
+      const issues = roleIds.flatMap((rid, i) => {
+        const r = roles.find((x) => x.id === rid);
+        if (!r) return [{ path: `roleIds.${i}`, message: 'unknown role' }];
+        if (!GRANTING_ROLE_STATUSES.includes(r.status))
+          return [{ path: `roleIds.${i}`, message: `role is ${r.status}` }];
+        return [];
+      });
+      if (issues.length) throw new AppError('VALIDATION_FAILED', 'Only active roles can be given', issues);
+      await this.assertNoEscalation(auth, roles);
+      const tenantBefore = await this.tenantRef(auth.tenantId);
+      const before = await this.detailOf(tx, tenantBefore, user);
+      if (user.id === auth.userId && before.permissions.includes(PERM.roleManage)) {
+        const keeps = roles.some(
+          (r) => GRANTING_ROLE_STATUSES.includes(r.status) && r.permissionKeys.includes(PERM.roleManage),
+        );
+        if (!keeps) {
+          throw new AppError('CONFLICT', 'You cannot remove your own last role that manages roles', {
+            reason: 'SELF_LOCKOUT',
+          });
+        }
+      }
+      await tx.userRole.deleteMany({ where: { userId: user.id, roleId: { notIn: roleIds } } });
+      await tx.userRole.createMany({
+        data: roleIds.map((roleId) => ({ tenantId: auth.tenantId, userId: user.id, roleId })),
+        skipDuplicates: true,
+      });
+      const updated = await tx.user.update({ where: { id: user.id }, data: { version: { increment: 1 } } });
+      const tenant = await this.authz.bump(tx, auth.tenantId);
+      const revokedSessions = await this.authz.revokeLostChannelSessions(tx, tenant, [user.id], new Date());
+      const after = await this.detailOf(tx, tenant, updated);
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'user.roles_changed',
+        entity: 'user',
+        entityId: user.id,
+        before: { roleKeys: before.roleKeys, channels: before.channels, dataScope: before.dataScope },
+        after: { roleKeys: after.roleKeys, channels: after.channels, dataScope: after.dataScope },
+        reason: input.reason,
+        metadata: { sensitive: true, revokedSessions },
+      });
+      await this.outbox.enqueue(tx, {
+        tenantId: auth.tenantId,
+        aggregateType: 'user',
+        aggregateId: user.id,
+        eventType: 'user.roles_changed',
+        payload: { userId: user.id, roleKeys: after.roleKeys, revokedSessions },
+      });
+      return { ...after, revokedSessions };
+    });
+  }
 
   private async rows(tx: Tx, users: User[]) {
     const ids = users.map((u) => u.id);
@@ -119,11 +263,17 @@ export class AdminUsersService {
             }
           }
         }
-        const roles = await tx.role.findMany({ where: { key: { in: input.roleKeys }, deletedAt: null } });
+        // Phase 4 §4: only roles that grant (ACTIVE / RECONFIRMATION_REQUIRED) can be given to a user.
+        const roles = await tx.role.findMany({
+          where: { key: { in: input.roleKeys }, deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
+        });
         const missing = input.roleKeys.filter((k) => !roles.some((r) => r.key === k));
         if (missing.length) {
-          throw new AppError('VALIDATION_FAILED', 'Unknown role', [{ path: 'roleKeys', message: missing.join(', ') }]);
+          throw new AppError('VALIDATION_FAILED', 'Unknown or inactive role', [
+            { path: 'roleKeys', message: missing.join(', ') },
+          ]);
         }
+        await this.assertNoEscalation(auth, roles);
         const clash = await tx.user.findFirst({
           where: { mobile: input.mobile, status: { not: 'EXITED' } },
           select: { id: true },

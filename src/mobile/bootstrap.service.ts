@@ -2,12 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { type BootstrapResponse, TenantPolicies } from '../contracts/bootstrap.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { AuditService } from '../common/audit/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { readBranding } from '../tenants/branding.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { loadPublishedWorkflow } from './workflow.js';
+import { AuthzService } from '../rbac/authz.service.js';
 
 @Injectable()
 export class BootstrapService {
@@ -15,6 +17,7 @@ export class BootstrapService {
     private readonly prisma: PrismaService,
     private readonly tenants: TenantDirectoryService,
     private readonly entitlements: EntitlementService,
+    private readonly authz: AuthzService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -31,9 +34,8 @@ export class BootstrapService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');
-      const roles = await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } });
-      const roleRows = await tx.role.findMany({ where: { id: { in: roles.map((r) => r.roleId) }, deletedAt: null } });
-      const permissions = [...new Set(roleRows.flatMap((r) => r.permissionKeys))].sort();
+      // Effective authorization from the database (granting roles only, plan modules only — never the token).
+      const authz = await this.authz.resolve(tx, tenant, user.id);
       const visit = await loadPublishedWorkflow(tx, 'visit');
       if (!visit) throw new AppError('INTERNAL_ERROR', 'Visit workflow is not configured');
       return {
@@ -47,10 +49,59 @@ export class BootstrapService {
           subscriptionActive,
         },
         modules,
-        permissions,
+        permissions: [...authz.permissions].sort(),
+        channels: authz.channels,
+        dataScope: authz.dataScope,
+        roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
+        authzVersion: authz.authzVersion,
+        mustAcceptLocationDisclosure: user.locationDisclosureAcceptedAt === null,
         policies: policies.data,
         workflows: { visit: visit.definition },
       };
+    });
+  }
+}
+
+/** POST /mobile/me/location-disclosure — records the acceptance (audited); repeating it keeps the first acceptance. */
+@Injectable()
+export class LocationDisclosureService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  accept(auth: AuthContext, textVersion: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const user = await tx.user.findUnique({ where: { id: auth.userId } });
+      if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');
+      if (user.locationDisclosureAcceptedAt && user.locationDisclosureVersion === textVersion) {
+        return { acceptedAt: user.locationDisclosureAcceptedAt.toISOString(), textVersion };
+      }
+      const acceptedAt = new Date();
+      // The user row version is part of the authorization cache key: field actions are allowed from the next request.
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          locationDisclosureAcceptedAt: acceptedAt,
+          locationDisclosureVersion: textVersion,
+          version: { increment: 1 },
+        },
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'user.location_disclosure_accepted',
+        entity: 'user',
+        entityId: user.id,
+        before: {
+          acceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
+          textVersion: user.locationDisclosureVersion,
+        },
+        after: { acceptedAt: acceptedAt.toISOString(), textVersion },
+        reason: 'Accepted the background-location disclosure in the app',
+        metadata: { sensitive: true, deviceId: auth.devicePk ?? null },
+      });
+      return { acceptedAt: acceptedAt.toISOString(), textVersion };
     });
   }
 }

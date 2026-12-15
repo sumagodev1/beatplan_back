@@ -39,12 +39,37 @@ const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const json = (v: unknown) => (v ?? {}) as Prisma.InputJsonValue;
 
-type RoleView = { name: string; channel: string; permissionKeys: string[] };
-const roleView = (r: { name: string; channel: string; permissionKeys: string[] }): RoleView => ({
+type RoleView = { name: string; permissionKeys: string[]; dataScope: string | null };
+const roleView = (r: { name: string; permissionKeys: string[]; dataScope?: string | null }): RoleView => ({
   name: r.name,
-  channel: r.channel,
   permissionKeys: [...r.permissionKeys].sort(),
+  dataScope: r.dataScope ?? null,
 });
+/** Calculated channel (F.6) of a permission set in this organization — supplied by the caller (catalogue + plan). */
+export type ChannelFor = (permissionKeys: string[]) => 'WEB' | 'MOBILE' | 'BOTH' | 'NONE';
+type RoleStatusValue = 'DRAFT' | 'PENDING_CHANNEL_CONFIRMATION' | 'ACTIVE' | 'RECONFIRMATION_REQUIRED' | 'INACTIVE';
+type ScopeValue = 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG';
+const SCOPES = new Set(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']);
+
+/**
+ * Role state after restoring `permissionKeys` (§3 state machine): a calculated channel equal to the confirmed one keeps
+ * / restores ACTIVE; a changed channel on a confirmed role needs reconfirmation (users keep the confirmed channel);
+ * an unconfirmed role waits for confirmation; no permission → DRAFT. INACTIVE stays INACTIVE.
+ */
+function restoredState(
+  calc: 'WEB' | 'MOBILE' | 'BOTH' | 'NONE',
+  current: { status: string; confirmedChannel: string | null } | null,
+  snapConfirmed: string | null | undefined,
+): { status: RoleStatusValue; confirmedChannel: string | null } {
+  if (current?.status === 'INACTIVE') return { status: 'INACTIVE', confirmedChannel: current.confirmedChannel };
+  const confirmed = current?.confirmedChannel ?? snapConfirmed ?? null;
+  if (calc === 'NONE') return { status: confirmed ? 'RECONFIRMATION_REQUIRED' : 'DRAFT', confirmedChannel: confirmed };
+  if (confirmed === calc) return { status: 'ACTIVE', confirmedChannel: confirmed };
+  return {
+    status: confirmed ? 'RECONFIRMATION_REQUIRED' : 'PENDING_CHANNEL_CONFIRMATION',
+    confirmedChannel: confirmed,
+  };
+}
 
 export type RollbackPlan = {
   changes: RollbackChange[];
@@ -64,6 +89,7 @@ export async function planRollback(
   tenantId: string,
   version: number,
   data: ConfigSnapshotData,
+  channelFor: ChannelFor,
 ): Promise<RollbackPlan> {
   const changes: RollbackChange[] = [];
   const security: RollbackChange[] = [];
@@ -328,7 +354,9 @@ export async function planRollback(
     }
     if (cur && !cur.deletedAt) {
       if (same(roleView(cur), roleView(want))) continue;
-      const sec = cur.channel !== want.channel || !same(roleView(cur).permissionKeys, roleView(want).permissionKeys);
+      const sec =
+        !same(roleView(cur).permissionKeys, roleView(want).permissionKeys) ||
+        (want.dataScope != null && want.dataScope !== cur.dataScope);
       change({ area: 'roles', key: want.key, from: roleView(cur), to: roleView(want) }, sec);
       if (!same(roleView(cur).permissionKeys, roleView(want).permissionKeys)) {
         // Separate row so the web can list permission changes on their own (area `permissions`, D6).
@@ -337,13 +365,17 @@ export async function planRollback(
           true,
         );
       }
+      const calc = channelFor(want.permissionKeys);
+      const state = restoredState(calc, cur, want.confirmedChannel);
       ops.push(async (t, now) => {
         await t.role.update({
           where: { id: cur.id },
           data: {
             name: want.name,
-            channel: want.channel,
             permissionKeys: want.permissionKeys,
+            ...(want.dataScope && SCOPES.has(want.dataScope) ? { dataScope: want.dataScope as ScopeValue } : {}),
+            calculatedChannel: calc,
+            status: state.status,
             version: { increment: 1 },
             updatedAt: now,
           },
@@ -354,7 +386,20 @@ export async function planRollback(
     }
     change({ area: 'roles', key: want.key, from: null, to: roleView(want) }, true);
     ops.push(async (t, now) => {
-      const fields = { name: want.name, channel: want.channel, permissionKeys: want.permissionKeys };
+      const calc = channelFor(want.permissionKeys);
+      const state = restoredState(
+        calc,
+        cur ? { status: cur.status, confirmedChannel: cur.confirmedChannel } : null,
+        want.confirmedChannel,
+      );
+      const fields = {
+        name: want.name,
+        permissionKeys: want.permissionKeys,
+        ...(want.dataScope && SCOPES.has(want.dataScope) ? { dataScope: want.dataScope as ScopeValue } : {}),
+        calculatedChannel: calc,
+        status: state.status,
+        confirmedChannel: state.confirmedChannel,
+      };
       if (cur) {
         // Restore the same row (same id → user_roles references and audit trails stay valid).
         await t.role.update({

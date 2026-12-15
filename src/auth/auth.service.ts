@@ -14,7 +14,7 @@ import { OutboxService } from '../common/outbox/outbox.service.js';
 import { retryOnSerializationFailure } from '../common/prisma-errors.js';
 import type { Tenant, User } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { channelsFromRoles } from '../security/channels.js';
+import { AuthzService } from '../rbac/authz.service.js';
 import { type ClientInfo, maskIdentifier } from '../security/client-info.js';
 import { type LockoutPolicy, lockRemainingSeconds, registerFailure } from '../security/lockout.js';
 import {
@@ -55,6 +55,7 @@ export class AuthService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly versions: AppVersionService,
+    private readonly authz: AuthzService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -544,7 +545,8 @@ export class AuthService {
       await this.recordFailure(tx, tenant, user, method, client, identifier, 'ACCOUNT_INACTIVE', false);
       return fail(new AppError('ACCOUNT_INACTIVE', 'This account is not active', { status: user.status }));
     }
-    const allowed = channelsFromRoles(await this.roleChannels(tx, user.id));
+    // Channels = union of the CONFIRMED channels of the user's ACTIVE / RECONFIRMATION_REQUIRED roles (F.6).
+    const allowed = (await this.authz.resolve(tx, tenant, user.id)).channels;
     if (!allowed.includes(client.channel)) {
       await this.recordFailure(tx, tenant, user, method, client, identifier, 'CHANNEL_NOT_ALLOWED', false);
       return fail(
@@ -614,15 +616,6 @@ export class AuthService {
       payload: { sessionId: session.id, method, channel: client.channel },
     });
     return { ok: true, value: { userId: user.id, sessionId: session.id, refresh } };
-  }
-
-  private async roleChannels(tx: Tx, userId: string): Promise<string[]> {
-    const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
-    const roles = await tx.role.findMany({
-      where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
-      select: { channel: true },
-    });
-    return roles.map((r) => r.channel);
   }
 
   private async issueAccess(tenantId: string, outcome: Outcome<LoginTokens>): Promise<TokenResponse> {
@@ -719,7 +712,7 @@ export class AuthService {
     if (user.status !== 'ACTIVE') {
       return fail(new AppError('ACCOUNT_INACTIVE', 'This account is not active', { status: user.status }));
     }
-    const allowed = channelsFromRoles(await this.roleChannels(tx, user.id));
+    const allowed = (await this.authz.resolve(tx, tenant, user.id)).channels;
     if (!allowed.includes(session.channel as 'WEB' | 'MOBILE')) {
       return fail(new AppError('CHANNEL_NOT_ALLOWED', 'Your role cannot use this channel', { allowed }));
     }
@@ -801,11 +794,7 @@ export class AuthService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw unauthenticated('TOKEN_INVALID', 'User not found');
-      const links = await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } });
-      const roles = await tx.role.findMany({
-        where: { id: { in: links.map((l) => l.roleId) }, deletedAt: null },
-        orderBy: { key: 'asc' },
-      });
+      const authz = await this.authz.resolve(tx, tenant, user.id);
       return {
         user: {
           id: user.id,
@@ -816,8 +805,11 @@ export class AuthService {
           profileConfirmedAt: user.profileConfirmedAt?.toISOString() ?? null,
         },
         tenant: { id: tenant.id, name: tenant.name, orgCode: tenant.code, status: tenant.status },
-        channels: channelsFromRoles(roles.map((r) => r.channel)),
-        roles: roles.map((r) => ({ key: r.key, name: r.name })),
+        channels: authz.channels,
+        roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
+        permissions: [...authz.permissions].sort(),
+        dataScope: authz.dataScope,
+        authzVersion: authz.authzVersion,
       };
     });
   }

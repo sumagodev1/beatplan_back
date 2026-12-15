@@ -12,6 +12,7 @@ import {
   WEB,
   webLogin,
 } from '../support/harness.js';
+import { setRoleChannel } from '../support/rbac.js';
 
 const api = '/api/v1';
 
@@ -127,12 +128,13 @@ describeDb('Phase 2 tenant auth: password, channels, lockout, reset, sessions, d
     // role change takes effect immediately: manager role made WEB-only → mobile session refused
     const s = await login(h, T.code); // field employee mobile session works
     await h.http().get(`${api}/auth/me`).set(s.headers).expect(200);
-    await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'WEB' } });
+    // Phase 4: the login channel is the role's CONFIRMED channel; a role change always bumps authz_version.
+    await setRoleChannel(h, T.tenantId, T.roleId, 'WEB');
     try {
       const denied = await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(403);
       expect(denied.body.error.code).toBe('CHANNEL_NOT_ALLOWED');
     } finally {
-      await h.owner.role.update({ where: { id: T.roleId }, data: { channel: 'MOBILE' } });
+      await setRoleChannel(h, T.tenantId, T.roleId, 'MOBILE');
     }
   });
 

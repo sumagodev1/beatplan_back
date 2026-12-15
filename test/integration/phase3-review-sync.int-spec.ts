@@ -141,7 +141,7 @@ describeDb('Phase 3 review — sync, bootstrap, admin roles, dates', () => {
     }
   });
 
-  it('D1: GET /admin/roles lists live roles {key, name, channel} sorted by name; ORG_ADMIN only; own tenant only', async () => {
+  it('D1: GET /admin/roles lists live roles (Phase 4 row incl. channel) sorted by name; role.record.view only; own tenant only', async () => {
     const body = wizardPayload();
     const created = await h.http().post(`${api}/platform/tenants`).set(sa.headers).send(body).expect(200);
     const tenantId = created.body.data.tenant.id as string;
@@ -151,10 +151,33 @@ describeDb('Phase 3 review — sync, bootstrap, admin roles, dates', () => {
     const other = await seedTestTenant(h, 'RSE');
     const admin = await webOtpLogin(h, body.company.code, '9000000001');
     const r = await h.http().get(`${api}/admin/roles`).set(admin.headers).expect(200);
-    const rows = r.body.data as { key: string; name: string; channel: string }[];
+    const rows = r.body.data as { key: string; name: string; channel: string; confirmedChannel: string | null }[];
     expect(rows.map((x) => x.key)).toEqual(expect.arrayContaining(['ORG_ADMIN', 'FIELD_EMPLOYEE']));
     expect(rows.map((x) => x.key)).not.toContain('ZZ_DELETED');
-    for (const x of rows) expect(Object.keys(x).sort()).toEqual(['channel', 'key', 'name']);
+    // Phase 4 contract §3 row; `channel` (= confirmedChannel ?? NONE) kept for the D1 role pickers.
+    for (const x of rows) {
+      expect(Object.keys(x).sort()).toEqual(
+        [
+          'calculatedChannel',
+          'channel',
+          'confirmedChannel',
+          'dataScope',
+          'description',
+          'id',
+          'isSystem',
+          'key',
+          'name',
+          'permissionCount',
+          'policyPriority',
+          'status',
+          'templateKey',
+          'updatedAt',
+          'userCount',
+          'version',
+        ].sort(),
+      );
+      expect(x.channel).toBe(x.confirmedChannel ?? 'NONE');
+    }
     const names = rows.map((x) => x.name);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     const otherKeys = await h.owner.role.findMany({ where: { tenantId: other.tenantId }, select: { id: true } });

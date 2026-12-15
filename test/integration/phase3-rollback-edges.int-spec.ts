@@ -43,7 +43,16 @@ function normalize(d: ConfigSnapshotData) {
     roles: sortObj(
       d.roles
         .filter((r) => !r.deletedAt)
-        .map((r) => [r.key, { name: r.name, channel: r.channel, permissionKeys: [...r.permissionKeys].sort() }]),
+        .map((r) => [
+          r.key,
+          {
+            name: r.name,
+            dataScope: r.dataScope,
+            status: r.status,
+            confirmedChannel: r.confirmedChannel,
+            permissionKeys: [...r.permissionKeys].sort(),
+          },
+        ]),
     ),
   };
 }
@@ -110,8 +119,10 @@ describeDb('Phase 3 edges — configuration rollback round trip', () => {
         id: r.id,
         key: r.key,
         name: r.name,
-        channel: r.channel,
         permissionKeys: r.permissionKeys,
+        dataScope: r.dataScope,
+        status: r.status,
+        confirmedChannel: r.confirmedChannel,
         isSystem: r.isSystem,
         deletedAt: iso(r.deletedAt),
       })),
@@ -245,7 +256,7 @@ describeDb('Phase 3 edges — configuration rollback round trip', () => {
     const role = await h.owner.role.findFirstOrThrow({ where: { tenantId: id, key: 'FIELD_EMPLOYEE' } });
     await h.owner.role.update({
       where: { id: role.id },
-      data: { name: 'Renamed role', channel: 'BOTH', permissionKeys: [...role.permissionKeys, 'edge.extra'] },
+      data: { name: 'Renamed role', dataScope: 'ORG', permissionKeys: [...role.permissionKeys, 'edge.extra'] },
     });
     await h.owner.role.create({
       data: { tenantId: id, key: 'EDGE_NO_HOLDERS', name: 'Unused', permissionKeys: ['a.b'] },
