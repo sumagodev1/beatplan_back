@@ -718,9 +718,19 @@ export class HierarchyService {
     });
   }
 
+  /**
+   * People on a node valid on `asOf` (default today). With `asOf` the node may since have been removed (e.g. by
+   * REMOVE_LEVEL): same rules as traversal "as of" — a removed node only for organization-wide viewers, and the node
+   * must have existed on that day (404 otherwise).
+   */
   nodeAssignments(auth: AuthContext, nodeId: string, asOf?: IsoDay) {
     return this.run(auth, async (ctx) => {
-      await this.treeNode(ctx, nodeId, 'view');
+      if (asOf) {
+        await this.traversalStart(ctx, nodeId, asOf);
+        await this.assertHistoric(ctx.tx, nodeId, await endOfDay(ctx.tx, asOf));
+      } else {
+        await this.treeNode(ctx, nodeId, 'view');
+      }
       const rows = await ctx.tx.$queryRaw<AssignmentRow[]>`${ASSIGNMENT_SELECT}
         WHERE a.node_id = ${nodeId}::uuid AND ${validOn('a', asOf)}
         ORDER BY a.is_primary DESC, u.full_name, a.id`;

@@ -596,6 +596,18 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
         id: string;
       }[];
       expect(teamY.map((a) => a.id)).toEqual([root, mgr]);
+      // P5-S2: yesterday's people on the removed TEAM node are still listed "as of" yesterday (ORG viewers only)
+      const peopleY = (await get(admin, `/nodes/${team}/assignments?asOf=${yesterday}`).expect(200)).body.data as {
+        userId: string;
+        effectiveTo: string | null;
+      }[];
+      expect(peopleY.map((a) => a.userId)).toContain(T.userId);
+      expect(peopleY.find((a) => a.userId === T.userId)!.effectiveTo).toBe(yesterday);
+      await get(admin, `/nodes/${team}/assignments`).expect(404); // removed today
+      await get(admin, `/nodes/${team}/assignments?asOf=${addDays(today, -400)}`).expect(404); // did not exist then
+      const mgrS = await webLogin(h, T.code, '9876543211', DEMO_PASSWORD);
+      await get(mgrS, `/nodes/${team}/assignments?asOf=${yesterday}`).expect(404); // removed node: ORG scope only
+      await get(mgrS, `/nodes/${mgr}/assignments?asOf=${yesterday}`).expect(200); // live node in scope, as of
     });
 
     it('restructure and level changes need organization-wide scope', async () => {
