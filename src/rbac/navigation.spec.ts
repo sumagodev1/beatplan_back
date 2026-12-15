@@ -29,6 +29,19 @@ describe('navigation filter', () => {
     const withModule = buildNavigation(rows, new Set(), new Set(['gps_tracking']));
     expect(withModule.map((i) => i.key)).toEqual(['empty', 'open']);
   });
+  it('a gated item with an empty any-of set is hidden (deny, consistent with sync); an ungated empty item stays open', () => {
+    const rs = [
+      row('gated-empty', { gateKey: 'mobile.unknown', permissionKeys: [] }),
+      row('gated-ok', { gateKey: 'mobile.visits', permissionKeys: ['visit.record.view'] }),
+      row('gated-no', { gateKey: 'mobile.visits', permissionKeys: ['visit.record.view'] }),
+      row('open', { permissionKeys: [] }),
+    ];
+    rs[2]!.permissionKeys = ['att.record.view'];
+    const all = new Set(['visit.record.view', 'customer.record.view']);
+    expect(buildNavigation(rs, all, new Set()).map((i) => i.key)).toEqual(['gated-ok', 'open']);
+    // a holder of every permission still never passes an empty gate
+    expect(buildNavigation([rs[0]!], new Set(['visit.record.view', 'att.record.view']), new Set())).toEqual([]);
+  });
   it('mobile keeps 4 tabs, extra go to the drawer first', () => {
     const items = buildNavigation(
       ['t1', 't2', 't3', 't4', 't5'].map((k, i) => row(k, { order: i })),
@@ -56,6 +69,7 @@ describe('navigation filter', () => {
           parentKey: n.parent ?? null,
           route: n.route ?? null,
           permissionKeys: n.gate ? PERMISSION_GATES.find((g) => g.key === n.gate)!.anyOf : (n.perms ?? []),
+          gateKey: n.gate ?? null,
           moduleKey: n.module ?? null,
           order: i,
         }),

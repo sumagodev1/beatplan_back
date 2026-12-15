@@ -1,4 +1,4 @@
-/** Pure navigation filter (unit tested): permission any-of + enabled module, nested; empty groups are dropped. */
+/** Pure navigation filter (unit tested): permission any-of (gated: empty set denies) + enabled module, nested; empty groups are dropped. */
 export type NavRow = {
   key: string;
   parentKey: string | null;
@@ -8,6 +8,8 @@ export type NavRow = {
   order: number;
   permissionKeys: string[];
   moduleKey: string | null;
+  /** Set when the item is bound to a gate: its permissionKeys are the gate's any-of set (empty = nobody passes). */
+  gateKey?: string | null;
 };
 export type NavItem = {
   key: string;
@@ -25,8 +27,11 @@ export function buildNavigation(
   permissions: ReadonlySet<string>,
   modules: ReadonlySet<string>,
 ): NavItem[] {
+  // No keys = open item, EXCEPT a gated item: an empty / unknown gate denies (fail closed, same as sync push / pull).
   const allowed = (r: NavRow) =>
-    (!r.permissionKeys.length || r.permissionKeys.some((k) => permissions.has(k))) &&
+    (r.gateKey
+      ? r.permissionKeys.some((k) => permissions.has(k))
+      : !r.permissionKeys.length || r.permissionKeys.some((k) => permissions.has(k))) &&
     (!r.moduleKey || modules.has(r.moduleKey));
   const byParent = new Map<string | null, NavRow[]>();
   for (const r of rows) {

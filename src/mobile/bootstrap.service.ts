@@ -64,6 +64,8 @@ export class BootstrapService {
         authzVersion: authz.authzVersion,
         // A new disclosure text version (platform setting) forces re-acceptance (audit L-7).
         mustAcceptLocationDisclosure: !(await this.disclosure.accepted(user)),
+        // The text version to send with POST /mobile/me/location-disclosure (null = any version is accepted).
+        locationDisclosure: { currentVersion: await this.disclosure.currentVersion() },
         // Menu as data, so it works offline (max 4 tabs; extra → drawer)
         navigation: await this.navigation.mobile(tenant.id, authz),
         policy: effective as BootstrapResponse['policy'],

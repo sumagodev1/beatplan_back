@@ -1,3 +1,4 @@
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { randomUUID } from 'node:crypto';
 import {
   createHarness,
@@ -35,7 +36,10 @@ describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, 
       .expect(200);
     await h.owner.user.update({
       where: { id: created.body.data.id as string },
-      data: { locationDisclosureAcceptedAt: new Date() },
+      data: {
+        locationDisclosureAcceptedAt: new Date(),
+        locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+      },
     });
     // The manager template has no device.record.* / report.export.run: grant them for the scope checks.
     await grantToRole(h, T.tenantId, 'MANAGER', ['device.record.view', 'device.record.revoke', 'report.export.run']);

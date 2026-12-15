@@ -1,3 +1,4 @@
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import {
   ANDROID,
   createHarness,
@@ -46,6 +47,7 @@ describeDb('Phase 4 — user roles, login channel, me / bootstrap, location disc
       dataScope: 'OWN',
       roles: [{ key: 'FIELD_EMPLOYEE' }],
       mustAcceptLocationDisclosure: false,
+      locationDisclosure: { currentVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION },
       authzVersion: me.authzVersion,
     });
     expect(b.permissions).toEqual(expect.arrayContaining(['att.record.mark', 'customer.field.create']));
@@ -234,20 +236,20 @@ describeDb('Phase 4 — user roles, login channel, me / bootstrap, location disc
       .http()
       .post(`${api}/mobile/me/location-disclosure`)
       .set({ ...s.headers, 'Idempotency-Key': crypto.randomUUID() })
-      .send({ accepted: false, textVersion: 'v1' });
+      .send({ accepted: false, textVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION });
     expect(bad.status).toBe(400);
     const key = crypto.randomUUID();
     const acc = await h
       .http()
       .post(`${api}/mobile/me/location-disclosure`)
       .set({ ...s.headers, 'Idempotency-Key': key })
-      .send({ accepted: true, textVersion: 'v1' })
+      .send({ accepted: true, textVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION })
       .expect(200);
     const again = await h
       .http()
       .post(`${api}/mobile/me/location-disclosure`)
       .set({ ...s.headers, 'Idempotency-Key': key })
-      .send({ accepted: true, textVersion: 'v1' })
+      .send({ accepted: true, textVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION })
       .expect(200);
     expect(again.body.data.acceptedAt).toBe(acc.body.data.acceptedAt);
     expect(

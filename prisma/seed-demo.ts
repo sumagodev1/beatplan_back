@@ -2,6 +2,7 @@
  * Demo seed (idempotent). Everything here is DATA, not code: masters, terminology, workflow, policies and the
  * release catalogue are what the Super Admin / Org Admin will later edit. Runs as the schema owner.
  */
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../src/rbac/disclosure-version.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_PLATFORM_SETTINGS } from '../src/platform/platform-settings.service.js';
 import { hashPassword } from '../src/security/password.js';
@@ -214,7 +215,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       status: 'ACTIVE' as const,
       // Demo / test users have accepted the background-location disclosure (Phase 4 §7) so field actions work.
       locationDisclosureAcceptedAt: new Date('2026-01-01T00:00:00Z'),
-      locationDisclosureVersion: 'seed',
+      locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
     };
     await prisma.user.upsert({ where: { id }, create: { id, ...data }, update: data });
     await prisma.userCredential.upsert({

@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DISCLOSURE_VERSION_KEY } from './disclosure-version.js';
 
-/** Platform setting holding the disclosure text version users must have accepted (string, or absent = any). */
-export const DISCLOSURE_VERSION_KEY = 'location_disclosure.current_version';
+export { DISCLOSURE_VERSION_KEY } from './disclosure-version.js';
+
 const TTL_MS = 30_000;
 
 /**

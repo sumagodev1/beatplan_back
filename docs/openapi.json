@@ -12538,6 +12538,18 @@
           "mustAcceptLocationDisclosure": {
             "type": "boolean"
           },
+          "locationDisclosure": {
+            "type": "object",
+            "properties": {
+              "currentVersion": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "currentVersion"
+            ]
+          },
           "navigation": {
             "$ref": "#/components/schemas/MobileNavigation"
           },
@@ -12585,6 +12597,7 @@
           "roles",
           "authzVersion",
           "mustAcceptLocationDisclosure",
+          "locationDisclosure",
           "navigation",
           "policy",
           "policies",

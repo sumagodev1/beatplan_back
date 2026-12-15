@@ -809,12 +809,14 @@ export const SYSTEM_ROLE_TEMPLATE_KEYS = ['FIELD_EMPLOYEE', 'MANAGER', 'ORG_ADMI
 
 export const ROLE_STATUS_TRANSITIONS: { from: string; to: string; action: string; labels: L3 }[] = [
   // Edits that keep the state (review L3: same-state edits are rows too, never an implicit skip).
-  ...(['DRAFT', 'PENDING_CHANNEL_CONFIRMATION', 'ACTIVE', 'RECONFIRMATION_REQUIRED', 'INACTIVE'] as const).map((st) => ({
-    from: st,
-    to: st,
-    action: 'permissions_changed',
-    labels: L('Edited', 'संपादित', 'संपादित'),
-  })),
+  ...(['DRAFT', 'PENDING_CHANNEL_CONFIRMATION', 'ACTIVE', 'RECONFIRMATION_REQUIRED', 'INACTIVE'] as const).map(
+    (st) => ({
+      from: st,
+      to: st,
+      action: 'permissions_changed',
+      labels: L('Edited', 'संपादित', 'संपादित'),
+    }),
+  ),
   // Plan / module change recalculated the channel (review M8).
   {
     from: 'ACTIVE',
@@ -1345,11 +1347,49 @@ function seedChannelOf(keys: string[]): 'WEB' | 'MOBILE' | 'BOTH' | 'NONE' {
 
 export const templateChannel = (t: RoleTemplateSeed) => seedChannelOf(t.permissionKeys);
 
+/** permission_groups rows (sort order = seed position). Shared by the seed and docs/authz-seed.json. */
+export const permissionGroupRows = () =>
+  PERMISSION_GROUPS.map((g, i) => ({ key: g.key, labels: g.labels, sortOrder: (i + 1) * 10 }));
+
+/** navigation_surfaces rows. Shared by the seed and docs/authz-seed.json. */
+export const navigationSurfaceRows = () =>
+  NAVIGATION_SURFACES.map((sf, i) => ({
+    key: sf.key,
+    accessPermissionKey: sf.access,
+    maxItems: sf.maxItems ?? null,
+    overflowSurface: sf.overflow ?? null,
+    sortOrder: (i + 1) * 10,
+  }));
+
+/**
+ * navigation_items rows: order = position within (surface, parent), step 10; an item bound to a gate stores no
+ * permission keys of its own (the gate's any-of set applies). Shared by the seed and docs/authz-seed.json.
+ */
+export function navigationRows() {
+  const order = new Map<string, number>();
+  return NAVIGATION.map((n) => {
+    const scope = `${n.surface}:${n.parent ?? ''}`;
+    const o = (order.get(scope) ?? 0) + 10;
+    order.set(scope, o);
+    return {
+      key: n.key,
+      surface: n.surface,
+      parentKey: n.parent ?? null,
+      labels: n.labels,
+      icon: n.icon ?? null,
+      route: n.route ?? null,
+      order: o,
+      permissionKeys: n.gate ? [] : (n.perms ?? []),
+      gateKey: n.gate ?? null,
+      moduleKey: n.module ?? null,
+    };
+  });
+}
+
 /** Upserts the whole RBAC catalogue (idempotent; Sumago-maintained rows are overwritten with the seed definition). */
 export async function seedRbacCatalogue(prisma: PrismaClient) {
-  for (const [i, g] of PERMISSION_GROUPS.entries()) {
-    const data = { labels: g.labels, sortOrder: (i + 1) * 10 };
-    await prisma.permissionGroup.upsert({ where: { key: g.key }, create: { key: g.key, ...data }, update: data });
+  for (const { key, ...data } of permissionGroupRows()) {
+    await prisma.permissionGroup.upsert({ where: { key }, create: { key, ...data }, update: data });
   }
   for (const [i, p] of PERMISSIONS.entries()) {
     const data = {
@@ -1401,35 +1441,14 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
     const data = { anyOf: g.anyOf, description: g.description };
     await prisma.permissionGate.upsert({ where: { key: g.key }, create: { key: g.key, ...data }, update: data });
   }
-  for (const [i, sf] of NAVIGATION_SURFACES.entries()) {
-    const data = {
-      accessPermissionKey: sf.access,
-      maxItems: sf.maxItems ?? null,
-      overflowSurface: sf.overflow ?? null,
-      sortOrder: (i + 1) * 10,
-    };
-    await prisma.navigationSurface.upsert({ where: { key: sf.key }, create: { key: sf.key, ...data }, update: data });
+  for (const { key, ...data } of navigationSurfaceRows()) {
+    await prisma.navigationSurface.upsert({ where: { key }, create: { key, ...data }, update: data });
   }
-  const order = new Map<string, number>();
-  for (const n of NAVIGATION) {
-    const scope = `${n.surface}:${n.parent ?? ''}`;
-    const o = (order.get(scope) ?? 0) + 10;
-    order.set(scope, o);
-    const data = {
-      surface: n.surface,
-      parentKey: n.parent ?? null,
-      labels: n.labels,
-      icon: n.icon ?? null,
-      route: n.route ?? null,
-      order: o,
-      permissionKeys: n.gate ? [] : (n.perms ?? []),
-      gateKey: n.gate ?? null,
-      moduleKey: n.module ?? null,
-      isActive: true,
-    };
+  for (const { key, ...rest } of navigationRows()) {
+    const data = { ...rest, isActive: true };
     await prisma.navigationItem.upsert({
-      where: { surface_key: { surface: n.surface, key: n.key } },
-      create: { key: n.key, ...data },
+      where: { surface_key: { surface: rest.surface, key } },
+      create: { key, ...data },
       update: data,
     });
   }

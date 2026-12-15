@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { DisclosureService, DISCLOSURE_VERSION_KEY } from '../../src/rbac/disclosure.service.js';
 import { keepRoleManagers } from '../../src/rbac/role-managers.js';
 import {
@@ -416,7 +417,7 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
       await http()
         .post(`${api}/mobile/me/location-disclosure`)
         .set(s.headers)
-        .send({ accepted: true, textVersion: 'v1' })
+        .send({ accepted: true, textVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION })
         .expect(200);
       expect(
         (await http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200)).body.data.mustAcceptLocationDisclosure,
@@ -444,7 +445,11 @@ describeDb('Phase 4 security regression (audit attacks A1–A8, B1 + review fixe
         (await http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200)).body.data.mustAcceptLocationDisclosure,
       ).toBe(false);
     } finally {
-      await h.owner.platformSetting.deleteMany({ where: { key: DISCLOSURE_VERSION_KEY } });
+      // back to the seeded text version (other suites accept that one)
+      await h.owner.platformSetting.update({
+        where: { key: DISCLOSURE_VERSION_KEY },
+        data: { value: DEFAULT_LOCATION_DISCLOSURE_VERSION },
+      });
       disclosure.invalidate();
     }
   });

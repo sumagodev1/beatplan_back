@@ -1,3 +1,4 @@
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { randomUUID } from 'node:crypto';
 import {
   ANDROID,
@@ -328,7 +329,13 @@ describeDb('Phase 4 gaps — state machine edges, module recalculation, policy m
       e = await eff();
       expect([e.effective.visit.radiusM, e.sources['visit.radiusM']]).toEqual([333, 'USER']);
       // the mobile bootstrap carries the same effective policy (and the derived flat key)
-      await h.owner.user.update({ where: { id: T.userId }, data: { locationDisclosureAcceptedAt: new Date() } });
+      await h.owner.user.update({
+        where: { id: T.userId },
+        data: {
+          locationDisclosureAcceptedAt: new Date(),
+          locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+        },
+      });
       const s = await login(h, T.code);
       const boot = (await http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200)).body.data;
       expect(boot.policy.visit.radiusM).toBe(333);
@@ -374,7 +381,13 @@ describeDb('Phase 4 gaps — state machine edges, module recalculation, policy m
         .send({ employeeCode: 'OUT-9', name: 'Outsider', mobile: '9822222299', roleKeys: ['FIELD_EMPLOYEE'] })
         .expect(200);
       const outsiderId = created.body.data.id as string;
-      await h.owner.user.update({ where: { id: outsiderId }, data: { locationDisclosureAcceptedAt: new Date() } });
+      await h.owner.user.update({
+        where: { id: outsiderId },
+        data: {
+          locationDisclosureAcceptedAt: new Date(),
+          locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+        },
+      });
       // move one seeded customer + its visit to the outsider
       const custId = T.customerIds[T.customerIds.length - 1]!;
       await h.owner.customer.update({ where: { id: custId }, data: { assignedUserId: outsiderId } });

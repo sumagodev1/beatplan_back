@@ -51,6 +51,8 @@ export const BootstrapResponse = z
     authzVersion: z.number().int(),
     /** true until POST /mobile/me/location-disclosure; field sync operations are BLOCKED_BY_POLICY meanwhile */
     mustAcceptLocationDisclosure: z.boolean(),
+    /** Platform setting location_disclosure.current_version: send it as textVersion when accepting (§11); null = any */
+    locationDisclosure: z.object({ currentVersion: z.string().nullable() }),
     /** §8: mobile menu (permission + module filtered), max 4 tabs */
     navigation: MobileNavigation,
     /** Effective policy of the user (Organization → Role → Employee, §6), web field names e.g. attendance.offlineAllowed */
