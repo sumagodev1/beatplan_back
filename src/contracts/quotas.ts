@@ -306,6 +306,7 @@ export const AdminUserDetail = AdminUserRow.extend({
   locationDisclosureAcceptedAt: z.string().nullable(),
   /** Interim data-scope source until Phase 5 (the user's manager) */
   reportsToUserId: z.uuid().nullable(),
+  reportsTo: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   version: z.number().int(),
 }).meta({ id: 'AdminUserDetail' });
 
@@ -317,7 +318,8 @@ export const AdminUserUpdateRequest = z
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
     reportsToUserId: z.uuid().nullable().optional(),
     reason: z.string().trim().min(1).max(500),
-    version: z.number().int().min(1),
+    /** Optional optimistic lock: when sent, a different current version → 409 VERSION_CONFLICT */
+    version: z.number().int().min(1).optional(),
   })
   .strict()
   .meta({ id: 'AdminUserUpdateRequest' });

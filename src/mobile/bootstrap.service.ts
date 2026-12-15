@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { type BootstrapResponse, TenantPolicies } from '../contracts/bootstrap.js';
+import type { BootstrapResponse } from '../contracts/bootstrap.js';
+import { PolicyService } from '../policy/policy.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -18,13 +19,12 @@ export class BootstrapService {
     private readonly tenants: TenantDirectoryService,
     private readonly entitlements: EntitlementService,
     private readonly authz: AuthzService,
+    private readonly policy: PolicyService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
-    const policies = TenantPolicies.safeParse(tenant.policyDefaults);
-    if (!policies.success) throw new AppError('INTERNAL_ERROR', 'Organization policies are not configured');
     // Inactive subscription (expired / cancelled / missing / past end + grace) → no modules; the flag lets the phone
     // show "subscription expired" instead of "module not enabled" (Phase 3 review Da / D7).
     const snapshot = await this.entitlements.snapshot(tenant);
@@ -36,6 +36,8 @@ export class BootstrapService {
       if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');
       // Effective authorization from the database (granting roles only, plan modules only — never the token).
       const authz = await this.authz.resolve(tx, tenant, user.id);
+      // Effective policy of this user (Organization → Role → Employee, §6); the flat Phase 1–3 `policies` derive from it.
+      const { effective } = await this.policy.effectiveFor(tx, tenant.id, user.id);
       const visit = await loadPublishedWorkflow(tx, 'visit');
       if (!visit) throw new AppError('INTERNAL_ERROR', 'Visit workflow is not configured');
       return {
@@ -55,7 +57,11 @@ export class BootstrapService {
         roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
         authzVersion: authz.authzVersion,
         mustAcceptLocationDisclosure: user.locationDisclosureAcceptedAt === null,
-        policies: policies.data,
+        policy: effective as BootstrapResponse['policy'],
+        policies: {
+          allowOfflineAttendance: effective.attendance?.offlineAllowed === true,
+          visitRadiusMeters: Number(effective.visit?.radiusM ?? 0),
+        },
         workflows: { visit: visit.definition },
       };
     });

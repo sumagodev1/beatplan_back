@@ -112,8 +112,17 @@ describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, 
     });
     expect(moved.status).toBe(200);
     expect(moved.body.data.reportsToUserId).toBe(T.managerId);
+    expect(moved.body.data.reportsTo).toEqual({ id: T.managerId, name: 'Sneha Kulkarni' });
+    // version is optional on PATCH (the web sends { reportsToUserId, reason })
+    const noVersion = await patch(admin, outsiderId, { reportsToUserId: null, reason: 'back to top' });
+    expect(noVersion.status).toBe(200);
+    expect(noVersion.body.data.reportsTo).toBeNull();
+    const back = await patch(admin, outsiderId, { reportsToUserId: T.managerId, reason: 'joins team again' }).expect(
+      200,
+    );
+    expect(back.body.data.reportsToUserId).toBe(T.managerId);
     await get(mgr, `/users/${outsiderId}`).expect(200);
-    const stale = await patch(admin, outsiderId, { name: 'x', reason: 'x', version: o.version });
+    const stale = await patch(admin, outsiderId, { name: 'x', reason: 'x', version: o.version }); // stale (3 edits since)
     expect(stale.status).toBe(409);
     // the manager may not edit users (no employee.record.edit) → 403
     const denied = await patch(mgr, T.userId, { name: 'x', reason: 'x', version: 1 });

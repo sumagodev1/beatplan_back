@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
+import { seedPolicyFields } from './seed-policy.js';
 import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
 
 /** Deterministic UUID (v5-like) so re-running the seed updates instead of duplicating. */
@@ -286,6 +287,7 @@ export const STANDARD_TEMPLATE_BUNDLE = {
 /** Upserts the whole platform catalogue. Existing rows keep Super Admin edits except the seeded definitions. */
 export async function seedPlatformCatalogue(prisma: PrismaClient) {
   await seedRbacCatalogue(prisma);
+  await seedPolicyFields(prisma);
   for (const [i, f] of FEATURE_CATALOGUE.entries()) {
     const data = {
       kind: f.kind,

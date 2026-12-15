@@ -160,6 +160,8 @@ describeDb('Phase 3 review — sync, bootstrap, admin roles, dates', () => {
         [
           'calculatedChannel',
           'channel',
+          'confirmedAt',
+          'confirmedBy',
           'confirmedChannel',
           'dataScope',
           'description',

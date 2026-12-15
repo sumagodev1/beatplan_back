@@ -1,6 +1,7 @@
 /**
  * Prints the INSERT statements of the RBAC platform catalogue (prisma/seed-rbac.ts) for a migration:
- *   npx tsx scripts/gen-rbac-sql.ts <part...>     parts: groups permissions legacy templates transitions navigation
+ *   npx tsx scripts/gen-rbac-sql.ts <part...>
+ *   parts: groups permissions legacy templates transitions navigation template-descriptions policy-fields
  * The seed stays the single source; migrations embed the generated rows so a migrated database works without a seed run.
  */
 import {
@@ -13,6 +14,7 @@ import {
   ROLE_TEMPLATES,
   templateChannel,
 } from '../prisma/seed-rbac.js';
+import { POLICY_FIELDS, policyFieldRow } from '../prisma/seed-policy.js';
 
 const q = (s: string | null | undefined) => (s == null ? 'NULL' : `'${s.replace(/'/g, "''")}'`);
 const j = (v: unknown) => `${q(JSON.stringify(v))}::jsonb`;
@@ -55,6 +57,23 @@ if (parts.has('templates')) {
       (t) =>
         `  (${q(t.key)}, ${j(t.labels)}, ${q(t.dataScope)}, ${arr(t.permissionKeys)}, ${q(templateChannel(t))}, ${t.platformOnly}, ${t.sortOrder}, CURRENT_TIMESTAMP)`,
     ).join(',\n') + '\nON CONFLICT ("key") DO NOTHING;',
+  );
+}
+if (parts.has('template-descriptions')) {
+  for (const t of ROLE_TEMPLATES) {
+    out.push(`UPDATE "role_templates" SET "description_labels" = ${j(t.descriptionLabels)} WHERE "key" = ${q(t.key)};`);
+  }
+}
+if (parts.has('policy-fields')) {
+  const num = (n: number | null) => (n == null ? 'NULL' : String(n));
+  out.push(
+    'INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "sort_order", "is_active", "updated_at") VALUES',
+  );
+  out.push(
+    POLICY_FIELDS.map((f, i) => {
+      const r = policyFieldRow(f, i);
+      return `  (${q(f.path)}, ${q(r.section)}, ${q(r.kind)}, ${arr(r.options)}, ${num(r.minValue)}, ${num(r.maxValue)}, ${r.isInteger}, ${q(r.unit)}, ${j(r.defaultValue)}, ${j(r.labels)}, ${q(r.legacyKey)}, ${r.sortOrder}, true, CURRENT_TIMESTAMP)`;
+    }).join(',\n') + '\nON CONFLICT ("path") DO NOTHING;',
   );
 }
 if (parts.has('transitions')) {

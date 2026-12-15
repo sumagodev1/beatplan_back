@@ -35,6 +35,9 @@ export const AdminRoleRow = z
     confirmedChannel: z.enum(['WEB', 'MOBILE', 'BOTH']).nullable(),
     /** = confirmedChannel ?? 'NONE' (kept for the Phase 3 D1 role pickers) */
     channel: z.enum(ROLE_CHANNEL_STATES),
+    confirmedAt: z.string().nullable(),
+    /** User id of the Org Admin who confirmed the channel */
+    confirmedBy: z.uuid().nullable(),
     isSystem: z.boolean(),
     templateKey: z.string().nullable(),
     policyPriority: z.number().int(),
@@ -116,6 +119,7 @@ export const RoleHistoryRow = z
     action: z.string(),
     snapshot: z.record(z.string(), z.unknown()),
     actorUserId: z.uuid().nullable(),
+    actorName: z.string().nullable(),
     reason: z.string().nullable(),
     createdAt: z.string(),
   })
@@ -126,6 +130,7 @@ export const RoleTemplateRow = z
   .object({
     key: z.string(),
     labels: LanguageLabels,
+    descriptionLabels: LanguageLabels,
     dataScope: z.string(),
     permissionKeys: z.array(z.string()),
     calculatedChannel: z.enum(ROLE_CHANNEL_STATES),

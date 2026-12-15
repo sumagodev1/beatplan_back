@@ -100,7 +100,13 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
     });
     const ok = await post(`/roles/${r.id}/confirm-channel`, { channel: 'MOBILE', reason: 'ok', version: r.version });
     expect(ok.status).toBe(200);
-    expect(ok.body.data).toMatchObject({ status: 'ACTIVE', confirmedChannel: 'MOBILE', version: 2 });
+    expect(ok.body.data).toMatchObject({
+      status: 'ACTIVE',
+      confirmedChannel: 'MOBILE',
+      version: 2,
+      confirmedBy: T.adminId,
+    });
+    expect(typeof ok.body.data.confirmedAt).toBe('string');
     const again = await post(`/roles/${r.id}/confirm-channel`, { channel: 'MOBILE', reason: 'ok', version: 2 });
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe('INVALID_TRANSITION');
@@ -238,6 +244,9 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
     expect(t.map((x) => x.key)).not.toContain('PARTNER_ADMIN');
     expect(t).toHaveLength(8);
     expect(t.find((x) => x.key === 'FIELD_EMPLOYEE')!.calculatedChannel).toBe('MOBILE');
+    for (const x of t as unknown as { descriptionLabels: Record<string, string> }[]) {
+      expect(Object.keys(x.descriptionLabels).sort()).toEqual(['en', 'hi', 'mr']);
+    }
     const ft = await post('/roles/from-template', { templateKey: 'AUDITOR', key: key(), reason: 'new auditor' }).expect(
       200,
     );

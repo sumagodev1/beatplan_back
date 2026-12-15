@@ -644,6 +644,8 @@ const VIEWER = [
 export type RoleTemplateSeed = {
   key: string;
   labels: L3;
+  /** One-line description shown next to the template in the role editor */
+  descriptionLabels: L3;
   /** OWN | REPORTING_SUBTREE | TERRITORY_SUBTREE | ORG (tenant) — PLATFORM / PARTNER are platform-only templates */
   dataScope: string;
   permissionKeys: string[];
@@ -656,6 +658,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'SUPER_ADMIN',
     labels: L('Super Admin', 'सुपर एडमिन', 'सुपर ॲडमिन'),
+    descriptionLabels: L(
+      'Sumago platform owner: organizations, plans, releases, support.',
+      'सुमागो प्लेटफ़ॉर्म स्वामी: संगठन, प्लान, रिलीज़, सहायता।',
+      'सुमागो प्लॅटफॉर्म मालक: संस्था, प्लॅन, रिलीज, सहाय्य.',
+    ),
     dataScope: 'PLATFORM',
     permissionKeys: PERMISSIONS.filter((p) => p.channel === 'PLATFORM').map((p) => p.key),
     platformOnly: true,
@@ -664,6 +671,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'PARTNER_ADMIN',
     labels: L('Partner Admin', 'पार्टनर एडमिन', 'भागीदार ॲडमिन'),
+    descriptionLabels: L(
+      'Partner who manages assigned organizations.',
+      'पार्टनर जो सौंपे गए संगठनों को संभालता है।',
+      'नेमून दिलेल्या संस्था सांभाळणारा भागीदार.',
+    ),
     dataScope: 'PARTNER',
     permissionKeys: ['portal.org.access', 'org.profile.view', 'employee.record.view', 'report.standard.view'],
     platformOnly: true,
@@ -672,6 +684,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'ORG_ADMIN',
     labels: L('Organization Admin', 'संगठन एडमिन', 'संस्था ॲडमिन'),
+    descriptionLabels: L(
+      'Sets up the organization: employees, roles, policies, devices.',
+      'संगठन सेट करता है: कर्मचारी, भूमिकाएँ, नीतियाँ, डिवाइस।',
+      'संस्था सेट करतो: कर्मचारी, भूमिका, धोरणे, उपकरणे.',
+    ),
     dataScope: 'ORG',
     permissionKeys: ORG_ADMIN,
     platformOnly: false,
@@ -680,6 +697,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'BUSINESS_HEAD',
     labels: L('Business Head', 'बिज़नेस हेड', 'व्यवसाय प्रमुख'),
+    descriptionLabels: L(
+      "Sees the whole organization's performance and reports.",
+      'पूरे संगठन का प्रदर्शन और रिपोर्ट देखता है।',
+      'संपूर्ण संस्थेची कामगिरी आणि अहवाल पाहतो.',
+    ),
     dataScope: 'ORG',
     permissionKeys: [
       ...TEAM,
@@ -696,6 +718,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'REGIONAL_MANAGER',
     labels: L('Regional / Area Manager', 'क्षेत्रीय / एरिया मैनेजर', 'प्रादेशिक / क्षेत्र व्यवस्थापक'),
+    descriptionLabels: L(
+      'Manages managers and teams in a region.',
+      'क्षेत्र के मैनेजरों और टीमों को संभालता है।',
+      'विभागातील व्यवस्थापक आणि टीम सांभाळतो.',
+    ),
     dataScope: 'TERRITORY_SUBTREE',
     permissionKeys: [...TEAM, 'report.standard.view', 'portal.mobile.access'],
     platformOnly: false,
@@ -704,6 +731,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'MANAGER',
     labels: L('Manager', 'मैनेजर', 'व्यवस्थापक'),
+    descriptionLabels: L(
+      "Plans and approves the team's work; can also work in the field.",
+      'टीम का काम योजना और स्वीकृत करता है; फ़ील्ड में भी काम कर सकता है।',
+      'टीमच्या कामाचे नियोजन व मंजुरी; फील्डमध्येही काम करू शकतो.',
+    ),
     dataScope: 'REPORTING_SUBTREE',
     permissionKeys: [...TEAM, ...FIELD, 'report.standard.view'],
     platformOnly: false,
@@ -712,6 +744,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'TEAM_LEADER',
     labels: L('Team Leader', 'टीम लीडर', 'टीम लीडर'),
+    descriptionLabels: L(
+      'Field worker who also follows a small team.',
+      'फ़ील्ड कर्मचारी जो छोटी टीम भी देखता है।',
+      'छोटी टीम पाहणारा फील्ड कर्मचारी.',
+    ),
     dataScope: 'REPORTING_SUBTREE',
     permissionKeys: [...FIELD, 'dashboard.team.view', 'visit.record.view', 'att.record.view', 'task.record.create'],
     platformOnly: false,
@@ -720,6 +757,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'FIELD_EMPLOYEE',
     labels: L('Field Employee', 'फ़ील्ड कर्मचारी', 'फील्ड कर्मचारी'),
+    descriptionLabels: L(
+      'Works in the field with the mobile app only.',
+      'केवल मोबाइल ऐप से फ़ील्ड में काम करता है।',
+      'फक्त मोबाइल ॲपवरून फील्डमध्ये काम करतो.',
+    ),
     dataScope: 'OWN',
     permissionKeys: FIELD,
     platformOnly: false,
@@ -728,6 +770,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'DEALER',
     labels: L('Dealer / Distributor', 'डीलर / वितरक', 'डीलर / वितरक'),
+    descriptionLabels: L(
+      'Dealer or distributor with access to own orders and customers.',
+      'डीलर या वितरक, अपने ऑर्डर और ग्राहकों तक पहुँच।',
+      'डीलर किंवा वितरक, स्वतःच्या ऑर्डर व ग्राहकांपर्यंत प्रवेश.',
+    ),
     dataScope: 'OWN',
     permissionKeys: [
       'portal.employee.access',
@@ -743,6 +790,11 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
   {
     key: 'AUDITOR',
     labels: L('Auditor / Viewer', 'ऑडिटर / दर्शक', 'लेखापरीक्षक / दर्शक'),
+    descriptionLabels: L(
+      'Read-only access to records and audit logs.',
+      'रिकॉर्ड और ऑडिट लॉग केवल पढ़ने के लिए।',
+      'नोंदी व ऑडिट लॉग फक्त वाचण्यासाठी.',
+    ),
     dataScope: 'ORG',
     permissionKeys: VIEWER,
     platformOnly: false,
@@ -1247,6 +1299,7 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
   for (const t of ROLE_TEMPLATES) {
     const data = {
       labels: t.labels,
+      descriptionLabels: t.descriptionLabels,
       dataScope: t.dataScope,
       permissionKeys: t.permissionKeys,
       calculatedChannel: templateChannel(t),

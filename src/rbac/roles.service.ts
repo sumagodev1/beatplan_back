@@ -62,6 +62,8 @@ export function roleRow(r: Role, userCount: number): AdminRoleRow {
     calculatedChannel: r.calculatedChannel as AdminRoleRow['calculatedChannel'],
     confirmedChannel: (r.confirmedChannel ?? null) as AdminRoleRow['confirmedChannel'],
     channel: (r.confirmedChannel ?? 'NONE') as AdminRoleRow['channel'],
+    confirmedAt: r.confirmedAt?.toISOString() ?? null,
+    confirmedBy: r.confirmedBy ?? null,
     isSystem: r.isSystem,
     templateKey: r.templateKey,
     policyPriority: r.policyPriority,
@@ -141,6 +143,13 @@ export class RolesService {
           take: pageSize,
         }),
       ]);
+      const actorIds = [...new Set(rows.map((v) => v.actorUserId).filter((x): x is string => !!x))];
+      const names = new Map(
+        (actorIds.length
+          ? await tx.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })
+          : []
+        ).map((u) => [u.id, u.name]),
+      );
       return {
         total,
         items: rows.map((v) => ({
@@ -149,6 +158,7 @@ export class RolesService {
           action: v.action,
           snapshot: (v.snapshot ?? {}) as Record<string, unknown>,
           actorUserId: v.actorUserId,
+          actorName: v.actorUserId ? (names.get(v.actorUserId) ?? null) : null,
           reason: v.reason,
           createdAt: v.createdAt.toISOString(),
         })),
@@ -166,6 +176,7 @@ export class RolesService {
     return rows.map((t) => ({
       key: t.key,
       labels: (t.labels ?? {}) as Record<string, string>,
+      descriptionLabels: (t.descriptionLabels ?? {}) as Record<string, string>,
       dataScope: t.dataScope,
       permissionKeys: [...t.permissionKeys],
       calculatedChannel: calculateChannel(cat, t.permissionKeys, modules),
@@ -556,7 +567,7 @@ export class RolesService {
           userCount: holders.length,
         });
       }
-      if (role.confirmedAt) {
+      if (role.confirmedChannel) {
         throw new AppError('CONFLICT', 'A role that was ever active cannot be deleted; deactivate it instead', {
           reason: 'WAS_ACTIVE',
         });

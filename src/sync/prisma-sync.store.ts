@@ -1,3 +1,4 @@
+import { PolicyService } from '../policy/policy.service.js';
 import { Injectable } from '@nestjs/common';
 import { TenantPolicies } from '../contracts/bootstrap.js';
 import type { SyncEntity } from '../contracts/sync.js';
@@ -75,6 +76,7 @@ export class PrismaSyncStore implements SyncStore {
     private readonly actorUserId: string,
     private readonly auditSvc: AuditService,
     private readonly outboxSvc: OutboxService,
+    private readonly policy: Pick<PolicyService, 'effectiveFor'>,
   ) {}
 
   async findProcessed(operationId: string) {
@@ -259,8 +261,14 @@ export class PrismaSyncStore implements SyncStore {
 
   async getSettings() {
     const t = await this.tx.tenant.findUnique({ where: { id: this.tenantId } });
-    const policies = TenantPolicies.safeParse(t?.policyDefaults);
-    if (!t || !policies.success) throw new AppError('INTERNAL_ERROR', 'Organization policies are not configured');
+    if (!t) throw new AppError('INTERNAL_ERROR', 'Organization not found');
+    // The actor's effective policy (Organization → Role → Employee, §6) — e.g. an employee override of offline attendance.
+    const { effective } = await this.policy.effectiveFor(this.tx, this.tenantId, this.actorUserId);
+    const policies = TenantPolicies.safeParse({
+      allowOfflineAttendance: effective.attendance?.offlineAllowed === true,
+      visitRadiusMeters: effective.visit?.radiusM,
+    });
+    if (!policies.success) throw new AppError('INTERNAL_ERROR', 'Organization policies are not configured');
     return { policies: policies.data, timezone: t.timezone };
   }
 
@@ -278,13 +286,14 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly prisma: PrismaService,
     private readonly auditSvc: AuditService,
     private readonly outboxSvc: OutboxService,
+    private readonly policy: PolicyService,
   ) {
     super();
   }
 
   run<T>(tenantId: string, actorUserId: string, fn: (store: SyncStore) => Promise<T>): Promise<T> {
     return this.prisma.withTenant(tenantId, (tx) =>
-      fn(new PrismaSyncStore(tx, tenantId, actorUserId, this.auditSvc, this.outboxSvc)),
+      fn(new PrismaSyncStore(tx, tenantId, actorUserId, this.auditSvc, this.outboxSvc, this.policy)),
     );
   }
 }

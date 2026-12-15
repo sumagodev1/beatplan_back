@@ -93,17 +93,20 @@ export class AdminUsersService {
       permissions: [...eff.permissions].sort(),
       locationDisclosureAcceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
       reportsToUserId: user.reportsToUserId,
+      reportsTo: user.reportsToUserId
+        ? await tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
+        : null,
       version: user.version,
     };
   }
 
   /** Row lock + scope (404) + optimistic version (409 VERSION_CONFLICT). */
-  private async lockedUser(tx: Tx, auth: AuthContext, id: string, version: number): Promise<User> {
+  private async lockedUser(tx: Tx, auth: AuthContext, id: string, version: number | undefined): Promise<User> {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
     const user = await tx.user.findUnique({ where: { id } });
     if (!user) throw new AppError('NOT_FOUND', 'User not found');
     this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
-    if (user.version !== version) {
+    if (version !== undefined && user.version !== version) {
       throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
         reason: 'VERSION_CONFLICT',
         currentVersion: user.version,

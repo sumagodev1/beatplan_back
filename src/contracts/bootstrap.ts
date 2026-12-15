@@ -50,7 +50,9 @@ export const BootstrapResponse = z
     authzVersion: z.number().int(),
     /** true until POST /mobile/me/location-disclosure; field sync operations are BLOCKED_BY_POLICY meanwhile */
     mustAcceptLocationDisclosure: z.boolean(),
-    /** Phase 1–3 flat policies (kept for older app builds; the effective policy is `policy`) */
+    /** Effective policy of the user (Organization → Role → Employee, §6), web field names e.g. attendance.offlineAllowed */
+    policy: z.record(z.string(), z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))),
+    /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */
     policies: TenantPolicies,
     workflows: z.object({ visit: WorkflowDefinition }),
   })

@@ -8,11 +8,13 @@ import { RolesService } from './roles.service.js';
 import { RolePolicyReader } from './role-policy.reader.js';
 import { PermissionGuard } from './permission.guard.js';
 import { ScopeService } from './scope.service.js';
+import { PolicyController } from '../policy/policy.controller.js';
+import { PolicyService } from '../policy/policy.service.js';
 
 /** RBAC engine (Phase 4): permission catalogue, roles, authorization, data scope, policies, navigation. */
 @Global()
 @Module({
-  controllers: [PermissionsController, RolesController],
+  controllers: [PermissionsController, RolesController, PolicyController],
   providers: [
     PermissionCatalogueService,
     PermissionsService,
@@ -21,7 +23,16 @@ import { ScopeService } from './scope.service.js';
     RolePolicyReader,
     PermissionGuard,
     ScopeService,
+    PolicyService,
   ],
-  exports: [PermissionCatalogueService, PermissionsService, AuthzService, RolesService, RolePolicyReader, ScopeService],
+  exports: [
+    PermissionCatalogueService,
+    PermissionsService,
+    AuthzService,
+    RolesService,
+    RolePolicyReader,
+    ScopeService,
+    PolicyService,
+  ],
 })
 export class RbacModule {}
