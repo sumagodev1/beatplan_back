@@ -87,4 +87,16 @@ describe('standard success envelope', () => {
       });
     }
   });
+  it('maps an exclusion violation (23P01, overlapping dated rows) to CONFLICT 409 OVERLAPPING_ASSIGNMENT', () => {
+    for (const e of [
+      Object.assign(new Error('conflicting key value violates exclusion constraint "x"'), { code: '23P01' }),
+      Object.assign(new Error('driver error'), { meta: { driverAdapterError: { cause: { originalCode: '23P01' } } } }),
+    ]) {
+      expect(toErrorEnvelope(e, 'r')).toMatchObject({
+        status: 409,
+        unexpected: false,
+        body: { error: { code: 'CONFLICT', details: { reason: 'OVERLAPPING_ASSIGNMENT' } } },
+      });
+    }
+  });
 });

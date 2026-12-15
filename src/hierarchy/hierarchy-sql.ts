@@ -168,28 +168,49 @@ export async function historize(db: Db, tenantId: string, where: Prisma.Sql): Pr
       FROM hierarchy_nodes n WHERE (${where}) AND n.deleted_at IS NULL`;
 }
 
-/** Instant at the END of `day` in the organization's timezone ("as of" a date = the state at the close of that day). */
-export function endOfDay(day: IsoDay): Prisma.Sql {
-  return Prisma.sql`((${day}::date + 1)::timestamp AT TIME ZONE COALESCE(
-    (SELECT t.timezone FROM tenants t WHERE t.id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid), 'UTC'))`;
+/**
+ * Instant at the END of `day` in the organization's timezone ("as of" a date = the state at the close of that day).
+ * Computed ONCE per request (one round trip) and passed to historyOn() as a parameter, so the tenants lookup is never
+ * re-evaluated per row (code review H5).
+ */
+export async function endOfDay(db: Db, day: IsoDay): Promise<Date> {
+  const [r] = await db.$queryRaw<{ t: Date }[]>`
+    SELECT ((${day}::date + 1)::timestamp AT TIME ZONE COALESCE(
+      (SELECT t.timezone FROM tenants t WHERE t.id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid),
+      'UTC')) AS t`;
+  return r!.t;
 }
 
-/** History rows (alias h) valid at the end of `day`. */
-export function historyOn(alias: string, day: IsoDay): Prisma.Sql {
+/** History rows (alias h) valid at the instant `at` (see endOfDay). */
+export function historyOn(alias: string, at: Date): Prisma.Sql {
   const h = Prisma.raw(alias);
-  const t = endOfDay(day);
-  return Prisma.sql`(${h}.valid_from < ${t} AND (${h}.valid_to IS NULL OR ${h}.valid_to >= ${t}))`;
+  return Prisma.sql`(${h}.valid_from < ${at}::timestamptz AND (${h}.valid_to IS NULL OR ${h}.valid_to >= ${at}::timestamptz))`;
 }
 
 // ───────────────────────────── derived data ─────────────────────────────
 
 /**
  * users.reports_to_user_id is DERIVED (PHASE5_CONTRACT §3): the primary ORG_REPORTING assignee (valid today) of the
- * nearest strict ancestor node that has one (earliest start, then id). Set-based, whole organization.
+ * nearest strict ancestor node that has one (earliest start, then id). Set-based. `affected` limits the recompute to
+ * the given people plus everyone placed (today) on a closure descendant-or-self of the given nodes — the only people
+ * whose answer a single write can change (code review M3). Omitted = whole organization (nightly job, restructure).
  */
-export async function recomputeReportsTo(db: Db): Promise<number> {
+export async function recomputeReportsTo(
+  db: Db,
+  affected?: { nodeIds?: string[]; userIds?: string[] },
+): Promise<number> {
+  const nodeIds = affected?.nodeIds ?? [];
+  const userIds = affected?.userIds ?? [];
+  if (affected && !nodeIds.length && !userIds.length) return 0;
+  const targets = affected
+    ? Prisma.sql`SELECT u.id FROM users u WHERE u.id = ANY(${userIds}::uuid[])
+        UNION
+        SELECT a.user_id FROM node_user_assignments a JOIN hierarchy_closure hc ON hc.descendant_id = a.node_id
+         WHERE hc.ancestor_id = ANY(${nodeIds}::uuid[]) AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+           AND ${validOn('a')}`
+    : Prisma.sql`SELECT u.id FROM users u`;
   return db.$executeRaw`
-    WITH cur AS (
+    WITH tgt AS (${targets}), cur AS (
       SELECT a.user_id, a.node_id, a.effective_from FROM node_user_assignments a
        WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary AND ${validOn('a')}
     ), mgr AS (
@@ -197,13 +218,24 @@ export async function recomputeReportsTo(db: Db): Promise<number> {
         FROM cur c
         JOIN hierarchy_closure hc ON hc.descendant_id = c.node_id AND hc.depth >= 1
         JOIN cur m ON m.node_id = hc.ancestor_id AND m.user_id <> c.user_id
+       WHERE c.user_id IN (SELECT id FROM tgt)
        ORDER BY c.user_id, hc.depth, m.effective_from, m.user_id
     ), target AS (
-      SELECT u.id, mgr.manager_id FROM users u LEFT JOIN mgr ON mgr.user_id = u.id
+      SELECT t.id, mgr.manager_id FROM tgt t LEFT JOIN mgr ON mgr.user_id = t.id
     )
     UPDATE users u SET reports_to_user_id = t.manager_id
       FROM target t
      WHERE u.id = t.id AND u.reports_to_user_id IS DISTINCT FROM t.manager_id`;
+}
+
+/**
+ * The organization-wide hierarchy lock (transaction advisory lock). EVERY structural write of any tree, the nightly
+ * job and quota-relevant user reactivations take it FIRST, before reading the rows they change (code review H1 / H2 /
+ * M4): writes of one organization are serialized, reads after the lock see the committed state, and two trees can
+ * never deadlock on the users / tenants rows they both update. Writes of different organizations never wait.
+ */
+export async function lockHierarchy(db: Db, tenantId: string): Promise<void> {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hierarchy:${tenantId}`}, 0))`;
 }
 
 /** Do the users of `userIds` (a SELECT of ids) own scoped records (customers, visits, attendance)? */

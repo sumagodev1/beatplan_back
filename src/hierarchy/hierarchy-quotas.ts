@@ -1,5 +1,6 @@
 import type { IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { type Db, liveLevels, validOn } from './hierarchy-sql.js';
 
 /**
@@ -17,18 +18,54 @@ export type Violation = {
   limit: number;
   current: number;
   treeKey: string;
+  /** Stable level id (survives level inserts / removals, unlike the position or a renamed key) */
+  levelId: string | null;
   levelKey: string | null;
   nodeId: string | null;
+  /** Day the violation exists on (assignments valid that day; the structure is today's) */
+  day: IsoDay;
 };
 
-const keyOf = (v: Violation) => `${v.quota}:${v.levelKey ?? ''}:${v.nodeId ?? ''}`;
+/** Stable identity of a violation (code review H6): quota + level id + node + day — never the level position / key. */
+const keyOf = (v: Violation) => `${v.quota}:${v.levelId ?? ''}:${v.nodeId ?? ''}:${v.day}`;
 
-/** All quota violations of a tree on `day` (assignments valid that day; today when omitted). One round trip. */
-export async function treeViolations(db: Db, treeKey: string, day?: IsoDay | null): Promise<Violation[]> {
+/**
+ * Days a quota can change on (security audit M4): today, the given days (back-dated or future starts of the write) and
+ * every distinct future start day of the tree's assignments — people only ADD to a count on their start day, so the
+ * maximum over the future is reached on one of these days.
+ */
+export async function quotaDays(db: Db, treeKey: string, extra: (IsoDay | null | undefined)[] = []): Promise<IsoDay[]> {
+  const given = extra.filter((d): d is IsoDay => !!d);
+  const rows = await db.$queryRaw<{ d: string }[]>`
+    SELECT hierarchy_today()::text AS d
+    UNION SELECT unnest(${given}::date[])::text
+    UNION SELECT DISTINCT a.effective_from::text FROM node_user_assignments a
+     WHERE a.tree_key = ${treeKey} AND a.effective_from > hierarchy_today()
+       AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)
+    ORDER BY 1`;
+  return rows.map((r) => r.d);
+}
+
+/**
+ * All quota violations of a tree on each of `days` (default today) — assignments valid that day against today's
+ * structure. One round trip for every day.
+ */
+export async function treeViolations(db: Db, treeKey: string, days?: IsoDay[] | null): Promise<Violation[]> {
+  const dayList = days?.length
+    ? Prisma.sql`SELECT unnest(${days}::date[]) AS day`
+    : Prisma.sql`SELECT hierarchy_today() AS day`;
   const rows = await db.$queryRaw<
-    { quota: QuotaKind; lim: number; cur: number; level_key: string | null; node_id: string | null }[]
+    {
+      quota: QuotaKind;
+      lim: number;
+      cur: number;
+      level_id: string | null;
+      level_key: string | null;
+      node_id: string | null;
+      day: string;
+    }[]
   >`
-    WITH lv AS (
+    WITH d AS (${dayList}), lv AS (
       SELECT l.id, l.key, l.settings, (row_number() OVER (ORDER BY l.level_order))::int AS position
         FROM hierarchy_levels l WHERE l.tree_key = ${treeKey} AND l.removed_at IS NULL
     ), q AS (
@@ -38,31 +75,33 @@ export async function treeViolations(db: Db, treeKey: string, day?: IsoDay | nul
     ), nodes AS (
       SELECT n.id, n.level_id, n.parent_id FROM hierarchy_nodes n WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL
     ), asg AS (
-      SELECT a.node_id, a.user_id, a.is_primary FROM node_user_assignments a
+      SELECT d.day, a.node_id, a.user_id, a.is_primary FROM d
+        JOIN node_user_assignments a ON a.tree_key = ${treeKey} AND a.effective_from <= d.day
+             AND (a.effective_to IS NULL OR a.effective_to >= d.day)
         JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
-       WHERE a.tree_key = ${treeKey} AND ${validOn('a', day)}
     )
-    SELECT 'maxUsersInLevel' AS quota, q.max_users_in_level AS lim, x.cur, q.key AS level_key, NULL::text AS node_id
-      FROM q JOIN (SELECT n.level_id, count(DISTINCT s.user_id)::int AS cur FROM asg s JOIN nodes n ON n.id = s.node_id
-                    WHERE s.is_primary GROUP BY n.level_id) x ON x.level_id = q.level_id
+    SELECT 'maxUsersInLevel' AS quota, q.max_users_in_level AS lim, x.cur, q.level_id::text, q.key AS level_key,
+           NULL::text AS node_id, x.day::text
+      FROM q JOIN (SELECT s.day, n.level_id, count(DISTINCT s.user_id)::int AS cur FROM asg s JOIN nodes n ON n.id = s.node_id
+                    WHERE s.is_primary GROUP BY s.day, n.level_id) x ON x.level_id = q.level_id
      WHERE q.max_users_in_level IS NOT NULL AND x.cur > q.max_users_in_level
     UNION ALL
-    SELECT 'maxUsersPerNode', q.max_users_per_node, x.cur, q.key, x.node_id::text
-      FROM (SELECT n.id AS node_id, n.level_id, count(DISTINCT s.user_id)::int AS cur
-              FROM asg s JOIN nodes n ON n.id = s.node_id GROUP BY n.id, n.level_id) x
+    SELECT 'maxUsersPerNode', q.max_users_per_node, x.cur, q.level_id::text, q.key, x.node_id::text, x.day::text
+      FROM (SELECT s.day, n.id AS node_id, n.level_id, count(DISTINCT s.user_id)::int AS cur
+              FROM asg s JOIN nodes n ON n.id = s.node_id GROUP BY s.day, n.id, n.level_id) x
       JOIN q ON q.level_id = x.level_id
      WHERE q.max_users_per_node IS NOT NULL AND x.cur > q.max_users_per_node
     UNION ALL
-    SELECT 'maxChildNodes', q.max_child_nodes, x.cur, q.key, x.node_id::text
+    SELECT 'maxChildNodes', q.max_child_nodes, x.cur, q.level_id::text, q.key, x.node_id::text, d.day::text
       FROM (SELECT p.id AS node_id, p.level_id, count(*)::int AS cur
               FROM nodes c JOIN nodes p ON p.id = c.parent_id GROUP BY p.id, p.level_id) x
-      JOIN q ON q.level_id = x.level_id
+      JOIN q ON q.level_id = x.level_id CROSS JOIN d
      WHERE q.max_child_nodes IS NOT NULL AND x.cur > q.max_child_nodes
     UNION ALL
-    SELECT 'directReportLimit', q.direct_limit, x.cur, q.key, x.node_id::text
-      FROM (SELECT p.id AS node_id, p.level_id, count(DISTINCT s.user_id)::int AS cur
+    SELECT 'directReportLimit', q.direct_limit, x.cur, q.level_id::text, q.key, x.node_id::text, x.day::text
+      FROM (SELECT s.day, p.id AS node_id, p.level_id, count(DISTINCT s.user_id)::int AS cur
               FROM asg s JOIN nodes c ON c.id = s.node_id JOIN nodes p ON p.id = c.parent_id
-             WHERE s.is_primary GROUP BY p.id, p.level_id) x
+             WHERE s.is_primary GROUP BY s.day, p.id, p.level_id) x
       JOIN q ON q.level_id = x.level_id
      WHERE q.direct_limit IS NOT NULL AND x.cur > q.direct_limit`;
   return rows.map((r) => ({
@@ -70,12 +109,14 @@ export async function treeViolations(db: Db, treeKey: string, day?: IsoDay | nul
     limit: r.lim,
     current: r.cur,
     treeKey,
+    levelId: r.level_id,
     levelKey: r.level_key,
     nodeId: r.node_id,
+    day: r.day,
   }));
 }
 
-/** Violations in `after` that are new or worse than in `before`. */
+/** Violations in `after` that are new or worse than in `before` (stable keys: see keyOf). */
 export function newViolations(before: Violation[], after: Violation[]): Violation[] {
   const b = new Map(before.map((v) => [keyOf(v), v]));
   return after.filter((v) => {
@@ -90,29 +131,29 @@ export function quotaError(v: Violation): AppError {
     limit: v.limit,
     current: v.current,
     treeKey: v.treeKey,
+    levelId: v.levelId,
     levelKey: v.levelKey,
     nodeId: v.nodeId,
+    day: v.day,
     upgradeHint: v.quota !== 'directReportLimit',
   });
 }
 
 /**
- * Runs `fn` and refuses (throws → the transaction rolls back) when it adds or worsens a quota violation on any of the
- * given days (today and, for dated assignments, their start day).
+ * Runs `fn` and refuses (throws → the transaction rolls back) when it adds or worsens a quota violation on today, on
+ * any of `extraDays` (the write's own start day) or on any future start day of the tree (security audit M4).
  */
 export async function guardQuotas<T>(
   db: Db,
   treeKey: string,
-  days: (IsoDay | null)[],
+  extraDays: (IsoDay | null | undefined)[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  const uniq = [...new Set(days.map((d) => d ?? ''))].map((d) => d || null);
-  const before = await Promise.all(uniq.map((d) => treeViolations(db, treeKey, d)));
+  const days = await quotaDays(db, treeKey, extraDays);
+  const before = await treeViolations(db, treeKey, days);
   const out = await fn();
-  for (const [i, d] of uniq.entries()) {
-    const added = newViolations(before[i]!, await treeViolations(db, treeKey, d));
-    if (added.length) throw quotaError(added[0]!);
-  }
+  const added = newViolations(before, await treeViolations(db, treeKey, days));
+  if (added.length) throw quotaError(added[0]!);
   return out;
 }
 
@@ -130,8 +171,12 @@ export async function assertLevelCount(db: Db, treeKey: string, limit: number | 
   }
 }
 
-/** Per tree / level: used vs limit (web quota panel). */
-export async function quotaUsage(db: Db, treeKey: string) {
+/**
+ * Per tree / level: used vs limit (web quota panel). `nodeFilter` (predicate on `n.id`) limits nodes, people,
+ * busiest / widest node to the caller's node scope (security audit M3): non-ORG viewers never see organization-wide
+ * counts or the names of nodes outside their scope. Limits are not scoped (they are the organization's plan).
+ */
+export async function quotaUsage(db: Db, treeKey: string, nodeFilter: Prisma.Sql = Prisma.sql`TRUE`) {
   const rows = await db.$queryRaw<
     {
       id: string;
@@ -157,7 +202,7 @@ export async function quotaUsage(db: Db, treeKey: string) {
         FROM hierarchy_levels l WHERE l.tree_key = ${treeKey} AND l.removed_at IS NULL
     ), nodes AS (
       SELECT n.id, n.name, n.level_id, n.parent_id FROM hierarchy_nodes n
-       WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL
+       WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL AND ${nodeFilter}
     ), asg AS (
       SELECT a.node_id, a.user_id, a.is_primary FROM node_user_assignments a
         JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'

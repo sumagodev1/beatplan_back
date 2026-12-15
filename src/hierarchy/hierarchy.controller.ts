@@ -23,7 +23,7 @@ import {
 } from '../contracts/hierarchy.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, SkipDevice } from '../common/decorators/route-flags.js';
-import { paged } from '../common/http/envelope.js';
+import { paged, paginated } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { RequirePermissions } from '../rbac/decorators.js';
@@ -133,7 +133,11 @@ export class HierarchyController {
 
   @Get('trees/:tree/history')
   @RequirePermissions(PERM.hierarchyView)
-  @ApiOperation({ summary: 'Tree version log, newest first (paged)' })
+  @ApiOperation({
+    summary:
+      'Tree version log, newest first (paged): action + params (i18n) + English summary. Non-organization-wide ' +
+      'viewers see only rows about nodes / assignments in their scope',
+  })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
   @ApiEnvelope('HierarchyHistoryList', { paginated: true })
@@ -184,7 +188,11 @@ export class HierarchyController {
 
   @Get('restructure-operations/:id')
   @RequirePermissions(PERM.hierarchyView)
-  @ApiOperation({ summary: 'One applied restructure (params, impact, actor, reason, duration)' })
+  @ApiOperation({
+    summary:
+      'One restructure (APPLIED or FAILED; params, impact, actor, reason, duration). Organization-wide viewers only ' +
+      '(404 otherwise)',
+  })
   @ApiEnvelope('HierarchyRestructureOperation')
   operation(@Auth() auth: AuthContext, @Param('id') id: string) {
     return this.restructure.operation(auth, uuidParam(id));
@@ -247,17 +255,28 @@ export class HierarchyController {
 
   @Get('nodes/:id/descendants')
   @RequirePermissions(PERM.hierarchyView)
-  @ApiOperation({ summary: 'Traversal down (depth = max distance; asOf = structure on that date)' })
+  @ApiOperation({
+    summary:
+      'Traversal down (depth = max distance; asOf = structure on that date), only nodes in the caller scope; ' +
+      'keyset-paged: limit (default 2000, max 5000), cursor = pagination.nextCursor',
+  })
   @ApiQuery({ name: 'depth', required: false })
   @ApiQuery({ name: 'asOf', required: false })
-  @ApiEnvelope('HierarchyNodeList')
-  descendants(@Auth() auth: AuthContext, @Param('id') id: string, @Query() query: unknown) {
-    return this.h.descendants(auth, uuidParam(id), parseOrThrow(TraversalQuery, query));
+  @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({ name: 'cursor', required: false })
+  @ApiEnvelope('HierarchyNodeList', { paginated: true })
+  async descendants(@Auth() auth: AuthContext, @Param('id') id: string, @Query() query: unknown) {
+    const r = await this.h.descendants(auth, uuidParam(id), parseOrThrow(TraversalQuery, query));
+    return paginated(r.items, r.nextCursor, r.nextCursor !== null);
   }
 
   @Get('nodes/:id/ancestors')
   @RequirePermissions(PERM.hierarchyView)
-  @ApiOperation({ summary: 'Traversal up, root first (asOf = structure on that date)' })
+  @ApiOperation({
+    summary:
+      'Traversal up, root first (asOf = structure on that date); only ancestors inside the caller scope (names ' +
+      'of the others: breadcrumb of GET /nodes/:id)',
+  })
   @ApiQuery({ name: 'asOf', required: false })
   @ApiEnvelope('HierarchyNodeList')
   ancestors(@Auth() auth: AuthContext, @Param('id') id: string, @Query() query: unknown) {

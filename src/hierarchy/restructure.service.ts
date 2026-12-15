@@ -1,27 +1,40 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { logger } from '../common/logging/logger.js';
 import type { DiffChange, RestructureImpact, RestructureRequest } from '../contracts/hierarchy.js';
 import { Prisma } from '../generated/prisma/client.js';
-import type { Tx } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { type Ctx, HierarchyService } from './hierarchy.service.js';
-import { assertLevelCount, newViolations, quotaError, treeViolations, type Violation } from './hierarchy-quotas.js';
+import {
+  assertLevelCount,
+  newViolations,
+  quotaDays,
+  quotaError,
+  treeViolations,
+  type Violation,
+} from './hierarchy-quotas.js';
 import { bumpUsers, closureRebuildTree, historize, liveLevels, validOn } from './hierarchy-sql.js';
 
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_DIFF = 500;
+/** Bounded per-statement timeout for the closure rebuild of a restructure (code review L13), below the tx timeout. */
+const REBUILD_STATEMENT_TIMEOUT = '170s';
 
 type Plan = {
   impact: RestructureImpact;
   changes: DiffChange[];
   removedNodeIds: string[];
   summary: string;
+  params: Record<string, unknown>;
+  quotaRows: { before: QuotaRowRef[]; after: QuotaRowRef[] } | null;
   levelsBefore: { id: string | null; key: string; labels: Record<string, string> }[];
 };
+type QuotaRowRef = { levelOrder: number; levelName: string | null };
 
 /** Canonical JSON (sorted keys) of the request without its token — what a preview token is bound to. */
 export function paramsHash(req: RestructureRequest): string {
@@ -54,25 +67,37 @@ const emptyImpact = (): RestructureImpact => ({
   warnings: [],
 });
 
+const invalid = (message: string, path: string, reason: string, extra: Record<string, unknown> = {}) =>
+  new AppError('VALIDATION_FAILED', message, [{ path, message: reason, reason, ...extra }]);
+
+/** Overlap of two inclusive day ranges (null end = open). */
+const overlaps = (aFrom: IsoDay, aTo: IsoDay | null, bFrom: IsoDay, bTo: IsoDay | null) =>
+  aFrom <= (bTo ?? '9999-12-31') && bFrom <= (aTo ?? '9999-12-31');
+
 /**
  * Restructuring (PHASE5_CONTRACT §6): ADD_BOTTOM_LEVEL, INSERT_MIDDLE_LEVEL, COLLAPSE_MIDDLE_LEVEL, REMOVE_LEVEL.
  * Preview runs the very same code inside a SAVEPOINT that is rolled back, so the impact it shows is exactly what apply
- * will do; apply needs the preview token (15 min, bound to the tree version and the request body). One transaction;
- * closure rebuilt in SQL; old assignments closed (effective_to = start − 1), new ones opened; structure history,
- * restructure_operations + hierarchy_versions snapshot; versions bumped; outbox `hierarchy.nodes_removed` for the
- * pending-approval escalation consumer (Phase 6).
+ * will do; apply needs the preview token (15 min, bound to the tree version, the request body AND the actor). One
+ * transaction under the organization's hierarchy lock; closure rebuilt in SQL; old assignments closed (effective_to =
+ * start − 1), new ones opened set-based; quota rows follow their level positions; structure history,
+ * restructure_operations + hierarchy_versions snapshot; versions bumped; outbox `hierarchy.nodes_removed` (escalation
+ * rule from the tree's settings) for the pending-approval consumer (Phase 6). Structure changes take effect at once:
+ * a future `effectiveFrom` is refused (code review H3).
  */
 @Injectable()
 export class RestructureService {
-  constructor(private readonly h: HierarchyService) {}
+  constructor(
+    private readonly h: HierarchyService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   preview(auth: AuthContext, treeKey: string, req: RestructureRequest) {
     this.h.assertOrgScope(auth, PERM.hierarchyRestructure);
     return this.h.run(
       auth,
       async (ctx) => {
+        await this.h.lock(ctx);
         const tree = await this.h.tree(ctx.tx, treeKey);
-        await this.h.lockTree(ctx, treeKey);
         const from = this.startDay(ctx, req);
         await ctx.tx.$executeRaw`SAVEPOINT restructure_preview`;
         let plan: Plan;
@@ -111,109 +136,172 @@ export class RestructureService {
     );
   }
 
-  apply(auth: AuthContext, treeKey: string, req: RestructureRequest) {
+  async apply(auth: AuthContext, treeKey: string, req: RestructureRequest) {
     this.h.assertOrgScope(auth, PERM.hierarchyRestructure);
     if (!req.previewToken) {
       throw new AppError('VALIDATION_FAILED', 'Preview first: apply needs the preview token', [
-        { path: 'previewToken', message: 'required' },
+        { path: 'previewToken', message: 'required', reason: 'PREVIEW_REQUIRED' },
       ]);
     }
-    return this.h.run(
-      auth,
-      async (ctx) => {
-        const started = Date.now();
-        const { tx } = ctx;
-        const tree = await this.h.tree(tx, treeKey);
-        await this.h.lockTree(ctx, treeKey);
-        const pv = await tx.restructurePreview.findUnique({ where: { id: req.previewToken! } });
-        const stale =
-          !pv ||
-          pv.treeKey !== treeKey ||
-          pv.usedAt !== null ||
-          pv.expiresAt.getTime() < Date.now() ||
-          pv.treeVersion !== tree.version ||
-          pv.paramsHash !== paramsHash(req);
-        if (stale) {
-          throw new AppError('CONFLICT', 'The tree changed or the preview expired; preview again', {
-            reason: 'STALE_PREVIEW',
-            treeVersion: tree.version,
-          });
-        }
-        await tx.restructurePreview.update({ where: { id: pv.id }, data: { usedAt: new Date() } });
-        const from = this.startDay(ctx, req);
-        const plan = await this.execute(ctx, treeKey, req, from, { dryRun: false });
-        // restructure_operations is append-only: the duration (structure change incl. closure rebuild) goes in at once.
-        const durationMs = Date.now() - started;
-        const opId = (
-          await tx.restructureOperation.create({
-            data: {
-              tenantId: auth.tenantId,
-              treeKey,
-              operation: req.operation,
-              params: req,
-              impact: plan.impact as unknown as Prisma.InputJsonValue,
-              status: 'APPLIED',
-              reason: req.reason,
-              actorUserId: auth.userId,
-              treeVersionBefore: tree.version,
-              treeVersionAfter: tree.version + 1,
-              durationMs,
-            },
-          })
-        ).id;
-        const levelsAfter = await liveLevels(tx, treeKey);
-        const version = await this.h.finishWrite(ctx, {
-          treeKey,
-          action: 'restructured',
-          entity: 'restructure_operation',
-          entityId: opId,
-          summary: plan.summary,
-          reason: req.reason,
-          before: { levels: plan.levelsBefore },
-          after: { levels: levelsAfter.map((l) => ({ id: l.id, key: l.key })), impact: plan.impact },
-          sensitive: true,
-          restructureOperationId: opId,
-          snapshot: {
-            operation: req.operation,
-            levelsBefore: plan.levelsBefore,
-            levelsAfter: levelsAfter.map((l) => ({
-              id: l.id,
-              key: l.key,
-              labels: l.labels,
-              levelOrder: l.level_order,
-            })),
-            impact: plan.impact,
-          } as unknown as Prisma.InputJsonValue,
-          payload: { operation: req.operation, impact: plan.impact },
-        });
-        if (plan.removedNodeIds.length) {
-          // Pending approvals on removed nodes escalate up the tree / fall back to the Org Admin (F.4). Approvals
-          // arrive in Phase 6: the consumer of this event applies the rule (GAPS).
-          await tx.outboxEvent.create({
-            data: {
-              tenantId: auth.tenantId,
-              aggregateType: 'hierarchy',
-              aggregateId: opId,
-              eventType: 'hierarchy.nodes_removed',
-              payload: {
+    const started = Date.now();
+    let accepted: { treeVersion: number } | null = null;
+    try {
+      return await this.h.run(
+        auth,
+        async (ctx) => {
+          const { tx } = ctx;
+          await this.h.lock(ctx);
+          const tree = await this.h.tree(tx, treeKey);
+          const pv = await tx.restructurePreview.findUnique({ where: { id: req.previewToken! } });
+          const stale =
+            !pv ||
+            pv.treeKey !== treeKey ||
+            pv.actorUserId !== auth.userId ||
+            pv.usedAt !== null ||
+            pv.expiresAt.getTime() < Date.now() ||
+            pv.treeVersion !== tree.version ||
+            pv.paramsHash !== paramsHash(req);
+          if (stale) {
+            throw new AppError('CONFLICT', 'The tree changed or the preview expired; preview again', {
+              reason: 'STALE_PREVIEW',
+              treeVersion: tree.version,
+            });
+          }
+          accepted = { treeVersion: tree.version };
+          await tx.restructurePreview.update({ where: { id: pv.id }, data: { usedAt: new Date() } });
+          const from = this.startDay(ctx, req);
+          const plan = await this.execute(ctx, treeKey, req, from, { dryRun: false });
+          // restructure_operations is append-only: the duration (structure change incl. closure rebuild) goes in at once.
+          const durationMs = Date.now() - started;
+          const opId = (
+            await tx.restructureOperation.create({
+              data: {
+                tenantId: auth.tenantId,
                 treeKey,
-                restructureOperationId: opId,
-                removedNodeIds: plan.removedNodeIds.slice(0, 10000),
-                removedCount: plan.removedNodeIds.length,
-                escalation: 'PARENT_THEN_ORG_ADMIN',
-                customers: 'reassign' in req && req.operation === 'REMOVE_LEVEL' ? req.reassign.customers : 'PARENT',
-                openItems: 'PARENT',
+                operation: req.operation,
+                params: req,
+                impact: plan.impact as unknown as Prisma.InputJsonValue,
+                status: 'APPLIED',
+                reason: req.reason,
+                actorUserId: auth.userId,
+                treeVersionBefore: tree.version,
+                treeVersionAfter: tree.version + 1,
+                durationMs,
               },
+            })
+          ).id;
+          const levelsAfter = await liveLevels(tx, treeKey);
+          const version = await this.h.finishWrite(ctx, {
+            treeKey,
+            action: 'restructured',
+            entity: 'restructure_operation',
+            entityId: opId,
+            summary: plan.summary,
+            params: { ...plan.params, operation: req.operation, restructureOperationId: opId },
+            reason: req.reason,
+            before: { levels: plan.levelsBefore, quotaRows: plan.quotaRows?.before },
+            after: {
+              levels: levelsAfter.map((l) => ({ id: l.id, key: l.key })),
+              impact: plan.impact,
+              quotaRows: plan.quotaRows?.after,
             },
+            sensitive: true,
+            restructureOperationId: opId,
+            snapshot: {
+              operation: req.operation,
+              levelsBefore: plan.levelsBefore,
+              levelsAfter: levelsAfter.map((l) => ({
+                id: l.id,
+                key: l.key,
+                labels: l.labels,
+                levelOrder: l.level_order,
+              })),
+              impact: plan.impact,
+              quotaRows: plan.quotaRows,
+            } as unknown as Prisma.InputJsonValue,
+            payload: { operation: req.operation, impact: plan.impact },
           });
-        }
-        return this.operationView(tx, opId, version);
-      },
-      300_000,
-    );
+          if (plan.removedNodeIds.length) {
+            // Pending approvals on removed nodes escalate by the tree's rule (data: hierarchy_trees.settings,
+            // F.4 default PARENT_THEN_ORG_ADMIN). Approvals arrive in Phase 6: the consumer applies it (GAPS).
+            const settings = (tree.settings ?? {}) as Record<string, unknown>;
+            await tx.outboxEvent.create({
+              data: {
+                tenantId: auth.tenantId,
+                aggregateType: 'hierarchy',
+                aggregateId: opId,
+                eventType: 'hierarchy.nodes_removed',
+                payload: {
+                  treeKey,
+                  restructureOperationId: opId,
+                  removedNodeIds: plan.removedNodeIds.slice(0, 10000),
+                  removedCount: plan.removedNodeIds.length,
+                  escalation: (settings.removedNodeEscalation as string | undefined) ?? null,
+                  customers: req.operation === 'REMOVE_LEVEL' ? req.reassign.customers : null,
+                  openItems:
+                    req.operation === 'REMOVE_LEVEL'
+                      ? req.reassign.openItems
+                      : ((settings.openItems as string | undefined) ?? null),
+                },
+              },
+            });
+          }
+          return this.operationView(tx, opId, version);
+        },
+        300_000,
+      );
+    } catch (e) {
+      // The apply transaction rolled back entirely. Record the failed attempt (append-only, separate transaction) once
+      // the token was accepted — stale tokens and validation errors are the client's to fix (code review L12).
+      if (accepted) await this.recordFailure(auth, treeKey, req, e, accepted, Date.now() - started);
+      throw e;
+    }
   }
 
+  private async recordFailure(
+    auth: AuthContext,
+    treeKey: string,
+    req: RestructureRequest,
+    e: unknown,
+    accepted: { treeVersion: number },
+    durationMs: number,
+  ) {
+    const code = e instanceof AppError ? e.code : 'INTERNAL_ERROR';
+    const details = e instanceof AppError ? e.details : undefined;
+    const reason =
+      details && typeof details === 'object' && !Array.isArray(details) && 'reason' in details
+        ? String(details.reason)
+        : null;
+    try {
+      await this.prisma.withTenant(auth.tenantId, async (tx) => {
+        const impact = emptyImpact();
+        impact.warnings.push({ code: 'APPLY_FAILED', message: code, params: { code, reason } });
+        await tx.restructureOperation.create({
+          data: {
+            tenantId: auth.tenantId,
+            treeKey,
+            operation: req.operation,
+            params: req,
+            impact: impact as unknown as Prisma.InputJsonValue,
+            status: 'FAILED',
+            reason: req.reason,
+            actorUserId: auth.userId,
+            treeVersionBefore: accepted.treeVersion,
+            treeVersionAfter: accepted.treeVersion,
+            durationMs,
+          },
+        });
+      });
+    } catch (err) {
+      logger.error({ err, tenantId: auth.tenantId }, 'could not record a failed restructure');
+    }
+  }
+
+  /** Organization-wide only (security audit H2): other callers get 404, as for any record outside their scope. */
   async operation(auth: AuthContext, id: string) {
+    if (this.h.visible(auth, PERM.hierarchyView).scope !== 'ORG') {
+      throw new AppError('NOT_FOUND', 'Restructure operation not found');
+    }
     return this.h.run(auth, async ({ tx }) => this.operationView(tx, id));
   }
 
@@ -239,8 +327,20 @@ export class RestructureService {
     };
   }
 
+  /**
+   * Start day of the new assignments: today by default; earlier needs the back-date permission; LATER is refused —
+   * the structure changes at once, so future-dated reassignments would leave people on removed nodes (code review
+   * H3; decision 2026-12-15: refuse, no scheduling).
+   */
   private startDay(ctx: Ctx, req: RestructureRequest): IsoDay {
     const from = req.effectiveFrom ?? ctx.today;
+    if (from > ctx.today) {
+      throw invalid(
+        'A restructure takes effect today; future-dated restructures are not supported',
+        'effectiveFrom',
+        'FUTURE_RESTRUCTURE_NOT_SUPPORTED',
+      );
+    }
     if (from < ctx.today && !(RequestContext.get()?.scopes?.has(PERM.hierarchyBackdate) ?? false)) {
       throw new AppError('FORBIDDEN', 'Back-dating needs the back-date permission', {
         permission: PERM.hierarchyBackdate,
@@ -264,8 +364,41 @@ export class RestructureService {
   }
 
   /**
-   * Moves every assignment (valid on / after `from`) of the given nodes to a target node: the old row is closed the
-   * day before its new start (never edited otherwise), a new row opened. Returns the users moved.
+   * Quota rows (tenant_hierarchy_quotas, keyed by level POSITION) follow their level when a level is inserted or
+   * removed (code review H6, decision 2026-12-15): rows at / below an inserted position move down one, the row of a
+   * removed level is deleted and the rows below move up. Same transaction, recorded in the restructure audit.
+   */
+  private async rekeyQuotas(
+    tx: Tx,
+    treeKey: string,
+    position: number,
+    op: 'insert' | 'remove',
+  ): Promise<{ before: QuotaRowRef[]; after: QuotaRowRef[] }> {
+    const read = async () =>
+      (await tx.tenantHierarchyQuota.findMany({ where: { treeKey }, orderBy: { levelOrder: 'asc' } })).map((q) => ({
+        levelOrder: q.levelOrder,
+        levelName: q.levelName,
+      }));
+    const before = await read();
+    if (op === 'remove') await tx.tenantHierarchyQuota.deleteMany({ where: { treeKey, levelOrder: position } });
+    const first = op === 'insert' ? position : position + 1;
+    const delta = op === 'insert' ? 1 : -1;
+    // Two steps (out of the way, then back) so the (tenant, tree, level_order) unique index never collides mid-way.
+    await tx.$executeRaw`UPDATE tenant_hierarchy_quotas SET level_order = level_order + 100000, updated_at = now()
+                          WHERE tree_key = ${treeKey} AND level_order >= ${first}`;
+    await tx.$executeRaw`UPDATE tenant_hierarchy_quotas SET level_order = level_order - 100000 + ${delta}
+                          WHERE tree_key = ${treeKey} AND level_order >= 100000`;
+    return { before, after: await read() };
+  }
+
+  /**
+   * Moves every assignment (valid on / after `from`) of the given nodes to a target node, set-based (code review M6):
+   * one query reads the rows, the plan is computed in memory, then one UPDATE closes, one INSERT opens.
+   *  - Old rows end the day before their new start (rows that already had a future end are capped — the only edit
+   *    of a closed row, recorded in the restructure; security audit L4).
+   *  - Primaries are processed first and are NEVER dropped (code review H4): a secondary of the same person on the
+   *    target node is closed so the primary can open there; a secondary meeting an existing / newly opened row of
+   *    the same person on the target is merged into it.
    */
   private async reassignPeople(
     ctx: Ctx,
@@ -296,51 +429,119 @@ export class RestructureService {
         FROM node_user_assignments a JOIN users u ON u.id = a.user_id
        WHERE a.node_id = ANY(${nodeIds}::uuid[])
          AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)
-         AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)`;
+         AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)
+       ORDER BY a.is_primary DESC, a.user_id, a.effective_from, a.id`;
+    if (!rows.length) return new Set();
+    const plans = rows.map((r) => {
+      const eff = dateToDay(r.effective_from);
+      return {
+        r,
+        start: eff > from ? eff : from,
+        end: r.effective_to ? dateToDay(r.effective_to) : null,
+        target: targetOf({ userId: r.user_id, nodeId: r.node_id }),
+      };
+    });
+    const movedIds = new Set(rows.map((r) => r.id));
+    const existing = (
+      await tx.$queryRaw<
+        {
+          id: string;
+          user_id: string;
+          node_id: string;
+          is_primary: boolean;
+          effective_from: Date;
+          effective_to: Date | null;
+        }[]
+      >`
+        SELECT a.id::text, a.user_id::text, a.node_id::text, a.is_primary, a.effective_from, a.effective_to
+          FROM node_user_assignments a
+         WHERE a.user_id = ANY(${[...new Set(rows.map((r) => r.user_id))]}::uuid[])
+           AND a.node_id = ANY(${[...new Set(plans.map((p) => p.target))]}::uuid[])
+           AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)
+           AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)`
+    )
+      .filter((e) => !movedIds.has(e.id))
+      .map((e) => ({
+        id: e.id,
+        user: e.user_id,
+        node: e.node_id,
+        primary: e.is_primary,
+        from: dateToDay(e.effective_from),
+        to: e.effective_to ? dateToDay(e.effective_to) : null,
+      }));
+    const closeIds: string[] = [];
+    const closeTo: string[] = [];
+    const opened = new Map<string, { from: IsoDay; to: IsoDay | null }[]>();
+    const open = {
+      node: [] as string[],
+      user: [] as string[],
+      role: [] as string[],
+      primary: [] as boolean[],
+      from: [] as string[],
+      to: [] as string[],
+    };
     const moved = new Set<string>();
-    for (const r of rows) {
-      const start = dateToDay(r.effective_from) > from ? dateToDay(r.effective_from) : from;
-      const target = targetOf({ userId: r.user_id, nodeId: r.node_id });
-      const end = r.effective_to ? dateToDay(r.effective_to) : null;
-      await tx.nodeUserAssignment.update({
-        where: { id: r.id },
-        data: {
-          effectiveTo: dayToDate(addDays(start, -1)),
-          endedBy: auth.userId,
-          endReason: reason,
-          version: { increment: 1 },
-        },
-      });
+    for (const p of plans) {
+      const { r, start, end, target } = p;
+      closeIds.push(r.id);
+      closeTo.push(addDays(start, -1));
       impact.assignmentsClosed++;
-      // The person may already sit on the target node (e.g. a secondary assignment): keep that one.
-      const [dup] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id::text FROM node_user_assignments WHERE user_id = ${r.user_id}::uuid AND node_id = ${target}::uuid
-           AND (effective_to IS NULL OR effective_to >= ${start}::date) AND (effective_to IS NULL OR effective_to >= effective_from)`;
-      if (!dup) {
-        await tx.nodeUserAssignment.create({
-          data: {
-            tenantId: auth.tenantId,
-            treeKey,
-            nodeId: target,
-            userId: r.user_id,
-            roleId: r.role_id,
-            isPrimary: r.is_primary,
-            effectiveFrom: dayToDate(start),
-            effectiveTo: end ? dayToDate(end) : null,
-            createdBy: auth.userId,
-          },
-        });
-        impact.assignmentsOpened++;
-      }
-      moved.add(r.user_id);
       changes.push({ type: 'ASSIGNMENT_CLOSED', id: r.id, name: r.user_name, from: r.node_id, to: null });
+      moved.add(r.user_id);
+      const key = `${r.user_id}|${target}`;
+      const already = (opened.get(key) ?? []).some((o) => overlaps(o.from, o.to, start, end));
+      const clash = existing.filter(
+        (e) => e.user === r.user_id && e.node === target && overlaps(e.from, e.to, start, end),
+      );
+      if (already || clash.some((e) => e.primary || !r.is_primary)) continue; // kept: the person already sits there
+      for (const e of clash) {
+        // A secondary on the target node gives way to the primary (never-drop-a-primary rule).
+        closeIds.push(e.id);
+        closeTo.push(addDays(e.from >= start ? e.from : start, -1));
+        impact.assignmentsClosed++;
+        changes.push({ type: 'ASSIGNMENT_CLOSED', id: e.id, name: r.user_name, from: e.node, to: null });
+        existing.splice(existing.indexOf(e), 1);
+      }
+      opened.set(key, [...(opened.get(key) ?? []), { from: start, to: end }]);
+      open.node.push(target);
+      open.user.push(r.user_id);
+      open.role.push(r.role_id ?? '');
+      open.primary.push(r.is_primary);
+      open.from.push(start);
+      open.to.push(end ?? '');
+      impact.assignmentsOpened++;
       changes.push({ type: 'ASSIGNMENT_OPENED', id: null, name: r.user_name, from: null, to: target });
+    }
+    await tx.$executeRaw`
+      UPDATE node_user_assignments a
+         SET effective_to = m.t::date, ended_by = ${auth.userId}::uuid, end_reason = ${reason},
+             version = a.version + 1, updated_at = now()
+        FROM unnest(${closeIds}::uuid[], ${closeTo}::text[]) AS m(id, t)
+       WHERE a.id = m.id`;
+    if (open.node.length) {
+      await tx.$executeRaw`
+        INSERT INTO node_user_assignments
+          (id, tenant_id, tree_key, node_id, user_id, role_id, is_primary, effective_from, effective_to, created_by,
+           created_at, updated_at)
+        SELECT gen_random_uuid(), ${auth.tenantId}::uuid, ${treeKey}, m.node, m.usr, NULLIF(m.role, '')::uuid, m.prim,
+               m.f::date, NULLIF(m.t, '')::date, ${auth.userId}::uuid, now(), now()
+          FROM unnest(${open.node}::uuid[], ${open.user}::uuid[], ${open.role}::text[], ${open.primary}::boolean[],
+                      ${open.from}::text[], ${open.to}::text[]) AS m(node, usr, role, prim, f, t)`;
     }
     return moved;
   }
 
-  /** Validates explicit reassignment targets: live nodes of the tree that survive the operation. */
-  private async assertTargets(tx: Tx, treeKey: string, targets: string[], removed: Set<string>) {
+  /**
+   * Explicit reassignment targets: active live nodes of the tree that survive the operation. `pathOf(i)` = the request
+   * path of entry i (code review M10: real paths).
+   */
+  private async assertTargets(
+    tx: Tx,
+    treeKey: string,
+    targets: string[],
+    removed: Set<string>,
+    pathOf: (i: number) => string,
+  ) {
     if (!targets.length) return;
     const live = await tx.hierarchyNode.findMany({
       where: { id: { in: [...new Set(targets)] }, treeKey, deletedAt: null, status: 'ACTIVE' },
@@ -349,9 +550,7 @@ export class RestructureService {
     const ok = new Set(live.map((n) => n.id));
     const bad = targets.findIndex((t) => !ok.has(t) || removed.has(t));
     if (bad >= 0) {
-      throw new AppError('VALIDATION_FAILED', 'Reassignment target must be an active node that stays', [
-        { path: `reassign.${bad}.toNodeId`, message: 'invalid target' },
-      ]);
+      throw invalid('Reassignment target must be an active node that stays', pathOf(bad), 'INVALID_TARGET');
     }
   }
 
@@ -367,15 +566,18 @@ export class RestructureService {
     const changes: DiffChange[] = [];
     const levels = await liveLevels(tx, treeKey);
     const levelsBefore = levels.map((l) => ({ id: l.id, key: l.key, labels: l.labels ?? {} }));
-    const violationsBefore = await treeViolations(tx, treeKey);
+    const days = await quotaDays(tx, treeKey, [from]);
+    const violationsBefore = await treeViolations(tx, treeKey, days);
     const sizesBefore = await this.subtreeSizes(tx, treeKey);
     const touchedNodes: string[] = [];
     let removedNodeIds: string[] = [];
     let summary = '';
+    let params: Record<string, unknown> = {};
+    let quotaRows: Plan['quotaRows'] = null;
     const usersMoved = new Set<string>();
-    const levelIndex = (id: string) => {
+    const levelIndex = (id: string, path: string) => {
       const i = levels.findIndex((l) => l.id === id);
-      if (i < 0) throw new AppError('NOT_FOUND', 'Level not found');
+      if (i < 0) throw new AppError('NOT_FOUND', 'Level not found', { path });
       return i;
     };
 
@@ -384,16 +586,15 @@ export class RestructureService {
         const id = await this.h.addBottomLevel(ctx, treeKey, req.level);
         changes.push({ type: 'LEVEL_ADDED', id, name: req.level.labels.en ?? req.level.key, from: null, to: null });
         summary = `Level ${req.level.key} added at the bottom`;
+        params = { levelId: id, levelKey: req.level.key, labels: req.level.labels };
         break;
       }
 
       case 'INSERT_MIDDLE_LEVEL': {
-        const ai = levelIndex(req.aboveLevelId);
+        const ai = levelIndex(req.aboveLevelId, 'aboveLevelId');
         const below = levels[ai + 1];
         if (!below) {
-          throw new AppError('VALIDATION_FAILED', 'The level has no level below it; use ADD_BOTTOM_LEVEL', [
-            { path: 'aboveLevelId', message: 'bottom level' },
-          ]);
+          throw invalid('The level has no level below it; use ADD_BOTTOM_LEVEL', 'aboveLevelId', 'BOTTOM_LEVEL');
         }
         await assertLevelCount(tx, treeKey, ctx.tenant.maxHierarchyLevels, 1);
         if (levels.some((l) => l.key === req.level.key)) {
@@ -403,6 +604,17 @@ export class RestructureService {
           SELECT n.id::text, n.parent_id::text, n.name FROM hierarchy_nodes n
             JOIN hierarchy_nodes p ON p.id = n.parent_id
            WHERE n.level_id = ${below.id}::uuid AND n.deleted_at IS NULL AND p.level_id = ${req.aboveLevelId}::uuid`;
+        // Children of the upper level that skip the next level (allowSkipLevels) keep their parent (code review L5).
+        const [skip] = await tx.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM hierarchy_nodes n JOIN hierarchy_nodes p ON p.id = n.parent_id
+           WHERE p.level_id = ${req.aboveLevelId}::uuid AND n.deleted_at IS NULL AND n.level_id <> ${below.id}::uuid`;
+        if ((skip?.n ?? 0) > 0) {
+          impact.warnings.push({
+            code: 'SKIP_LEVEL_CHILDREN_UNCHANGED',
+            message: 'Child nodes that skip the next level keep their parent',
+            params: { count: skip!.n },
+          });
+        }
         const childById = new Map(children.map((c) => [c.id, c]));
         const seen = new Set<string>();
         for (const [gi, g] of req.grouping.entries()) {
@@ -410,32 +622,35 @@ export class RestructureService {
           for (const [ci, cid] of g.childNodeIds.entries()) {
             const c = childById.get(cid);
             if (!c) {
-              throw new AppError('VALIDATION_FAILED', 'Not a child node of the upper level', [
-                { path: `grouping.${gi}.childNodeIds.${ci}`, message: 'not a child of the upper level' },
-              ]);
+              throw invalid('Not a child node of the upper level', `grouping.${gi}.childNodeIds.${ci}`, 'NOT_A_CHILD');
             }
             if (seen.has(cid)) {
-              throw new AppError('VALIDATION_FAILED', 'A child node is in two groups', [
-                { path: `grouping.${gi}.childNodeIds.${ci}`, message: 'duplicate' },
-              ]);
+              throw invalid('A child node is in two groups', `grouping.${gi}.childNodeIds.${ci}`, 'DUPLICATE_CHILD');
             }
             seen.add(cid);
             parents.add(c.parent_id);
           }
           if (parents.size !== 1) {
-            throw new AppError('VALIDATION_FAILED', 'All children of one new node must share the same parent', [
-              { path: `grouping.${gi}.childNodeIds`, message: 'MIXED_PARENTS' },
-            ]);
+            throw invalid(
+              'All children of one new node must share the same parent',
+              `grouping.${gi}.childNodeIds`,
+              'MIXED_PARENTS',
+            );
           }
         }
         if (seen.size !== children.length) {
-          throw new AppError('VALIDATION_FAILED', 'Every child of the upper level must be placed (no orphans)', [
-            { path: 'grouping', message: `MISSING_CHILDREN: ${children.length - seen.size} not placed` },
-          ]);
+          const missing = children.filter((c) => !seen.has(c.id)).map((c) => c.id);
+          throw invalid('Every child of the upper level must be placed (no orphans)', 'grouping', 'MISSING_CHILDREN', {
+            count: missing.length,
+            childNodeIds: missing.slice(0, 100),
+          });
         }
         const codes = req.grouping.map((g) => g.newNode.code.toLowerCase());
-        if (new Set(codes).size !== codes.length) {
-          throw new AppError('DUPLICATE', 'Two new nodes have the same code', { field: 'grouping.newNode.code' });
+        const dupAt = codes.findIndex((c, i) => codes.indexOf(c) !== i);
+        if (dupAt >= 0) {
+          throw new AppError('DUPLICATE', 'Two new nodes have the same code', {
+            field: `grouping.${dupAt}.newNode.code`,
+          });
         }
         const [clash] = await tx.$queryRaw<{ code: string }[]>`
           SELECT code FROM hierarchy_nodes WHERE tree_key = ${treeKey} AND deleted_at IS NULL
@@ -446,9 +661,10 @@ export class RestructureService {
         let next = below.level_order;
         if (next - above < 2) {
           await tx.$executeRaw`UPDATE hierarchy_levels SET level_order = -level_order WHERE tree_key = ${treeKey} AND removed_at IS NULL`;
-          for (const [i, l] of levels.entries()) {
-            await tx.$executeRaw`UPDATE hierarchy_levels SET level_order = ${(i + 1) * 10} WHERE id = ${l.id}::uuid`;
-          }
+          await tx.$executeRaw`
+            UPDATE hierarchy_levels l SET level_order = m.o
+              FROM unnest(${levels.map((l) => l.id)}::uuid[], ${levels.map((_, i) => (i + 1) * 10)}::int[]) AS m(id, o)
+             WHERE l.id = m.id`;
           above = (ai + 1) * 10;
           next = (ai + 2) * 10;
         }
@@ -463,6 +679,7 @@ export class RestructureService {
             settings: req.level.settings ?? {},
           },
         });
+        quotaRows = await this.rekeyQuotas(tx, treeKey, ai + 2, 'insert');
         changes.push({
           type: 'LEVEL_ADDED',
           id: level.id,
@@ -505,41 +722,55 @@ export class RestructureService {
         impact.nodesMoved = childIds.length;
         touchedNodes.push(...newIds, ...childIds);
         summary = `Level ${req.level.key} inserted below ${levels[ai]!.key}: ${newIds.length} nodes created, ${childIds.length} moved`;
+        params = {
+          levelId: level.id,
+          levelKey: req.level.key,
+          labels: req.level.labels,
+          aboveLevelId: req.aboveLevelId,
+          aboveLevelKey: levels[ai]!.key,
+          nodesCreated: newIds.length,
+          nodesMoved: childIds.length,
+        };
         break;
       }
 
       case 'COLLAPSE_MIDDLE_LEVEL':
       case 'REMOVE_LEVEL': {
-        const li = levelIndex(req.levelId);
+        const li = levelIndex(req.levelId, 'levelId');
         const level = levels[li]!;
         const collapse = req.operation === 'COLLAPSE_MIDDLE_LEVEL';
         const isBottom = li === levels.length - 1;
         if (collapse && (li === 0 || isBottom)) {
-          throw new AppError('VALIDATION_FAILED', 'Only a middle level can be collapsed', [
-            { path: 'levelId', message: li === 0 ? 'top level' : 'bottom level' },
-          ]);
+          throw invalid('Only a middle level can be collapsed', 'levelId', li === 0 ? 'TOP_LEVEL' : 'BOTTOM_LEVEL');
         }
         if (levels.length === 1) {
-          throw new AppError('VALIDATION_FAILED', 'The last level of a tree cannot be removed', [
-            { path: 'levelId', message: 'last level' },
-          ]);
+          throw invalid('The last level of a tree cannot be removed', 'levelId', 'LAST_LEVEL');
         }
-        const nodes = await tx.$queryRaw<{ id: string; parent_id: string | null; name: string }[]>`
-          SELECT id::text, parent_id::text, name FROM hierarchy_nodes
-           WHERE level_id = ${level.id}::uuid AND deleted_at IS NULL`;
+        const nodes = await tx.$queryRaw<
+          { id: string; parent_id: string | null; name: string; parent_active: boolean }[]
+        >`
+          SELECT n.id::text, n.parent_id::text, n.name, COALESCE(p.status = 'ACTIVE' AND p.deleted_at IS NULL, false) AS parent_active
+            FROM hierarchy_nodes n LEFT JOIN hierarchy_nodes p ON p.id = n.parent_id
+           WHERE n.level_id = ${level.id}::uuid AND n.deleted_at IS NULL`;
         const removed = new Set(nodes.map((n) => n.id));
-        const parentOf = new Map(nodes.map((n) => [n.id, n.parent_id]));
+        const parentOf = new Map(nodes.map((n) => [n.id, n.parent_active ? n.parent_id : null]));
         const explicit = collapse ? (req.reassign ?? []) : req.reassign.users;
+        const prefix = collapse ? 'reassign' : 'reassign.users';
+        const dupUser = explicit.findIndex((r, i) => explicit.findIndex((x) => x.userId === r.userId) !== i);
+        if (dupUser >= 0) {
+          throw invalid('A person is listed twice', `${prefix}.${dupUser}.userId`, 'DUPLICATE_USER');
+        }
         await this.assertTargets(
           tx,
           treeKey,
           explicit.map((r) => r.toNodeId),
           removed,
+          (i) => `${prefix}.${i}.toNodeId`,
         );
         if (req.operation === 'REMOVE_LEVEL') {
           const customers = req.reassign.customers;
           if (customers.startsWith('NODE:')) {
-            await this.assertTargets(tx, treeKey, [customers.slice(5)], removed);
+            await this.assertTargets(tx, treeKey, [customers.slice(5)], removed, () => 'reassign.customers');
           }
           impact.warnings.push({
             code: 'CUSTOMERS_BY_NODE_PHASE7',
@@ -548,22 +779,25 @@ export class RestructureService {
           });
         }
         const byUser = new Map(explicit.map((r) => [r.userId, r.toNodeId]));
-        // People on the removed nodes: explicit target, else the parent node (bottom level / collapse).
+        // People on the removed nodes: explicit target, else the (active) parent node (bottom level / collapse).
         const people = await tx.$queryRaw<{ user_id: string; node_id: string }[]>`
           SELECT DISTINCT a.user_id::text, a.node_id::text FROM node_user_assignments a
            WHERE a.node_id = ANY(${[...removed]}::uuid[])
              AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)
              AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)`;
+        const onLevel = new Set(people.map((p) => p.user_id));
+        const stray = explicit.findIndex((r) => !onLevel.has(r.userId));
+        if (stray >= 0) {
+          throw invalid('This person is not on the level being removed', `${prefix}.${stray}.userId`, 'NOT_ON_LEVEL');
+        }
         const needExplicit = req.operation === 'REMOVE_LEVEL' && !isBottom;
         const missing = people.filter((p) => !byUser.has(p.user_id) && (needExplicit || !parentOf.get(p.node_id)));
         if (missing.length) {
-          throw new AppError('VALIDATION_FAILED', 'Choose a new node for every person on the removed level', [
-            {
-              path: 'reassign.users',
-              message: `REASSIGNMENT_REQUIRED: ${missing.length} people`,
-              userIds: [...new Set(missing.map((m) => m.user_id))].slice(0, 100),
-            },
-          ]);
+          const userIds = [...new Set(missing.map((m) => m.user_id))];
+          throw invalid('Choose a new node for every person on the removed level', prefix, 'REASSIGNMENT_REQUIRED', {
+            count: userIds.length,
+            userIds: userIds.slice(0, 100),
+          });
         }
         const moved = await this.reassignPeople(
           ctx,
@@ -589,6 +823,7 @@ export class RestructureService {
         await tx.$executeRaw`
           UPDATE hierarchy_levels SET removed_at = now(), active = false, version = version + 1
            WHERE id = ${level.id}::uuid`;
+        quotaRows = await this.rekeyQuotas(tx, treeKey, li + 1, 'remove');
         for (const n of nodes)
           changes.push({ type: 'NODE_REMOVED', id: n.id, name: n.name, from: n.parent_id, to: null });
         changes.push({
@@ -603,35 +838,36 @@ export class RestructureService {
         removedNodeIds = [...removed];
         touchedNodes.push(...removedNodeIds, ...promoted.map((p) => p.id));
         summary = `${collapse ? 'Level collapsed' : 'Level removed'}: ${level.key} (${nodes.length} nodes, ${moved.size} people reassigned, ${promoted.length} nodes promoted)`;
+        params = {
+          levelId: level.id,
+          levelKey: level.key,
+          labels: level.labels ?? {},
+          nodesRemoved: nodes.length,
+          nodesPromoted: promoted.length,
+          peopleReassigned: moved.size,
+        };
         break;
       }
     }
 
     // Closure in SQL, same transaction (whole tree: restructures touch every path through a level).
     if (req.operation !== 'ADD_BOTTOM_LEVEL') {
-      await tx.$executeRaw`SET LOCAL statement_timeout = 0`;
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${REBUILD_STATEMENT_TIMEOUT}'`);
       await closureRebuildTree(tx, auth.tenantId, treeKey);
       if (touchedNodes.length) {
         await historize(tx, auth.tenantId, Prisma.sql`n.id = ANY(${touchedNodes}::uuid[])`);
       }
     }
 
-    // Impact: people, scope loss, quotas.
+    // Impact: people, scope loss, quotas (every quota day, stable violation keys).
     const sizesAfter = await this.subtreeSizes(tx, treeKey);
     let losing = 0;
     for (const [u, n] of sizesBefore) if ((sizesAfter.get(u) ?? 0) < n) losing++;
     impact.usersLosingScope = losing;
     const anchored = new Set([...sizesBefore.keys(), ...sizesAfter.keys()]);
     impact.usersAffected = req.operation === 'ADD_BOTTOM_LEVEL' ? 0 : new Set([...usersMoved, ...anchored]).size;
-    const fresh: Violation[] = newViolations(violationsBefore, await treeViolations(tx, treeKey));
+    const fresh: Violation[] = newViolations(violationsBefore, await treeViolations(tx, treeKey, days));
     impact.quotaViolations = fresh;
-    if (from > ctx.today) {
-      impact.warnings.push({
-        code: 'FUTURE_START',
-        message: 'The structure changes now; assignments switch on the start date',
-        params: { effectiveFrom: from },
-      });
-    }
     if (!opts.dryRun) {
       if (fresh.length) throw quotaError(fresh[0]!);
       if (req.operation !== 'ADD_BOTTOM_LEVEL') {
@@ -643,6 +879,6 @@ export class RestructureService {
         );
       }
     }
-    return { impact, changes, removedNodeIds, summary, levelsBefore };
+    return { impact, changes, removedNodeIds, summary, params, quotaRows, levelsBefore };
   }
 }

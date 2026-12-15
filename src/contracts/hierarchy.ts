@@ -7,7 +7,14 @@ import { LanguageLabels } from './common.js';
  */
 const Reason = z.string().trim().min(1).max(500);
 const Version = z.number().int().min(1);
-const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+/** Calendar date YYYY-MM-DD that exists (2026-02-31 → 400, never a 500 from the database; code review L2). */
+const IsoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00.000Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, 'not a calendar date');
 export const HierarchyTreeKey = z
   .string()
   .min(1)
@@ -100,8 +107,12 @@ export const QuotaViolation = z
     limit: z.number().int(),
     current: z.number().int(),
     treeKey: z.string(),
+    /** Stable level id (violations are keyed by quota + level id + node + day) */
+    levelId: z.string().nullable(),
     levelKey: z.string().nullable(),
     nodeId: z.string().nullable(),
+    /** Day the violation exists on (today, the write's start day or a future start day of the tree) */
+    day: IsoDate,
   })
   .meta({ id: 'HierarchyQuotaViolation' });
 
@@ -157,6 +168,9 @@ export const NodeListQuery = z.object({
 export const TraversalQuery = z.object({
   depth: z.coerce.number().int().min(1).max(100).optional(),
   asOf: IsoDate.optional(),
+  /** Page size (keyset paging; `pagination.nextCursor` of the answer → `cursor`) */
+  limit: z.coerce.number().int().min(1).max(5000).default(2000),
+  cursor: z.string().max(500).optional(),
 });
 export const AsOfQuery = z.object({ asOf: IsoDate.optional() });
 export const FullTreeQuery = z.object({
@@ -187,7 +201,8 @@ export const NodeCreateRequest = z
     name: Name,
     labels: LanguageLabels.optional(),
     metadata: Metadata.optional(),
-    reason: Reason.optional(),
+    /** Required (every structural write is audited with a reason; security audit L1) */
+    reason: Reason,
   })
   .meta({ id: 'HierarchyNodeCreateRequest' });
 
@@ -442,6 +457,9 @@ export const HierarchyHistoryRow = z
     treeVersion: z.number().int(),
     action: z.string(),
     entityId: z.string().nullable(),
+    /** Structured parameters of the action (ids, codes, names, dates): render with i18n by `action` */
+    params: z.record(z.string(), z.unknown()),
+    /** English audit text (fallback only) */
     summary: z.string(),
     reason: z.string().nullable(),
     actorUserId: z.uuid().nullable(),

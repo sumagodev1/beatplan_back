@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { addDays, dateToDay, dayToDate, type IsoDay, todayIn } from '../common/dates.js';
+import { decodeCursor, encodeCursor } from './hierarchy-cursor.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -20,6 +21,7 @@ import type {
   NodeMoveRequest,
   NodeUpdateRequest,
   TransferRequest,
+  TraversalQuery,
   UnplacedQuery,
 } from '../contracts/hierarchy.js';
 import { LevelSettings } from '../contracts/hierarchy.js';
@@ -32,6 +34,8 @@ import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { assertLevelCount, guardQuotas, quotaUsage, treeViolations } from './hierarchy-quotas.js';
 import {
   bumpAnchorsAbove,
+  endOfDay,
+  lockHierarchy,
   bumpUsers,
   closureCheck,
   closureInsertNode,
@@ -139,14 +143,25 @@ const NODE_SELECT = Prisma.sql`
          (SELECT count(*)::int FROM hierarchy_nodes c WHERE c.parent_id = n.id AND c.deleted_at IS NULL) AS child_count,
          (SELECT count(*)::int FROM node_user_assignments a WHERE a.node_id = n.id AND ${validOn('a')}) AS assignment_count`;
 
-/** As NODE_SELECT, from the structure history valid at the end of `day` (alias h; n = current row for labels). */
-const historySelect = (day: IsoDay) => Prisma.sql`
+/**
+ * Structure "as of" (alias h over the CTE `hs` of history rows valid at the instant; n = current row for labels):
+ * child / assignment counts come from GROUP BY CTEs evaluated ONCE (code review H5), never per row.
+ */
+const historyCtes = (treeKey: string, at: Date, day: IsoDay) => Prisma.sql`
+  hs AS MATERIALIZED (
+    SELECT h.* FROM hierarchy_node_history h WHERE h.tree_key = ${treeKey} AND ${historyOn('h', at)}
+  ), hkids AS (
+    SELECT hs.parent_id, count(*)::int AS n FROM hs WHERE hs.parent_id IS NOT NULL GROUP BY hs.parent_id
+  ), hasg AS (
+    SELECT a.node_id, count(*)::int AS n FROM node_user_assignments a
+     WHERE a.tree_key = ${treeKey} AND ${validOn('a', day)} GROUP BY a.node_id
+  )`;
+const HISTORY_SELECT = Prisma.sql`
   SELECT h.node_id::text AS id, h.tree_key, h.level_id::text, h.parent_id::text, h.code, h.name, n.labels, h.status,
-         n.version, n.metadata, (n.boundary IS NOT NULL) AS has_boundary,
-         (SELECT count(*)::int FROM hierarchy_node_history c WHERE c.parent_id = h.node_id AND ${historyOn('c', day)})
-           AS child_count,
-         (SELECT count(*)::int FROM node_user_assignments a WHERE a.node_id = h.node_id AND ${validOn('a', day)})
-           AS assignment_count`;
+         n.version, n.metadata, (n.boundary IS NOT NULL) AS has_boundary, COALESCE(k.n, 0) AS child_count,
+         COALESCE(s.n, 0) AS assignment_count`;
+const HISTORY_JOINS = Prisma.sql`JOIN hierarchy_nodes n ON n.id = h.node_id
+  LEFT JOIN hkids k ON k.parent_id = h.node_id LEFT JOIN hasg s ON s.node_id = h.node_id`;
 
 const ASSIGNMENT_SELECT = Prisma.sql`
   SELECT a.id::text, a.tree_key, a.node_id::text, n.name AS node_name, n.code AS node_code, n.level_id::text,
@@ -185,10 +200,12 @@ export class HierarchyService {
     });
   }
 
-  /** Serializes structural writes of one tree (quota checks and closure maintenance see a stable tree). */
-  async lockTree(ctx: Ctx, treeKey: string): Promise<void> {
-    await ctx.tx
-      .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hierarchy:${ctx.auth.tenantId}:${treeKey}`}, 0))`;
+  /**
+   * The organization-wide hierarchy lock (lockHierarchy). Every write takes it FIRST and only then reads the rows it
+   * changes (code review H1): version / status / scope checks run on fresh rows.
+   */
+  async lock(ctx: Ctx): Promise<void> {
+    await lockHierarchy(ctx.tx, ctx.auth.tenantId);
   }
 
   async tree(tx: Tx, key: string) {
@@ -218,9 +235,44 @@ export class HierarchyService {
     });
   }
 
+  /** Conditional versioned node update (WHERE version): 0 rows → 409 VERSION_CONFLICT. */
+  private async updateNodeVersioned(
+    tx: Tx,
+    id: string,
+    version: number,
+    data: Prisma.HierarchyNodeUpdateManyMutationInput,
+  ) {
+    const r = await tx.hierarchyNode.updateMany({
+      where: { id, version },
+      data: { ...data, version: { increment: 1 } },
+    });
+    if (r.count !== 1) {
+      const cur = await tx.hierarchyNode.findUnique({ where: { id }, select: { version: true } });
+      throw this.versionConflict(cur?.version ?? version);
+    }
+  }
+
+  /** Conditional versioned close of an OPEN assignment (WHERE version AND effective_to IS NULL). */
+  private async closeAssignment(
+    tx: Tx,
+    id: string,
+    version: number,
+    data: { effectiveTo: Date; endedBy: string; endReason: string },
+  ) {
+    const r = await tx.nodeUserAssignment.updateMany({
+      where: { id, version, effectiveTo: null },
+      data: { ...data, version: { increment: 1 } },
+    });
+    if (r.count !== 1) {
+      const cur = await tx.nodeUserAssignment.findUnique({ where: { id }, select: { version: true } });
+      throw this.versionConflict(cur?.version ?? version);
+    }
+  }
+
   /**
-   * Bookkeeping shared by every structural write: tree version + history row, derived reports_to, authz / config
-   * versions, audit (reason) and outbox. Returns the new tree version.
+   * Bookkeeping shared by every structural write: tree version + history row (action + structured params; the English
+   * summary is kept for audit only), derived reports_to (limited to `affected` people / subtrees; whole organization
+   * when omitted), authz / config versions, audit (reason) and outbox. Returns the new tree version.
    */
   async finishWrite(
     ctx: Ctx,
@@ -230,6 +282,7 @@ export class HierarchyService {
       entity: string;
       entityId: string;
       summary: string;
+      params?: Record<string, unknown>;
       reason: string | null;
       before?: unknown;
       after?: unknown;
@@ -237,6 +290,7 @@ export class HierarchyService {
       restructureOperationId?: string;
       snapshot?: Prisma.InputJsonValue;
       payload?: Record<string, unknown>;
+      affected?: { nodeIds?: string[]; userIds?: string[] };
     },
   ): Promise<number> {
     const { tx, auth } = ctx;
@@ -252,13 +306,14 @@ export class HierarchyService {
         action: w.action,
         entityId: w.entityId,
         summary: w.summary,
+        params: (w.params ?? {}) as Prisma.InputJsonValue,
         reason: w.reason,
         actorUserId: auth.userId,
         restructureOperationId: w.restructureOperationId ?? null,
         snapshot: w.snapshot,
       },
     });
-    if (w.treeKey === REPORTING_TREE) await recomputeReportsTo(tx);
+    if (w.treeKey === REPORTING_TREE) await recomputeReportsTo(tx, w.affected);
     await this.authz.bump(tx, auth.tenantId);
     await this.config.bump(tx, auth.tenantId, {
       changeType: `hierarchy.${w.action}`,
@@ -288,29 +343,35 @@ export class HierarchyService {
 
   // ───────────────────────────── reads ─────────────────────────────
 
+  /** Trees; nodeCount counts only nodes in the caller's node scope (security audit M3). */
   listTrees(auth: AuthContext) {
     return this.run(auth, async ({ tx, tenant }) => {
+      const v = this.visible(auth, PERM.hierarchyView);
       const trees = await tx.hierarchyTree.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
-      const counts = await tx.$queryRaw<{ tree_key: string; levels: number; nodes: number }[]>`
-        SELECT t.key AS tree_key,
-               (SELECT count(*)::int FROM hierarchy_levels l WHERE l.tree_key = t.key AND l.removed_at IS NULL) AS levels,
-               (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.tree_key = t.key AND n.deleted_at IS NULL) AS nodes
-          FROM hierarchy_trees t`;
-      const by = new Map(counts.map((c) => [c.tree_key, c]));
-      return trees.map((t) => ({
-        key: t.key,
-        labels: labelsOf(t.labels),
-        isSystem: t.isSystem,
-        sort: t.sortOrder,
-        version: t.version,
-        maxLevels: tenant.maxHierarchyLevels,
-        levelCount: by.get(t.key)?.levels ?? 0,
-        nodeCount: by.get(t.key)?.nodes ?? 0,
-      }));
+      const out = [];
+      for (const t of trees) {
+        const [c] = await tx.$queryRaw<{ levels: number; nodes: number }[]>`
+          SELECT (SELECT count(*)::int FROM hierarchy_levels l WHERE l.tree_key = ${t.key} AND l.removed_at IS NULL) AS levels,
+                 (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.tree_key = ${t.key} AND n.deleted_at IS NULL
+                     AND ${this.scope.nodeSql(v, t.key, Prisma.sql`n.id`)}) AS nodes`;
+        out.push({
+          key: t.key,
+          labels: labelsOf(t.labels),
+          isSystem: t.isSystem,
+          sort: t.sortOrder,
+          version: t.version,
+          maxLevels: tenant.maxHierarchyLevels,
+          levelCount: c?.levels ?? 0,
+          nodeCount: c?.nodes ?? 0,
+        });
+      }
+      return out;
     });
   }
 
-  async levelViews(tx: Tx, treeKey: string, onlyId?: string) {
+  /** Level views; `v` (non-ORG) limits nodeCount / userCount to the caller's node scope (security audit M3). */
+  async levelViews(tx: Tx, treeKey: string, onlyId?: string, v?: Visible) {
+    const inScope = v ? this.scope.nodeSql(v, treeKey, Prisma.sql`n.id`) : Prisma.sql`TRUE`;
     const rows = await tx.$queryRaw<
       {
         id: string;
@@ -332,9 +393,11 @@ export class HierarchyService {
       )
       SELECT lv.id::text, lv.key, lv.level_order, lv.labels, lv.settings, lv.draft_settings, lv.active, lv.version,
              lv.position,
-             (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.level_id = lv.id AND n.deleted_at IS NULL) AS node_count,
+             (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.level_id = lv.id AND n.deleted_at IS NULL
+                 AND ${inScope}) AS node_count,
              (SELECT count(DISTINCT a.user_id)::int FROM node_user_assignments a JOIN hierarchy_nodes n ON n.id = a.node_id
-               WHERE n.level_id = lv.id AND n.deleted_at IS NULL AND a.is_primary AND ${validOn('a')}) AS user_count
+               WHERE n.level_id = lv.id AND n.deleted_at IS NULL AND a.is_primary AND ${validOn('a')}
+                 AND ${inScope}) AS user_count
         FROM lv ${onlyId ? Prisma.sql`WHERE lv.id = ${onlyId}::uuid` : Prisma.empty}
        ORDER BY lv.level_order`;
     const settings = (j: unknown) => {
@@ -360,7 +423,7 @@ export class HierarchyService {
   listLevels(auth: AuthContext, treeKey: string) {
     return this.run(auth, async ({ tx }) => {
       await this.tree(tx, treeKey);
-      return this.levelViews(tx, treeKey);
+      return this.levelViews(tx, treeKey, undefined, this.visible(auth, PERM.hierarchyView));
     });
   }
 
@@ -428,70 +491,103 @@ export class HierarchyService {
     });
   }
 
-  /** Node as of a date (structure history) — 404 if it did not exist then. Scope is checked on today's tree. */
-  private async assertHistoric(tx: Tx, id: string, asOf: IsoDay) {
+  /** Node as of a date (structure history) — 404 if it did not exist then. */
+  private async assertHistoric(tx: Tx, id: string, at: Date) {
     const [h] = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM hierarchy_node_history h WHERE h.node_id = ${id}::uuid AND ${historyOn('h', asOf)}) AS ok`;
+      SELECT EXISTS (SELECT 1 FROM hierarchy_node_history h WHERE h.node_id = ${id}::uuid AND ${historyOn('h', at)}) AS ok`;
     if (!h?.ok) throw new AppError('NOT_FOUND', 'The node did not exist on this date');
   }
 
-  descendants(auth: AuthContext, id: string, q: { depth?: number; asOf?: IsoDay }) {
+  /**
+   * Start node of a traversal: live and in the caller's node scope; a REMOVED node only "as of" and only for
+   * organization-wide viewers — everyone else gets 404 (security audit L2, no existence oracle).
+   */
+  private async traversalStart(ctx: Ctx, id: string, asOf: IsoDay | undefined) {
+    const node = await ctx.tx.hierarchyNode.findFirst({ where: { id } });
+    if (!node) throw new AppError('NOT_FOUND', 'Node not found');
+    const v = this.visible(ctx.auth, PERM.hierarchyView);
+    if (node.deletedAt) {
+      if (!asOf || v.scope !== 'ORG') throw new AppError('NOT_FOUND', 'Node not found');
+    } else {
+      await this.scope.assertNodeVisible(ctx.tx, v, node.treeKey, node.id);
+    }
+    return { node, v };
+  }
+
+  /**
+   * Traversal down (§7), keyset-paged by (depth, name, id) — `limit` (default 2000, max 5000) and `cursor`
+   * (security audit L7 / code review L3). EVERY row is filtered by the caller's node scope of today, so neither
+   * `depth` beyond `scopeMaxDepth` (M2) nor "as of" structure that has since left the scope (M1) is returned.
+   * "As of" reads the structure history at the end of that day, counts from GROUP BY CTEs (H5).
+   */
+  descendants(auth: AuthContext, id: string, q: z.infer<typeof TraversalQuery>) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
-      const node = await tx.hierarchyNode.findFirst({ where: { id } });
-      if (!node) throw new AppError('NOT_FOUND', 'Node not found');
-      if (!q.asOf || !node.deletedAt) await this.visibleNode(ctx, id, PERM.hierarchyView);
-      else this.assertOrgScope(auth, PERM.hierarchyView); // removed nodes: history for organization-wide viewers only
+      const { node, v } = await this.traversalStart(ctx, id, q.asOf);
       const max = q.depth ?? 1000;
+      const after = decodeCursor(q.cursor);
+      let rows: NodeRow[];
       if (!q.asOf) {
-        const rows = await tx.$queryRaw<NodeRow[]>`${NODE_SELECT}, c.depth
+        rows = await tx.$queryRaw<NodeRow[]>`${NODE_SELECT}, c.depth
           FROM hierarchy_closure c JOIN hierarchy_nodes n ON n.id = c.descendant_id
          WHERE c.ancestor_id = ${id}::uuid AND c.depth > 0 AND c.depth <= ${max}
-         ORDER BY c.depth, n.name, n.id LIMIT 50000`;
-        return rows.map(nodeView);
+           AND ${this.scope.nodeSql(v, node.treeKey, Prisma.sql`n.id`)}
+           ${after ? Prisma.sql`AND (c.depth, n.name, n.id) > (${after.depth}, ${after.name}, ${after.id}::uuid)` : Prisma.empty}
+         ORDER BY c.depth, n.name, n.id LIMIT ${q.limit + 1}`;
+      } else {
+        const at = await endOfDay(tx, q.asOf);
+        await this.assertHistoric(tx, id, at);
+        rows = await tx.$queryRaw<NodeRow[]>`
+          WITH RECURSIVE ${historyCtes(node.treeKey, at, q.asOf)}, down(node_id, depth) AS (
+            SELECT ${id}::uuid, 0
+            UNION ALL
+            SELECT hs.node_id, down.depth + 1 FROM down JOIN hs ON hs.parent_id = down.node_id WHERE down.depth < ${max}
+          )
+          ${HISTORY_SELECT}, down.depth
+            FROM down JOIN hs h ON h.node_id = down.node_id ${HISTORY_JOINS}
+           WHERE down.depth > 0 AND ${this.scope.nodeSql(v, node.treeKey, Prisma.sql`h.node_id`)}
+             ${after ? Prisma.sql`AND (down.depth, h.name, h.node_id) > (${after.depth}, ${after.name}, ${after.id}::uuid)` : Prisma.empty}
+           ORDER BY down.depth, h.name, h.node_id LIMIT ${q.limit + 1}`;
       }
-      await this.assertHistoric(tx, id, q.asOf);
-      const rows = await tx.$queryRaw<NodeRow[]>`
-        WITH RECURSIVE hs AS (
-          SELECT * FROM hierarchy_node_history h WHERE h.tree_key = ${node.treeKey} AND ${historyOn('h', q.asOf)}
-        ), down(node_id, depth) AS (
-          SELECT ${id}::uuid, 0
-          UNION ALL
-          SELECT hs.node_id, down.depth + 1 FROM down JOIN hs ON hs.parent_id = down.node_id WHERE down.depth < ${max}
-        )
-        ${historySelect(q.asOf)}, down.depth
-          FROM down JOIN hs h ON h.node_id = down.node_id JOIN hierarchy_nodes n ON n.id = h.node_id
-         WHERE down.depth > 0
-         ORDER BY down.depth, h.name, h.node_id LIMIT 50000`;
-      return rows.map(nodeView);
+      const more = rows.length > q.limit;
+      const page = more ? rows.slice(0, q.limit) : rows;
+      const last = page[page.length - 1];
+      return {
+        items: page.map(nodeView),
+        nextCursor: more && last ? encodeCursor({ depth: last.depth ?? 0, name: last.name, id: last.id }) : null,
+      };
     });
   }
 
+  /**
+   * Traversal up, root first. Only ancestors inside the caller's node scope are returned (security audit M2): nodes
+   * above the caller's anchors are never listed with counts / metadata; their names stay available as breadcrumb
+   * fields of GET /nodes/:id.
+   */
   ancestors(auth: AuthContext, id: string, q: { asOf?: IsoDay }) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
-      const node = await tx.hierarchyNode.findFirst({ where: { id } });
-      if (!node) throw new AppError('NOT_FOUND', 'Node not found');
-      if (!q.asOf || !node.deletedAt) await this.visibleNode(ctx, id, PERM.hierarchyView);
-      else this.assertOrgScope(auth, PERM.hierarchyView);
+      const { node, v } = await this.traversalStart(ctx, id, q.asOf);
       if (!q.asOf) {
         const rows = await tx.$queryRaw<NodeRow[]>`${NODE_SELECT}, c.depth
           FROM hierarchy_closure c JOIN hierarchy_nodes n ON n.id = c.ancestor_id
-         WHERE c.descendant_id = ${id}::uuid AND c.depth > 0 ORDER BY c.depth DESC`;
+         WHERE c.descendant_id = ${id}::uuid AND c.depth > 0
+           AND ${this.scope.nodeSql(v, node.treeKey, Prisma.sql`n.id`)}
+         ORDER BY c.depth DESC`;
         return rows.map(nodeView);
       }
-      await this.assertHistoric(tx, id, q.asOf);
+      const at = await endOfDay(tx, q.asOf);
+      await this.assertHistoric(tx, id, at);
       const rows = await tx.$queryRaw<NodeRow[]>`
-        WITH RECURSIVE hs AS (
-          SELECT * FROM hierarchy_node_history h WHERE h.tree_key = ${node.treeKey} AND ${historyOn('h', q.asOf)}
-        ), up(node_id, depth) AS (
+        WITH RECURSIVE ${historyCtes(node.treeKey, at, q.asOf)}, up(node_id, depth) AS (
           SELECT hs.parent_id, 1 FROM hs WHERE hs.node_id = ${id}::uuid AND hs.parent_id IS NOT NULL
           UNION ALL
           SELECT hs.parent_id, up.depth + 1 FROM up JOIN hs ON hs.node_id = up.node_id
            WHERE hs.parent_id IS NOT NULL AND up.depth < 1000
         )
-        ${historySelect(q.asOf)}, up.depth
-          FROM up JOIN hs h ON h.node_id = up.node_id JOIN hierarchy_nodes n ON n.id = h.node_id
+        ${HISTORY_SELECT}, up.depth
+          FROM up JOIN hs h ON h.node_id = up.node_id ${HISTORY_JOINS}
+         WHERE ${this.scope.nodeSql(v, node.treeKey, Prisma.sql`h.node_id`)}
          ORDER BY up.depth DESC`;
       return rows.map(nodeView);
     });
@@ -505,7 +601,7 @@ export class HierarchyService {
     return this.run(auth, async ({ tx }) => {
       const tree = await this.tree(tx, treeKey);
       const v = this.visible(auth, PERM.hierarchyView);
-      const levels = await this.levelViews(tx, treeKey);
+      const levels = await this.levelViews(tx, treeKey, undefined, v);
       let after: { order: number; id: string } | null = null;
       if (q.cursor) {
         const m = /^(\d+):([0-9a-f-]{36})$/i.exec(q.cursor);
@@ -525,12 +621,13 @@ export class HierarchyService {
           WHERE TRUE ${after ? Prisma.sql`AND (l.level_order, x.n_id) > (${after.order}, ${after.id}::uuid)` : Prisma.empty}
           ORDER BY l.level_order, x.n_id LIMIT ${q.limit}`;
       } else {
+        const at = await endOfDay(tx, q.asOf);
         rows = await tx.$queryRaw`
+          WITH ${historyCtes(treeKey, at, q.asOf)}
           SELECT x.*, l.level_order FROM (
-            ${historySelect(q.asOf)}, h.node_id AS n_id
-              FROM hierarchy_node_history h JOIN hierarchy_nodes n ON n.id = h.node_id
-             WHERE h.tree_key = ${treeKey} AND ${historyOn('h', q.asOf)}
-               AND ${this.scope.nodeSql(v, treeKey, Prisma.sql`h.node_id`)}
+            ${HISTORY_SELECT}, h.node_id AS n_id
+              FROM hs h ${HISTORY_JOINS}
+             WHERE ${this.scope.nodeSql(v, treeKey, Prisma.sql`h.node_id`)}
                ${q.levelId ? Prisma.sql`AND h.level_id = ${q.levelId}::uuid` : Prisma.empty}
           ) x JOIN hierarchy_levels l ON l.id = x.level_id::uuid
           WHERE TRUE ${after ? Prisma.sql`AND (l.level_order, x.n_id) > (${after.order}, ${after.id}::uuid)` : Prisma.empty}
@@ -601,51 +698,78 @@ export class HierarchyService {
     });
   }
 
+  /** Quota panel; counts and busiest / widest node limited to the caller's node scope (security audit M3, M9). */
   quotasUsage(auth: AuthContext) {
     return this.run(auth, async ({ tx, tenant }) => {
+      const v = this.visible(auth, PERM.hierarchyView);
       const trees = await tx.hierarchyTree.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
       const out = [];
       for (const t of trees) {
-        const levels = await quotaUsage(tx, t.key);
+        const levels = await quotaUsage(tx, t.key, this.scope.nodeSql(v, t.key, Prisma.sql`n.id`));
         out.push({ treeKey: t.key, maxLevels: tenant.maxHierarchyLevels, levelsUsed: levels.length, levels });
       }
       return { trees: out };
     });
   }
 
+  /**
+   * Tree version log, newest first (paged). Organization-wide viewers see every row. Everyone else sees only rows
+   * about nodes in their node scope and about assignments whose node AND person are in their scope (security audit
+   * H2); tree-wide rows (levels, restructures, repairs) are organization-wide only. Rows carry `action` + `params`
+   * (render with i18n); `summary` is the English audit text.
+   */
   history(auth: AuthContext, treeKey: string, page: number, pageSize: number) {
     return this.run(auth, async ({ tx }) => {
       await this.tree(tx, treeKey);
-      const [rows, total] = await Promise.all([
-        tx.hierarchyVersion.findMany({
-          where: { treeKey },
-          orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
-          skip: (page - 1) * pageSize,
-          take: pageSize,
-        }),
-        tx.hierarchyVersion.count({ where: { treeKey } }),
-      ]);
-      const actorIds = [...new Set(rows.map((r) => r.actorUserId).filter((x): x is string => !!x))];
-      const actors = new Map(
-        (await tx.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })).map((u) => [
-          u.id,
-          u.name,
-        ]),
-      );
+      const v = this.visible(auth, PERM.hierarchyView);
+      const filter =
+        v.scope === 'ORG'
+          ? Prisma.sql`TRUE`
+          : Prisma.sql`(CASE
+              WHEN hv.action LIKE 'node.%' THEN ${this.scope.nodeSql(v, treeKey, Prisma.sql`(hv.entity_id::uuid)`)}
+              WHEN hv.action LIKE 'assignment.%' THEN EXISTS (
+                SELECT 1 FROM node_user_assignments x WHERE x.id = hv.entity_id::uuid
+                   AND ${this.scope.nodeSql(v, treeKey, Prisma.sql`x.node_id`)} AND ${this.scope.sql(v, Prisma.sql`x.user_id`)})
+              ELSE FALSE END)`;
+      const [{ n: total } = { n: 0 }] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM hierarchy_versions hv WHERE hv.tree_key = ${treeKey} AND ${filter}`;
+      const rows = await tx.$queryRaw<
+        {
+          id: string;
+          tree_key: string;
+          version: number;
+          action: string;
+          entity_id: string | null;
+          summary: string;
+          params: unknown;
+          reason: string | null;
+          actor_user_id: string | null;
+          actor_name: string | null;
+          restructure_operation_id: string | null;
+          created_at: Date;
+        }[]
+      >`
+        SELECT hv.id::text, hv.tree_key, hv.version, hv.action, hv.entity_id, hv.summary, hv.params, hv.reason,
+               hv.actor_user_id::text, u.full_name AS actor_name, hv.restructure_operation_id::text, hv.created_at
+          FROM hierarchy_versions hv LEFT JOIN users u ON u.id = hv.actor_user_id
+         WHERE hv.tree_key = ${treeKey} AND ${filter}
+         ORDER BY hv.created_at DESC, hv.version DESC
+         LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
       return {
         total,
         items: rows.map((r) => ({
           id: r.id,
-          treeKey: r.treeKey,
+          treeKey: r.tree_key,
           treeVersion: r.version,
           action: r.action,
-          entityId: r.entityId,
+          entityId: r.entity_id,
+          params: objOf(r.params),
           summary: r.summary,
           reason: r.reason,
-          actorUserId: r.actorUserId,
-          actorName: r.actorUserId ? (actors.get(r.actorUserId) ?? null) : null,
-          restructureOperationId: r.restructureOperationId,
-          createdAt: r.createdAt.toISOString(),
+          actorUserId: r.actor_user_id,
+          actorName: r.actor_name,
+          restructureOperationId: r.restructure_operation_id,
+          createdAt: r.created_at.toISOString(),
         })),
       };
     });
@@ -656,18 +780,23 @@ export class HierarchyService {
     return this.run(
       auth,
       async (ctx) => {
+        if (input.repair) await this.lock(ctx);
         await this.tree(ctx.tx, treeKey);
-        if (input.repair) await this.lockTree(ctx, treeKey);
         const before = await closureCheck(ctx.tx, treeKey);
         const broken = before.missingRows + before.extraRows + before.wrongDepth > 0;
         if (input.repair && broken) {
           await closureRebuildTree(ctx.tx, ctx.auth.tenantId, treeKey);
+          await bumpUsers(
+            ctx.tx,
+            Prisma.sql`SELECT DISTINCT a.user_id FROM node_user_assignments a WHERE a.tree_key = ${treeKey} AND ${validOn('a')}`,
+          );
           await this.finishWrite(ctx, {
             treeKey,
             action: 'closure.rebuilt',
             entity: 'hierarchy_tree',
             entityId: treeKey,
             summary: `Closure rebuilt (${before.missingRows} missing, ${before.extraRows} extra, ${before.wrongDepth} wrong depth)`,
+            params: { ...before },
             reason: input.reason ?? null,
             before,
             sensitive: true,
@@ -745,8 +874,8 @@ export class HierarchyService {
   createLevel(auth: AuthContext, treeKey: string, input: z.infer<typeof LevelCreateRequest>) {
     this.assertOrgScope(auth, PERM.hierarchyLevelManage);
     return this.run(auth, async (ctx) => {
+      await this.lock(ctx);
       await this.tree(ctx.tx, treeKey);
-      await this.lockTree(ctx, treeKey);
       const id = await this.addBottomLevel(ctx, treeKey, input);
       await this.finishWrite(ctx, {
         treeKey,
@@ -754,6 +883,8 @@ export class HierarchyService {
         entity: 'hierarchy_level',
         entityId: id,
         summary: `Level ${input.labels.en ?? input.key} added at the bottom`,
+        params: { levelId: id, levelKey: input.key, labels: input.labels },
+        affected: {},
         reason: input.reason,
         after: input,
         sensitive: true,
@@ -805,6 +936,7 @@ export class HierarchyService {
         limit: below.maxUsersInLevel,
         current: limit,
         treeKey,
+        levelId: null,
         levelKey: null,
         nodeId: null,
         upgradeHint: true,
@@ -820,8 +952,8 @@ export class HierarchyService {
     this.assertOrgScope(auth, PERM.hierarchyLevelManage);
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
+      await this.lock(ctx);
       await this.tree(tx, treeKey);
-      await this.lockTree(ctx, treeKey);
       const level = await tx.hierarchyLevel.findFirst({ where: { id, treeKey, removedAt: null } });
       if (!level) throw new AppError('NOT_FOUND', 'Level not found');
       if (level.version !== input.version) throw this.versionConflict(level.version);
@@ -845,7 +977,7 @@ export class HierarchyService {
           ]);
         }
         const publishSettings = draft;
-        await guardQuotas(tx, treeKey, [null], async () => {
+        await guardQuotas(tx, treeKey, [], async () => {
           await tx.hierarchyLevel.update({
             where: { id },
             data: { ...data, settings: publishSettings, draftSettings: Prisma.DbNull },
@@ -867,6 +999,8 @@ export class HierarchyService {
           : input.settings
             ? `Draft settings of level ${level.key} saved`
             : `Level ${level.key} renamed`,
+        params: { levelId: id, levelKey: level.key, labels: after.labels },
+        affected: {},
         reason: input.reason,
         before,
         after: { labels: after.labels, settings: after.settings, draftSettings: after.draftSettings },
@@ -887,7 +1021,7 @@ export class HierarchyService {
       const after = await treeViolations(tx, treeKey);
       const fresh = after.filter(
         (v) =>
-          v.levelKey === level.key &&
+          v.levelId === level.id &&
           !before.some((b) => b.quota === v.quota && b.nodeId === v.nodeId && b.current >= v.current),
       );
       const [counts] = await tx.$queryRaw<{ nodes: number; users: number }[]>`
@@ -927,25 +1061,27 @@ export class HierarchyService {
     });
   }
 
+  /** Parent of a create / move: 404 when unknown, in another tree or outside the caller's scope (audit L2). */
+  private async parentNode(ctx: Ctx, id: string, treeKey: string, key: string) {
+    const parent = await ctx.tx.hierarchyNode.findFirst({ where: { id, deletedAt: null } });
+    if (!parent || parent.treeKey !== treeKey) throw new AppError('NOT_FOUND', 'Parent node not found');
+    await this.scope.assertNodeVisible(ctx.tx, this.visible(ctx.auth, key), treeKey, parent.id);
+    return parent;
+  }
+
   createNode(auth: AuthContext, input: z.infer<typeof NodeCreateRequest>) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
       const treeKey = input.treeKey;
+      await this.lock(ctx);
       await this.tree(tx, treeKey);
-      await this.lockTree(ctx, treeKey);
       const v = this.visible(auth, PERM.hierarchyNodeManage);
       let parent = null;
       if (input.parentId) {
-        parent = await tx.hierarchyNode.findFirst({ where: { id: input.parentId, deletedAt: null } });
-        if (!parent || parent.treeKey !== treeKey) {
-          throw new AppError('VALIDATION_FAILED', 'Unknown parent node', [
-            { path: 'parentId', message: 'unknown node' },
-          ]);
-        }
-        await this.scope.assertNodeVisible(tx, v, treeKey, parent.id);
+        parent = await this.parentNode(ctx, input.parentId, treeKey, PERM.hierarchyNodeManage);
         if (parent.status !== 'ACTIVE') {
           throw new AppError('VALIDATION_FAILED', 'The parent node is inactive', [
-            { path: 'parentId', message: 'inactive node' },
+            { path: 'parentId', message: 'inactive node', reason: 'PARENT_INACTIVE' },
           ]);
         }
       } else if (v.scope !== 'ORG') {
@@ -966,7 +1102,7 @@ export class HierarchyService {
         }
       }
       await this.assertLevelRule(tx, treeKey, levelId, parent?.id ?? null);
-      const id = await guardQuotas(tx, treeKey, [null], async () => {
+      const id = await guardQuotas(tx, treeKey, [], async () => {
         let node;
         try {
           node = await tx.hierarchyNode.create({
@@ -997,7 +1133,16 @@ export class HierarchyService {
         entity: 'hierarchy_node',
         entityId: id,
         summary: `Node ${input.code} ${input.name} created${parent ? ` under ${parent.code}` : ' at the top'}`,
-        reason: input.reason ?? null,
+        params: {
+          nodeId: id,
+          code: input.code,
+          name: input.name,
+          levelId,
+          parentId: parent?.id ?? null,
+          parentCode: parent?.code ?? null,
+        },
+        affected: {},
+        reason: input.reason,
         after: { code: input.code, name: input.name, parentId: parent?.id ?? null, levelId },
       });
       return this.nodeDetail(tx, id);
@@ -1007,14 +1152,15 @@ export class HierarchyService {
   updateNode(auth: AuthContext, id: string, input: z.infer<typeof NodeUpdateRequest>) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
+      await this.lock(ctx);
       const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
-      await this.lockTree(ctx, node.treeKey);
       if (node.version !== input.version) throw this.versionConflict(node.version);
       if (input.status === 'INACTIVE' && node.status !== 'INACTIVE') {
         const [busy] = await tx.$queryRaw<{ kids: number; people: number }[]>`
           SELECT (SELECT count(*)::int FROM hierarchy_nodes c WHERE c.parent_id = ${id}::uuid AND c.deleted_at IS NULL AND c.status = 'ACTIVE') AS kids,
                  (SELECT count(*)::int FROM node_user_assignments a WHERE a.node_id = ${id}::uuid
-                   AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())) AS people`;
+                   AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())
+                   AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)) AS people`;
         if (busy && (busy.kids > 0 || busy.people > 0)) {
           throw new AppError('CONFLICT', 'Move the people and active child nodes away before deactivating the node', {
             reason: 'NODE_IN_USE',
@@ -1030,16 +1176,12 @@ export class HierarchyService {
         }
       }
       try {
-        await tx.hierarchyNode.update({
-          where: { id },
-          data: {
-            ...(input.code !== undefined ? { code: input.code } : {}),
-            ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.labels !== undefined ? { labels: input.labels } : {}),
-            ...(input.metadata !== undefined ? { metadata: input.metadata as Prisma.InputJsonValue } : {}),
-            ...(input.status !== undefined ? { status: input.status } : {}),
-            version: { increment: 1 },
-          },
+        await this.updateNodeVersioned(tx, id, input.version, {
+          ...(input.code !== undefined ? { code: input.code } : {}),
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.labels !== undefined ? { labels: input.labels } : {}),
+          ...(input.metadata !== undefined ? { metadata: input.metadata as Prisma.InputJsonValue } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
         });
       } catch (e) {
         if (isUniqueViolation(e))
@@ -1058,6 +1200,13 @@ export class HierarchyService {
         entity: 'hierarchy_node',
         entityId: id,
         summary: `Node ${node.code} updated`,
+        params: {
+          nodeId: id,
+          code: input.code ?? node.code,
+          name: input.name ?? node.name,
+          status: input.status ?? node.status,
+        },
+        affected: {},
         reason: input.reason,
         before: { code: node.code, name: node.name, status: node.status, metadata: node.metadata },
         after: input,
@@ -1071,26 +1220,22 @@ export class HierarchyService {
       auth,
       async (ctx) => {
         const { tx } = ctx;
+        await this.lock(ctx);
         const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
-        await this.lockTree(ctx, node.treeKey);
         if (node.version !== input.version) throw this.versionConflict(node.version);
         const v = this.visible(auth, PERM.hierarchyNodeManage);
         if (input.newParentId === node.parentId) {
           throw new AppError('VALIDATION_FAILED', 'The node already sits there', [
-            { path: 'newParentId', message: 'same parent' },
+            { path: 'newParentId', message: 'same parent', reason: 'SAME_PARENT' },
           ]);
         }
+        let newParentCode: string | null = null;
         if (input.newParentId) {
-          const p = await tx.hierarchyNode.findFirst({ where: { id: input.newParentId, deletedAt: null } });
-          if (!p || p.treeKey !== node.treeKey) {
-            throw new AppError('VALIDATION_FAILED', 'Unknown parent node', [
-              { path: 'newParentId', message: 'unknown node' },
-            ]);
-          }
-          await this.scope.assertNodeVisible(tx, v, node.treeKey, p.id);
+          const p = await this.parentNode(ctx, input.newParentId, node.treeKey, PERM.hierarchyNodeManage);
+          newParentCode = p.code;
           if (p.status !== 'ACTIVE') {
             throw new AppError('VALIDATION_FAILED', 'The new parent is inactive', [
-              { path: 'newParentId', message: 'inactive node' },
+              { path: 'newParentId', message: 'inactive node', reason: 'PARENT_INACTIVE' },
             ]);
           }
           const [cyc] = await tx.$queryRaw<{ c: boolean }[]>`
@@ -1115,11 +1260,8 @@ export class HierarchyService {
         if (records && node.parentId) {
           await bumpAnchorsAbove(tx, node.treeKey, Prisma.sql`SELECT ${node.parentId}::uuid`);
         }
-        await guardQuotas(tx, node.treeKey, [null], async () => {
-          await tx.hierarchyNode.update({
-            where: { id },
-            data: { parentId: input.newParentId, version: { increment: 1 } },
-          });
+        await guardQuotas(tx, node.treeKey, [], async () => {
+          await this.updateNodeVersioned(tx, id, input.version, { parentId: input.newParentId });
           await closureMoveSubtree(tx, auth.tenantId, node.treeKey, id, input.newParentId);
         });
         if (records && input.newParentId) {
@@ -1132,6 +1274,15 @@ export class HierarchyService {
           entity: 'hierarchy_node',
           entityId: id,
           summary: `Node ${node.code} moved`,
+          params: {
+            nodeId: id,
+            code: node.code,
+            name: node.name,
+            fromParentId: node.parentId,
+            toParentId: input.newParentId,
+            toParentCode: newParentCode,
+          },
+          affected: { nodeIds: [id] },
           reason: input.reason,
           before: { parentId: node.parentId },
           after: { parentId: input.newParentId },
@@ -1146,13 +1297,14 @@ export class HierarchyService {
   deleteNode(auth: AuthContext, id: string, input: { reason: string; version: number }) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
+      await this.lock(ctx);
       const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
-      await this.lockTree(ctx, node.treeKey);
       if (node.version !== input.version) throw this.versionConflict(node.version);
       const [busy] = await tx.$queryRaw<{ kids: number; people: number }[]>`
         SELECT (SELECT count(*)::int FROM hierarchy_nodes c WHERE c.parent_id = ${id}::uuid AND c.deleted_at IS NULL) AS kids,
                (SELECT count(*)::int FROM node_user_assignments a WHERE a.node_id = ${id}::uuid
-                 AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())) AS people`;
+                 AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())
+                 AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)) AS people`;
       if (busy && (busy.kids > 0 || busy.people > 0)) {
         throw new AppError('CONFLICT', 'Only an empty leaf node can be deleted', {
           reason: 'NODE_NOT_EMPTY',
@@ -1160,7 +1312,7 @@ export class HierarchyService {
           assignments: busy.people,
         });
       }
-      await tx.hierarchyNode.update({ where: { id }, data: { deletedAt: new Date(), version: { increment: 1 } } });
+      await this.updateNodeVersioned(tx, id, input.version, { deletedAt: new Date() });
       await closureRemoveNode(tx, id);
       await historize(tx, auth.tenantId, Prisma.sql`n.id = ${id}::uuid`);
       await this.finishWrite(ctx, {
@@ -1169,6 +1321,8 @@ export class HierarchyService {
         entity: 'hierarchy_node',
         entityId: id,
         summary: `Node ${node.code} ${node.name} deleted`,
+        params: { nodeId: id, code: node.code, name: node.name, parentId: node.parentId },
+        affected: {},
         reason: input.reason,
         before: { code: node.code, name: node.name, parentId: node.parentId },
       });
@@ -1196,6 +1350,23 @@ export class HierarchyService {
     }
   }
 
+  /**
+   * An assignment never starts before its node existed (code review M13): the node's first structure-history row,
+   * as a calendar day in the organization's timezone → 400 BEFORE_NODE_EXISTED. Restructures do not back-date
+   * structure, so a back-dated restructure only back-dates assignments (documented).
+   */
+  private async assertNodeExisted(ctx: Ctx, nodeId: string, from: IsoDay) {
+    const [r] = await ctx.tx.$queryRaw<{ first: Date | null }[]>`
+      SELECT min(h.valid_from) AS first FROM hierarchy_node_history h WHERE h.node_id = ${nodeId}::uuid`;
+    if (!r?.first) return;
+    const first = todayIn(ctx.tenant.timezone, r.first);
+    if (from < first) {
+      throw new AppError('VALIDATION_FAILED', 'The node did not exist on this date', [
+        { path: 'effectiveFrom', message: `must be on or after ${first}`, reason: 'BEFORE_NODE_EXISTED' },
+      ]);
+    }
+  }
+
   /** Never before the end of an existing closed primary row (§3). */
   private async assertAfterClosed(tx: Tx, treeKey: string, userId: string, from: IsoDay) {
     const [r] = await tx.$queryRaw<{ last: Date | null }[]>`
@@ -1215,7 +1386,7 @@ export class HierarchyService {
     const role = await tx.role.findFirst({ where: { id: roleId, deletedAt: null }, select: { id: true } });
     if (!link || !role) {
       throw new AppError('VALIDATION_FAILED', 'The person does not hold this role', [
-        { path: 'roleId', message: 'role not held' },
+        { path: 'roleId', message: 'role not held', reason: 'ROLE_NOT_HELD' },
       ]);
     }
   }
@@ -1231,6 +1402,58 @@ export class HierarchyService {
     return user;
   }
 
+  /**
+   * No placement may widen anyone's reach beyond the actor's (security audit H1). With organization-wide scope for
+   * hierarchy.assignment.manage everything is allowed. Otherwise:
+   *  - the actor never places THEMSELF (a secondary assignment below their node would widen their own subtree);
+   *  - for every permission the assignee holds with a subtree scope of the node's tree, the assignee's reach from
+   *    the actor's anchor (distance to the node + the assignee's scopeMaxDepth, unlimited = ∞) must not exceed the
+   *    actor's own scopeMaxDepth for that permission (when the actor's grant for it is depth-limited in that tree).
+   * → 403 FORBIDDEN details.reason SCOPE_ESCALATION (+ scopedPermission). Applies to assign, transfer and the
+   * POST /admin/users placement.
+   */
+  private async assertNoEscalation(ctx: Ctx, node: { id: string; treeKey: string }, userId: string) {
+    const { tx, auth } = ctx;
+    const g = this.scope.grantOf(PERM.hierarchyAssign);
+    if (g.scope === 'ORG') return;
+    if (userId === auth.userId) {
+      throw new AppError('FORBIDDEN', 'You cannot place yourself; ask someone with organization-wide scope', {
+        reason: 'SCOPE_ESCALATION',
+        permission: PERM.hierarchyAssign,
+        scopedPermission: PERM.hierarchyAssign,
+      });
+    }
+    // Only the two scope trees feed data scopes; a placement in any other tree widens nobody's reach.
+    const subtreeOfTree =
+      node.treeKey === REPORTING_TREE
+        ? 'REPORTING_SUBTREE'
+        : node.treeKey === TERRITORY_TREE
+          ? 'TERRITORY_SUBTREE'
+          : null;
+    if (!subtreeOfTree) return;
+    const [d] = await tx.$queryRaw<{ dist: number | null }[]>`
+      SELECT min(c.depth)::int AS dist FROM node_user_assignments a
+        JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
+       WHERE a.user_id = ${auth.userId}::uuid AND a.tree_key = ${node.treeKey} AND ${validOn('a')}
+         AND c.descendant_id = ${node.id}::uuid`;
+    const dist = d?.dist ?? Number.POSITIVE_INFINITY;
+    const target = await this.authz.resolve(tx, ctx.tenant, userId);
+    for (const [k, eg] of [...target.scopes.entries()].sort(([x], [y]) => x.localeCompare(y))) {
+      if (eg.scope !== subtreeOfTree) continue;
+      const ag = this.scope.grantOf(k);
+      if (ag.scope !== subtreeOfTree || ag.maxDepth == null) continue;
+      if (dist + (eg.maxDepth ?? Number.POSITIVE_INFINITY) > ag.maxDepth) {
+        throw new AppError('FORBIDDEN', 'This placement would let the person see further than you can', {
+          reason: 'SCOPE_ESCALATION',
+          permission: PERM.hierarchyAssign,
+          scopedPermission: k,
+          dataScope: eg.scope,
+          scopeMaxDepth: eg.maxDepth,
+        });
+      }
+    }
+  }
+
   /** Scope-version bookkeeping after `userId` left `fromNode` and / or joined `toNode`. */
   private async scopeMoved(ctx: Ctx, treeKey: string, userId: string, nodes: (string | null)[]) {
     await bumpUsers(ctx.tx, Prisma.sql`SELECT ${userId}::uuid`);
@@ -1243,9 +1466,24 @@ export class HierarchyService {
   private async assignableNode(ctx: Ctx, nodeId: string) {
     const node = await this.visibleNode(ctx, nodeId, PERM.hierarchyAssign);
     if (node.status !== 'ACTIVE') {
-      throw new AppError('VALIDATION_FAILED', 'The node is inactive', [{ path: 'nodeId', message: 'inactive node' }]);
+      throw new AppError('VALIDATION_FAILED', 'The node is inactive', [
+        { path: 'nodeId', message: 'inactive node', reason: 'NODE_INACTIVE' },
+      ]);
     }
     return node;
+  }
+
+  /** The person already has a row on this node valid on / after `from` (any primary flag) → 409 ALREADY_ON_NODE. */
+  private async assertNotOnNode(tx: Tx, userId: string, nodeId: string, from: IsoDay) {
+    const clash = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id::text FROM node_user_assignments WHERE user_id = ${userId}::uuid AND node_id = ${nodeId}::uuid
+           AND (effective_to IS NULL OR effective_to >= ${from}::date) AND (effective_to IS NULL OR effective_to >= effective_from)`;
+    if (clash.length) {
+      throw new AppError('CONFLICT', 'The person already sits on this node', {
+        reason: 'ALREADY_ON_NODE',
+        assignmentId: clash[0]!.id,
+      });
+    }
   }
 
   createAssignment(auth: AuthContext, input: z.infer<typeof AssignmentCreateRequest>) {
@@ -1258,20 +1496,23 @@ export class HierarchyService {
    */
   async assignIn(ctx: Ctx, input: z.infer<typeof AssignmentCreateRequest>, opts: { newUser?: boolean } = {}) {
     const { tx, auth } = ctx;
+    await this.lock(ctx);
     const node = await this.assignableNode(ctx, input.nodeId);
-    await this.lockTree(ctx, node.treeKey);
     const user = opts.newUser
       ? await tx.user.findUniqueOrThrow({ where: { id: input.userId } })
       : await this.assignableUser(ctx, input.userId);
+    await this.assertNoEscalation(ctx, node, user.id);
     await this.assertRoleOfUser(tx, user.id, input.roleId);
     const from = input.effectiveFrom ?? ctx.today;
     this.assertBackdate(ctx, from, 'effectiveFrom');
+    await this.assertNodeExisted(ctx, node.id, from);
     if (input.isPrimary) {
       await this.assertAfterClosed(tx, node.treeKey, user.id, from);
       const open = await tx.$queryRaw<{ id: string }[]>`
           SELECT id::text FROM node_user_assignments
            WHERE user_id = ${user.id}::uuid AND tree_key = ${node.treeKey} AND is_primary
-             AND (effective_to IS NULL OR effective_to >= ${from}::date)`;
+             AND (effective_to IS NULL OR effective_to >= ${from}::date)
+             AND (effective_to IS NULL OR effective_to >= effective_from)`;
       if (open.length) {
         throw new AppError('CONFLICT', 'The person is already placed in this tree; use transfer', {
           reason: 'ALREADY_PLACED',
@@ -1279,13 +1520,8 @@ export class HierarchyService {
         });
       }
     }
-    const clash = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id::text FROM node_user_assignments WHERE user_id = ${user.id}::uuid AND node_id = ${node.id}::uuid
-           AND (effective_to IS NULL OR effective_to >= ${from}::date)`;
-    if (clash.length) {
-      throw new AppError('CONFLICT', 'The person already sits on this node', { reason: 'ALREADY_ON_NODE' });
-    }
-    const created = await guardQuotas(tx, node.treeKey, [null, from], () =>
+    await this.assertNotOnNode(tx, user.id, node.id, from);
+    const created = await guardQuotas(tx, node.treeKey, [from], () =>
       tx.nodeUserAssignment.create({
         data: {
           tenantId: auth.tenantId,
@@ -1307,6 +1543,17 @@ export class HierarchyService {
       entity: 'node_user_assignment',
       entityId: created.id,
       summary: `${user.name} placed on ${node.code} from ${from}${input.isPrimary ? '' : ' (secondary)'}`,
+      params: {
+        assignmentId: created.id,
+        userId: user.id,
+        userName: user.name,
+        nodeId: node.id,
+        nodeCode: node.code,
+        nodeName: node.name,
+        isPrimary: input.isPrimary,
+        effectiveFrom: from,
+      },
+      affected: { userIds: [user.id], nodeIds: [node.id] },
       reason: input.reason,
       after: view,
       sensitive: from < ctx.today,
@@ -1318,11 +1565,11 @@ export class HierarchyService {
   endAssignment(auth: AuthContext, id: string, input: z.infer<typeof AssignmentEndRequest>) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
+      await this.lock(ctx);
       const row = await tx.nodeUserAssignment.findUnique({ where: { id } });
       if (!row) throw new AppError('NOT_FOUND', 'Assignment not found');
       await this.visibleNode(ctx, row.nodeId, PERM.hierarchyAssign);
       await this.scope.assertVisible(tx, this.visible(auth, PERM.hierarchyAssign), row.userId, 'Assignment');
-      await this.lockTree(ctx, row.treeKey);
       if (row.version !== input.version) throw this.versionConflict(row.version);
       if (row.effectiveTo) {
         throw new AppError('INVALID_TRANSITION', 'The assignment is already closed (closed rows never change)', {
@@ -1333,13 +1580,14 @@ export class HierarchyService {
       const from = dateToDay(row.effectiveFrom);
       if (to < addDays(from, -1)) {
         throw new AppError('VALIDATION_FAILED', 'The end is before the start', [
-          { path: 'effectiveTo', message: `must be on or after ${addDays(from, -1)}` },
+          { path: 'effectiveTo', message: `must be on or after ${addDays(from, -1)}`, reason: 'END_BEFORE_START' },
         ]);
       }
       this.assertBackdate(ctx, addDays(to, 1), 'effectiveTo');
-      await tx.nodeUserAssignment.update({
-        where: { id },
-        data: { effectiveTo: dayToDate(to), endedBy: auth.userId, endReason: input.reason, version: { increment: 1 } },
+      await this.closeAssignment(tx, id, input.version, {
+        effectiveTo: dayToDate(to),
+        endedBy: auth.userId,
+        endReason: input.reason,
       });
       await this.scopeMoved(ctx, row.treeKey, row.userId, [row.nodeId]);
       const view = await this.assignmentRow(tx, id);
@@ -1349,6 +1597,16 @@ export class HierarchyService {
         entity: 'node_user_assignment',
         entityId: id,
         summary: `${view.userName} leaves ${view.nodeCode} after ${to}`,
+        params: {
+          assignmentId: id,
+          userId: row.userId,
+          userName: view.userName,
+          nodeId: row.nodeId,
+          nodeCode: view.nodeCode,
+          nodeName: view.nodeName,
+          effectiveTo: to,
+        },
+        affected: { userIds: [row.userId], nodeIds: [row.nodeId] },
         reason: input.reason,
         before: { effectiveTo: null },
         after: { effectiveTo: to },
@@ -1361,16 +1619,18 @@ export class HierarchyService {
   transfer(auth: AuthContext, userId: string, input: z.infer<typeof TransferRequest>) {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
+      await this.lock(ctx);
       const node = await this.assignableNode(ctx, input.toNodeId);
       if (node.treeKey !== input.treeKey) {
         throw new AppError('VALIDATION_FAILED', 'The node belongs to another tree', [
-          { path: 'toNodeId', message: 'other tree' },
+          { path: 'toNodeId', message: 'other tree', reason: 'OTHER_TREE' },
         ]);
       }
-      await this.lockTree(ctx, node.treeKey);
       const user = await this.assignableUser(ctx, userId);
+      await this.assertNoEscalation(ctx, node, userId);
       const from = input.effectiveFrom ?? ctx.today;
       this.assertBackdate(ctx, from, 'effectiveFrom');
+      await this.assertNodeExisted(ctx, node.id, from);
       const opens = await tx.nodeUserAssignment.findMany({
         where: { userId, treeKey: node.treeKey, isPrimary: true, effectiveTo: null },
       });
@@ -1388,29 +1648,31 @@ export class HierarchyService {
         await this.visibleNode(ctx, open.nodeId, PERM.hierarchyAssign);
         if (open.nodeId === node.id) {
           throw new AppError('VALIDATION_FAILED', 'The person already sits on this node', [
-            { path: 'toNodeId', message: 'same node' },
+            { path: 'toNodeId', message: 'same node', reason: 'SAME_NODE' },
           ]);
         }
         if (from < dateToDay(open.effectiveFrom)) {
           throw new AppError('VALIDATION_FAILED', 'The transfer starts before the current assignment', [
-            { path: 'effectiveFrom', message: `must be on or after ${dateToDay(open.effectiveFrom)}` },
+            {
+              path: 'effectiveFrom',
+              message: `must be on or after ${dateToDay(open.effectiveFrom)}`,
+              reason: 'BEFORE_CURRENT_ASSIGNMENT',
+            },
           ]);
         }
       } else {
         await this.assertAfterClosed(tx, node.treeKey, userId, from);
       }
+      // A secondary row on the target node would collide with the new primary (code review M1).
+      await this.assertNotOnNode(tx, userId, node.id, from);
       const roleId = input.roleId === undefined ? (open?.roleId ?? null) : input.roleId;
       await this.assertRoleOfUser(tx, userId, roleId);
-      const opened = await guardQuotas(tx, node.treeKey, [null, from], async () => {
+      const opened = await guardQuotas(tx, node.treeKey, [from], async () => {
         if (open) {
-          await tx.nodeUserAssignment.update({
-            where: { id: open.id },
-            data: {
-              effectiveTo: dayToDate(addDays(from, -1)),
-              endedBy: auth.userId,
-              endReason: input.reason,
-              version: { increment: 1 },
-            },
+          await this.closeAssignment(tx, open.id, open.version, {
+            effectiveTo: dayToDate(addDays(from, -1)),
+            endedBy: auth.userId,
+            endReason: input.reason,
           });
         }
         return tx.nodeUserAssignment.create({
@@ -1435,6 +1697,19 @@ export class HierarchyService {
         entity: 'node_user_assignment',
         entityId: opened.id,
         summary: `${user.name} ${open ? `moved from ${closedView!.nodeCode} ` : 'placed '}to ${node.code} from ${from}`,
+        params: {
+          assignmentId: opened.id,
+          closedAssignmentId: open?.id ?? null,
+          userId,
+          userName: user.name,
+          fromNodeId: open?.nodeId ?? null,
+          fromNodeCode: closedView?.nodeCode ?? null,
+          toNodeId: node.id,
+          toNodeCode: node.code,
+          toNodeName: node.name,
+          effectiveFrom: from,
+        },
+        affected: { userIds: [userId], nodeIds: [node.id, ...(open ? [open.nodeId] : [])] },
         reason: input.reason,
         before: closedView,
         after: openedView,
@@ -1443,5 +1718,26 @@ export class HierarchyService {
       });
       return { closed: closedView, opened: openedView };
     });
+  }
+
+  /**
+   * Reactivating a person brings their placements back into the quota counts (only ACTIVE people count): run the
+   * user write under the hierarchy lock and refuse it (409 QUOTA_EXCEEDED) when any tree they are placed in (today
+   * or later) would gain or worsen a violation (security audit M5). Runs inside the caller's tenant transaction.
+   */
+  async guardReactivation<T>(tx: Tx, tenantId: string, userId: string, write: () => Promise<T>): Promise<T> {
+    const trees = await tx.$queryRaw<{ tree_key: string }[]>`
+      SELECT DISTINCT tree_key FROM node_user_assignments
+       WHERE user_id = ${userId}::uuid AND (effective_to IS NULL OR effective_to >= hierarchy_today())
+         AND (effective_to IS NULL OR effective_to >= effective_from)
+       ORDER BY tree_key`;
+    if (!trees.length) return write();
+    await lockHierarchy(tx, tenantId);
+    let run = write;
+    for (const t of trees) {
+      const inner = run;
+      run = () => guardQuotas(tx, t.tree_key, [], inner);
+    }
+    return run();
   }
 }

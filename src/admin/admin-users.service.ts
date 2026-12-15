@@ -251,8 +251,15 @@ export class AdminUsersService {
             version: { increment: 1 },
           },
         });
-      // Deactivating the last user who can manage roles is refused (409 LAST_ROLE_MANAGER).
-      const updated = input.status === 'INACTIVE' ? await keepRoleManagers(tx, auth.userId, write) : await write();
+      // Deactivating the last user who can manage roles is refused (409 LAST_ROLE_MANAGER). A reactivated person counts
+      // in the hierarchy quotas again (only ACTIVE people count): refused with 409 QUOTA_EXCEEDED when it would break
+      // one (security audit M5). INACTIVE people keep their placements (decision 2026-12-15).
+      const updated =
+        input.status === 'INACTIVE'
+          ? await keepRoleManagers(tx, auth.userId, write)
+          : reactivating
+            ? await this.hierarchy.guardReactivation(tx, auth.tenantId, user.id, write)
+            : await write();
       const statusChanged = input.status !== undefined && input.status !== user.status;
       const ref = statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
       let revokedSessions = 0;
