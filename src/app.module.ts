@@ -5,7 +5,7 @@ import { AdminModule } from './admin/admin.module.js';
 import { AppConfigModule } from './app-config/app-config.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CommonModule } from './common/common.module.js';
-import { THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
+import { authAttemptTracker, THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
 import { AppVersionGuard } from './common/guards/app-version.guard.js';
 import { AuthGuard } from './common/guards/auth.guard.js';
@@ -49,10 +49,19 @@ import { PermissionGuard } from './rbac/permission.guard.js';
         return [
           { name: 'default', ttl: c.RATE_LIMIT_TTL_SECONDS * 1000, limit: c.RATE_LIMIT_MAX },
           {
+            // Higher per-IP ceiling over all auth attempts from one address (checked first, so every attempt counts)
+            name: 'authIp',
+            ttl: c.AUTH_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.AUTH_IP_RATE_LIMIT_MAX,
+            skipIf: only('auth'),
+          },
+          {
+            // Per IP + organization code + identifier (one person's attempts)
             name: 'auth',
             ttl: c.AUTH_RATE_LIMIT_TTL_SECONDS * 1000,
             limit: c.AUTH_RATE_LIMIT_MAX,
             skipIf: only('auth'),
+            getTracker: authAttemptTracker,
           },
           {
             name: 'refresh',

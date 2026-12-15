@@ -28,10 +28,24 @@ export const PlatformRoles = (...roleKeys: string[]) => SetMetadata(PLATFORM_ROL
 export const THROTTLE_CLASS = 'beatplan:throttleClass';
 export type ThrottleClass = 'auth' | 'refresh';
 /**
- * Per-IP throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_*) for unauthenticated login / OTP /
- * password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
+ * Throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_* per IP + org + identifier, plus the
+ * AUTH_IP_RATE_LIMIT_MAX per-IP ceiling) for unauthenticated login / OTP / password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
  */
 export const AuthThrottle = () => SetMetadata(THROTTLE_CLASS, 'auth' satisfies ThrottleClass);
+
+/**
+ * Tracker of the `auth` throttle: IP + organization code + identifier (`identifier` / `mobile` / `email` of the body,
+ * normalized), so the limit is per person and per address; the `authIp` throttle keeps a per-IP ceiling. Bodies without
+ * an identifier (logout, discover by domain) share the per-IP bucket `ip||`.
+ */
+export function authAttemptTracker(req: Record<string, unknown>): string {
+  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const org = str(b.orgCode).toUpperCase();
+  const who = (str(b.identifier) || str(b.mobile) || str(b.email)).toLowerCase();
+  return `${ip}|${org}|${who}`;
+}
 export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satisfies ThrottleClass);
 
 export const REQUIRE_CHANNEL = 'beatplan:requireChannel';
