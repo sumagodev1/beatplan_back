@@ -103,6 +103,62 @@
         ]
       }
     },
+    "/api/v1/admin/permissions": {
+      "get": {
+        "operationId": "PermissionsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PermissionCatalogueResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Permission catalogue by group (PLATFORM keys never listed). Permissions of modules the organization does not have are selectable:false (unavailableReason MODULE_NOT_ENABLED) and never add a channel",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/app-config": {
       "get": {
         "operationId": "AppConfigController_get",
@@ -17696,6 +17752,104 @@
         "items": {
           "$ref": "#/components/schemas/AdminRoleRow"
         }
+      },
+      "PermissionItem": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "descriptionLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "WEB",
+              "MOBILE",
+              "BOTH",
+              "PLATFORM"
+            ]
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "moduleKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selectable": {
+            "type": "boolean"
+          },
+          "unavailableReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "MODULE_NOT_ENABLED"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "descriptionLabels",
+          "channel",
+          "sensitive",
+          "moduleKey",
+          "selectable",
+          "unavailableReason"
+        ]
+      },
+      "PermissionGroupView": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionItem"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "sortOrder",
+          "permissions"
+        ]
+      },
+      "PermissionCatalogueResponse": {
+        "type": "object",
+        "properties": {
+          "catalogueVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionGroupView"
+            }
+          }
+        },
+        "required": [
+          "catalogueVersion",
+          "groups"
+        ]
       }
     }
   }

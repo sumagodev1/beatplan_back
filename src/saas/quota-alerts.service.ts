@@ -1,3 +1,4 @@
+import { PERM } from '../rbac/permission-keys.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
@@ -19,7 +20,8 @@ export const QUOTA_ALERTS_KEY = 'quota.alerts';
 /** Fallback when platform_settings has no valid quota.alerts row (the stored default is seeded by migration). */
 export const DEFAULT_QUOTA_THRESHOLDS = [80, 90, 100];
 /** Permission key that marks an organization administrator role (data on roles.permission_keys). */
-const ADMIN_PERMISSION = 'org.admin';
+/** Quota alerts go to the users whose roles hold this permission (organization profile managers). */
+const ADMIN_PERMISSION = PERM.orgProfileManage;
 
 /** LIMIT keys watched for threshold alerts and the usage figure each is compared with. */
 const METRICS: { key: string; used: (u: TenantUsage) => number }[] = [

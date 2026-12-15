@@ -424,7 +424,7 @@ export const ResendInviteResponse = z
   .object({ status: z.enum(['SENT', 'FAILED']), userId: z.uuid() })
   .meta({ id: 'ResendInviteResponse' });
 export const ResendInviteRequest = z
-  /** userId: default the first Org Admin; must hold an admin role (template adminRoleKey or `org.admin`) */
+  /** userId: default the first Org Admin; must hold an admin role (template adminRoleKey or `role.record.manage`) */
   .object({ userId: z.uuid().optional(), reason: Reason })
   .strict()
   .meta({ id: 'ResendInviteRequest' });

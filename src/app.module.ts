@@ -30,6 +30,7 @@ import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
 import { EntitlementGuard } from './saas/entitlement.guard.js';
 import { SupportModule } from './support/support.module.js';
+import { RbacModule } from './rbac/rbac.module.js';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { SupportModule } from './support/support.module.js';
     PrismaModule,
     CommonModule,
     SaasCoreModule,
+    RbacModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

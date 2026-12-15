@@ -1243,3 +1243,38 @@ model QuotaAlert {
   @@index([createdAt])
   @@map("quota_alerts")
 }
+
+// ───────────────────────────── RBAC catalogue (Phase 4, platform data) ─────────────────────────────
+
+/// Permission groups of the catalogue (PHASE4_CONTRACT §1). Platform data, read-only for the API role.
+model PermissionGroup {
+  key       String   @id
+  labels    Json     @default("{}")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("permission_groups")
+}
+
+/// Central permission catalogue `module.entity.action` (F.3.5, F.6). Sumago-maintained; tenants never edit it. The
+/// channel (WEB / MOBILE / BOTH / PLATFORM) drives the login-channel calculation. Read-only for the API role.
+model PermissionCatalogue {
+  key               String   @id
+  groupKey          String   @map("group_key")
+  /// Entitlement module (feature_catalogue key); null = always-on core
+  moduleKey         String?  @map("module_key")
+  labels            Json     @default("{}")
+  descriptionLabels Json     @default("{}") @map("description_labels")
+  /// WEB | MOBILE | BOTH | PLATFORM (CHECK constraint in SQL)
+  channel           String
+  sensitive         Boolean  @default(false)
+  isActive          Boolean  @default(true) @map("is_active")
+  sortOrder         Int      @default(0) @map("sort_order")
+  catalogueVersion  Int      @default(1) @map("catalogue_version")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([groupKey])
+  @@map("permission_catalogue")
+}
