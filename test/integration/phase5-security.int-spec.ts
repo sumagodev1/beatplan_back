@@ -366,10 +366,23 @@ describeDb('Phase 5 security regression (auditor attack suite)', () => {
       }[];
       expect(hist.some((x) => x.entityId === other)).toBe(false);
       const usage = (await get(m, '/quotas/usage').expect(200)).body.data as {
-        trees: { levels: { busiestNode: { id: string } | null; nodes: number }[] }[];
+        trees: {
+          levels: {
+            busiestNode: { id: string } | null;
+            nodes: number;
+            mostDirectReports: { id: string; count: number } | null;
+          }[];
+        }[];
       };
       const lvl2 = usage.trees[0]!.levels[1]!;
       expect(lvl2.nodes).toBeLessThanOrEqual(1); // only the manager's own desk is in scope
+      // client review M8: mostDirectReports is scoped like busiestNode (the root is out of scope)
+      expect(usage.trees[0]!.levels[0]!.mostDirectReports).toBeNull();
+      expect(lvl2.mostDirectReports).toMatchObject({ id: mgr, count: 1 });
+      const all = (await get(admin, '/quotas/usage').expect(200)).body.data.trees[0].levels as {
+        mostDirectReports: { id: string; count: number } | null;
+      }[];
+      expect(all[0]!.mostDirectReports).toMatchObject({ id: root, count: 1 });
     });
 
     it('FINDING: default MANAGER (hierarchy.node.view, subtree) reads org-wide history, ops, usage and level counts', async () => {

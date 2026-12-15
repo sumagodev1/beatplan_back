@@ -195,6 +195,9 @@ export async function quotaUsage(db: Db, treeKey: string, nodeFilter: Prisma.Sql
       widest_id: string | null;
       widest_name: string | null;
       widest_children: number | null;
+      direct_id: string | null;
+      direct_name: string | null;
+      direct_count: number | null;
     }[]
   >`
     WITH lv AS (
@@ -213,6 +216,10 @@ export async function quotaUsage(db: Db, treeKey: string, nodeFilter: Prisma.Sql
     ), kids AS (
       SELECT p.id, p.name, p.level_id, count(*)::int AS children
         FROM nodes c JOIN nodes p ON p.id = c.parent_id GROUP BY p.id, p.name, p.level_id
+    ), direct AS (
+      SELECT p.id, p.name, p.level_id, count(DISTINCT s.user_id)::int AS reports
+        FROM asg s JOIN nodes c ON c.id = s.node_id JOIN nodes p ON p.id = c.parent_id
+       WHERE s.is_primary GROUP BY p.id, p.name, p.level_id
     )
     SELECT lv.id::text, lv.key, lv.labels, lv.position,
            (SELECT count(*)::int FROM nodes n WHERE n.level_id = lv.id) AS nodes,
@@ -221,11 +228,13 @@ export async function quotaUsage(db: Db, treeKey: string, nodeFilter: Prisma.Sql
            q.max_users_in_level, q.max_users_per_node, q.max_child_nodes,
            NULLIF(lv.settings ->> 'directReportLimit', '')::int AS direct_limit,
            b.id::text AS busiest_id, b.name AS busiest_name, b.users AS busiest_users,
-           w.id::text AS widest_id, w.name AS widest_name, w.children AS widest_children
+           w.id::text AS widest_id, w.name AS widest_name, w.children AS widest_children,
+           d.id::text AS direct_id, d.name AS direct_name, d.reports AS direct_count
       FROM lv
       LEFT JOIN tenant_hierarchy_quotas q ON q.tree_key = ${treeKey} AND q.level_order = lv.position
       LEFT JOIN LATERAL (SELECT * FROM per_node p WHERE p.level_id = lv.id ORDER BY p.users DESC, p.id LIMIT 1) b ON true
       LEFT JOIN LATERAL (SELECT * FROM kids k WHERE k.level_id = lv.id ORDER BY k.children DESC, k.id LIMIT 1) w ON true
+      LEFT JOIN LATERAL (SELECT * FROM direct x WHERE x.level_id = lv.id ORDER BY x.reports DESC, x.id LIMIT 1) d ON true
      ORDER BY lv.position`;
   return rows.map((r) => ({
     levelId: r.id,
@@ -240,5 +249,7 @@ export async function quotaUsage(db: Db, treeKey: string, nodeFilter: Prisma.Sql
     directReportLimit: r.direct_limit,
     busiestNode: r.busiest_id ? { id: r.busiest_id, name: r.busiest_name!, users: r.busiest_users! } : null,
     widestNode: r.widest_id ? { id: r.widest_id, name: r.widest_name!, children: r.widest_children! } : null,
+    /** Node of this level with the most direct reports (primary people on its child nodes) — directReportLimit */
+    mostDirectReports: r.direct_id ? { id: r.direct_id, name: r.direct_name!, count: r.direct_count! } : null,
   }));
 }

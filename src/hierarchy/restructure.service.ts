@@ -799,9 +799,14 @@ export class RestructureService {
         const missing = people.filter((p) => !byUser.has(p.user_id) && (needExplicit || !parentOf.get(p.node_id)));
         if (missing.length) {
           const userIds = [...new Set(missing.map((m) => m.user_id))];
+          const shown = userIds.slice(0, 100);
+          // client review M7: names for the reassignment form (same first 100 people as userIds)
+          const named = await tx.user.findMany({ where: { id: { in: shown } }, select: { id: true, name: true } });
+          const nameOf = new Map(named.map((u) => [u.id, u.name]));
           throw invalid('Choose a new node for every person on the removed level', prefix, 'REASSIGNMENT_REQUIRED', {
             count: userIds.length,
-            userIds: userIds.slice(0, 100),
+            userIds: shown,
+            names: shown.map((id) => ({ userId: id, name: nameOf.get(id) ?? '' })),
           });
         }
         const moved = await this.reassignPeople(

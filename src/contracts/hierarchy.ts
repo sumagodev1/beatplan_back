@@ -317,6 +317,8 @@ export const LevelUsage = z
     directReportLimit: z.number().int().nullable(),
     busiestNode: z.object({ id: z.uuid(), name: z.string(), users: z.number().int() }).nullable(),
     widestNode: z.object({ id: z.uuid(), name: z.string(), children: z.number().int() }).nullable(),
+    /** Node of the level with the most direct reports (ACTIVE primary people on its child nodes), caller-scoped */
+    mostDirectReports: z.object({ id: z.uuid(), name: z.string(), count: z.number().int() }).nullable(),
   })
   .meta({ id: 'HierarchyLevelUsage' });
 export const QuotaUsage = z

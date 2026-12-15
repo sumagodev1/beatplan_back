@@ -604,6 +604,12 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
       // a middle level with people needs an explicit target per person
       expect(needs.status).toBe(400);
       expect(needs.body.error.details[0].message).toContain('REASSIGNMENT_REQUIRED');
+      // client review M7: names of the people to reassign
+      expect(needs.body.error.details[0]).toMatchObject({
+        count: 1,
+        userIds: [T.userId],
+        names: [{ userId: T.userId, name: 'Field User' }],
+      });
       const explicit = { ...remove, reassign: { users: [{ userId: T.userId, toNodeId: mgr }] } };
       const rpv = (await post(admin, '/trees/ORG_REPORTING/restructure/preview', explicit).expect(200)).body.data;
       expect(rpv.impact).toMatchObject({ assignmentsClosed: 1, assignmentsOpened: 1 });
