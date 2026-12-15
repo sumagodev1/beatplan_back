@@ -675,6 +675,8 @@ describeDb('Phase 5 — dynamic hierarchy (trees, nodes, closure, assignments, s
         'Nashik Team 1',
       ]);
       expect(boot.hierarchy.reporting.breadcrumb[0].levelLabel).toMatchObject({ en: 'Country' });
+      // phone test: the Region level is not called "क्षेत्र" in Hindi (that word is Territory in the apps)
+      expect(boot.hierarchy.reporting.breadcrumb[2].levelLabel).toEqual({ en: 'Region', hi: 'मंडल', mr: 'प्रदेश' });
       expect(boot.hierarchy.territory).toMatchObject({ nodeName: 'Nashik City', levelLabel: { en: 'City' } });
       const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
       const me = (await h.http().get(`${api}/auth/me`).set(admin.headers).expect(200)).body.data;

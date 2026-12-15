@@ -48,7 +48,8 @@ const DEMO_TREES: Record<string, { levels: LevelSeed[]; nodes: NodeSeed[] }> = {
     levels: [
       { key: 'COUNTRY', en: 'Country', hi: 'देश', mr: 'देश' },
       { key: 'ZONE', en: 'Zone', hi: 'ज़ोन', mr: 'विभाग' },
-      { key: 'REGION', en: 'Region', hi: 'क्षेत्र', mr: 'प्रदेश' },
+      // hi "मंडल" (not "क्षेत्र", which the apps use for Territory) — DECISIONS_LOG 2026-12-15
+      { key: 'REGION', en: 'Region', hi: 'मंडल', mr: 'प्रदेश' },
       { key: 'AREA', en: 'Area', hi: 'एरिया', mr: 'परिसर' },
       { key: 'TEAM', en: 'Team', hi: 'टीम', mr: 'संघ' },
     ],
@@ -98,7 +99,18 @@ export async function seedHierarchy(
   }
   const marker = nodeIds.ORG_REPORTING!.root!;
   const seeded = await prisma.hierarchyNode.findUnique({ where: { id: marker } });
-  if (seeded) return { nodeIds };
+  if (seeded) {
+    // Re-seed refreshes the seeded level labels (e.g. a corrected translation) unless the organization renamed the
+    // level (English label changed): seed data only, no tenant data migration.
+    for (const [tree, t] of Object.entries(spec)) {
+      for (const l of t.levels) {
+        await prisma.$executeRaw`UPDATE hierarchy_levels
+            SET labels = ${JSON.stringify({ en: l.en, hi: l.hi, mr: l.mr })}::jsonb
+          WHERE id = ${k(`hlevel:${shape}:${tree}:${l.key}`)}::uuid AND labels ->> 'en' = ${l.en}`;
+      }
+    }
+    return { nodeIds };
+  }
 
   await prisma.$transaction(async (tx) => {
     // Wipe (dev / test only; the owner connection bypasses the append-only grants of the API role).
