@@ -29,6 +29,14 @@ export const PERM = {
   reportExport: 'report.export.run',
   auditView: 'audit.log.view',
   auditExport: 'audit.log.export',
+  hierarchyView: 'hierarchy.node.view',
+  hierarchyNodeManage: 'hierarchy.node.manage',
+  hierarchyLevelManage: 'hierarchy.level.manage',
+  hierarchyAssign: 'hierarchy.assignment.manage',
+  hierarchyRestructure: 'hierarchy.restructure.execute',
+  hierarchyBackdate: 'org.hierarchy.backdate',
+  territoryView: 'territory.node.view',
+  territoryManage: 'territory.node.manage',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
@@ -48,6 +56,25 @@ export const GATE = {
   attendanceMark: 'mobile.attendance.mark',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
+
+/** Node action on one hierarchy tree: read (trees, levels, nodes, traversal, history, quotas) or node write. */
+export type TreeAction = 'view' | 'manage';
+
+/**
+ * Gate of a node action on one tree (PHASE5_CONTRACT §11): `hierarchy.tree.<TREE_KEY>.<view|manage>`. WHICH permissions
+ * open a tree is platform data (`permission_gates`); a tree without a gate is opened by the hierarchy key alone
+ * (TREE_ACTION_BASE). Every key a tree gate may name must also be listed on the `/admin/hierarchy` route decorators
+ * (TREE_ACTION_ANY), which are the coarse first check.
+ */
+export const treeGate = (treeKey: string, action: TreeAction) => `hierarchy.tree.${treeKey}.${action}`;
+export const TREE_ACTION_BASE: Record<TreeAction, PermKey> = {
+  view: PERM.hierarchyView,
+  manage: PERM.hierarchyNodeManage,
+};
+export const TREE_ACTION_ANY: Record<TreeAction, readonly PermKey[]> = {
+  view: [PERM.hierarchyView, PERM.territoryView],
+  manage: [PERM.hierarchyNodeManage, PERM.territoryManage],
+};
 
 /** Gate of each sync push operation (entity × op). */
 export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record<string, GateKey>> = {

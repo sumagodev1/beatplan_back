@@ -20,6 +20,8 @@ import {
  * BUILD_GUIDE M.2 mandatory authorization tests 1–12 (Phase 4 exit criteria). One describe per item, named `M.2-#n`.
  * Items 13–24 belong to later phases / other suites.
  */
+import { placeUnder } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 type Role = { id: string; key: string; version: number; status: string; calculatedChannel: string };
 type H = { headers: Record<string, string> };
@@ -118,7 +120,12 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
         ).status,
       ).toBe(404);
       expect(
-        (await http().patch(`${api}/admin/users/${B.userId}`).set(a.headers).send({ name: 'x', reason: 'x' })).status,
+        (
+          await http()
+            .patch(`${api}/admin/users/${B.userId}`)
+            .set(a.headers)
+            .send({ name: 'x', reason: 'x', version: 1 })
+        ).status,
       ).toBe(404);
       // delete
       expect(
@@ -189,11 +196,7 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
       }[];
       expect(devices.map((d) => d.user.id)).not.toContain(other.id);
       // move the outsider under the manager → list, export and devices include them on the next request
-      await http()
-        .patch(`${api}/admin/users/${other.id}`)
-        .set(a.headers)
-        .send({ reportsToUserId: T.managerId, reason: 'joins team' })
-        .expect(200);
+      await placeUnder(h, a.headers, other.id, T.managerId, { reason: 'joins team' });
       const list = (await http().get(`${api}/admin/users`).set(m.headers).expect(200)).body.data as { id: string }[];
       expect(list.map((u) => u.id)).toContain(other.id);
       expect((await http().get(`${api}/admin/users/export.csv`).set(m.headers).expect(200)).text).toContain('M24B-X');
@@ -256,7 +259,7 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
           .set(aud.headers)
           .send({ key: 'X1', name: 'x', dataScope: 'OWN', permissionKeys: [], reason: 'x' }),
         http().put(`${api}/admin/policies`).set(aud.headers).send({ policy: {}, reason: 'x', version: 1 }),
-        http().patch(`${api}/admin/users/${T.userId}`).set(aud.headers).send({ name: 'x', reason: 'x' }),
+        http().patch(`${api}/admin/users/${T.userId}`).set(aud.headers).send({ name: 'x', reason: 'x', version: 1 }),
         http().get(`${api}/admin/users/export.csv`).set(aud.headers),
       ];
       for (const w of await Promise.all(writes)) {
@@ -325,11 +328,17 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
         data: { tenantId: T.tenantId, featureKey: 'max_users', limitValue: 3, reason: 'M.2 #9' },
       });
       await h.owner.tenant.update({ where: { id: T.tenantId }, data: { entitlementVersion: { increment: 1 } } });
-      const create = (code: string, mobile: string, level?: object) =>
+      const create = (code: string, mobile: string, placement?: object) =>
         http()
           .post(`${api}/admin/users`)
           .set({ ...a.headers, 'Idempotency-Key': randomUUID() })
-          .send({ employeeCode: code, name: code, mobile, roleKeys: ['FIELD_EMPLOYEE'], ...(level ? { level } : {}) });
+          .send({
+            employeeCode: code,
+            name: code,
+            mobile,
+            roleKeys: ['FIELD_EMPLOYEE'],
+            ...(placement ? { placement } : {}),
+          });
       const over = await create('Q-1', '9844444441');
       expect(over.status).toBe(409);
       expect(over.body.error.code).toBe('USER_LIMIT_EXCEEDED');
@@ -345,14 +354,21 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
         create: { tenantId: T.tenantId, treeKey: 'ORG_REPORTING', levelOrder: 2, maxUsersInLevel: 0 },
         update: { maxUsersInLevel: 0 },
       });
-      const lvl = await create('Q-2', '9844444442', { treeKey: 'ORG_REPORTING', levelOrder: 2 });
+      // Phase 5: the level comes from the node the person is placed on (level 2 = the manager's node).
+      const lvl = await create('Q-2', '9844444442', { nodeId: T.nodeIds.ORG_REPORTING!.mgr });
       expect(lvl.status).toBe(409);
       expect(lvl.body.error.code).toBe('QUOTA_EXCEEDED');
+      expect(lvl.body.error.details).toMatchObject({ quota: 'maxUsersInLevel', limit: 0, treeKey: 'ORG_REPORTING' });
+      expect(await h.owner.user.count({ where: { tenantId: T.tenantId, employeeCode: 'Q-2' } })).toBe(0);
       await create('Q-3', '9844444443').expect(200);
       const back = await http()
         .patch(`${api}/admin/users/${T.userId}`)
         .set(a.headers)
-        .send({ status: 'ACTIVE', reason: 'back' });
+        .send({
+          status: 'ACTIVE',
+          reason: 'back',
+          version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+        });
       expect(back.status).toBe(409);
       expect(back.body.error.code).toBe('USER_LIMIT_EXCEEDED');
     });

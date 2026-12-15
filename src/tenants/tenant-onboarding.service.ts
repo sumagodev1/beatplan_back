@@ -1,5 +1,6 @@
 import { ORG_ADMIN_MARKER } from '../rbac/permission-keys.js';
 import { randomUUID } from 'node:crypto';
+import { provisionTrees } from '../hierarchy/hierarchy-provision.js';
 import { Injectable } from '@nestjs/common';
 import type { OnboardTenantRequest } from '../contracts/tenants.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -231,6 +232,13 @@ export class TenantOnboardingService {
               },
             });
           }
+          await provisionTrees(tx, tenantId, {
+            maxLevels,
+            templateLevels: bundle.hierarchyLevels,
+            quotas: input.subscription.levelQuotas ?? [],
+            trees: bundle.hierarchyTrees,
+            levelFallbackLabels: bundle.hierarchyLevelFallbackLabels,
+          });
           await tx.tenantStatusHistory.create({
             data: {
               tenantId,

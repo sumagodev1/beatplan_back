@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
 import { MobileNavigation } from './rbac.js';
@@ -63,6 +64,8 @@ export const BootstrapResponse = z
     /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */
     policies: TenantPolicies,
     workflows: z.object({ visit: WorkflowDefinition }),
+    /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
+    hierarchy: UserHierarchySummary,
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

@@ -19,6 +19,8 @@ import {
  * role state machine edges, channel recalculation round trip on a module change, multi-role policy merge through
  * the API, data scope on every scoped sync dataset + cursor resets, sync push release after a role change.
  */
+import { placeUnder } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 type S = { headers: Record<string, string> };
 type Role = {
@@ -458,20 +460,11 @@ describeDb('Phase 4 gaps — state machine edges, module recalculation, policy m
         .expect(200);
       const mgr = await login(h, T.code, '9876543211');
       const first = await pullAll(mgr, 'customers');
-      const v1 = await userVersion(admin, created.body.data.id as string);
-      await patch(admin, `/users/${created.body.data.id as string}`, {
-        reportsToUserId: T.managerId,
-        reason: 'joined',
-        version: v1,
-      }).expect(200);
+      // Phase 5: the move is a placement / transfer on the reporting tree.
+      await placeUnder(h, admin.headers, created.body.data.id as string, T.managerId, { reason: 'joined' });
       const same = await pullAll(mgr, 'customers', first.cursor);
       expect(same.reset).toBe(false);
-      const v2 = await userVersion(admin, outsiderId);
-      await patch(admin, `/users/${outsiderId}`, {
-        reportsToUserId: T.managerId,
-        reason: 'joined',
-        version: v2,
-      }).expect(200);
+      await placeUnder(h, admin.headers, outsiderId, T.managerId, { reason: 'joined' });
       expect((await pullAll(mgr, 'customers', same.cursor)).reset).toBe(true);
     });
   });

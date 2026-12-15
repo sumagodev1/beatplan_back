@@ -15,7 +15,7 @@ import { EntitlementService } from './entitlement.service.js';
 import { QuotaAlertsService } from './quota-alerts.service.js';
 import { remindersDue } from './reminders.js';
 import { SubscriptionsService } from './subscriptions.service.js';
-import { interimLevelSource } from './usage.js';
+import { treeLevelSource } from './usage.js';
 
 const SYSTEM = { type: 'SYSTEM' } as const;
 
@@ -388,7 +388,7 @@ export class UsageMeteringJob implements ScheduledJob {
              AND created_at <  (${next}::date::timestamp AT TIME ZONE ${tz})`,
         tx.user.count(),
         tx.user.count({ where: { status: 'ACTIVE' } }),
-        interimLevelSource.depthUsed(tx),
+        treeLevelSource.depthUsed(tx),
         tx.usageDaily.findUnique({ where: { tenantId_date: { tenantId: tenant.id, date: dayToDate(day) } } }),
       ]);
       let snapshot: {

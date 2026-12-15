@@ -18,6 +18,8 @@ import {
   VISIT_WORKFLOW,
 } from './seed-catalogue.js';
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
+import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
+import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -89,6 +91,8 @@ export type SeedTenantInput = {
   planKey?: string | null;
   /** Overrides of the security policy (tenant policy data) */
   security?: { loginMethods?: ('OTP' | 'PASSWORD')[]; maxDevicesPerUser?: number };
+  /** Phase 5 trees: compact 3-level trees (tests, default) or the realistic DEMO trees */
+  hierarchy?: SeedHierarchyShape;
 };
 
 /** Creates/updates one tenant with its field employee, masters, terminology, visit workflow, customers, today's visits. */
@@ -102,6 +106,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     status: input.status ?? 'ACTIVE',
     timezone: tz,
     industry: 'FMCG',
+    // The DEMO reporting tree has 5 levels (ENTERPRISE allows 15); tests keep the column default.
+    ...(input.hierarchy === 'demo' ? { maxHierarchyLevels: 8 } : {}),
     branding: { primaryColor: '#0F5C57' },
     policyDefaults: {
       allowOfflineAttendance: input.allowOfflineAttendance ?? true,
@@ -231,9 +237,14 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       update: {},
     });
   }
-  // Interim reporting line (Phase 4 §5): field → manager → admin, so the manager's REPORTING_SUBTREE sees the field user.
-  await prisma.user.update({ where: { id: userIds.field! }, data: { reportsToUserId: userIds.manager! } });
-  await prisma.user.update({ where: { id: userIds.manager! }, data: { reportsToUserId: userIds.admin! } });
+  // Phase 5 trees with the seeded people placed (admin above manager above field in both trees, so the manager's
+  // REPORTING_SUBTREE / TERRITORY_SUBTREE sees the field user). reports_to_user_id is DERIVED from the tree by the same
+  // SQL the API uses (review L10), for the seeded people, in the organization's timezone.
+  const { nodeIds } = await seedHierarchy(prisma, tenantId, k, userIds, input.hierarchy ?? 'compact');
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+    await recomputeReportsTo(tx, { userIds: Object.values(userIds).filter((x): x is string => !!x) });
+  });
   const userId = userIds.field!;
   const roleId = roleIds.FIELD_EMPLOYEE!;
   if (input.domain) {
@@ -325,6 +336,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     customerIds,
     visitIds,
     today,
+    nodeIds,
   };
 }
 
@@ -437,6 +449,7 @@ export async function seedDemo(prisma: PrismaClient) {
     employeeName: 'Rahul Patil',
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
+    hierarchy: 'demo',
   });
   await seedDemoRoles(prisma, demo.tenantId);
   return demo;

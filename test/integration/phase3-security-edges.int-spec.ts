@@ -229,18 +229,16 @@ describeDb('Phase 3 edges — read-only roles, support access, cross-tenant isol
       );
       await post(`/tenants/${T.id}/status`, { status: 'ACTIVE', reason: 'go' }); // may be INVALID (already ACTIVE)
       const admin = await webOtpLogin(h, T.code, '9000000001');
-      await h
+      const rlsUser = await h
         .http()
         .post(`${api}/admin/users`)
         .set(admin.headers)
-        .send({
-          employeeCode: 'RLS-1',
-          name: 'RLS user',
-          mobile: '9100000001',
-          roleKeys: ['FIELD_EMPLOYEE'],
-          level: { treeKey: 'ORG_REPORTING', levelOrder: 2 },
-        })
+        .send({ employeeCode: 'RLS-1', name: 'RLS user', mobile: '9100000001', roleKeys: ['FIELD_EMPLOYEE'] })
         .expect(200);
+      // interim_user_levels is read-only history since Phase 5 (the API no longer writes it): a row per tenant.
+      await h.owner.interimUserLevel.create({
+        data: { tenantId: T.id, userId: rlsUser.body.data.id, treeKey: 'ORG_REPORTING', levelOrder: 2 },
+      });
       await h.owner.usageDaily.create({
         data: {
           tenantId: T.id,

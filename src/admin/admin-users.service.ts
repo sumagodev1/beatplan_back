@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { assertExportSize } from '../common/export/csv.js';
@@ -15,7 +16,9 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../saas/entitlements.js';
 import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
-import { interimLevelSource } from '../saas/usage.js';
+import { HierarchyService } from '../hierarchy/hierarchy.service.js';
+import { todayIn } from '../common/dates.js';
+import { RequestContext } from '../common/context/request-context.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { AuthzService, type EffectiveAuthz, GRANTING_ROLE_STATUSES, type TenantRef } from '../rbac/authz.service.js';
 import { compareGrants, grantOf, OWN_GRANT, type ScopeGrant, scopesView } from '../rbac/scope.js';
@@ -31,6 +34,16 @@ export function maskSearch(search: string | undefined): string | undefined {
 }
 
 const EXPORT_CHUNK = 1000;
+
+/** `reportsToUserId` is derived from the ORG_REPORTING tree since Phase 5. */
+const reportsToReadOnly = () =>
+  new AppError('VALIDATION_FAILED', 'The manager comes from the hierarchy tree now', [
+    {
+      path: 'reportsToUserId',
+      message: 'read-only: move the person with POST /admin/hierarchy/users/:id/transfer',
+      reason: 'READ_ONLY_FIELD',
+    },
+  ]);
 
 /**
  * Minimal Org Admin user creation with the Phase 3 quota checks (the full user module — invitations, edit,
@@ -49,6 +62,7 @@ export class AdminUsersService {
     private readonly quotaAlerts: QuotaAlertsService,
     private readonly authz: AuthzService,
     private readonly scope: ScopeService,
+    private readonly hierarchy: HierarchyService,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
   ) {}
 
@@ -188,9 +202,9 @@ export class AdminUsersService {
 
   /**
    * PATCH /admin/users/:id — name, e-mail, status (ACTIVE / INACTIVE; INACTIVE needs employee.record.deactivate and
-   * revokes the user's sessions; reactivation re-checks the user limit and runs the quota alerts) and the interim
-   * scope source `reportsToUserId` (same tenant, no cycle → 400 details.reason CYCLE). Bumps the user version and,
-   * for a status / manager change, authz_version (scopes of managers change).
+   * revokes the user's sessions; reactivation re-checks the user limit and runs the quota alerts). `reportsToUserId`
+   * is derived from the hierarchy since Phase 5 (400 READ_ONLY_FIELD with a pointer). Bumps the user version and, for
+   * a status change, authz_version.
    */
   async update(
     auth: AuthContext,
@@ -204,10 +218,9 @@ export class AdminUsersService {
         permission: PERM.employeeDeactivate,
       });
     }
+    if (input.reportsToUserId !== undefined) throw reportsToReadOnly();
     const tenant = await this.tenantRef(auth.tenantId);
     const out = await this.prisma.withTenant(auth.tenantId, async (tx) => {
-      // Serialize manager changes per organization: two concurrent moves cannot together build a cycle.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-tree:${auth.tenantId}`}, 0))`;
       // A status change is a deactivate / reactivate: the target must be in scope for BOTH keys (CR-006).
       const keys = input.status !== undefined ? [PERM.employeeEdit, PERM.employeeDeactivate] : [PERM.employeeEdit];
       const user = await this.lockedUser(tx, auth, id, input.version, keys);
@@ -223,28 +236,6 @@ export class AdminUsersService {
           to: input.status,
         });
       }
-      if (input.reportsToUserId !== undefined && input.reportsToUserId !== null) {
-        const manager = await tx.user.findUnique({
-          where: { id: input.reportsToUserId },
-          select: { id: true, status: true },
-        });
-        // Unknown and out-of-scope answer the same (no existence oracle, audit M-2).
-        if (!manager || !(await this.scope.isVisible(tx, this.scope.visible(auth, PERM.employeeEdit), manager.id))) {
-          throw new AppError('VALIDATION_FAILED', 'Unknown manager', [
-            { path: 'reportsToUserId', message: 'unknown user' },
-          ]);
-        }
-        if (manager.status !== 'ACTIVE') {
-          throw new AppError('VALIDATION_FAILED', 'The manager is not active', [
-            { path: 'reportsToUserId', message: 'inactive user' },
-          ]);
-        }
-        if (await this.scope.wouldCycle(tx, user.id, manager.id)) {
-          throw new AppError('VALIDATION_FAILED', 'This manager reports to the user (cycle)', [
-            { path: 'reportsToUserId', message: 'CYCLE', reason: 'CYCLE' },
-          ]);
-        }
-      }
       const reactivating = input.status === 'ACTIVE' && user.status !== 'ACTIVE';
       if (reactivating) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
@@ -258,18 +249,20 @@ export class AdminUsersService {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.email !== undefined ? { email: input.email } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
-            ...(input.reportsToUserId !== undefined ? { reportsToUserId: input.reportsToUserId } : {}),
             version: { increment: 1 },
           },
         });
-      // Deactivating the last user who can manage roles is refused (409 LAST_ROLE_MANAGER).
-      const updated = input.status === 'INACTIVE' ? await keepRoleManagers(tx, auth.userId, write) : await write();
-      const treeChanged = input.reportsToUserId !== undefined && input.reportsToUserId !== user.reportsToUserId;
+      // Deactivating the last user who can manage roles is refused (409 LAST_ROLE_MANAGER). A reactivated person counts
+      // in the hierarchy quotas again (only ACTIVE people count): refused with 409 QUOTA_EXCEEDED when it would break
+      // one (security audit M5). INACTIVE people keep their placements (decision 2026-12-15).
+      const updated =
+        input.status === 'INACTIVE'
+          ? await keepRoleManagers(tx, auth.userId, write)
+          : reactivating
+            ? await this.hierarchy.guardReactivation(tx, auth.tenantId, user.id, write)
+            : await write();
       const statusChanged = input.status !== undefined && input.status !== user.status;
-      if (treeChanged) {
-        await this.scope.subtreeMoved(tx, user.id, user.reportsToUserId, updated.reportsToUserId);
-      }
-      const ref = treeChanged || statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
+      const ref = statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
       let revokedSessions = 0;
       if (statusChanged && input.status === 'INACTIVE') {
         const now = new Date();
@@ -281,7 +274,7 @@ export class AdminUsersService {
         if (ids.length) {
           await tx.session.updateMany({
             where: { id: { in: ids } },
-            data: { revokedAt: now, revokeReason: 'USER_DEACTIVATED' },
+            data: { revokedAt: now, revokeReason: USER_DEACTIVATED_REASON },
           });
           await tx.refreshToken.updateMany({
             where: { sessionId: { in: ids }, revokedAt: null },
@@ -294,7 +287,6 @@ export class AdminUsersService {
         name: u.name,
         email: u.email,
         status: u.status,
-        reportsToUserId: u.reportsToUserId,
       });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -305,14 +297,14 @@ export class AdminUsersService {
         before: view(user),
         after: view(updated),
         reason: input.reason,
-        metadata: { sensitive: treeChanged || statusChanged, revokedSessions },
+        metadata: { sensitive: statusChanged, revokedSessions },
       });
       await this.outbox.enqueue(tx, {
         tenantId: auth.tenantId,
         aggregateType: 'user',
         aggregateId: user.id,
         eventType: 'user.updated',
-        payload: { userId: user.id, status: updated.status, reportsToUserId: updated.reportsToUserId },
+        payload: { userId: user.id, status: updated.status },
       });
       return { detail: await this.detailOf(tx, ref, updated, auth), reactivating };
     });
@@ -397,18 +389,16 @@ export class AdminUsersService {
 
   private async rows(tx: Tx, users: User[]) {
     const ids = users.map((u) => u.id);
-    const [links, levels] = await Promise.all([
+    const [links, levelOf] = await Promise.all([
       tx.userRole.findMany({ where: { userId: { in: ids } } }),
-      tx.interimUserLevel.findMany({ where: { userId: { in: ids } }, orderBy: { treeKey: 'asc' } }),
+      this.hierarchy.userLevels(tx, ids),
     ]);
     const roles = new Map(
       (
         await tx.role.findMany({ where: { id: { in: [...new Set(links.map((l) => l.roleId))] }, deletedAt: null } })
       ).map((r) => [r.id, r.key]),
     );
-    // One pass each (no per-user filter / find: O(n), review M15).
-    const levelOf = new Map<string, (typeof levels)[number]>();
-    for (const l of levels) if (!levelOf.has(l.userId)) levelOf.set(l.userId, l);
+    // One pass (no per-user filter / find: O(n), review M15).
     const keysOf = new Map<string, string[]>();
     for (const l of links) {
       const k = roles.get(l.roleId);
@@ -427,7 +417,7 @@ export class AdminUsersService {
         email: u.email,
         status: u.status,
         roleKeys: (keysOf.get(u.id) ?? []).sort(),
-        level: lvl ? { treeKey: lvl.treeKey, levelOrder: lvl.levelOrder } : null,
+        level: lvl ?? null,
         lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
         createdAt: u.createdAt.toISOString(),
       };
@@ -495,13 +485,21 @@ export class AdminUsersService {
   async create(auth: AuthContext, input: z.infer<typeof AdminUserCreateRequest>) {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
-    if (input.level && input.level.levelOrder > tenant.maxHierarchyLevels) {
-      throw new AppError('HIERARCHY_LIMIT_EXCEEDED', 'This level is deeper than the hierarchy depth of your plan', {
-        levelOrder: input.level.levelOrder,
-        limit: tenant.maxHierarchyLevels,
-        upgradeHint: true,
-      });
+    if (input.level !== undefined) {
+      throw new AppError('VALIDATION_FAILED', 'Levels come from the hierarchy tree now', [
+        {
+          path: 'level',
+          message: 'removed: send placement { nodeId } or use POST /admin/hierarchy/assignments',
+          reason: 'USE_HIERARCHY',
+        },
+      ]);
     }
+    if (input.placement && !(RequestContext.get()?.scopes?.has(PERM.hierarchyAssign) ?? false)) {
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: PERM.hierarchyAssign });
+    }
+    const placementTenant = input.placement
+      ? await this.prisma.client.tenant.findUniqueOrThrow({ where: { id: auth.tenantId } })
+      : null;
     let created;
     try {
       created = await this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -509,23 +507,6 @@ export class AdminUsersService {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
         const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
         await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
-        if (input.level) {
-          const quota = await tx.tenantHierarchyQuota.findFirst({
-            where: { treeKey: input.level.treeKey, levelOrder: input.level.levelOrder },
-          });
-          if (quota?.maxUsersInLevel != null) {
-            const used = await interimLevelSource.usersAtLevel(tx, input.level.treeKey, input.level.levelOrder);
-            if (used >= quota.maxUsersInLevel) {
-              throw new AppError('QUOTA_EXCEEDED', 'The user quota of this level has been reached', {
-                treeKey: input.level.treeKey,
-                levelOrder: input.level.levelOrder,
-                limit: quota.maxUsersInLevel,
-                used,
-                upgradeHint: true,
-              });
-            }
-          }
-        }
         // Phase 4 §4: only roles that grant (ACTIVE / RECONFIRMATION_REQUIRED) can be given to a user.
         const roles = await tx.role.findMany({
           where: { key: { in: input.roleKeys }, deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
@@ -554,15 +535,19 @@ export class AdminUsersService {
         await tx.userRole.createMany({
           data: roles.map((r) => ({ tenantId: auth.tenantId, userId: user.id, roleId: r.id })),
         });
-        if (input.level) {
-          await tx.interimUserLevel.create({
-            data: {
-              tenantId: auth.tenantId,
+        if (input.placement && placementTenant) {
+          await this.hierarchy.assignIn(
+            { tx, auth, tenant: placementTenant, today: todayIn(placementTenant.timezone) },
+            {
+              nodeId: input.placement.nodeId,
               userId: user.id,
-              treeKey: input.level.treeKey,
-              levelOrder: input.level.levelOrder,
+              roleId: input.placement.roleId ?? null,
+              isPrimary: true,
+              effectiveFrom: input.placement.effectiveFrom,
+              reason: `Placed when created (${input.employeeCode})`,
             },
-          });
+            { newUser: true },
+          );
         }
         const [row] = await this.rows(tx, [user]);
         await this.audit.record(tx, {

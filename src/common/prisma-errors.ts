@@ -35,3 +35,17 @@ export async function retryOnSerializationFailure<T>(fn: () => Promise<T>, retri
     }
   }
 }
+
+/**
+ * Exclusion-constraint violation (PostgreSQL SQLSTATE 23P01, e.g. two overlapping primary assignments of one person
+ * that a concurrent write slipped past the service checks), also surfaced as a nested driver-adapter error.
+ */
+export function isExclusionViolation(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const code = (e as { code?: unknown }).code;
+  if (code === '23P01') return true;
+  const meta = (e as { meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  if (meta?.code === '23P01' || meta?.driverAdapterError?.cause?.originalCode === '23P01') return true;
+  const msg = (e as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.includes('conflicting key value violates exclusion constraint');
+}

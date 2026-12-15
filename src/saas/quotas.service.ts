@@ -21,7 +21,7 @@ import { EntitlementService } from './entitlement.service.js';
 import { type EffectiveEntitlements, enabledModules, resolveEntitlements } from './entitlements.js';
 import { QuotaAlertsService } from './quota-alerts.service.js';
 import { loadCurrentSubscription } from './subscription-view.js';
-import { currentUsage, interimLevelSource, type TenantUsage, usedFor } from './usage.js';
+import { currentUsage, treeLevelSource, type TenantUsage, usedFor } from './usage.js';
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
 
@@ -71,7 +71,7 @@ export class QuotasService {
   private async levelQuotaRows(tx: Tx) {
     const [rows, counts] = await Promise.all([
       tx.tenantHierarchyQuota.findMany({ orderBy: [{ treeKey: 'asc' }, { levelOrder: 'asc' }] }),
-      interimLevelSource.usersPerLevel(tx),
+      treeLevelSource.usersPerLevel(tx),
     ]);
     return rows.map((q) => ({
       treeKey: q.treeKey,
@@ -320,7 +320,7 @@ export class QuotasService {
     return this.prisma.withTenant(tenantId, async (tx) => {
       const before = await this.levelQuotaRows(tx);
       for (const [i, q] of input.quotas.entries()) {
-        const used = await interimLevelSource.usersAtLevel(tx, q.treeKey, q.levelOrder);
+        const used = await treeLevelSource.usersAtLevel(tx, q.treeKey, q.levelOrder);
         if (q.maxUsersInLevel != null && used > q.maxUsersInLevel) {
           throw new AppError('QUOTA_EXCEEDED', 'The level already has more active users than the new quota', {
             path: `quotas.${i}.maxUsersInLevel`,

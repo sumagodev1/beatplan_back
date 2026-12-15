@@ -23,6 +23,8 @@ import {
   wizardPayload,
 } from '../support/harness.js';
 
+import { buildChain } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 type SA = Awaited<ReturnType<typeof platformLogin>>;
 
@@ -56,7 +58,7 @@ describeDb('Phase 3 edges — entitlement cache, quota races, exactly-once resen
     const r = await ok(h.http().post(`${api}/platform/tenants`).set(sa.headers).send(body));
     return { id: (r.body.data.tenant as { id: string }).id, code: body.company.code };
   };
-  const createUser = (admin: WebSession, n: number, level?: object, headers: Record<string, string> = {}) =>
+  const createUser = (admin: WebSession, n: number, placement?: object, headers: Record<string, string> = {}) =>
     h
       .http()
       .post(`${api}/admin/users`)
@@ -66,7 +68,7 @@ describeDb('Phase 3 edges — entitlement cache, quota races, exactly-once resen
         name: `Race ${n}`,
         mobile: `93${String(n).padStart(8, '0')}`,
         roleKeys: ['FIELD_EMPLOYEE'],
-        ...(level ? { level } : {}),
+        ...(placement ? { placement } : {}),
       });
 
   const ALL_CYCLES = (amount: string) =>
@@ -275,12 +277,15 @@ describeDb('Phase 3 edges — entitlement cache, quota races, exactly-once resen
       subscription: { levelQuotas: [{ treeKey: 'ORG_REPORTING', levelOrder: 3, maxUsersInLevel: 2 }] },
     });
     const admin = await webOtpLogin(h, t.code, '9000000001');
-    const level = { treeKey: 'ORG_REPORTING', levelOrder: 3 };
-    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => createUser(admin, 300 + i, level)));
+    // Phase 5: the level is the level of the node the person is placed on (3rd level of the onboarded tree).
+    const [, , leaf] = await buildChain(h, admin.headers);
+    const placement = { nodeId: leaf };
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => createUser(admin, 300 + i, placement)));
     const codes = results.map((r) => (r.status === 200 ? 'OK' : (r.body.error.code as string)));
     expect(codes.filter((c) => c === 'OK')).toHaveLength(2);
     expect(codes.filter((c) => c === 'QUOTA_EXCEEDED')).toHaveLength(4);
-    expect(await h.owner.interimUserLevel.count({ where: { tenantId: t.id, levelOrder: 3 } })).toBe(2);
+    expect(await h.owner.nodeUserAssignment.count({ where: { tenantId: t.id, nodeId: leaf! } })).toBe(2);
+    expect(await h.owner.user.count({ where: { tenantId: t.id, employeeCode: { startsWith: 'RACE-3' } } })).toBe(2);
   });
 
   it('the same Idempotency-Key sent twice in parallel creates one user', async () => {

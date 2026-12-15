@@ -14,6 +14,8 @@ import {
   wizardPayload,
 } from '../support/harness.js';
 
+import { buildChain } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 type SA = Awaited<ReturnType<typeof platformLogin>>;
 
@@ -124,7 +126,7 @@ describeDb('Phase 3 — entitlements and quotas: module blocking, user quotas, o
       },
     });
     const admin = await webOtpLogin(h, t.code, '9000000001');
-    const create = (n: number, level?: object) =>
+    const create = (n: number, placement?: object) =>
       h
         .http()
         .post(`${api}/admin/users`)
@@ -134,17 +136,43 @@ describeDb('Phase 3 — entitlements and quotas: module blocking, user quotas, o
           name: `User ${n}`,
           mobile: `98000000${String(n).padStart(2, '0')}`,
           roleKeys: ['FIELD_EMPLOYEE'],
-          ...(level ? { level } : {}),
+          ...(placement ? { placement } : {}),
         });
 
-    const u1 = await create(1, { treeKey: 'ORG_REPORTING', levelOrder: 2 }).expect(200);
+    // Phase 5: a person's level is the level of their node; the plan depth limits the number of levels.
+    const [, region] = await buildChain(h, admin.headers);
+    const u1 = await create(1, { nodeId: region }).expect(200);
     expect(u1.body.data).toMatchObject({
       roleKeys: ['FIELD_EMPLOYEE'],
       level: { treeKey: 'ORG_REPORTING', levelOrder: 2 },
     });
-    const lvl = await create(2, { treeKey: 'ORG_REPORTING', levelOrder: 2 }).expect(409);
-    expect(lvl.body.error).toMatchObject({ code: 'QUOTA_EXCEEDED', details: { limit: 1, used: 1 } });
-    const deep = await create(3, { treeKey: 'ORG_REPORTING', levelOrder: 6 }).expect(409);
+    const lvl = await create(2, { nodeId: region }).expect(409);
+    expect(lvl.body.error).toMatchObject({
+      code: 'QUOTA_EXCEEDED',
+      details: { quota: 'maxUsersInLevel', limit: 1, current: 2, upgradeHint: true },
+    });
+    const legacy = await h
+      .http()
+      .post(`${api}/admin/users`)
+      .set(admin.headers)
+      .send({
+        employeeCode: 'E-L',
+        name: 'Legacy',
+        mobile: '9800000077',
+        roleKeys: ['FIELD_EMPLOYEE'],
+        level: { treeKey: 'ORG_REPORTING', levelOrder: 2 },
+      })
+      .expect(400);
+    expect(legacy.body.error.details[0]).toMatchObject({ path: 'level', reason: 'USE_HIERARCHY' });
+    const addLevel = (key: string) =>
+      h
+        .http()
+        .post(`${api}/admin/hierarchy/trees/ORG_REPORTING/levels`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send({ key, labels: { en: key }, reason: 'deeper' });
+    await addLevel('L4').expect(200);
+    await addLevel('L5').expect(200);
+    const deep = await addLevel('L6').expect(409);
     expect(deep.body.error).toMatchObject({ code: 'HIERARCHY_LIMIT_EXCEEDED', details: { limit: 5 } });
     await create(4).expect(200); // admin + 2 users = 3
     const full = await create(5).expect(409);

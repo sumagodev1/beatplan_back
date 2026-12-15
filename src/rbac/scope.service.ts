@@ -5,6 +5,7 @@ import { AppError } from '../common/errors/app-error.js';
 import { type DataScope, Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { grantFor, type ScopeGrant } from './scope.js';
+import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 
 /** The actor's data scope for one action. No id list is ever materialized: filters are SQL subqueries (M3). */
 export type Visible = { scope: DataScope; actorId: string; maxDepth?: number | null };
@@ -13,10 +14,9 @@ export type Visible = { scope: DataScope; actorId: string; maxDepth?: number | n
  * Data-scope engine (PHASE4_CONTRACT §5), applied in the services (repository layer), never in controllers. The
  * caller's scopes come from TenantGuard (database, cached by authz version) — never from the client. Scope is resolved
  * PER PERMISSION (CR-006, docs/generated/DATA_SCOPE_RULES.md): every call names the permission(s) of the action, and
- * only roles holding them contribute their scope. Interim implementation over users.reports_to_user_id: the visible
- * set is a recursive CTE (UNION = cycle safe; depth-limited when the role sets max depth) embedded as a SQL subquery
- * in the caller's query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter limit, one
- * plan). Phase 5 swaps `subtree()` for the closure table behind the same interface.
+ * only roles holding them contribute their scope. Since Phase 5 the visible set is read from the hierarchy
+ * closure table + effective-dated node assignments (PHASE5_CONTRACT §4), embedded as a SQL subquery in the caller's
+ * query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter limit, one plan).
  */
 @Injectable()
 export class ScopeService {
@@ -34,21 +34,53 @@ export class ScopeService {
     return { scope: g.scope, actorId: auth.userId, maxDepth: g.maxDepth };
   }
 
-  /** `SELECT id` of the users reporting to `root`, recursively (or down to `maxDepth` levels), root included. */
-  subtree(root: string, maxDepth: number | null = null): Prisma.Sql {
-    if (maxDepth != null) {
-      return Prisma.sql`WITH RECURSIVE sub(id, depth) AS (
-        SELECT id, 0 FROM users WHERE id = ${root}::uuid
-        UNION
-        SELECT u.id, sub.depth + 1 FROM users u JOIN sub ON u.reports_to_user_id = sub.id
-        WHERE sub.depth < ${maxDepth}
-      ) SELECT id FROM sub`;
-    }
-    return Prisma.sql`WITH RECURSIVE sub(id) AS (
-        SELECT id FROM users WHERE id = ${root}::uuid
-        UNION
-        SELECT u.id FROM users u JOIN sub ON u.reports_to_user_id = sub.id
-      ) SELECT id FROM sub`;
+  /**
+   * `SELECT id` of the users in the actor's subtree (PHASE5_CONTRACT §4): the actor, plus every user whose PRIMARY
+   * assignment of `treeKey` (valid today, organization timezone) is on a node in the closure subtree of any node where
+   * the actor holds a primary or secondary assignment valid today, limited to `maxDepth` closure levels (1 = the
+   * actor's node and its child nodes). An unplaced actor sees only themself.
+   */
+  subtree(root: string, maxDepth: number | null = null, treeKey: string = REPORTING_TREE): Prisma.Sql {
+    return Prisma.sql`SELECT ${root}::uuid AS id
+      UNION
+      SELECT t.user_id AS id
+        FROM node_user_assignments a
+        JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
+        JOIN node_user_assignments t ON t.node_id = c.descendant_id
+       WHERE a.user_id = ${root}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a')}
+         AND t.tree_key = ${treeKey} AND t.is_primary AND ${validOn('t')}
+         ${maxDepth != null ? Prisma.sql`AND c.depth <= ${maxDepth}` : Prisma.empty}`;
+  }
+
+  /** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
+  treeOf(scope: DataScope): string {
+    return scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
+  }
+
+  private users(v: Visible): Prisma.Sql {
+    return this.subtree(v.actorId, v.maxDepth ?? null, this.treeOf(v.scope));
+  }
+
+  /**
+   * SQL predicate "`column` is a node of `treeKey` the actor may see" (hierarchy screens): ORG = every node; OWN = the
+   * nodes the actor is assigned to; subtree scopes = the closure subtree (≤ maxDepth) below the actor's nodes of THAT
+   * tree (the scope says how far, the tree says where).
+   */
+  nodeSql(v: Visible, treeKey: string, column: Prisma.Sql): Prisma.Sql {
+    if (v.scope === 'ORG') return Prisma.sql`TRUE`;
+    const anchors = Prisma.sql`SELECT a.node_id FROM node_user_assignments a
+       WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a')}`;
+    if (v.scope === 'OWN') return Prisma.sql`${column} IN (${anchors})`;
+    return Prisma.sql`${column} IN (
+      SELECT c.descendant_id FROM hierarchy_closure c WHERE c.ancestor_id IN (${anchors})
+      ${v.maxDepth != null ? Prisma.sql`AND c.depth <= ${v.maxDepth}` : Prisma.empty})`;
+  }
+
+  /** Out-of-scope node → 404 NOT_FOUND. */
+  async assertNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<void> {
+    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${this.nodeSql(v, treeKey, Prisma.sql`${nodeId}::uuid`)} AS ok`;
+    if (row?.ok !== true) throw new AppError('NOT_FOUND', 'Node not found');
   }
 
   /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */
@@ -60,7 +92,7 @@ export class ScopeService {
         return Prisma.sql`${column} = ${v.actorId}::uuid`;
       case 'REPORTING_SUBTREE':
       case 'TERRITORY_SUBTREE':
-        return Prisma.sql`${column} IN (${this.subtree(v.actorId, v.maxDepth ?? null)})`;
+        return Prisma.sql`${column} IN (${this.users(v)})`;
     }
   }
 
@@ -73,7 +105,7 @@ export class ScopeService {
         return Prisma.sql`${column} = ${v.actorId}`;
       case 'REPORTING_SUBTREE':
       case 'TERRITORY_SUBTREE':
-        return Prisma.sql`${column} IN (SELECT s.id::text FROM (${this.subtree(v.actorId, v.maxDepth ?? null)}) s)`;
+        return Prisma.sql`${column} IN (SELECT s.id::text FROM (${this.users(v)}) s)`;
     }
   }
 
@@ -82,7 +114,7 @@ export class ScopeService {
     if (v.scope === 'ORG') return true;
     if (v.scope === 'OWN') return userId === v.actorId;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM (${this.subtree(v.actorId, v.maxDepth ?? null)}) s WHERE s.id = ${userId}::uuid) AS ok`;
+      SELECT EXISTS (SELECT 1 FROM (${this.users(v)}) s WHERE s.id = ${userId}::uuid) AS ok`;
     return row?.ok === true;
   }
 
@@ -101,43 +133,5 @@ export class ScopeService {
     const u = await tx.user.findUnique({ where: { id: v.actorId }, select: { scopeVersion: true } });
     // The depth is part of the binding only when set (unchanged cursors for unlimited subtrees).
     return `${v.scope}${v.maxDepth != null ? `/d${v.maxDepth}` : ''}:${u?.scopeVersion ?? 0}`;
-  }
-
-  /**
-   * After `userId` moved from `oldManager` to `newManager` (same tx): bumps `scope_version` of everyone above both
-   * (their visible set changed) — but only when the moved subtree holds scoped records (customers assigned, visits,
-   * attendance), since an empty subtree changes nothing a phone has pulled. Returns the number of users bumped.
-   */
-  async subtreeMoved(tx: Tx, userId: string, oldManager: string | null, newManager: string | null): Promise<number> {
-    const [has] = await tx.$queryRaw<{ ok: boolean }[]>`
-      WITH moved AS (${this.subtree(userId)})
-      SELECT (
-        EXISTS (SELECT 1 FROM customers c WHERE c.assigned_user_id IN (SELECT id FROM moved))
-        OR EXISTS (SELECT 1 FROM visits v WHERE v.user_id IN (SELECT id FROM moved))
-        OR EXISTS (SELECT 1 FROM attendance_days a WHERE a.user_id IN (SELECT id FROM moved))
-      ) AS ok`;
-    if (!has?.ok) return 0;
-    const roots = [oldManager, newManager].filter((x): x is string => !!x);
-    if (!roots.length) return 0;
-    return tx.$executeRaw`
-      WITH RECURSIVE up(id, m) AS (
-        SELECT id, reports_to_user_id FROM users WHERE id = ANY(${roots}::uuid[])
-        UNION
-        SELECT u.id, u.reports_to_user_id FROM users u JOIN up ON u.id = up.m
-      )
-      UPDATE users SET scope_version = scope_version + 1 WHERE id IN (SELECT id FROM up)`;
-  }
-
-  /** Would making `managerId` the manager of `userId` create a cycle? One recursive walk UP from the manager (M2). */
-  async wouldCycle(tx: Tx, userId: string, managerId: string): Promise<boolean> {
-    if (userId === managerId) return true;
-    const [row] = await tx.$queryRaw<{ cycle: boolean }[]>`
-      WITH RECURSIVE up(id, m) AS (
-        SELECT id, reports_to_user_id FROM users WHERE id = ${managerId}::uuid
-        UNION
-        SELECT u.id, u.reports_to_user_id FROM users u JOIN up ON u.id = up.m
-      )
-      SELECT EXISTS (SELECT 1 FROM up WHERE id = ${userId}::uuid) AS cycle`;
-    return row?.cycle === true;
   }
 }

@@ -1,10 +1,8 @@
 import type { DataScope } from '../generated/prisma/client.js';
 
 /**
- * Pure data-scope helpers (unit tested). `managerOf` = userId → reportsToUserId (null = top). The interim scope source
- * (Phase 4 §5) until the Phase 5 hierarchy: REPORTING_SUBTREE = actor + everyone reporting to them, recursively (or
- * down to `maxDepth` levels: 1 = direct reports, CR-002); TERRITORY_SUBTREE = the same until territories exist
- * (documented); OWN = actor; ORG = everyone (null = no filter).
+ * Pure data-scope helpers (unit tested): grant order, union / intersection per permission. The visible set itself is
+ * SQL over the Phase 5 hierarchy closure table (ScopeService; the Phase 4 interim reports_to walk was removed).
  *
  * Scope is resolved PER PERMISSION (CR-006, docs/generated/DATA_SCOPE_RULES.md): a record is in scope for an action
  * only when a granting role that holds that action's permission covers it — a scope never leaks from a role that lacks
@@ -68,55 +66,6 @@ export function grantFor(
   if (!scopes || !keys.length) return OWN_GRANT;
   if (mode === 'all') return narrowestGrant(keys.map((k) => scopes.get(k) ?? OWN_GRANT)) ?? OWN_GRANT;
   return broadestGrant(keys.flatMap((k) => scopes.get(k) ?? [])) ?? OWN_GRANT;
-}
-
-export function subtreeOf(
-  managerOf: ReadonlyMap<string, string | null>,
-  root: string,
-  maxDepth: number | null = null,
-): Set<string> {
-  const children = new Map<string, string[]>();
-  for (const [u, m] of managerOf) {
-    if (!m) continue;
-    const list = children.get(m) ?? [];
-    list.push(u);
-    children.set(m, list);
-  }
-  const out = new Set<string>([root]);
-  const stack: [string, number][] = [[root, 0]];
-  while (stack.length) {
-    const [id, depth] = stack.pop()!;
-    if (maxDepth != null && depth >= maxDepth) continue;
-    for (const c of children.get(id) ?? []) {
-      if (!out.has(c)) {
-        out.add(c);
-        stack.push([c, depth + 1]);
-      }
-    }
-  }
-  return out;
-}
-
-export function visibleUsers(
-  scope: DataScope,
-  actorId: string,
-  managerOf: ReadonlyMap<string, string | null>,
-  maxDepth: number | null = null,
-): Set<string> | null {
-  switch (scope) {
-    case 'ORG':
-      return null;
-    case 'OWN':
-      return new Set([actorId]);
-    case 'REPORTING_SUBTREE':
-    case 'TERRITORY_SUBTREE':
-      return subtreeOf(managerOf, actorId, maxDepth);
-  }
-}
-
-/** Would making `managerId` the manager of `userId` create a cycle (manager inside the user's own subtree)? */
-export function wouldCycle(managerOf: ReadonlyMap<string, string | null>, userId: string, managerId: string): boolean {
-  return managerId === userId || subtreeOf(managerOf, userId).has(managerId);
 }
 
 /** Per-permission scope as JSON (`/auth/me`, user detail): key → { dataScope, maxDepth }, keys sorted. */

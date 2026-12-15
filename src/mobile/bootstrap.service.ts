@@ -15,6 +15,7 @@ import { loadPublishedWorkflow } from './workflow.js';
 import { AuthzService } from '../rbac/authz.service.js';
 import { DisclosureService } from '../rbac/disclosure.service.js';
 import { legacyView } from '../policy/policy-engine.js';
+import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 
 @Injectable()
 export class BootstrapService {
@@ -26,6 +27,7 @@ export class BootstrapService {
     private readonly policy: PolicyService,
     private readonly navigation: NavigationService,
     private readonly disclosure: DisclosureService,
+    private readonly hierarchy: HierarchyService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -74,6 +76,8 @@ export class BootstrapService {
         // Flat Phase 1–3 keys derived from policy_fields.legacy_key (one mapping, review M11).
         policies: legacyView(fields, effective) as BootstrapResponse['policies'],
         workflows: { visit: visit.definition },
+        // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
+        hierarchy: await this.hierarchy.summary(tx, user.id),
       };
     });
   }

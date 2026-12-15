@@ -225,6 +225,14 @@ export const PERMISSIONS: PermRow[] = [
     L('Execute restructures (insert / collapse levels)', 'पुनर्गठन करें (स्तर जोड़ें / हटाएँ)', 'पुनर्रचना करणे (स्तर जोडणे / काढणे)'),
     true,
   ),
+  P(
+    'hierarchy',
+    'org.hierarchy.backdate',
+    'WEB',
+    null,
+    L('Back-date hierarchy assignments', 'पदानुक्रम असाइनमेंट पिछली तारीख से करें', 'पदानुक्रम नेमणूक मागील तारखेपासून करणे'),
+    true,
+  ),
   // Metadata studio
   P(
     'studio',
@@ -1065,6 +1073,18 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
   },
   { key: 'mobile.visit.edit', anyOf: ['visit.record.create'], description: 'Visit steps (push UPDATE / ACTION)' },
   { key: 'mobile.attendance.mark', anyOf: ['att.record.mark'], description: 'Mark attendance (push)' },
+  // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
+  // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
+  {
+    key: 'hierarchy.tree.TERRITORY.view',
+    anyOf: ['hierarchy.node.view', 'territory.node.view'],
+    description: 'Territory tree reads (/admin/hierarchy trees, levels, nodes, traversal, history, quotas)',
+  },
+  {
+    key: 'hierarchy.tree.TERRITORY.manage',
+    anyOf: ['hierarchy.node.manage', 'territory.node.manage'],
+    description: 'Territory tree node writes (create, edit, move, delete)',
+  },
 ];
 
 /** Navigation surfaces: portal permission that opens the surface + item cap (mobile: 4 tabs, rest → drawer). */
@@ -1181,7 +1201,9 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'org.customers',
     icon: 'Waypoints',
     route: '/org/territories',
-    perms: ['territory.node.view'],
+    // Phase 5: the territory TREE is part of the hierarchy (TERRITORY tree in the tree builder); territory.node.view
+    // stays for the Phase 9 territory screens (map, outlet mapping)
+    perms: ['hierarchy.node.view', 'territory.node.view'],
   }),
   N('WEB_ORG', 'org-territory-map', L('Territory map', 'क्षेत्र नक्शा', 'क्षेत्र नकाशा'), {
     parent: 'org.customers',

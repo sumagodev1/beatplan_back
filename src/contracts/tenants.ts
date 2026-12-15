@@ -128,6 +128,27 @@ export const TemplateBundle = z
         }),
       )
       .default([]),
+    /**
+     * Phase 5: the organization's hierarchy trees (labels, sort, rules such as `removedNodeEscalation` /
+     * `openItems`). ORG_REPORTING and TERRITORY always exist (the data scopes read them); missing ones are created
+     * with empty labels (clients fall back to i18n).
+     */
+    hierarchyTrees: z
+      .array(
+        z.object({
+          key: z
+            .string()
+            .min(1)
+            .max(64)
+            .regex(/^[A-Z][A-Z0-9_]*$/),
+          sortOrder: z.number().int().default(0),
+          labels: z.record(z.string(), z.string()).default({}),
+          settings: z.record(z.string(), z.unknown()).default({}),
+        }),
+      )
+      .default([]),
+    /** Label of a level without a name, `{n}` = its 1-based position (e.g. { en: 'Level {n}' }) */
+    hierarchyLevelFallbackLabels: z.record(z.string(), z.string()).default({}),
   })
   .superRefine((b, ctx) => {
     if (!b.roles.some((r) => r.key === b.adminRoleKey))

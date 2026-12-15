@@ -17,6 +17,8 @@ import {
   type WebSession,
 } from '../support/harness.js';
 
+import { placeUnder } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 const CLOSEOUT_MIGRATION = path.resolve(
   import.meta.dirname,
@@ -68,8 +70,8 @@ describeDb('Phase 4 audit close-out', () => {
       roleKeys: ['FIELD_EMPLOYEE'],
     }).expect(200);
     const id = r.body.data.id as string;
-    if (reportsTo)
-      await send(admin, 'patch', `/users/${id}`, { reportsToUserId: reportsTo, reason: 'tree' }).expect(200);
+    // Phase 5: "reports to" = a node of its own directly below the manager's node.
+    if (reportsTo) await placeUnder(h, admin.headers, id, reportsTo, { reason: 'tree' });
     return id;
   }
 
@@ -112,9 +114,9 @@ describeDb('Phase 4 audit close-out', () => {
       const list = (await get(mgr, '/users').expect(200)).body.data as { id: string }[];
       expect(list.map((u) => u.id).sort()).toEqual([T.managerId, T.userId].sort());
       await get(mgr, `/users/${outsider}`).expect(404);
-      await send(mgr, 'patch', `/users/${outsider}`, { name: 'Hijacked', reason: 'x' }).expect(404);
-      await send(mgr, 'patch', `/users/${outsider}`, { status: 'INACTIVE', reason: 'x' }).expect(404);
-      await send(mgr, 'patch', `/users/${T.adminId}`, { name: 'Hijacked', reason: 'x' }).expect(404);
+      await send(mgr, 'patch', `/users/${outsider}`, { name: 'Hijacked', reason: 'x', version: 1 }).expect(404);
+      await send(mgr, 'patch', `/users/${outsider}`, { status: 'INACTIVE', reason: 'x', version: 1 }).expect(404);
+      await send(mgr, 'patch', `/users/${T.adminId}`, { name: 'Hijacked', reason: 'x', version: 1 }).expect(404);
       const csv = await get(mgr, '/users/export.csv').expect(200);
       expect(csv.text).toContain(T.userId);
       expect(csv.text).not.toContain(outsider);
@@ -124,7 +126,11 @@ describeDb('Phase 4 audit close-out', () => {
       });
       expect((exported?.metadata as { scope?: string }).scope).toBe('REPORTING_SUBTREE');
       // in the subtree everything still works
-      await send(mgr, 'patch', `/users/${T.userId}`, { name: 'Renamed', reason: 'x' }).expect(200);
+      await send(mgr, 'patch', `/users/${T.userId}`, {
+        name: 'Renamed',
+        reason: 'x',
+        version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+      }).expect(200);
 
       // The ORG role now also grants employee.record.view: viewing widens, editing / deactivating does not.
       const misNow = (await get(admin, `/roles/${mis.id}`).expect(200)).body.data as Role & {
@@ -136,8 +142,8 @@ describeDb('Phase 4 audit close-out', () => {
         version: misNow.version,
       }).expect(200);
       await get(mgr, `/users/${outsider}`).expect(200);
-      await send(mgr, 'patch', `/users/${outsider}`, { name: 'Hijacked', reason: 'x' }).expect(404);
-      await send(mgr, 'patch', `/users/${outsider}`, { status: 'INACTIVE', reason: 'x' }).expect(404);
+      await send(mgr, 'patch', `/users/${outsider}`, { name: 'Hijacked', reason: 'x', version: 1 }).expect(404);
+      await send(mgr, 'patch', `/users/${outsider}`, { status: 'INACTIVE', reason: 'x', version: 1 }).expect(404);
       const out = await h.owner.user.findUniqueOrThrow({ where: { id: outsider } });
       expect(out).toMatchObject({ status: 'ACTIVE' });
       expect(out.name).not.toBe('Hijacked');
@@ -181,6 +187,13 @@ describeDb('Phase 4 audit close-out', () => {
     it('REPORTING_SUBTREE with max depth 1 sees direct reports only; depth only on subtree scopes', async () => {
       const T = await seedTestTenant(h, 'DEP');
       const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      // A 4th level below the field user's team (the seeded tree has 3; the plan depth is raised for the test).
+      await h.owner.tenant.update({ where: { id: T.tenantId }, data: { maxHierarchyLevels: 5 } });
+      await send(admin, 'post', '/hierarchy/trees/ORG_REPORTING/levels', {
+        key: 'BEAT',
+        labels: { en: 'Beat' },
+        reason: 'deeper tree',
+      }).expect(200);
       const grandchild = await newUser(admin, '9833333333', T.userId); // manager → field → grandchild
       const bad = await send(admin, 'post', '/roles', {
         key: key(),
@@ -410,8 +423,16 @@ describeDb('Phase 4 audit close-out', () => {
       const T = await seedTestTenant(h, 'AUD');
       const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
       const outsider = await newUser(admin, '9844444444');
-      await send(admin, 'patch', `/users/${outsider}`, { name: 'Out Sider', reason: 'rename outsider' }).expect(200);
-      await send(admin, 'patch', `/users/${T.userId}`, { name: 'In Side', reason: 'rename field' }).expect(200);
+      await send(admin, 'patch', `/users/${outsider}`, {
+        name: 'Out Sider',
+        reason: 'rename outsider',
+        version: (await h.owner.user.findUniqueOrThrow({ where: { id: outsider } })).version,
+      }).expect(200);
+      await send(admin, 'patch', `/users/${T.userId}`, {
+        name: 'In Side',
+        reason: 'rename field',
+        version: (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version,
+      }).expect(200);
       const all = await get(admin, '/audit-logs?action=user.&pageSize=50').expect(200);
       expect(all.body.pagination).toMatchObject({ page: 1 });
       const rows = all.body.data as { action: string; entityId: string; actorName: string; reason: string }[];

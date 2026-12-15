@@ -465,7 +465,7 @@ describeDb('Phase 3 close-out — E1…E9', () => {
           mobile: '9811112222',
           email: 'level.two@example.com',
           roleKeys: ['FIELD_EMPLOYEE'],
-          level: { treeKey: 'ORG_REPORTING', levelOrder: 2 },
+          placement: { nodeId: T.nodeIds.ORG_REPORTING!.mgr },
         })
         .expect(200);
       const audits = await h.owner.platformAuditLog.count({
@@ -502,7 +502,8 @@ describeDb('Phase 3 close-out — E1…E9', () => {
 
       const hs = await get(`/tenants/${T.tenantId}/hierarchy-summary`).expect(200);
       expect(hs.body.data).toEqual(
-        expect.arrayContaining([{ treeKey: 'ORG_REPORTING', levelOrder: 2, levelName: null, users: 1 }]),
+        // Phase 5: level 2 of the seeded reporting tree ("Manager") holds the manager and the new person.
+        expect.arrayContaining([{ treeKey: 'ORG_REPORTING', levelOrder: 2, levelName: 'Manager', users: 2 }]),
       );
 
       for (const v of ['users', 'devices', 'audit', 'hierarchy-summary']) {
@@ -664,7 +665,7 @@ describeDb('Phase 3 close-out — E1…E9', () => {
       try {
         const t = await onboard({ subscription: { quotas: { maxUsers: 2 } } }); // admin = 1 / 2 = 50 %
         await meter(t.id);
-        const rows = await h.owner.quotaAlert.findMany({ where: { tenantId: t.id } });
+        const rows = await h.owner.quotaAlert.findMany({ where: { tenantId: t.id, metric: 'max_users' } });
         expect(rows.map((r) => r.thresholdPct)).toEqual([50]);
       } finally {
         const cur = (await get('/settings').expect(200)).body.data;

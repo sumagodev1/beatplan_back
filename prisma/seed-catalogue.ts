@@ -282,6 +282,21 @@ export const STANDARD_TEMPLATE_BUNDLE = {
     { treeKey: 'TERRITORY', levelOrder: 2, name: 'State' },
     { treeKey: 'TERRITORY', levelOrder: 3, name: 'City' },
   ],
+  hierarchyTrees: [
+    {
+      key: 'ORG_REPORTING',
+      sortOrder: 10,
+      labels: { en: 'Reporting structure', hi: 'रिपोर्टिंग संरचना', mr: 'अहवाल रचना' },
+      settings: { removedNodeEscalation: 'PARENT_THEN_ORG_ADMIN', openItems: 'PARENT' },
+    },
+    {
+      key: 'TERRITORY',
+      sortOrder: 20,
+      labels: { en: 'Territory', hi: 'क्षेत्र', mr: 'क्षेत्र' },
+      settings: { removedNodeEscalation: 'PARENT_THEN_ORG_ADMIN', openItems: 'PARENT' },
+    },
+  ],
+  hierarchyLevelFallbackLabels: { en: 'Level {n}', hi: 'स्तर {n}', mr: 'स्तर {n}' },
 };
 
 /** Upserts the whole platform catalogue. Existing rows keep Super Admin edits except the seeded definitions. */

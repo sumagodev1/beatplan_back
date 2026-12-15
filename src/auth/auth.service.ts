@@ -1,4 +1,5 @@
 import { readBranding } from '../tenants/branding.js';
+import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { scopesView } from '../rbac/scope.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
@@ -58,6 +59,7 @@ export class AuthService {
     private readonly versions: AppVersionService,
     private readonly authz: AuthzService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly hierarchy: HierarchyService,
   ) {}
 
   /** SUSPENDED / EXPIRED block login (TENANT_SUSPENDED); ARCHIVED may log in to read. */
@@ -817,6 +819,7 @@ export class AuthService {
         dataScope: authz.dataScope,
         scopesByPermission: scopesView(authz.scopes),
         authzVersion: authz.authzVersion,
+        hierarchy: await this.hierarchy.summary(tx, user.id),
       };
     });
   }

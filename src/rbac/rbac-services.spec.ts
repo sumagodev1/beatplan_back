@@ -485,12 +485,14 @@ describe('ScopeService', () => {
     const sql = sqlText(scope.sql({ scope: 'REPORTING_SUBTREE', actorId: 'a', maxDepth: 1 }, col));
     expect(sql).toContain('depth');
   });
-  it('sql(): ORG → TRUE, OWN → equality, subtree scopes → recursive CTE subquery (no id list)', () => {
+  it('sql(): ORG → TRUE, OWN → equality, subtree scopes → closure-table subquery of their tree (no id list)', () => {
     const col = { sql: 'u.id', strings: ['u.id'], values: [] } as never;
     expect(sqlText(scope.sql({ scope: 'ORG', actorId: 'a' }, col))).toBe('TRUE');
     expect(sqlText(scope.sql({ scope: 'OWN', actorId: 'a' }, col))).toContain('= ');
     for (const s of ['REPORTING_SUBTREE', 'TERRITORY_SUBTREE'] as const) {
-      expect(sqlText(scope.sql({ scope: s, actorId: 'a' }, col))).toContain('WITH RECURSIVE');
+      const text = sqlText(scope.sql({ scope: s, actorId: 'a' }, col));
+      expect(text).toContain('hierarchy_closure');
+      expect(text).not.toContain('WITH RECURSIVE');
     }
   });
   it('isVisible: ORG / OWN answer without a query; subtree runs one EXISTS', async () => {
@@ -515,21 +517,8 @@ describe('ScopeService', () => {
     expect(await scope.cursorBinding(tx, { scope: 'OWN', actorId: 'a' })).toBe('OWN');
     expect(await scope.cursorBinding(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' })).toBe('REPORTING_SUBTREE:7');
   });
-  it('subtreeMoved: no scoped records in the moved subtree → nobody bumped; records → managers above both bumped', async () => {
-    const exec = vi.fn(() => Promise.resolve(3));
-    const none = { $queryRaw: () => Promise.resolve([{ ok: false }]), $executeRaw: exec } as never;
-    expect(await scope.subtreeMoved(none, 'u', 'm1', 'm2')).toBe(0);
-    expect(exec).not.toHaveBeenCalled();
-    const some = { $queryRaw: () => Promise.resolve([{ ok: true }]), $executeRaw: exec } as never;
-    expect(await scope.subtreeMoved(some, 'u', null, null)).toBe(0);
-    expect(await scope.subtreeMoved(some, 'u', 'm1', null)).toBe(3);
-    expect(exec).toHaveBeenCalledTimes(1);
-  });
-  it('wouldCycle: self short-circuits; otherwise the upward walk decides', async () => {
-    const q = vi.fn(() => Promise.resolve([{ cycle: true }]));
-    expect(await scope.wouldCycle({ $queryRaw: q } as never, 'u', 'u')).toBe(true);
-    expect(q).not.toHaveBeenCalled();
-    expect(await scope.wouldCycle({ $queryRaw: q } as never, 'u', 'm')).toBe(true);
-    expect(await scope.wouldCycle({ $queryRaw: () => Promise.resolve([]) } as never, 'u', 'm')).toBe(false);
+  it('treeOf: TERRITORY_SUBTREE reads the territory tree, everything else the reporting tree', () => {
+    expect(scope.treeOf('TERRITORY_SUBTREE')).toBe('TERRITORY');
+    expect(scope.treeOf('REPORTING_SUBTREE')).toBe('ORG_REPORTING');
   });
 });
