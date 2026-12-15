@@ -110,6 +110,54 @@
       }
     },
     {
+      "key": "masters.list.view",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View master lists",
+        "hi": "मास्टर सूचियाँ देखें",
+        "mr": "मास्टर याद्या पाहणे"
+      }
+    },
+    {
+      "key": "masters.list.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Manage master lists",
+        "hi": "मास्टर सूचियाँ प्रबंधित करें",
+        "mr": "मास्टर याद्या व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "terminology.term.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage terminology",
+        "hi": "शब्दावली प्रबंधित करें",
+        "mr": "संज्ञा व्यवस्थापित करणे"
+      }
+    },
+    {
+      "key": "org.custom_field.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Manage custom fields",
+        "hi": "कस्टम फ़ील्ड प्रबंधित करें",
+        "mr": "कस्टम फील्ड व्यवस्थापित करणे"
+      }
+    },
+    {
       "key": "config.version.view",
       "groupKey": "org",
       "moduleKey": null,
@@ -371,6 +419,30 @@
         "en": "Approval rules & routing",
         "hi": "अनुमोदन नियम और रूटिंग",
         "mr": "मंजुरी नियम आणि मार्ग"
+      }
+    },
+    {
+      "key": "form.submission.view",
+      "groupKey": "studio",
+      "moduleKey": "dynamic_entities",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "View form submissions",
+        "hi": "फ़ॉर्म सबमिशन देखें",
+        "mr": "फॉर्म सबमिशन पाहणे"
+      }
+    },
+    {
+      "key": "form.submission.create",
+      "groupKey": "studio",
+      "moduleKey": "dynamic_entities",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Fill in custom forms",
+        "hi": "कस्टम फ़ॉर्म भरें",
+        "mr": "कस्टम फॉर्म भरणे"
       }
     },
     {
@@ -827,6 +899,18 @@
         "en": "Delegate approvals",
         "hi": "अनुमोदन सौंपें",
         "mr": "मंजुरी सोपवणे"
+      }
+    },
+    {
+      "key": "approval.request.bulk_act",
+      "groupKey": "approval",
+      "moduleKey": "approvals",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Bulk approve / reject",
+        "hi": "एक साथ स्वीकृत / अस्वीकृत करें",
+        "mr": "एकत्र मंजूर / नामंजूर करणे"
       }
     },
     {
@@ -1398,6 +1482,24 @@
       "moduleKey": "approvals"
     },
     {
+      "key": "org-approval-delegations",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Approval delegations",
+        "hi": "अनुमोदन प्रतिनिधिमंडल",
+        "mr": "मंजुरी प्रतिनिधित्व"
+      },
+      "icon": "UserCheck",
+      "route": "/org/approvals/delegations",
+      "order": 30,
+      "permissionKeys": [
+        "approval.delegation.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "approvals"
+    },
+    {
       "key": "org-notifications",
       "surface": "WEB_ORG",
       "parentKey": "org.overview",
@@ -1408,7 +1510,7 @@
       },
       "icon": "Bell",
       "route": "/org/notifications",
-      "order": 30,
+      "order": 40,
       "permissionKeys": [
         "notify.center.view",
         "notify.template.manage",
@@ -1845,6 +1947,95 @@
       "moduleKey": "approvals"
     },
     {
+      "key": "org-masters",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Master lists",
+        "hi": "मास्टर सूचियाँ",
+        "mr": "मास्टर याद्या"
+      },
+      "icon": "ListTree",
+      "route": "/org/studio/masters",
+      "order": 50,
+      "permissionKeys": [
+        "masters.list.view",
+        "masters.list.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-terminology",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Terminology",
+        "hi": "शब्दावली",
+        "mr": "संज्ञा"
+      },
+      "icon": "Languages",
+      "route": "/org/studio/terminology",
+      "order": 60,
+      "permissionKeys": [
+        "terminology.term.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-custom-fields",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Custom fields",
+        "hi": "कस्टम फ़ील्ड",
+        "mr": "कस्टम फील्ड"
+      },
+      "icon": "SlidersHorizontal",
+      "route": "/org/studio/custom-fields",
+      "order": 70,
+      "permissionKeys": [
+        "org.custom_field.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
+      "key": "org-form-submissions",
+      "surface": "WEB_ORG",
+      "parentKey": "org.studio",
+      "labels": {
+        "en": "Form submissions",
+        "hi": "फ़ॉर्म सबमिशन",
+        "mr": "फॉर्म सबमिशन"
+      },
+      "icon": "ClipboardList",
+      "route": "/org/studio/submissions",
+      "order": 80,
+      "permissionKeys": [
+        "form.submission.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "dynamic_entities"
+    },
+    {
+      "key": "org.records",
+      "surface": "WEB_ORG",
+      "parentKey": null,
+      "labels": {
+        "en": "Records",
+        "hi": "रिकॉर्ड",
+        "mr": "नोंदी"
+      },
+      "icon": null,
+      "route": null,
+      "order": 60,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
       "key": "org.insights",
       "surface": "WEB_ORG",
       "parentKey": null,
@@ -1855,7 +2046,7 @@
       },
       "icon": null,
       "route": null,
-      "order": 60,
+      "order": 70,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -1908,7 +2099,7 @@
       },
       "icon": null,
       "route": null,
-      "order": 70,
+      "order": 80,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -2528,6 +2719,24 @@
       "moduleKey": "attendance"
     },
     {
+      "key": "approvals",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Approvals",
+        "hi": "अनुमोदन",
+        "mr": "मंजुरी"
+      },
+      "icon": "checkmark-done",
+      "route": "approvals",
+      "order": 30,
+      "permissionKeys": [
+        "approval.inbox.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "approvals"
+    },
+    {
       "key": "language",
       "surface": "MOBILE_DRAWER",
       "parentKey": null,
@@ -2538,7 +2747,7 @@
       },
       "icon": "language",
       "route": "language",
-      "order": 30,
+      "order": 40,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -2554,7 +2763,7 @@
       },
       "icon": "shield",
       "route": "security",
-      "order": 40,
+      "order": 50,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -2570,7 +2779,7 @@
       },
       "icon": "download",
       "route": "updates",
-      "order": 50,
+      "order": 60,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -2586,7 +2795,7 @@
       },
       "icon": "info",
       "route": "about",
-      "order": 60,
+      "order": 70,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -2602,7 +2811,7 @@
       },
       "icon": "logout",
       "route": "logout",
-      "order": 70,
+      "order": 80,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3393,6 +3602,10 @@
         "org.policy.manage",
         "org.calendar.manage",
         "org.terminology.manage",
+        "masters.list.view",
+        "masters.list.manage",
+        "terminology.term.manage",
+        "org.custom_field.manage",
         "config.version.view",
         "config.version.rollback",
         "employee.record.view",
@@ -3415,6 +3628,8 @@
         "studio.form.manage",
         "studio.workflow.manage",
         "approval.rule.manage",
+        "form.submission.view",
+        "form.submission.create",
         "territory.node.view",
         "territory.node.manage",
         "customer.record.view",
@@ -3443,6 +3658,7 @@
         "approval.inbox.view",
         "approval.request.act",
         "approval.delegation.manage",
+        "approval.request.bulk_act",
         "dashboard.org.view",
         "dashboard.team.view",
         "report.standard.view",
@@ -3497,6 +3713,7 @@
         "exp.claim.approve",
         "approval.inbox.view",
         "approval.request.act",
+        "approval.request.bulk_act",
         "notify.center.view",
         "hierarchy.node.view",
         "territory.node.view",
@@ -3549,6 +3766,7 @@
         "exp.claim.approve",
         "approval.inbox.view",
         "approval.request.act",
+        "approval.request.bulk_act",
         "notify.center.view",
         "hierarchy.node.view",
         "territory.node.view",
@@ -3596,6 +3814,7 @@
         "exp.claim.approve",
         "approval.inbox.view",
         "approval.request.act",
+        "approval.request.bulk_act",
         "notify.center.view",
         "hierarchy.node.view",
         "territory.node.view",
@@ -3725,6 +3944,40 @@
       "calculatedChannel": "WEB",
       "platformOnly": false,
       "sortOrder": 100
+    },
+    {
+      "key": "CONFIGURATOR",
+      "labels": {
+        "en": "Configurator",
+        "hi": "कॉन्फ़िगरेटर",
+        "mr": "कॉन्फिगरेटर"
+      },
+      "descriptionLabels": {
+        "en": "Sets up entities, forms, workflows, approval rules, masters and terminology.",
+        "hi": "एंटिटी, फ़ॉर्म, वर्कफ़्लो, अनुमोदन नियम, मास्टर और शब्दावली सेट करता है।",
+        "mr": "एंटिटी, फॉर्म, वर्कफ्लो, मंजुरी नियम, मास्टर आणि संज्ञा सेट करतो."
+      },
+      "dataScope": "ORG",
+      "scopeMaxDepth": null,
+      "permissionKeys": [
+        "portal.org.access",
+        "org.profile.view",
+        "config.version.view",
+        "studio.entity.manage",
+        "studio.form.manage",
+        "studio.workflow.manage",
+        "approval.rule.manage",
+        "form.submission.view",
+        "masters.list.view",
+        "masters.list.manage",
+        "terminology.term.manage",
+        "org.custom_field.manage",
+        "hierarchy.node.view",
+        "role.record.view"
+      ],
+      "calculatedChannel": "WEB",
+      "platformOnly": false,
+      "sortOrder": 110
     }
   ],
   "systemRoles": [
@@ -3769,6 +4022,7 @@
         "exp.claim.approve",
         "approval.inbox.view",
         "approval.request.act",
+        "approval.request.bulk_act",
         "notify.center.view",
         "hierarchy.node.view",
         "territory.node.view",
@@ -3793,6 +4047,10 @@
         "org.policy.manage",
         "org.calendar.manage",
         "org.terminology.manage",
+        "masters.list.view",
+        "masters.list.manage",
+        "terminology.term.manage",
+        "org.custom_field.manage",
         "config.version.view",
         "config.version.rollback",
         "employee.record.view",
@@ -3815,6 +4073,8 @@
         "studio.form.manage",
         "studio.workflow.manage",
         "approval.rule.manage",
+        "form.submission.view",
+        "form.submission.create",
         "territory.node.view",
         "territory.node.manage",
         "customer.record.view",
@@ -3843,6 +4103,7 @@
         "approval.inbox.view",
         "approval.request.act",
         "approval.delegation.manage",
+        "approval.request.bulk_act",
         "dashboard.org.view",
         "dashboard.team.view",
         "report.standard.view",

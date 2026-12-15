@@ -123,6 +123,25 @@ export const PERMISSIONS: PermRow[] = [
     null,
     L('Manage terminology & masters', 'शब्दावली और मास्टर प्रबंधित करें', 'संज्ञा आणि मास्टर व्यवस्थापित करणे'),
   ),
+  // Phase 6 (PHASE6_CONTRACT §6): masters, terminology and custom fields of core objects (core: no module)
+  P('org', 'masters.list.view', 'WEB', null, L('View master lists', 'मास्टर सूचियाँ देखें', 'मास्टर याद्या पाहणे')),
+  P(
+    'org',
+    'masters.list.manage',
+    'WEB',
+    null,
+    L('Manage master lists', 'मास्टर सूचियाँ प्रबंधित करें', 'मास्टर याद्या व्यवस्थापित करणे'),
+    true,
+  ),
+  P('org', 'terminology.term.manage', 'WEB', null, L('Manage terminology', 'शब्दावली प्रबंधित करें', 'संज्ञा व्यवस्थापित करणे')),
+  P(
+    'org',
+    'org.custom_field.manage',
+    'WEB',
+    null,
+    L('Manage custom fields', 'कस्टम फ़ील्ड प्रबंधित करें', 'कस्टम फील्ड व्यवस्थापित करणे'),
+    true,
+  ),
   P(
     'org',
     'config.version.view',
@@ -264,6 +283,20 @@ export const PERMISSIONS: PermRow[] = [
     'approvals',
     L('Approval rules & routing', 'अनुमोदन नियम और रूटिंग', 'मंजुरी नियम आणि मार्ग'),
     true,
+  ),
+  P(
+    'studio',
+    'form.submission.view',
+    'WEB',
+    'dynamic_entities',
+    L('View form submissions', 'फ़ॉर्म सबमिशन देखें', 'फॉर्म सबमिशन पाहणे'),
+  ),
+  P(
+    'studio',
+    'form.submission.create',
+    'BOTH',
+    'dynamic_entities',
+    L('Fill in custom forms', 'कस्टम फ़ॉर्म भरें', 'कस्टम फॉर्म भरणे'),
   ),
   // Territory & customers
   P(
@@ -424,6 +457,13 @@ export const PERMISSIONS: PermRow[] = [
     L('Approve / reject / return requests', 'अनुरोध स्वीकृत / अस्वीकृत / वापस करें', 'विनंत्या मंजूर / नामंजूर / परत करणे'),
   ),
   P('approval', 'approval.delegation.manage', 'BOTH', 'approvals', L('Delegate approvals', 'अनुमोदन सौंपें', 'मंजुरी सोपवणे')),
+  P(
+    'approval',
+    'approval.request.bulk_act',
+    'WEB',
+    'approvals',
+    L('Bulk approve / reject', 'एक साथ स्वीकृत / अस्वीकृत करें', 'एकत्र मंजूर / नामंजूर करणे'),
+  ),
   // Insights & reports
   P('report', 'dashboard.org.view', 'BOTH', null, L('Organization dashboard', 'संगठन डैशबोर्ड', 'संस्था डॅशबोर्ड')),
   P('report', 'dashboard.team.view', 'BOTH', null, L('Team dashboard', 'टीम डैशबोर्ड', 'टीम डॅशबोर्ड')),
@@ -611,6 +651,7 @@ const TEAM = [
   'exp.claim.approve',
   'approval.inbox.view',
   'approval.request.act',
+  'approval.request.bulk_act',
   'notify.center.view',
   'hierarchy.node.view',
   'territory.node.view',
@@ -819,6 +860,36 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
     permissionKeys: VIEWER,
     platformOnly: false,
     sortOrder: 100,
+  },
+  {
+    // PHASE6_CONTRACT §6 / GAPS "Configurator role": builds entities, forms, workflows, approval rules, masters,
+    // terminology and custom fields without touching people or business records.
+    key: 'CONFIGURATOR',
+    labels: L('Configurator', 'कॉन्फ़िगरेटर', 'कॉन्फिगरेटर'),
+    descriptionLabels: L(
+      'Sets up entities, forms, workflows, approval rules, masters and terminology.',
+      'एंटिटी, फ़ॉर्म, वर्कफ़्लो, अनुमोदन नियम, मास्टर और शब्दावली सेट करता है।',
+      'एंटिटी, फॉर्म, वर्कफ्लो, मंजुरी नियम, मास्टर आणि संज्ञा सेट करतो.',
+    ),
+    dataScope: 'ORG',
+    permissionKeys: [
+      'portal.org.access',
+      'org.profile.view',
+      'config.version.view',
+      'studio.entity.manage',
+      'studio.form.manage',
+      'studio.workflow.manage',
+      'approval.rule.manage',
+      'form.submission.view',
+      'masters.list.view',
+      'masters.list.manage',
+      'terminology.term.manage',
+      'org.custom_field.manage',
+      'hierarchy.node.view',
+      'role.record.view',
+    ],
+    platformOnly: false,
+    sortOrder: 110,
   },
 ];
 
@@ -1139,6 +1210,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['approval.inbox.view', 'approval.request.act'],
     module: 'approvals',
   }),
+  N('WEB_ORG', 'org-approval-delegations', L('Approval delegations', 'अनुमोदन प्रतिनिधिमंडल', 'मंजुरी प्रतिनिधित्व'), {
+    parent: 'org.overview',
+    icon: 'UserCheck',
+    route: '/org/approvals/delegations',
+    perms: ['approval.delegation.manage'],
+    module: 'approvals',
+  }),
   N('WEB_ORG', 'org-notifications', L('Notifications', 'सूचनाएँ', 'सूचना'), {
     parent: 'org.overview',
     icon: 'Bell',
@@ -1283,6 +1361,34 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['approval.rule.manage'],
     module: 'approvals',
   }),
+  N('WEB_ORG', 'org-masters', L('Master lists', 'मास्टर सूचियाँ', 'मास्टर याद्या'), {
+    parent: 'org.studio',
+    icon: 'ListTree',
+    route: '/org/studio/masters',
+    perms: ['masters.list.view', 'masters.list.manage'],
+  }),
+  N('WEB_ORG', 'org-terminology', L('Terminology', 'शब्दावली', 'संज्ञा'), {
+    parent: 'org.studio',
+    icon: 'Languages',
+    route: '/org/studio/terminology',
+    perms: ['terminology.term.manage'],
+  }),
+  N('WEB_ORG', 'org-custom-fields', L('Custom fields', 'कस्टम फ़ील्ड', 'कस्टम फील्ड'), {
+    parent: 'org.studio',
+    icon: 'SlidersHorizontal',
+    route: '/org/studio/custom-fields',
+    perms: ['org.custom_field.manage'],
+  }),
+  N('WEB_ORG', 'org-form-submissions', L('Form submissions', 'फ़ॉर्म सबमिशन', 'फॉर्म सबमिशन'), {
+    parent: 'org.studio',
+    icon: 'ClipboardList',
+    route: '/org/studio/submissions',
+    perms: ['form.submission.view'],
+    module: 'dynamic_entities',
+  }),
+  // Records of the organization's own entities: one item per ACTIVE entity is added at request time under this
+  // group by the navigation service (key `org-records-<entityKey>`, route /org/records/<entityKey>, entity.<key>.view).
+  N('WEB_ORG', 'org.records', L('Records', 'रिकॉर्ड', 'नोंदी')),
   N('WEB_ORG', 'org.insights', L('Insights', 'इनसाइट', 'माहिती')),
   N('WEB_ORG', 'org-reports', L('Reports & analytics', 'रिपोर्ट और विश्लेषण', 'अहवाल आणि विश्लेषण'), {
     parent: 'org.insights',
@@ -1484,6 +1590,12 @@ export const NAVIGATION: NavSeed[] = [
     route: 'attendance',
     gate: 'mobile.attendance',
     module: 'attendance',
+  }),
+  N('MOBILE_DRAWER', 'approvals', L('Approvals', 'अनुमोदन', 'मंजुरी'), {
+    icon: 'checkmark-done',
+    route: 'approvals',
+    perms: ['approval.inbox.view'],
+    module: 'approvals',
   }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),
   N('MOBILE_DRAWER', 'security', L('Security', 'सुरक्षा', 'सुरक्षा'), { icon: 'shield', route: 'security' }),

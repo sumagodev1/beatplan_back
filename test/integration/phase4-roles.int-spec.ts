@@ -242,7 +242,7 @@ describeDb('Phase 4 — roles: state machine, channel confirmation, versions, te
     expect(t.map((x) => x.key)).toEqual(expect.arrayContaining(['ORG_ADMIN', 'MANAGER', 'FIELD_EMPLOYEE', 'AUDITOR']));
     expect(t.map((x) => x.key)).not.toContain('SUPER_ADMIN');
     expect(t.map((x) => x.key)).not.toContain('PARTNER_ADMIN');
-    expect(t).toHaveLength(8);
+    expect(t).toHaveLength(9);
     expect(t.find((x) => x.key === 'FIELD_EMPLOYEE')!.calculatedChannel).toBe('MOBILE');
     for (const x of t as unknown as { descriptionLabels: Record<string, string> }[]) {
       expect(Object.keys(x.descriptionLabels).sort()).toEqual(['en', 'hi', 'mr']);

@@ -201,6 +201,9 @@ export class SyncPullService {
               sort: r.sortOrder,
               active: r.active,
               labels: labels(r.labels),
+              color: r.color,
+              metadata: (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>,
+              parentValueId: r.parentValueId,
             };
             return {
               entity: 'master',

@@ -259,15 +259,16 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     const listId = k(`master:${m.key}`);
     await prisma.masterList.upsert({
       where: { id: listId },
-      create: { id: listId, tenantId, key: m.key, labels: m.labels, isSystem: true },
+      create: { id: listId, tenantId, key: m.key, labels: m.labels, isSystem: true, allowCustom: !!m.allowCustom },
       update: { labels: m.labels },
     });
     for (const v of m.values) {
       const id = k(`master:${m.key}:${v.code}`);
+      const extra = { color: v.color ?? null, metadata: (v.metadata ?? {}) as never, isSystem: true };
       await prisma.masterValue.upsert({
         where: { id },
-        create: { id, tenantId, listId, code: v.code, sortOrder: v.sort, labels: v.labels },
-        update: { sortOrder: v.sort, labels: v.labels },
+        create: { id, tenantId, listId, code: v.code, sortOrder: v.sort, labels: v.labels, ...extra },
+        update: { sortOrder: v.sort, labels: v.labels, ...extra },
       });
     }
   }

@@ -181,9 +181,18 @@ describeDb('Mobile sync push / pull against PostgreSQL', () => {
   });
 
   it('pull returns masters (en/hi/mr) and terminology, then deltas only', async () => {
-    const m = await pull(sa, 'masters').expect(200);
-    const keys = new Set(m.body.data.changes.map((c: { record: { listKey: string } }) => c.record.listKey));
-    expect([...keys].sort()).toEqual(['customer_category', 'missed_reason', 'visit_outcome']);
+    // Phase 6: every D.2 list is seeded (more than one page of values)
+    const keys = new Set<string>();
+    let mc: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const m = await pull(sa, 'masters', mc).expect(200);
+      m.body.data.changes.forEach((c: { record: { listKey: string } }) => keys.add(c.record.listKey));
+      mc = m.body.data.nextCursor;
+      if (!m.body.data.hasMore) break;
+    }
+    expect([...keys]).toEqual(
+      expect.arrayContaining(['customer_category', 'missed_reason', 'visit_outcome', 'task_category', 'leave_type']),
+    );
     const t = await pull(sa, 'terminology').expect(200);
     expect(
       t.body.data.changes.find((c: { record: { key: string } }) => c.record.key === 'customer').record.labels,

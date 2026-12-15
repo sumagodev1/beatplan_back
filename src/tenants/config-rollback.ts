@@ -273,11 +273,27 @@ export async function planRollback(
     ...lists.map((l) => [l.id, l.key] as const),
   ]);
   const vKey = (v: { listId: string; code: string }) => `${listKey.get(v.listId) ?? v.listId}:${v.code}`;
-  const vView = (v: { labels: unknown; sortOrder: number; active: boolean }) => ({
+  const vView = (v: {
+    labels: unknown;
+    sortOrder: number;
+    active: boolean;
+    color?: string | null;
+    metadata?: unknown;
+  }) => ({
     labels: v.labels,
     sortOrder: v.sortOrder,
     active: v.active,
+    ...(v.color !== undefined ? { color: v.color } : {}),
+    ...(v.metadata !== undefined ? { metadata: v.metadata } : {}),
   });
+  // Phase 6 attributes: compared / restored only when the snapshot carries them (older snapshots keep current values).
+  const extrasSame = (
+    cur: { color: string | null; metadata: unknown; parentValueId: string | null },
+    want: { color?: string | null; metadata?: unknown; parentValueId?: string | null },
+  ) =>
+    (want.color === undefined || (want.color ?? null) === cur.color) &&
+    (want.metadata === undefined || same(cur.metadata, want.metadata)) &&
+    (want.parentValueId === undefined || (want.parentValueId ?? null) === cur.parentValueId);
   const valueSnap = new Map(data.masterValues.map((x) => [x.id, x]));
   for (const cur of values) {
     const want = valueSnap.get(cur.id);
@@ -288,6 +304,7 @@ export async function planRollback(
       same(cur.labels, want.labels) &&
       cur.sortOrder === want.sortOrder &&
       cur.active === want.active &&
+      extrasSame(cur, want) &&
       !!cur.deletedAt === deleted
     )
       continue;
@@ -304,6 +321,9 @@ export async function planRollback(
           labels: json(want?.labels ?? cur.labels),
           sortOrder: want?.sortOrder ?? cur.sortOrder,
           active: want?.active ?? false,
+          ...(want?.color !== undefined ? { color: want.color } : {}),
+          ...(want?.metadata !== undefined ? { metadata: json(want.metadata) } : {}),
+          ...(want?.parentValueId !== undefined ? { parentValueId: want.parentValueId } : {}),
           deletedAt: deleted ? (cur.deletedAt ?? now) : null,
           version: { increment: 1 },
           updatedAt: now,
@@ -325,6 +345,10 @@ export async function planRollback(
           labels: json(want.labels),
           sortOrder: want.sortOrder,
           active: want.active,
+          color: want.color ?? null,
+          metadata: json(want.metadata ?? {}),
+          parentValueId: want.parentValueId ?? null,
+          isSystem: want.isSystem ?? false,
           deletedAt: want.deletedAt ? new Date(want.deletedAt) : null,
           updatedAt: now,
         },

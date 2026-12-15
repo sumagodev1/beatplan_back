@@ -31,6 +31,7 @@ import { EntitlementGuard } from './saas/entitlement.guard.js';
 import { SupportModule } from './support/support.module.js';
 import { RbacModule } from './rbac/rbac.module.js';
 import { HierarchyModule } from './hierarchy/hierarchy.module.js';
+import { MastersModule } from './masters/masters.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
 @Module({
@@ -41,6 +42,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     SaasCoreModule,
     RbacModule,
     HierarchyModule,
+    MastersModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

@@ -50,6 +50,8 @@ model Tenant {
   authzVersion       Int          @default(1) @map("authz_version")
   /// Optimistic version of the organization policy (PUT /admin/policies) — its own counter, not config_version (M16)
   policyVersion      Int          @default(1) @map("policy_version")
+  /// Optimistic version of the terminology overrides (PUT /admin/terminology, Phase 6)
+  terminologyVersion Int          @default(1) @map("terminology_version")
   contactName        String?      @map("contact_name")
   contactEmail       String?      @map("contact_email")
   contactPhone       String?      @map("contact_phone")
@@ -951,16 +953,23 @@ model ProcessedSyncOperation {
 // ───────────────────────────── Configuration data (RLS) ─────────────────────────────
 
 model MasterList {
-  id        String    @id @default(uuid()) @db.Uuid
-  tenantId  String    @map("tenant_id") @db.Uuid
-  key       String
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  key          String
   /// { en, hi, mr }
-  labels    Json
-  isSystem  Boolean   @default(false) @map("is_system")
-  version   Int       @default(1)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  labels       Json
+  /// { en, hi, mr } help text of the list
+  description  Json      @default("{}")
+  isSystem     Boolean   @default(false) @map("is_system")
+  /// Forms may accept a value outside the list ("Other: …") when true (Phase 6)
+  allowCustom  Boolean   @default(false) @map("allow_custom")
+  /// Dependent list: every value names a parent value of this list (Phase 6)
+  parentListId String?   @map("parent_list_id") @db.Uuid
+  sortOrder    Int       @default(0) @map("sort_order")
+  version      Int       @default(1)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   values MasterValue[]
 
@@ -970,21 +979,30 @@ model MasterList {
 }
 
 model MasterValue {
-  id        String    @id @default(uuid()) @db.Uuid
-  tenantId  String    @map("tenant_id") @db.Uuid
-  listId    String    @map("list_id") @db.Uuid
-  code      String
-  labels    Json
-  sortOrder Int       @default(0) @map("sort_order")
-  active    Boolean   @default(true)
-  version   Int       @default(1)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  listId        String    @map("list_id") @db.Uuid
+  code          String
+  labels        Json
+  sortOrder     Int       @default(0) @map("sort_order")
+  active        Boolean   @default(true)
+  /// Display colour (#RRGGBB), Phase 6
+  color         String?
+  /// Free attributes per value (e.g. remarkRequired, visitFrequency, evidence rules), Phase 6
+  metadata      Json      @default("{}")
+  /// Value of the parent list (dependent lists), Phase 6
+  parentValueId String?   @map("parent_value_id") @db.Uuid
+  /// Seeded value: cannot be deleted, only deactivated (Phase 6)
+  isSystem      Boolean   @default(false) @map("is_system")
+  version       Int       @default(1)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   list MasterList @relation(fields: [tenantId, listId], references: [tenantId, id])
 
   @@unique([tenantId, listId, code])
+  @@unique([tenantId, id])
   @@index([tenantId, updatedAt, id])
   @@map("master_values")
 }
@@ -1003,6 +1021,21 @@ model TenantTerminology {
   @@unique([tenantId, key])
   @@index([tenantId, updatedAt, id])
   @@map("tenant_terminology")
+}
+
+/// Terminology catalogue (platform data, Phase 6 §1): the term keys every client knows and their Sumago default
+/// labels. Organizations override labels only (tenant_terminology).
+model TerminologyTerm {
+  key               String   @id
+  labels            Json     @default("{}")
+  /// Grouping for the editor (e.g. field, planning, people)
+  groupKey          String   @default("general") @map("group_key")
+  descriptionLabels Json     @default("{}") @map("description_labels")
+  sortOrder         Int      @default(0) @map("sort_order")
+  isActive          Boolean  @default(true) @map("is_active")
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("terminology_terms")
 }
 
 /// Minimal workflow store until the Workflow Engine (Phase 6). definition = { states:[...], transitions:[...] }.
@@ -1478,19 +1511,19 @@ model PermissionGate {
 /// Hierarchy trees of an organization (PHASE5_CONTRACT §1): ORG_REPORTING, TERRITORY, more as data. `version` is
 /// bumped by every structural write (restructure previews are bound to it).
 model HierarchyTree {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  key       String
-  labels    Json     @default("{}")
-  isSystem  Boolean  @default(false) @map("is_system")
-  sortOrder Int      @default(0) @map("sort_order")
-  version   Int      @default(1)
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json      @default("{}")
+  isSystem         Boolean   @default(false) @map("is_system")
+  sortOrder        Int       @default(0) @map("sort_order")
+  version          Int       @default(1)
   /// Tree rules (data): removedNodeEscalation, openItems (restructure outbox; Phase 6 consumer)
-  settings  Json     @default("{}")
+  settings         Json      @default("{}")
   /// Last organization-local day whose dated assignment changes the nightly job has processed (catch-up marker)
   processedThrough DateTime? @map("processed_through") @db.Date
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, key])
   @@unique([tenantId, id])

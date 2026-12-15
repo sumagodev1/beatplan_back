@@ -59,6 +59,10 @@ export const MasterValueRecord = z
     sort: z.number().int(),
     active: z.boolean(),
     labels: z.record(z.string(), z.string()),
+    /** Phase 6 (optional): display colour #RRGGBB, free attributes, parent value of a dependent list */
+    color: z.string().nullable().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    parentValueId: z.uuid().nullable().optional(),
   })
   .meta({ id: 'MasterValueRecord' });
 export type MasterValueRecord = z.infer<typeof MasterValueRecord>;

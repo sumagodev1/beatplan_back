@@ -199,11 +199,20 @@ export class TemplatesService {
     }
     for (const m of bundle.masters) {
       const list = await tx.masterList.create({
-        data: { tenantId, key: m.key, labels: m.labels, isSystem: true },
+        data: { tenantId, key: m.key, labels: m.labels, isSystem: true, allowCustom: m.allowCustom ?? false },
       });
       for (const v of m.values) {
         await tx.masterValue.create({
-          data: { tenantId, listId: list.id, code: v.code, sortOrder: v.sortOrder, labels: v.labels },
+          data: {
+            tenantId,
+            listId: list.id,
+            code: v.code,
+            sortOrder: v.sortOrder,
+            labels: v.labels,
+            color: v.color ?? null,
+            metadata: (v.metadata ?? {}) as Prisma.InputJsonValue,
+            isSystem: true,
+          },
         });
       }
     }
