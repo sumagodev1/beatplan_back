@@ -1,5 +1,5 @@
 import type { PrismaClient } from '../src/generated/prisma/client.js';
-import { DEFAULT_TREES } from '../src/hierarchy/hierarchy-provision.js';
+import { STANDARD_TEMPLATE_BUNDLE } from './seed-catalogue.js';
 
 /**
  * Seeded hierarchy trees (PHASE5_CONTRACT §1–§3). Everything is data: levels, nodes and placements below are seed
@@ -119,7 +119,8 @@ export async function seedHierarchy(
 
     const from = new Date(`${SEED_FROM}T00:00:00.000Z`);
     const validFrom = new Date(`${SEED_FROM}T00:00:00.000+05:30`);
-    for (const tree of DEFAULT_TREES) {
+    // Trees (labels, rules) come from the standard template bundle — seed data, not code (review M7).
+    for (const tree of STANDARD_TEMPLATE_BUNDLE.hierarchyTrees) {
       const t = spec[tree.key]!;
       await tx.hierarchyTree.create({
         data: {
@@ -127,8 +128,9 @@ export async function seedHierarchy(
           tenantId,
           key: tree.key,
           labels: tree.labels,
+          settings: tree.settings,
           isSystem: true,
-          sortOrder: tree.sort,
+          sortOrder: tree.sortOrder,
         },
       });
       const levelIds: Record<string, string> = {};

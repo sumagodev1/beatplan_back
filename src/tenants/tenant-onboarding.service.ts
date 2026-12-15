@@ -236,6 +236,8 @@ export class TenantOnboardingService {
             maxLevels,
             templateLevels: bundle.hierarchyLevels,
             quotas: input.subscription.levelQuotas ?? [],
+            trees: bundle.hierarchyTrees,
+            levelFallbackLabels: bundle.hierarchyLevelFallbackLabels,
           });
           await tx.tenantStatusHistory.create({
             data: {

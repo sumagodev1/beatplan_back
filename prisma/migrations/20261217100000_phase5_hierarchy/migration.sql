@@ -232,7 +232,8 @@ UPDATE "tenant_templates" tt
    AND EXISTS (SELECT 1 FROM jsonb_array_elements(tt."bundle" -> 'roles') x WHERE x ->> 'key' = 'ORG_ADMIN');
 
 -- ───────────────────────────── existing organizations ─────────────────────────────
--- Runs as the owner with RLS lifted briefly on the tables it reads / writes.
+-- Runs as the owner with RLS lifted briefly on the tables it reads / writes. Prisma sends this file as ONE multi-statement
+-- script (one implicit transaction): the NO FORCE window below is never committed on its own.
 ALTER TABLE "users" NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE "roles" NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE "role_versions" NO FORCE ROW LEVEL SECURITY;
@@ -305,9 +306,18 @@ SELECT gen_random_uuid(), t."id", tk."tree_key", n * 10, 'L' || n,
       WHERE tt."key" = t."template_key" AND l ->> 'treeKey' = tk."tree_key"), 0))
  )) AS n;
 
--- 4) One node per person in a chain, below the node of their manager.
+-- 4) One node per person in a chain, below the node of their manager. Node codes are unique case-insensitively per
+--    tree while employee codes are unique only case-sensitively (and case-insensitively among ACTIVE people), so
+--    codes that collide ignoring case are de-duplicated: the ACTIVE / oldest person keeps the plain code, the others
+--    get "<code>~<first 8 of the user id>"; a missing employee code becomes "U-<first 8 of the user id>" (review M6).
+--    EXITED people placed here are closed by 20261218100000_phase5_review_fixes and the nightly job (GAPS).
 INSERT INTO "hierarchy_nodes" ("id", "tenant_id", "tree_key", "level_id", "parent_id", "code", "name", "metadata", "created_at", "updated_at")
-SELECT m."node_id", m."tenant_id", 'ORG_REPORTING', lv."id", pm."node_id", u."employee_code", u."full_name",
+SELECT m."node_id", m."tenant_id", 'ORG_REPORTING', lv."id", pm."node_id",
+       CASE WHEN row_number() OVER (PARTITION BY m."tenant_id", lower(COALESCE(u."employee_code", 'U-' || left(u."id"::text, 8)))
+                                   ORDER BY (u."status" = 'ACTIVE') DESC, u."created_at", u."id") = 1
+            THEN COALESCE(u."employee_code", 'U-' || left(u."id"::text, 8))
+            ELSE COALESCE(u."employee_code", 'U-' || left(u."id"::text, 8)) || '~' || left(u."id"::text, 8) END,
+       u."full_name",
        jsonb_build_object('migratedFromUserId', u."id"), u."created_at", CURRENT_TIMESTAMP
   FROM "_p5_members" m
   JOIN "users" u ON u."id" = m."user_id"

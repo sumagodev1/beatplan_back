@@ -1485,6 +1485,10 @@ model HierarchyTree {
   isSystem  Boolean  @default(false) @map("is_system")
   sortOrder Int      @default(0) @map("sort_order")
   version   Int      @default(1)
+  /// Tree rules (data): removedNodeEscalation, openItems (restructure outbox; Phase 6 consumer)
+  settings  Json     @default("{}")
+  /// Last organization-local day whose dated assignment changes the nightly job has processed (catch-up marker)
+  processedThrough DateTime? @map("processed_through") @db.Date
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1549,7 +1553,7 @@ model HierarchyClosure {
   descendantId String @map("descendant_id") @db.Uuid
   depth        Int
 
-  @@id([ancestorId, descendantId])
+  @@id([tenantId, ancestorId, descendantId])
   @@index([tenantId, descendantId, depth])
   @@index([tenantId, ancestorId, depth])
   @@map("hierarchy_closure")
@@ -1607,6 +1611,8 @@ model HierarchyVersion {
   action                 String
   entityId               String?  @map("entity_id")
   summary                String
+  /// Structured parameters of the action (rendered with i18n by the clients; summary = English audit text)
+  params                 Json     @default("{}")
   reason                 String?
   actorUserId            String?  @map("actor_user_id") @db.Uuid
   restructureOperationId String?  @map("restructure_operation_id") @db.Uuid
@@ -1632,6 +1638,7 @@ model RestructureOperation {
   durationMs        Int?     @map("duration_ms")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  @@unique([tenantId, id])
   @@index([tenantId, treeKey, createdAt])
   @@map("restructure_operations")
 }
