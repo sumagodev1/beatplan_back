@@ -342,7 +342,8 @@ describeDb('Phase 5 — review regressions', () => {
       | { k: 'secondary'; u: number; n: number }
       | { k: 'addLevel' }
       | { k: 'removeLevel'; l: number }
-      | { k: 'collapse'; l: number };
+      | { k: 'collapse'; l: number }
+      | { k: 'insert'; l: number; cuts: number[] };
     const opArb: fc.Arbitrary<Op> = fc.oneof(
       { weight: 5, arbitrary: fc.record({ k: fc.constant('add' as const), p: fc.nat(30) }) },
       { weight: 3, arbitrary: fc.record({ k: fc.constant('move' as const), n: fc.nat(30), p: fc.nat(30) }) },
@@ -352,6 +353,14 @@ describeDb('Phase 5 — review regressions', () => {
       { weight: 1, arbitrary: fc.constant({ k: 'addLevel' as const }) },
       { weight: 1, arbitrary: fc.record({ k: fc.constant('removeLevel' as const), l: fc.nat(5) }) },
       { weight: 1, arbitrary: fc.record({ k: fc.constant('collapse' as const), l: fc.nat(5) }) },
+      {
+        weight: 1,
+        arbitrary: fc.record({
+          k: fc.constant('insert' as const),
+          l: fc.nat(5),
+          cuts: fc.array(fc.nat(7), { minLength: 1, maxLength: 12 }),
+        }),
+      },
     );
 
     it('no 500, closure = rebuild, nobody loses a primary, quotas never newly broken', async () => {
@@ -454,6 +463,51 @@ describeDb('Phase 5 — review regressions', () => {
                   reason: 'p',
                 });
                 break;
+              case 'insert': {
+                // random grouping: the children of every node on the upper level, shuffled by `cuts` and split into
+                // groups (one new node per group, all children covered, each group under one parent)
+                const above = pick(await levels(admin), op.l).id;
+                const uppers = await h.owner.hierarchyNode.findMany({
+                  where: { tenantId: T.tenantId, treeKey: 'ORG_REPORTING', deletedAt: null, levelId: above },
+                  select: { id: true },
+                });
+                const kids = await h.owner.hierarchyNode.findMany({
+                  where: {
+                    tenantId: T.tenantId,
+                    treeKey: 'ORG_REPORTING',
+                    deletedAt: null,
+                    parentId: { in: uppers.map((u) => u.id) },
+                  },
+                  orderBy: { id: 'asc' },
+                  select: { id: true, parentId: true },
+                });
+                const byParent = new Map<string, string[]>();
+                for (const c of kids) byParent.set(c.parentId!, [...(byParent.get(c.parentId!) ?? []), c.id]);
+                const grouping: { newNode: { code: string; name: string }; childNodeIds: string[] }[] = [];
+                let ci = 0;
+                for (const ids of byParent.values()) {
+                  const rest = [...ids];
+                  while (rest.length) {
+                    const size = 1 + (pick(op.cuts, ci++) % rest.length);
+                    const start = pick(op.cuts, ci++) % rest.length;
+                    const chunk = rest.splice(start, size);
+                    grouping.push({
+                      newNode: { code: `G${randomUUID().slice(0, 6)}`, name: 'g' },
+                      childNodeIds: chunk,
+                    });
+                  }
+                }
+                await restructure({
+                  operation: 'INSERT_MIDDLE_LEVEL',
+                  aboveLevelId: above,
+                  level: { key: `M${randomUUID().slice(0, 4).toUpperCase()}`, labels: { en: 'm' } },
+                  grouping: grouping.length
+                    ? grouping
+                    : [{ newNode: { code: `G${randomUUID().slice(0, 6)}`, name: 'g' }, childNodeIds: [randomUUID()] }],
+                  reason: 'p',
+                });
+                break;
+              }
             }
             if (r) expect(r.status, `${op.k}: ${JSON.stringify(r.body)}`).toBeLessThan(500);
             // nobody placed before loses the primary (moves, deletes and restructures carry people along)
