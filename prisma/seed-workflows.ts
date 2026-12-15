@@ -1,0 +1,142 @@
+/**
+ * Default workflows (BUILD_GUIDE F.3.3, PHASE6_CONTRACT §4): seed data every organization can change in the workflow
+ * studio. Consumers arrive in Phases 7–9 (beat plans, tasks, claims, verification, work orders); `visit` stays the
+ * Phase 1 definition (seed-catalogue VISIT_WORKFLOW) until the Phase 7 visit engine republishes it.
+ */
+import type { WorkflowDefinition } from '../src/contracts/bootstrap.js';
+
+const L = (en: string, hi: string, mr: string) => ({ en, hi, mr });
+type S = WorkflowDefinition['states'][number];
+type T = WorkflowDefinition['transitions'][number];
+const COLORS = { OPEN: '#64748B', IN_PROGRESS: '#2563EB', DONE: '#16A34A', CANCELLED: '#DC2626' } as const;
+const st = (code: string, category: S['category'], labels: S['labels'], extra: Partial<S> = {}): S => ({
+  code,
+  category,
+  labels,
+  color: COLORS[category],
+  ...extra,
+});
+const tr = (from: string, action: string, to: string, labels: T['labels'], extra: Partial<T> = {}): T => ({
+  from,
+  to,
+  action,
+  labels,
+  ...extra,
+});
+
+const BEAT_PLAN: WorkflowDefinition = {
+  states: [
+    st('DRAFT', 'OPEN', L('Draft', 'ड्राफ़्ट', 'मसुदा'), { initial: true }),
+    st('SUBMITTED', 'OPEN', L('Submitted', 'जमा किया', 'सादर केले')),
+    st('PENDING_APPROVAL', 'OPEN', L('Pending approval', 'अनुमोदन लंबित', 'मंजुरी प्रलंबित')),
+    st('APPROVED', 'IN_PROGRESS', L('Approved', 'स्वीकृत', 'मंजूर')),
+    st('PUBLISHED', 'IN_PROGRESS', L('Published', 'प्रकाशित', 'प्रकाशित')),
+    st('IN_PROGRESS', 'IN_PROGRESS', L('In progress', 'जारी', 'सुरू आहे')),
+    st('LOCKED', 'IN_PROGRESS', L('Locked', 'लॉक', 'लॉक')),
+    st('COMPLETED', 'DONE', L('Completed', 'पूर्ण', 'पूर्ण'), { terminal: true }),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले')),
+    st('REVISION_REQUIRED', 'OPEN', L('Revision required', 'संशोधन आवश्यक', 'सुधारणा आवश्यक')),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
+  ],
+  transitions: [
+    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा')),
+    tr('SUBMITTED', 'request_approval', 'PENDING_APPROVAL', L('Send for approval', 'अनुमोदन हेतु भेजें', 'मंजुरीसाठी पाठवा')),
+    tr('PENDING_APPROVAL', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा')),
+    tr('PENDING_APPROVAL', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('REJECTED', 'request_revision', 'REVISION_REQUIRED', L('Ask for revision', 'संशोधन माँगें', 'सुधारणा मागवा')),
+    tr('REVISION_REQUIRED', 'reopen', 'DRAFT', L('Reopen', 'फिर से खोलें', 'पुन्हा उघडा')),
+    tr('APPROVED', 'publish', 'PUBLISHED', L('Publish', 'प्रकाशित करें', 'प्रकाशित करा')),
+    tr('PUBLISHED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा')),
+    tr('PUBLISHED', 'lock', 'LOCKED', L('Lock', 'लॉक करें', 'लॉक करा'), { reasonRequired: true }),
+    tr('LOCKED', 'unlock', 'PUBLISHED', L('Unlock', 'अनलॉक करें', 'अनलॉक करा'), { reasonRequired: true }),
+    tr('IN_PROGRESS', 'complete', 'COMPLETED', L('Complete', 'पूर्ण करें', 'पूर्ण करा')),
+    ...['DRAFT', 'SUBMITTED', 'APPROVED', 'PUBLISHED'].map((f) =>
+      tr(f, 'cancel', 'CANCELLED', L('Cancel', 'रद्द करें', 'रद्द करा'), { reasonRequired: true }),
+    ),
+  ],
+};
+
+const TASK: WorkflowDefinition = {
+  states: [
+    st('OPEN', 'OPEN', L('Open', 'खुला', 'उघडे'), { initial: true }),
+    st('ACCEPTED', 'IN_PROGRESS', L('Accepted', 'स्वीकार किया', 'स्वीकारले')),
+    st('IN_PROGRESS', 'IN_PROGRESS', L('In progress', 'जारी', 'सुरू आहे')),
+    st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
+    st('RETURNED', 'IN_PROGRESS', L('Returned', 'लौटाया', 'परत केले')),
+    st('CLOSED', 'DONE', L('Closed', 'बंद', 'बंद'), { terminal: true }),
+  ],
+  transitions: [
+    tr('OPEN', 'accept', 'ACCEPTED', L('Accept', 'स्वीकार करें', 'स्वीकारा')),
+    tr('ACCEPTED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा')),
+    tr('IN_PROGRESS', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), { evidence: { comment: true } }),
+    tr('SUBMITTED', 'close', 'CLOSED', L('Close', 'बंद करें', 'बंद करा')),
+    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
+    tr('RETURNED', 'resume', 'IN_PROGRESS', L('Resume', 'फिर शुरू करें', 'पुन्हा सुरू करा')),
+  ],
+};
+
+const EXPENSE_CLAIM: WorkflowDefinition = {
+  states: [
+    st('DRAFT', 'OPEN', L('Draft', 'ड्राफ़्ट', 'मसुदा'), { initial: true }),
+    st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
+    st('APPROVED', 'IN_PROGRESS', L('Approved', 'स्वीकृत', 'मंजूर')),
+    st('RETURNED', 'OPEN', L('Returned', 'लौटाया', 'परत केले')),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+    st('EXPORTED', 'DONE', L('Exported', 'निर्यात किया', 'निर्यात केले'), { terminal: true }),
+  ],
+  transitions: [
+    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा')),
+    tr('SUBMITTED', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा')),
+    tr('SUBMITTED', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
+    tr('RETURNED', 'resubmit', 'SUBMITTED', L('Resubmit', 'फिर जमा करें', 'पुन्हा सादर करा')),
+    tr('APPROVED', 'export', 'EXPORTED', L('Export', 'निर्यात करें', 'निर्यात करा')),
+  ],
+};
+
+const CUSTOMER_VERIFICATION: WorkflowDefinition = {
+  states: [
+    st('PENDING_VERIFICATION', 'OPEN', L('Pending verification', 'सत्यापन लंबित', 'पडताळणी प्रलंबित'), {
+      initial: true,
+    }),
+    st('VERIFIED', 'DONE', L('Verified', 'सत्यापित', 'पडताळले'), { terminal: true }),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+  ],
+  transitions: [
+    tr('PENDING_VERIFICATION', 'verify', 'VERIFIED', L('Verify', 'सत्यापित करें', 'पडताळा')),
+    tr('PENDING_VERIFICATION', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), {
+      reasonRequired: true,
+    }),
+  ],
+};
+
+const WORK_ORDER: WorkflowDefinition = {
+  states: [
+    st('TRAVEL', 'OPEN', L('Travelling', 'यात्रा में', 'प्रवासात'), { initial: true }),
+    st('STARTED', 'IN_PROGRESS', L('Started', 'शुरू', 'सुरू')),
+    st('ON_HOLD', 'IN_PROGRESS', L('On hold', 'रुका हुआ', 'थांबवलेले')),
+    st('COMPLETED', 'DONE', L('Completed', 'पूर्ण', 'पूर्ण'), { terminal: true }),
+  ],
+  transitions: [
+    tr('TRAVEL', 'start', 'STARTED', L('Start', 'शुरू करें', 'सुरू करा'), { evidence: { gps: true } }),
+    tr('STARTED', 'hold', 'ON_HOLD', L('Hold', 'रोकें', 'थांबवा'), { reasonRequired: true }),
+    tr('ON_HOLD', 'resume', 'STARTED', L('Resume', 'फिर शुरू करें', 'पुन्हा सुरू करा')),
+    tr('STARTED', 'complete', 'COMPLETED', L('Complete', 'पूर्ण करें', 'पूर्ण करा'), {
+      evidence: { photo: true, signature: true },
+    }),
+  ],
+};
+
+/** key → labels + definition (visit excluded: see the file comment). */
+export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; definition: WorkflowDefinition }[] = [
+  { key: 'beat_plan', labels: L('Beat plan', 'बीट प्लान', 'बीट प्लॅन'), definition: BEAT_PLAN },
+  { key: 'task', labels: L('Task', 'कार्य', 'कार्य'), definition: TASK },
+  { key: 'expense_claim', labels: L('Expense claim', 'व्यय दावा', 'खर्च दावा'), definition: EXPENSE_CLAIM },
+  {
+    key: 'customer_verification',
+    labels: L('Customer verification', 'ग्राहक सत्यापन', 'ग्राहक पडताळणी'),
+    definition: CUSTOMER_VERIFICATION,
+  },
+  { key: 'work_order', labels: L('Work order', 'वर्क ऑर्डर', 'वर्क ऑर्डर'), definition: WORK_ORDER },
+];
+export const VISIT_WORKFLOW_LABELS = L('Visit', 'विज़िट', 'भेट');

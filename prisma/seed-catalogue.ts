@@ -9,6 +9,7 @@ import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
 import { MASTER_DEFAULTS, TERM_CATALOGUE } from './seed-masters.js';
 import { seedPolicyFields } from './seed-policy.js';
+import { DEFAULT_WORKFLOWS, VISIT_WORKFLOW_LABELS } from './seed-workflows.js';
 import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
 
 /** Deterministic UUID (v5-like) so re-running the seed updates instead of duplicating. */
@@ -257,7 +258,10 @@ export const STANDARD_TEMPLATE_BUNDLE = {
       ...(v.metadata ? { metadata: v.metadata } : {}),
     })),
   })),
-  workflows: [{ key: 'visit', definition: VISIT_WORKFLOW }],
+  workflows: [
+    { key: 'visit', labels: VISIT_WORKFLOW_LABELS, definition: VISIT_WORKFLOW },
+    ...DEFAULT_WORKFLOWS.map((w) => ({ key: w.key, labels: w.labels, definition: w.definition })),
+  ],
   roles: SYSTEM_ROLES.map((r) => ({
     key: r.key,
     name: r.name,
@@ -391,14 +395,27 @@ export async function seedPlatformCatalogue(prisma: PrismaClient) {
 async function mergeStandardTemplate(prisma: PrismaClient) {
   const t = await prisma.tenantTemplate.findUnique({ where: { key: 'STANDARD' } });
   if (!t || !t.bundle || typeof t.bundle !== 'object') return;
-  const bundle = t.bundle as { masters?: { key: string }[]; terminology?: { key: string }[] };
+  const bundle = t.bundle as {
+    masters?: { key: string }[];
+    terminology?: { key: string }[];
+    workflows?: { key: string }[];
+  };
   const masters = bundle.masters ?? [];
   const terminology = bundle.terminology ?? [];
+  const workflows = bundle.workflows ?? [];
   const addM = STANDARD_TEMPLATE_BUNDLE.masters.filter((m) => !masters.some((x) => x.key === m.key));
   const addT = STANDARD_TEMPLATE_BUNDLE.terminology.filter((m) => !terminology.some((x) => x.key === m.key));
-  if (!addM.length && !addT.length) return;
+  const addW = STANDARD_TEMPLATE_BUNDLE.workflows.filter((m) => !workflows.some((x) => x.key === m.key));
+  if (!addM.length && !addT.length && !addW.length) return;
   await prisma.tenantTemplate.update({
     where: { key: 'STANDARD' },
-    data: { bundle: { ...bundle, masters: [...masters, ...addM], terminology: [...terminology, ...addT] } as never },
+    data: {
+      bundle: {
+        ...bundle,
+        masters: [...masters, ...addM],
+        terminology: [...terminology, ...addT],
+        workflows: [...workflows, ...addW],
+      } as never,
+    },
   });
 }

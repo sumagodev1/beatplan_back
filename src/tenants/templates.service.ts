@@ -223,7 +223,8 @@ export class TemplatesService {
           key: w.key,
           version: 1,
           isPublished: true,
-          definition: w.definition,
+          definition: w.definition as Prisma.InputJsonValue,
+          labels: w.labels ?? {},
         },
       });
     }

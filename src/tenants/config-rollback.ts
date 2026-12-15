@@ -359,7 +359,11 @@ export async function planRollback(
 
   // ── workflow publication (definitions are immutable versions) ──
   const wfSnap = new Map(data.workflows.map((x) => [x.id, x]));
-  for (const cur of workflows) {
+  // Unpublish before publish: one current version per key (workflow_definitions_current_uq, Phase 6).
+  const wfOrdered = [...workflows].sort(
+    (a, b) => Number(wfSnap.get(a.id)?.isPublished ?? false) - Number(wfSnap.get(b.id)?.isPublished ?? false),
+  );
+  for (const cur of wfOrdered) {
     const want = wfSnap.get(cur.id)?.isPublished ?? false;
     if (cur.isPublished === want) continue;
     change({ area: 'workflows', key: `${cur.key}@${cur.version}`, from: cur.isPublished, to: want });

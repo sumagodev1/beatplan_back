@@ -6,14 +6,70 @@ import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
 
+const WfCode = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/, 'UPPER_SNAKE_CASE');
+const WfAction = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, 'lower_snake_case');
+/**
+ * Workflow definition (PHASE6_CONTRACT §4 / §11.5). The Phase 1 shape (code / category / labels; from / to / action)
+ * plus optional engine fields — older clients ignore them. A transition = one `from` state + `action`; the same action
+ * from several states is several transitions.
+ */
 export const WorkflowState = z
-  .object({ code: z.string(), category: z.enum(WORKFLOW_STATE_CATEGORIES), labels: LanguageLabels })
+  .object({
+    code: WfCode,
+    category: z.enum(WORKFLOW_STATE_CATEGORIES),
+    labels: LanguageLabels,
+    /** #RRGGBB */
+    color: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional(),
+    /** Exactly one initial state (none = the first state, Phase 1 definitions) */
+    initial: z.boolean().optional(),
+    /** Terminal states have no outgoing transitions */
+    terminal: z.boolean().optional(),
+  })
   .meta({ id: 'WorkflowState' });
+export const WorkflowEvidence = z
+  .object({
+    photo: z.boolean().optional(),
+    gps: z.boolean().optional(),
+    signature: z.boolean().optional(),
+    comment: z.boolean().optional(),
+    /** Published form key whose values must be sent (formValues) */
+    form: z.string().max(64).optional(),
+  })
+  .strict()
+  .meta({ id: 'WorkflowEvidence' });
+export const WorkflowSideEffect = z
+  .object({
+    type: z.enum(['notify', 'createTask', 'startSla', 'webhook']),
+    /** notify: { to: OWNER | ACTOR | MANAGER, template }; createTask: { title, … }; startSla: { hours }; webhook: { event } */
+    config: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict()
+  .meta({ id: 'WorkflowSideEffect' });
 export const WorkflowTransition = z
-  .object({ from: z.string(), to: z.string(), action: z.string() })
+  .object({
+    from: WfCode,
+    to: WfCode,
+    action: WfAction,
+    labels: LanguageLabels.optional(),
+    /** Any-of permission keys; none = entity.<key>.update */
+    permissions: z.array(z.string().max(120)).max(20).optional(),
+    /** JSONLogic over { record, state, actor: { id }, today } */
+    guard: z.unknown().optional(),
+    evidence: WorkflowEvidence.optional(),
+    /** A comment is mandatory (e.g. reject / return) */
+    reasonRequired: z.boolean().optional(),
+    sideEffects: z.array(WorkflowSideEffect).max(10).optional(),
+    /** Approval rule key bound to this transition (§11.6); rules may also match by entity + action */
+    approvalRule: z.string().max(64).optional(),
+    /** Where the record goes when the approval is rejected (default: stays in `from`) */
+    rejectTo: WfCode.optional(),
+  })
   .meta({ id: 'WorkflowTransition' });
 export const WorkflowDefinition = z
-  .object({ states: z.array(WorkflowState).min(1), transitions: z.array(WorkflowTransition) })
+  .object({ states: z.array(WorkflowState).min(1).max(50), transitions: z.array(WorkflowTransition).max(200) })
   .meta({ id: 'WorkflowDefinition' });
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinition>;
 

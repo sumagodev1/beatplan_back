@@ -3,7 +3,7 @@
  * release catalogue are what the Super Admin / Org Admin will later edit. Runs as the schema owner.
  */
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../src/rbac/disclosure-version.js';
-import type { PrismaClient } from '../src/generated/prisma/client.js';
+import type { Prisma, PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_PLATFORM_SETTINGS } from '../src/platform/platform-settings.service.js';
 import { hashPassword } from '../src/security/password.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
@@ -19,6 +19,7 @@ import {
 } from './seed-catalogue.js';
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
+import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 
 export {
@@ -286,6 +287,22 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     create: { id: wfId, tenantId, key: 'visit', version: 1, isPublished: true, definition: VISIT_WORKFLOW },
     update: { definition: VISIT_WORKFLOW, isPublished: true },
   });
+  for (const w of DEFAULT_WORKFLOWS) {
+    const id = k(`workflow:${w.key}:1`);
+    await prisma.workflowDefinition.upsert({
+      where: { id },
+      create: {
+        id,
+        tenantId,
+        key: w.key,
+        version: 1,
+        isPublished: true,
+        definition: w.definition as unknown as Prisma.InputJsonValue,
+        labels: w.labels,
+      },
+      update: {},
+    });
+  }
 
   const customerIds: string[] = [];
   const n = input.customers ?? CUSTOMERS.length;

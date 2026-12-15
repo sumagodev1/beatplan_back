@@ -1040,7 +1040,8 @@ model TerminologyTerm {
   @@map("terminology_terms")
 }
 
-/// Minimal workflow store until the Workflow Engine (Phase 6). definition = { states:[...], transitions:[...] }.
+/// Published workflow versions (PHASE6 §4 / §11.5; A2.8 workflow_versions): one row per (key, version), the current
+/// one has is_published. definition = { states:[...], transitions:[...] } (contracts/bootstrap WorkflowDefinition).
 model WorkflowDefinition {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
@@ -1048,6 +1049,9 @@ model WorkflowDefinition {
   version     Int
   isPublished Boolean  @default(false) @map("is_published")
   definition  Json
+  labels      Json     @default("{}")
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String?
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, key, version])
@@ -1920,4 +1924,47 @@ model FormSubmission {
   @@index([tenantId, formKey, createdAt])
   @@index([tenantId, recordId])
   @@map("form_submissions")
+}
+
+/// Studio draft of a workflow (created on first edit; absent = the published version is the draft).
+model WorkflowDraft {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  key        String
+  labels     Json     @default("{}")
+  definition Json
+  dirty      Boolean  @default(true)
+  version    Int      @default(1)
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@map("workflow_drafts")
+}
+
+/// Transition history (append-only); idempotent on operation_id.
+model WorkflowTransitionLog {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  entityKey         String   @map("entity_key")
+  recordId          String   @map("record_id") @db.Uuid
+  workflowKey       String   @map("workflow_key")
+  workflowVersion   Int      @map("workflow_version")
+  action            String
+  fromState         String?  @map("from_state")
+  toState           String?  @map("to_state")
+  /// APPLIED | PENDING_APPROVAL | APPROVED | REJECTED
+  outcome           String
+  actorUserId       String?  @map("actor_user_id") @db.Uuid
+  comment           String?
+  evidence          Json     @default("{}")
+  submissionId      String?  @map("submission_id") @db.Uuid
+  approvalRequestId String?  @map("approval_request_id") @db.Uuid
+  operationId       String?  @map("operation_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, recordId, createdAt])
+  @@map("workflow_transitions_log")
 }

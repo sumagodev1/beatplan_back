@@ -410,7 +410,22 @@ export class FormsService {
     key: string,
     input: In<typeof FormSubmitRequest>,
   ) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+    return this.prisma.withTenant(auth.tenantId, (tx) => this.submitIn(tx, auth, authz, key, input));
+  }
+
+  /**
+   * Submission inside the caller's transaction (also used by workflow transitions with form evidence: `bound` = the
+   * record the transition is on, accepted for any form purpose).
+   */
+  async submitIn(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Pick<EffectiveAuthz, 'permissions'>,
+    key: string,
+    input: In<typeof FormSubmitRequest>,
+    bound?: { entityKey: string; recordId: string },
+  ) {
+    {
       // Idempotent replay: the same operationId returns the first result (same submitter only).
       const prior = await tx.formSubmission.findFirst({ where: { operationId: input.operationId } });
       if (prior) {
@@ -420,8 +435,10 @@ export class FormsService {
         return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
       }
       const { form, v } = await this.publishedIn(tx, key, input.formVersion);
-      let entityKey: string | null = null;
-      if (form.purpose === 'entity') {
+      let entityKey: string | null = bound?.entityKey ?? null;
+      if (bound) {
+        input = { ...input, recordId: bound.recordId };
+      } else if (form.purpose === 'entity') {
         if (!input.recordId) {
           throw new AppError('VALIDATION_FAILED', 'Choose the record', [{ path: 'recordId', code: 'REQUIRED' }]);
         }
@@ -480,7 +497,7 @@ export class FormsService {
         payload: { formKey: key, formVersion: v.version, purpose: form.purpose, recordId: s.recordId, entityKey },
       });
       return this.submissionView(s, await this.names(tx, [s.submittedBy]));
-    });
+    }
   }
 
   /** Submissions of a form in the caller's scope (form.submission.view; scope = the submitter). */

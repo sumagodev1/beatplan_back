@@ -34,6 +34,7 @@ import { HierarchyModule } from './hierarchy/hierarchy.module.js';
 import { MastersModule } from './masters/masters.module.js';
 import { EntitiesModule } from './entities/entities.module.js';
 import { FormsModule } from './forms/forms.module.js';
+import { WorkflowsModule } from './workflows/workflows.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
 @Module({
@@ -47,6 +48,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     MastersModule,
     EntitiesModule,
     FormsModule,
+    WorkflowsModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

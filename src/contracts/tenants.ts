@@ -103,7 +103,15 @@ export const TemplateBundle = z
         }),
       )
       .default([]),
-    workflows: z.array(z.object({ key: z.string().min(1).max(64), definition: WorkflowDefinition })).default([]),
+    workflows: z
+      .array(
+        z.object({
+          key: z.string().min(1).max(64),
+          labels: LanguageLabels.optional(),
+          definition: WorkflowDefinition,
+        }),
+      )
+      .default([]),
     roles: z
       .array(
         z.object({
