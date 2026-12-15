@@ -3,10 +3,35 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–3 done (tag `phase-03`, 2026-12-14). Phase 4 (roles, permissions, data scopes, login channel) is done on
-branch `phase-04-rbac`, pending merge to `main` (2026-12-16). Next: Phase 5 (dynamic hierarchy tree). See
-`../PROGRESS.md`, `../docs/GAPS.md`, the document index `../docs/generated/README.md` and the contracts
-`../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`, `PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`.
+Status: Phases 0–4 done (tag `phase-04`, 2026-12-15). Phase 5 (dynamic hierarchy tree) is done on branch
+`phase-05-hierarchy`, merge to `main` and tag `phase-05` pending (2026-12-15). Next: Phase 6 (metadata engines and
+configurable masters). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index `../docs/generated/README.md`, the
+plain-language engine description `../docs/generated/HIERARCHY_ENGINE.md` and the contracts
+`../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`, `PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`,
+`PHASE5_CONTRACT.md`.
+
+## What Phase 5 added (in plain words)
+
+* **Trees**: every organization has a reporting tree (`ORG_REPORTING`) and a territory tree (`TERRITORY`), each with
+  its own levels (names in English / Hindi / Marathi, depth limited by the plan) and nodes. A closure table answers
+  "everything under / above this node" in one lookup and is kept correct in the same transaction as every change.
+* **People placed on nodes with dates** (primary or secondary, from / to; back-dating needs `org.hierarchy.backdate`).
+  Moves close the old placement and open a new one; nothing is deleted. `reports_to_user_id` is now derived from the
+  reporting tree and read-only on `PATCH /admin/users/:id`; `POST /admin/users` can place the new person at once.
+* **Data scope from the trees**: team scope = people placed under the person's nodes (depth from the role); territory
+  scope uses the territory tree. Which keys open a tree is data (`permission_gates` `hierarchy.tree.<KEY>.view|manage`;
+  the territory tree also opens with `territory.node.*`).
+* **Quotas** (people per level / per node, child nodes, direct reports) on every write; `GET /admin/hierarchy/quotas/usage`.
+* **Restructuring** with preview then apply (add bottom level, insert middle level, collapse middle level, remove level),
+  single-use preview tokens, tree history and "as of a date" reads, integrity check / repair.
+* **Hourly `hierarchy.maintenance` job**: dated placements take effect after each organization's local midnight (with
+  catch-up), closure check and rebuild, derived reports-to.
+* `/auth/me` and mobile bootstrap carry the person's position (`hierarchy.reporting` / `hierarchy.territory`).
+* `PATCH /admin/users/:id` now requires `reason` and `version`. A deactivated person's phone gets 401
+  `ACCOUNT_INACTIVE`.
+* Migrations: `20261217100000_phase5_hierarchy` (builds the trees from Phase 4 reporting lines),
+  `20261218100000_phase5_review_fixes`, `20261219100000_phase5_territory_tree_gates`. Re-seed to get the DEMO trees
+  (India → West Zone → Maharashtra → Nashik Area → Nashik Team 1).
 
 ## What Phase 4 added (in plain words)
 
@@ -24,7 +49,7 @@ branch `phase-04-rbac`, pending merge to `main` (2026-12-16). Next: Phase 5 (dyn
 * **Several roles per person** (`PUT /admin/users/:id/roles`): permissions and channels are the union. No role
   switching. Nobody can give more than they hold, and the organization can never lose its last role manager.
 * **Data scope per permission** (Own, Reporting subtree with optional depth such as "direct reports only", Territory
-  subtree — same as reporting until Phase 5 — and Org). A wide scope from one role never applies to another role's
+  subtree — read from the territory tree since Phase 5 — and Org). A wide scope from one role never applies to another role's
   permissions. Rules: `../docs/generated/DATA_SCOPE_RULES.md`. Applied to users, devices, sessions, login history,
   exports, policies, audit trail and mobile sync pull.
 * **Policies** Organization → Role → Employee (attendance, visits, GPS / tracking, devices, beat plans, customer
@@ -120,14 +145,19 @@ npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
 npm run test:e2e                # mobile HTTP journey against real PostgreSQL
+npm run test:perf               # 50,000-node hierarchy stress test (not in the default suites; needs PostgreSQL, a few minutes)
 npm run build                   # compile to dist/
 npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.json and docs/ROLE_PERMISSION_CHANNEL_MATRIX.md,
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 4 (2026-12-16): lint and typecheck clean; 344 unit, 319 integration (run twice) and 2 e2e
-tests pass; build passes. `docs/openapi.json` has 132 paths. The mandatory authorization tests M.2 #1–#12 are in
-`test/integration/authz-m2.int-spec.ts`. (End of Phase 3: 186 unit, 218 integration, 111 paths.)
+Status at the end of Phase 5 (2026-12-15): lint and typecheck clean; 340 unit, 365 integration (run twice) and 2 e2e
+tests pass; build passes; `npm run test:perf` (two organizations × 50,111 nodes) keeps every restructure under 30 s
+(INSERT_MIDDLE_LEVEL about 6 s, REMOVE_LEVEL over 49,000 nodes about 4 s). `docs/openapi.json` has 154 paths. The
+mandatory authorization tests M.2 #1–#12 are in `test/integration/authz-m2.int-spec.ts`; Phase 5 suites are
+`test/integration/phase5-*.int-spec.ts` (structure, closure property tests, review regressions, security attack suite,
+territory access). (End of Phase 4: 344 unit, 319 integration, 132 paths. End of Phase 3: 186 unit, 218 integration,
+111 paths.)
 
 ## Scripts
 
@@ -138,6 +168,7 @@ tests pass; build passes. `docs/openapi.json` has 132 paths. The mandatory autho
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | full mobile HTTP journey against real PostgreSQL |
+| `test:perf` | hierarchy stress test with 50,000-node organizations (`test/perf/hierarchy-50k.perf-spec.ts`); prints timings, fails above 30 s per restructure |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
 | `openapi` | writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
 | `db:embedded` | local PostgreSQL 16 without Docker |
@@ -163,6 +194,8 @@ src/
   rbac/          permission catalogue, roles (state machine, versions, templates, channel confirmation), AuthzService
                  (effective permissions, channels, scope per permission, cached by version), ScopeService (SQL subtree),
                  PermissionGuard (default deny), navigation (`/me/navigation`)
+  hierarchy/     trees, levels, nodes, closure table, dated assignments, scope SQL, quotas, restructure preview / apply,
+                 history and "as of", integrity check, hourly maintenance job (see ../docs/generated/HIERARCHY_ENGINE.md)
   policy/        policy engine Organization → Role → Employee, policy fields as data, effective policy
   platform/      Super Admin boundary: platform auth (separate tables / audience / secret), app-version catalogue,
                  maintenance windows, platform users + roles, system settings, CSV exports, platform audit, PlatformGuard
@@ -229,7 +262,12 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   `/admin/roles/from-template`, `/:id/clone | confirm-channel | activate | deactivate | history`, `GET /admin/roles/matrix`,
   `GET /admin/role-templates`, `GET /admin/permissions`; policies `GET|PUT /admin/policies`,
   `/admin/roles/:id/policy-overrides`, `/admin/users/:id/policy-overrides`, `GET /admin/users/:id/effective-policy`;
-  `GET /admin/audit-logs` (+ `export.csv`); devices `GET /admin/devices`, `POST /admin/devices/:id/revoke | reactivate`;
+  `GET /admin/audit-logs` (+ `export.csv`); hierarchy `/admin/hierarchy/*`: `GET /trees`, `GET|POST|PATCH
+  /trees/:tree/levels[/:id]`, `GET /trees/:tree/nodes | full | history`, `GET|POST|PATCH|DELETE /nodes[/:id]`,
+  `POST /nodes/:id/move`, `GET /nodes/:id/descendants | ancestors | assignments` (`?asOf=`), `POST /assignments`,
+  `POST /assignments/:id/end`, `POST /users/:id/transfer`, `GET /users/:id/assignments`, `GET /unplaced`,
+  `GET /quotas/usage`, `POST /trees/:tree/restructure/preview | apply`, `GET /restructure-operations/:id`,
+  `POST /trees/:tree/integrity-check`; devices `GET /admin/devices`, `POST /admin/devices/:id/revoke | reactivate`;
   `GET /admin/sessions`, `POST /admin/sessions/:id/revoke`; `GET /admin/entitlements`; `GET /admin/support-access` + revoke
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
