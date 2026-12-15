@@ -19,6 +19,7 @@ import {
 } from './seed-catalogue.js';
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
+import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -237,11 +238,13 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     });
   }
   // Phase 5 trees with the seeded people placed (admin above manager above field in both trees, so the manager's
-  // REPORTING_SUBTREE / TERRITORY_SUBTREE sees the field user). reports_to_user_id is derived from the tree; the seed
-  // writes the same values the derivation gives.
+  // REPORTING_SUBTREE / TERRITORY_SUBTREE sees the field user). reports_to_user_id is DERIVED from the tree by the same
+  // SQL the API uses (review L10), for the seeded people, in the organization's timezone.
   const { nodeIds } = await seedHierarchy(prisma, tenantId, k, userIds, input.hierarchy ?? 'compact');
-  await prisma.user.update({ where: { id: userIds.field! }, data: { reportsToUserId: userIds.manager! } });
-  await prisma.user.update({ where: { id: userIds.manager! }, data: { reportsToUserId: userIds.admin! } });
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+    await recomputeReportsTo(tx, { userIds: Object.values(userIds).filter((x): x is string => !!x) });
+  });
   const userId = userIds.field!;
   const roleId = roleIds.FIELD_EMPLOYEE!;
   if (input.domain) {

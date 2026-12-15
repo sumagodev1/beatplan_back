@@ -104,8 +104,8 @@ export async function seedHierarchy(
     // Wipe (dev / test only; the owner connection bypasses the append-only grants of the API role).
     for (const table of [
       'restructure_previews',
-      'restructure_operations',
       'hierarchy_versions',
+      'restructure_operations',
       'hierarchy_node_history',
       'node_user_assignments',
       'hierarchy_closure',

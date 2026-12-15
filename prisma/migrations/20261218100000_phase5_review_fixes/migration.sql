@@ -71,3 +71,19 @@ UPDATE "node_user_assignments" a
    AND (a."effective_to" IS NULL OR a."effective_to" >= (now() AT TIME ZONE t."timezone")::date);
 ALTER TABLE "node_user_assignments" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "users" FORCE ROW LEVEL SECURITY;
+
+-- ───────────────────────────── navigation: Phase 5 web routes ─────────────────────────────
+-- The tree builder (/org/hierarchy, + assignments, restructure) and the territory tree (/org/territories, part of the
+-- hierarchy since Phase 5: hierarchy.node.view OR territory.node.view) — the rows a migrated database must carry
+-- (prisma/seed-rbac.ts NAVIGATION is the source; generated with scripts/gen-rbac-sql.ts navigation).
+INSERT INTO "navigation_items" ("key", "surface", "parent_key", "labels", "icon", "route", "order", "permission_keys", "module_key", "updated_at") VALUES
+  ('org.customers', 'WEB_ORG', NULL, '{"en":"Customers & territory","hi":"ग्राहक और क्षेत्र","mr":"ग्राहक आणि क्षेत्र"}'::jsonb, NULL, NULL, 30, ARRAY[]::TEXT[], NULL, CURRENT_TIMESTAMP),
+  ('org-territories', 'WEB_ORG', 'org.customers', '{"en":"Territories","hi":"क्षेत्र","mr":"क्षेत्रे"}'::jsonb, 'Waypoints', '/org/territories', 20, ARRAY['hierarchy.node.view', 'territory.node.view']::TEXT[], NULL, CURRENT_TIMESTAMP),
+  ('org.people', 'WEB_ORG', NULL, '{"en":"People & hierarchy","hi":"लोग और पदानुक्रम","mr":"लोक आणि पदानुक्रम"}'::jsonb, NULL, NULL, 40, ARRAY[]::TEXT[], NULL, CURRENT_TIMESTAMP),
+  ('org-hierarchy', 'WEB_ORG', 'org.people', '{"en":"Hierarchy builder","hi":"पदानुक्रम बिल्डर","mr":"पदानुक्रम बिल्डर"}'::jsonb, 'Network', '/org/hierarchy', 20, ARRAY['hierarchy.node.view']::TEXT[], NULL, CURRENT_TIMESTAMP),
+  ('org-assign', 'WEB_ORG', 'org.people', '{"en":"Node assignments","hi":"नोड असाइनमेंट","mr":"नोड नेमणुका"}'::jsonb, 'UserCog', '/org/hierarchy/assignments', 30, ARRAY['hierarchy.assignment.manage', 'hierarchy.node.view']::TEXT[], NULL, CURRENT_TIMESTAMP),
+  ('org-restructure', 'WEB_ORG', 'org.people', '{"en":"Restructuring","hi":"पुनर्गठन","mr":"पुनर्रचना"}'::jsonb, 'GitFork', '/org/hierarchy/restructure', 40, ARRAY['hierarchy.restructure.execute']::TEXT[], NULL, CURRENT_TIMESTAMP)
+ON CONFLICT ("surface", "key") DO UPDATE SET
+  "parent_key" = EXCLUDED."parent_key", "labels" = EXCLUDED."labels", "icon" = EXCLUDED."icon", "route" = EXCLUDED."route",
+  "order" = EXCLUDED."order", "permission_keys" = EXCLUDED."permission_keys", "module_key" = EXCLUDED."module_key",
+  "updated_at" = CURRENT_TIMESTAMP;

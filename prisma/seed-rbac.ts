@@ -1189,7 +1189,9 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'org.customers',
     icon: 'Waypoints',
     route: '/org/territories',
-    perms: ['territory.node.view'],
+    // Phase 5: the territory TREE is part of the hierarchy (TERRITORY tree in the tree builder); territory.node.view
+    // stays for the Phase 9 territory screens (map, outlet mapping)
+    perms: ['hierarchy.node.view', 'territory.node.view'],
   }),
   N('WEB_ORG', 'org-territory-map', L('Territory map', 'क्षेत्र नक्शा', 'क्षेत्र नकाशा'), {
     parent: 'org.customers',

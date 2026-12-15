@@ -122,9 +122,10 @@ export class AdminController {
   @Patch('users/:id')
   @ApiOperation({
     summary:
-      'Edit a user: name, e-mail, status (INACTIVE needs employee.record.deactivate, revokes sessions), manager ' +
-      '(reportsToUserId — interim scope source; cycle → 400 details.reason CYCLE). version → 409 VERSION_CONFLICT; ' +
-      'out of scope → 404',
+      'Edit a user: name, e-mail, status (INACTIVE needs employee.record.deactivate, revokes sessions; reactivation ' +
+      "→ 409 QUOTA_EXCEEDED when the person's placements would break a hierarchy quota). reportsToUserId is " +
+      'derived from the hierarchy tree: sending it → 400 READ_ONLY_FIELD (use POST ' +
+      '/admin/hierarchy/users/:id/transfer). version → 409 VERSION_CONFLICT; out of scope → 404',
   })
   @ApiZodBody('AdminUserUpdateRequest')
   @ApiEnvelope('AdminUserDetail')

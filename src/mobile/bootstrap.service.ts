@@ -90,7 +90,6 @@ export class LocationDisclosureService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly disclosure: DisclosureService,
-    private readonly hierarchy: HierarchyService,
   ) {}
 
   async accept(auth: AuthContext, textVersion: string) {
