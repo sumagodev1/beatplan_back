@@ -28,7 +28,10 @@ import { LevelSettings } from '../contracts/hierarchy.js';
 import { Prisma, type Tenant } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { AuthzService } from '../rbac/authz.service.js';
-import { PERM } from '../rbac/permission-keys.js';
+import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
+import { permissionAllowsChannel } from '../rbac/channel.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { PERM, TREE_ACTION_BASE, type TreeAction, treeGate } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { assertLevelCount, guardQuotas, quotaUsage, treeViolations } from './hierarchy-quotas.js';
@@ -188,6 +191,8 @@ export class HierarchyService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly config: TenantConfigService,
+    private readonly gates: GatesService,
+    private readonly catalogue: PermissionCatalogueService,
   ) {}
 
   // ───────────────────────────── plumbing ─────────────────────────────
@@ -216,6 +221,59 @@ export class HierarchyService {
 
   visible(auth: AuthContext, key: string): Visible {
     return this.scope.visible(auth, key);
+  }
+
+  /**
+   * Keys of the request's actor that open `treeKey` for `action` (PHASE5_CONTRACT §11): the tree's platform gate
+   * (`hierarchy.tree.<KEY>.<action>`; no gate → the hierarchy key alone), held AND allowed on the request channel.
+   * Empty = no access to that tree (default-deny).
+   */
+  async heldTreeKeys(treeKey: string, action: TreeAction): Promise<{ held: string[]; anyOf: readonly string[] }> {
+    const gate = await this.gates.anyOf(treeGate(treeKey, action));
+    const anyOf = gate.length ? gate : [TREE_ACTION_BASE[action]];
+    const req = RequestContext.get();
+    const scopes = req?.scopes;
+    if (!scopes) return { held: [], anyOf };
+    const cat = await this.catalogue.load();
+    const channel = req?.channel ?? 'WEB';
+    const held = anyOf.filter((k) => {
+      const e = cat.byKey.get(k);
+      return scopes.has(k) && !!e && permissionAllowsChannel(e.channel, channel);
+    });
+    return { held, anyOf };
+  }
+
+  /**
+   * Data scope for `action` on `treeKey`: the broadest scope among the held keys that open THAT tree (per permission,
+   * CR-006 — a key that does not open the tree never contributes). No such key → 403 FORBIDDEN (`notFound`: 404, for
+   * routes addressed by a node id — no existence oracle across trees).
+   */
+  async treeVisible(
+    auth: AuthContext,
+    treeKey: string,
+    action: TreeAction,
+    denied: 'forbidden' | 'notFound' = 'forbidden',
+  ): Promise<Visible> {
+    const { held, anyOf } = await this.heldTreeKeys(treeKey, action);
+    if (!held.length) {
+      if (denied === 'notFound') throw new AppError('NOT_FOUND', 'Node not found');
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+        permission: anyOf[0],
+        anyOf: [...anyOf],
+        treeKey,
+      });
+    }
+    return this.scope.visible(auth, held, 'any');
+  }
+
+  /** Visible scope per tree the caller may view (tree-less lists show only those trees). */
+  async viewableTrees<T extends { key: string }>(auth: AuthContext, trees: T[]): Promise<{ tree: T; v: Visible }[]> {
+    const out: { tree: T; v: Visible }[] = [];
+    for (const tree of trees) {
+      const { held } = await this.heldTreeKeys(tree.key, 'view');
+      if (held.length) out.push({ tree, v: this.scope.visible(auth, held, 'any') });
+    }
+    return out;
   }
 
   /** Whole-tree actions (levels, restructure, integrity) need the ORG scope for their permission. */
@@ -343,13 +401,15 @@ export class HierarchyService {
 
   // ───────────────────────────── reads ─────────────────────────────
 
-  /** Trees; nodeCount counts only nodes in the caller's node scope (security audit M3). */
+  /**
+   * Trees the caller may view (§11: TERRITORY also via territory.node.view); nodeCount counts only nodes in the
+   * caller's node scope for that tree (security audit M3).
+   */
   listTrees(auth: AuthContext) {
     return this.run(auth, async ({ tx, tenant }) => {
-      const v = this.visible(auth, PERM.hierarchyView);
       const trees = await tx.hierarchyTree.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
       const out = [];
-      for (const t of trees) {
+      for (const { tree: t, v } of await this.viewableTrees(auth, trees)) {
         const [c] = await tx.$queryRaw<{ levels: number; nodes: number }[]>`
           SELECT (SELECT count(*)::int FROM hierarchy_levels l WHERE l.tree_key = ${t.key} AND l.removed_at IS NULL) AS levels,
                  (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.tree_key = ${t.key} AND n.deleted_at IS NULL
@@ -422,8 +482,9 @@ export class HierarchyService {
 
   listLevels(auth: AuthContext, treeKey: string) {
     return this.run(auth, async ({ tx }) => {
+      const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
-      return this.levelViews(tx, treeKey, undefined, this.visible(auth, PERM.hierarchyView));
+      return this.levelViews(tx, treeKey, undefined, v);
     });
   }
 
@@ -435,8 +496,8 @@ export class HierarchyService {
 
   listNodes(auth: AuthContext, treeKey: string, q: z.infer<typeof NodeListQuery>) {
     return this.run(auth, async ({ tx }) => {
+      const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
-      const v = this.visible(auth, PERM.hierarchyView);
       const like = q.search ? `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
       const where = Prisma.sql`WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL
         AND ${this.scope.nodeSql(v, treeKey, Prisma.sql`n.id`)}
@@ -484,9 +545,21 @@ export class HierarchyService {
     return node;
   }
 
+  /**
+   * Node by id for a node action (§11): 404 when missing, in a tree the caller may not use for `action`, or outside
+   * the scope of the key(s) that open that tree.
+   */
+  async treeNode(ctx: Ctx, id: string, action: TreeAction) {
+    const node = await ctx.tx.hierarchyNode.findFirst({ where: { id, deletedAt: null } });
+    if (!node) throw new AppError('NOT_FOUND', 'Node not found');
+    const v = await this.treeVisible(ctx.auth, node.treeKey, action, 'notFound');
+    await this.scope.assertNodeVisible(ctx.tx, v, node.treeKey, node.id);
+    return { node, v };
+  }
+
   getNode(auth: AuthContext, id: string) {
     return this.run(auth, async (ctx) => {
-      await this.visibleNode(ctx, id, PERM.hierarchyView);
+      await this.treeNode(ctx, id, 'view');
       return this.nodeDetail(ctx.tx, id);
     });
   }
@@ -505,7 +578,7 @@ export class HierarchyService {
   private async traversalStart(ctx: Ctx, id: string, asOf: IsoDay | undefined) {
     const node = await ctx.tx.hierarchyNode.findFirst({ where: { id } });
     if (!node) throw new AppError('NOT_FOUND', 'Node not found');
-    const v = this.visible(ctx.auth, PERM.hierarchyView);
+    const v = await this.treeVisible(ctx.auth, node.treeKey, 'view', 'notFound');
     if (node.deletedAt) {
       if (!asOf || v.scope !== 'ORG') throw new AppError('NOT_FOUND', 'Node not found');
     } else {
@@ -595,12 +668,12 @@ export class HierarchyService {
 
   /**
    * Whole tree for the builder, paged by (level, id) keyset (`cursor` = "levelOrder:id"); `levelId` limits to one
-   * level (lazy expand of 50k-node trees). `asOf` reads the structure history. Scoped by hierarchy.node.view.
+   * level (lazy expand of 50k-node trees). `asOf` reads the structure history. Scoped by the key(s) opening the tree.
    */
   fullTree(auth: AuthContext, treeKey: string, q: z.infer<typeof FullTreeQuery>) {
     return this.run(auth, async ({ tx }) => {
+      const v = await this.treeVisible(auth, treeKey, 'view');
       const tree = await this.tree(tx, treeKey);
-      const v = this.visible(auth, PERM.hierarchyView);
       const levels = await this.levelViews(tx, treeKey, undefined, v);
       let after: { order: number; id: string } | null = null;
       if (q.cursor) {
@@ -647,7 +720,7 @@ export class HierarchyService {
 
   nodeAssignments(auth: AuthContext, nodeId: string, asOf?: IsoDay) {
     return this.run(auth, async (ctx) => {
-      await this.visibleNode(ctx, nodeId, PERM.hierarchyView);
+      await this.treeNode(ctx, nodeId, 'view');
       const rows = await ctx.tx.$queryRaw<AssignmentRow[]>`${ASSIGNMENT_SELECT}
         WHERE a.node_id = ${nodeId}::uuid AND ${validOn('a', asOf)}
         ORDER BY a.is_primary DESC, u.full_name, a.id`;
@@ -655,13 +728,24 @@ export class HierarchyService {
     });
   }
 
+  /**
+   * Assignment history of a person (§11): only trees the caller may view, and of those only the trees whose key scope
+   * covers the person (an explicit `treeKey` the caller may not view → 403). Person visible in none → 404.
+   */
   userAssignments(auth: AuthContext, userId: string, treeKey?: string) {
     return this.run(auth, async ({ tx }) => {
+      const explicit = treeKey ? await this.treeVisible(auth, treeKey, 'view') : null;
       const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
-      await this.scope.assertVisible(tx, this.visible(auth, PERM.hierarchyView), userId);
+      const candidates =
+        treeKey && explicit
+          ? [{ tree: { key: treeKey }, v: explicit }]
+          : await this.viewableTrees(auth, await tx.hierarchyTree.findMany({ select: { key: true } }));
+      const trees: string[] = [];
+      for (const c of candidates) if (await this.scope.isVisible(tx, c.v, userId)) trees.push(c.tree.key);
+      if (!trees.length) throw new AppError('NOT_FOUND', 'User not found');
       const rows = await tx.$queryRaw<AssignmentRow[]>`${ASSIGNMENT_SELECT}
-        WHERE a.user_id = ${userId}::uuid ${treeKey ? Prisma.sql`AND a.tree_key = ${treeKey}` : Prisma.empty}
+        WHERE a.user_id = ${userId}::uuid AND a.tree_key = ANY(${trees}::text[])
         ORDER BY a.tree_key, a.effective_from DESC, a.created_at DESC`;
       return rows.map(assignmentView);
     });
@@ -698,13 +782,15 @@ export class HierarchyService {
     });
   }
 
-  /** Quota panel; counts and busiest / widest node limited to the caller's node scope (security audit M3, M9). */
+  /**
+   * Quota panel of the trees the caller may view (§11); counts and busiest / widest node limited to the caller's node
+   * scope for that tree (security audit M3, M9).
+   */
   quotasUsage(auth: AuthContext) {
     return this.run(auth, async ({ tx, tenant }) => {
-      const v = this.visible(auth, PERM.hierarchyView);
       const trees = await tx.hierarchyTree.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
       const out = [];
-      for (const t of trees) {
+      for (const { tree: t, v } of await this.viewableTrees(auth, trees)) {
         const levels = await quotaUsage(tx, t.key, this.scope.nodeSql(v, t.key, Prisma.sql`n.id`));
         out.push({ treeKey: t.key, maxLevels: tenant.maxHierarchyLevels, levelsUsed: levels.length, levels });
       }
@@ -720,8 +806,8 @@ export class HierarchyService {
    */
   history(auth: AuthContext, treeKey: string, page: number, pageSize: number) {
     return this.run(auth, async ({ tx }) => {
+      const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
-      const v = this.visible(auth, PERM.hierarchyView);
       const filter =
         v.scope === 'ORG'
           ? Prisma.sql`TRUE`
@@ -1062,10 +1148,10 @@ export class HierarchyService {
   }
 
   /** Parent of a create / move: 404 when unknown, in another tree or outside the caller's scope (audit L2). */
-  private async parentNode(ctx: Ctx, id: string, treeKey: string, key: string) {
+  private async parentNode(ctx: Ctx, id: string, treeKey: string, v: Visible) {
     const parent = await ctx.tx.hierarchyNode.findFirst({ where: { id, deletedAt: null } });
     if (!parent || parent.treeKey !== treeKey) throw new AppError('NOT_FOUND', 'Parent node not found');
-    await this.scope.assertNodeVisible(ctx.tx, this.visible(ctx.auth, key), treeKey, parent.id);
+    await this.scope.assertNodeVisible(ctx.tx, v, treeKey, parent.id);
     return parent;
   }
 
@@ -1073,12 +1159,12 @@ export class HierarchyService {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
       const treeKey = input.treeKey;
+      const v = await this.treeVisible(auth, treeKey, 'manage');
       await this.lock(ctx);
       await this.tree(tx, treeKey);
-      const v = this.visible(auth, PERM.hierarchyNodeManage);
       let parent = null;
       if (input.parentId) {
-        parent = await this.parentNode(ctx, input.parentId, treeKey, PERM.hierarchyNodeManage);
+        parent = await this.parentNode(ctx, input.parentId, treeKey, v);
         if (parent.status !== 'ACTIVE') {
           throw new AppError('VALIDATION_FAILED', 'The parent node is inactive', [
             { path: 'parentId', message: 'inactive node', reason: 'PARENT_INACTIVE' },
@@ -1153,7 +1239,7 @@ export class HierarchyService {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
       await this.lock(ctx);
-      const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
+      const { node } = await this.treeNode(ctx, id, 'manage');
       if (node.version !== input.version) throw this.versionConflict(node.version);
       if (input.status === 'INACTIVE' && node.status !== 'INACTIVE') {
         const [busy] = await tx.$queryRaw<{ kids: number; people: number }[]>`
@@ -1221,9 +1307,8 @@ export class HierarchyService {
       async (ctx) => {
         const { tx } = ctx;
         await this.lock(ctx);
-        const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
+        const { node, v } = await this.treeNode(ctx, id, 'manage');
         if (node.version !== input.version) throw this.versionConflict(node.version);
-        const v = this.visible(auth, PERM.hierarchyNodeManage);
         if (input.newParentId === node.parentId) {
           throw new AppError('VALIDATION_FAILED', 'The node already sits there', [
             { path: 'newParentId', message: 'same parent', reason: 'SAME_PARENT' },
@@ -1231,7 +1316,7 @@ export class HierarchyService {
         }
         let newParentCode: string | null = null;
         if (input.newParentId) {
-          const p = await this.parentNode(ctx, input.newParentId, node.treeKey, PERM.hierarchyNodeManage);
+          const p = await this.parentNode(ctx, input.newParentId, node.treeKey, v);
           newParentCode = p.code;
           if (p.status !== 'ACTIVE') {
             throw new AppError('VALIDATION_FAILED', 'The new parent is inactive', [
@@ -1298,7 +1383,7 @@ export class HierarchyService {
     return this.run(auth, async (ctx) => {
       const { tx } = ctx;
       await this.lock(ctx);
-      const node = await this.visibleNode(ctx, id, PERM.hierarchyNodeManage);
+      const { node } = await this.treeNode(ctx, id, 'manage');
       if (node.version !== input.version) throw this.versionConflict(node.version);
       const [busy] = await tx.$queryRaw<{ kids: number; people: number }[]>`
         SELECT (SELECT count(*)::int FROM hierarchy_nodes c WHERE c.parent_id = ${id}::uuid AND c.deleted_at IS NULL) AS kids,

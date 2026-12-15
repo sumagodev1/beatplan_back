@@ -1073,6 +1073,18 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
   },
   { key: 'mobile.visit.edit', anyOf: ['visit.record.create'], description: 'Visit steps (push UPDATE / ACTION)' },
   { key: 'mobile.attendance.mark', anyOf: ['att.record.mark'], description: 'Mark attendance (push)' },
+  // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
+  // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
+  {
+    key: 'hierarchy.tree.TERRITORY.view',
+    anyOf: ['hierarchy.node.view', 'territory.node.view'],
+    description: 'Territory tree reads (/admin/hierarchy trees, levels, nodes, traversal, history, quotas)',
+  },
+  {
+    key: 'hierarchy.tree.TERRITORY.manage',
+    anyOf: ['hierarchy.node.manage', 'territory.node.manage'],
+    description: 'Territory tree node writes (create, edit, move, delete)',
+  },
 ];
 
 /** Navigation surfaces: portal permission that opens the surface + item cap (mobile: 4 tabs, rest → drawer). */

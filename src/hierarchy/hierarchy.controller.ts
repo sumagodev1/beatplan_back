@@ -26,8 +26,8 @@ import { Idempotent, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged, paginated } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { RequirePermissions } from '../rbac/decorators.js';
-import { PERM } from '../rbac/permission-keys.js';
+import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
+import { PERM, TREE_ACTION_ANY } from '../rbac/permission-keys.js';
 import { HierarchyService } from './hierarchy.service.js';
 import { RestructureService } from './restructure.service.js';
 
@@ -35,7 +35,10 @@ const tree = (v: string) => parseOrThrow(HierarchyTreeKey, v, 'Unknown tree key'
 
 /**
  * PHASE5_CONTRACT §7 — `/admin/hierarchy/*`. Reads hierarchy.node.view (node lists scoped by its data scope); node
- * writes hierarchy.node.manage; levels hierarchy.level.manage; people hierarchy.assignment.manage; restructure and
+ * writes hierarchy.node.manage. On the TERRITORY tree territory.node.view / territory.node.manage open the same reads /
+ * node writes (§11, platform gates hierarchy.tree.<KEY>.<view|manage>): the decorators are the coarse any-of check, the
+ * service resolves the tree's gate and uses the scope of the held key(s) of THAT tree; tree-less lists only return
+ * the trees the caller may view. Unplaced people and restructure operations stay hierarchy.node.view. Levels hierarchy.level.manage; people hierarchy.assignment.manage; restructure and
  * the integrity check hierarchy.restructure.execute (organization-wide scope). Every write needs a reason and is
  * audited.
  */
@@ -50,7 +53,7 @@ export class HierarchyController {
   ) {}
 
   @Get('trees')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Hierarchy trees with version, level / node counts and the plan level limit' })
   @ApiEnvelope('HierarchyTreeList')
   trees(@Auth() auth: AuthContext) {
@@ -58,7 +61,7 @@ export class HierarchyController {
   }
 
   @Get('trees/:tree/levels')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Live levels of a tree (order, 1-based position, settings, draft, counts)' })
   @ApiEnvelope('HierarchyLevelList')
   levels(@Auth() auth: AuthContext, @Param('tree') treeKey: string) {
@@ -99,7 +102,7 @@ export class HierarchyController {
   }
 
   @Get('trees/:tree/nodes')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Nodes (paged; parentId / root / levelId / status / search), within the caller scope' })
   @ApiQuery({ name: 'parentId', required: false })
   @ApiQuery({ name: 'root', required: false, enum: ['true', 'false'] })
@@ -116,7 +119,7 @@ export class HierarchyController {
   }
 
   @Get('trees/:tree/full')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({
     summary:
       'Whole tree for the builder, keyset-paged by (level, id): cursor = nextCursor; levelId = one level only ' +
@@ -132,7 +135,7 @@ export class HierarchyController {
   }
 
   @Get('trees/:tree/history')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({
     summary:
       'Tree version log, newest first (paged): action + params (i18n) + English summary. Non-organization-wide ' +
@@ -199,7 +202,7 @@ export class HierarchyController {
   }
 
   @Get('nodes/:id')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Node with breadcrumb (ancestors root first), child and assignment counts' })
   @ApiEnvelope('HierarchyNodeDetail')
   node(@Auth() auth: AuthContext, @Param('id') id: string) {
@@ -209,7 +212,7 @@ export class HierarchyController {
   @Post('nodes')
   @HttpCode(200)
   @Idempotent()
-  @RequirePermissions(PERM.hierarchyNodeManage)
+  @RequireAnyPermission(...TREE_ACTION_ANY.manage)
   @ApiOperation({
     summary:
       'Create a node (level = the next level below the parent unless given; 409 QUOTA_EXCEEDED maxChildNodes; ' +
@@ -222,7 +225,7 @@ export class HierarchyController {
   }
 
   @Patch('nodes/:id')
-  @RequirePermissions(PERM.hierarchyNodeManage)
+  @RequireAnyPermission(...TREE_ACTION_ANY.manage)
   @ApiOperation({ summary: 'Edit name, code, labels, metadata, status (INACTIVE only when empty). version → 409' })
   @ApiZodBody('HierarchyNodeUpdateRequest')
   @ApiEnvelope('HierarchyNodeDetail')
@@ -232,7 +235,7 @@ export class HierarchyController {
 
   @Post('nodes/:id/move')
   @HttpCode(200)
-  @RequirePermissions(PERM.hierarchyNodeManage)
+  @RequireAnyPermission(...TREE_ACTION_ANY.manage)
   @ApiOperation({
     summary:
       'Re-parent a subtree (400 CYCLE, 409 INVALID_TRANSITION LEVEL_MISMATCH, 409 QUOTA_EXCEEDED); closure ' +
@@ -245,7 +248,7 @@ export class HierarchyController {
   }
 
   @Delete('nodes/:id')
-  @RequirePermissions(PERM.hierarchyNodeManage)
+  @RequireAnyPermission(...TREE_ACTION_ANY.manage)
   @ApiOperation({ summary: 'Delete an empty leaf node (soft delete; history kept). Body { reason, version }' })
   @ApiZodBody('HierarchyNodeDeleteRequest')
   @ApiEnvelope('HierarchyNodeDeleted')
@@ -254,7 +257,7 @@ export class HierarchyController {
   }
 
   @Get('nodes/:id/descendants')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({
     summary:
       'Traversal down (depth = max distance; asOf = structure on that date), only nodes in the caller scope; ' +
@@ -271,7 +274,7 @@ export class HierarchyController {
   }
 
   @Get('nodes/:id/ancestors')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({
     summary:
       'Traversal up, root first (asOf = structure on that date); only ancestors inside the caller scope (names ' +
@@ -284,7 +287,7 @@ export class HierarchyController {
   }
 
   @Get('nodes/:id/assignments')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'People on a node valid on asOf (default today)' })
   @ApiQuery({ name: 'asOf', required: false })
   @ApiEnvelope('HierarchyAssignmentList')
@@ -333,7 +336,7 @@ export class HierarchyController {
   }
 
   @Get('users/:id/assignments')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Assignment history of a person (all trees or one), newest first' })
   @ApiQuery({ name: 'treeKey', required: false })
   @ApiEnvelope('HierarchyAssignmentList')
@@ -355,7 +358,7 @@ export class HierarchyController {
   }
 
   @Get('quotas/usage')
-  @RequirePermissions(PERM.hierarchyView)
+  @RequireAnyPermission(...TREE_ACTION_ANY.view)
   @ApiOperation({ summary: 'Per tree and level: nodes and people used vs quota limits (quota panel)' })
   @ApiEnvelope('HierarchyQuotaUsage')
   quotas(@Auth() auth: AuthContext) {
