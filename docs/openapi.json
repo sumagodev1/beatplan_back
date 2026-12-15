@@ -18559,6 +18559,11 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "policyOverrides": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             },
             "required": [
@@ -18566,8 +18571,14 @@
               "masterLists",
               "masterValues",
               "workflows",
-              "roles"
+              "roles",
+              "policyOverrides"
             ]
+          },
+          "revokedSessions": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           },
           "warnings": {
             "type": "array",
@@ -18580,6 +18591,7 @@
           "restoredFromVersion",
           "configVersion",
           "restored",
+          "revokedSessions",
           "warnings"
         ]
       },
