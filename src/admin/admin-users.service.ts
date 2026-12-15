@@ -3,7 +3,6 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { assertExportSize } from '../common/export/csv.js';
 import { ScopeService } from '../rbac/scope.service.js';
-import { wouldCycle } from '../rbac/scope.js';
 import type { z } from 'zod';
 import type { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -11,17 +10,32 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import type { Prisma, User } from '../generated/prisma/client.js';
+import { Prisma, type User } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../saas/entitlements.js';
 import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
 import { interimLevelSource } from '../saas/usage.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
-import { AuthzService, GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
+import {
+  AuthzService,
+  type EffectiveAuthz,
+  GRANTING_ROLE_STATUSES,
+  SCOPE_BREADTH,
+  type TenantRef,
+} from '../rbac/authz.service.js';
+import { keepRoleManagers } from '../rbac/role-managers.js';
 import { PERM } from '../rbac/permission-keys.js';
 import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
 import type { Role } from '../generated/prisma/client.js';
+
+/** Masks digit runs of a free-text search before it is written to the audit trail (a phone number, review L-8). */
+export function maskSearch(search: string | undefined): string | undefined {
+  if (!search) return search;
+  return search.replace(/\d{4,}/g, (d) => `${'*'.repeat(d.length - 2)}${d.slice(-2)}`);
+}
+
+const EXPORT_CHUNK = 1000;
 
 /**
  * Minimal Org Admin user creation with the Phase 3 quota checks (the full user module — invitations, edit,
@@ -43,35 +57,70 @@ export class AdminUsersService {
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
   ) {}
 
-  /** The actor's effective authorization (fresh from the database; never from the token). */
-  private async actorAuthz(auth: AuthContext) {
-    const tenant = await this.tenants.findById(auth.tenantId);
-    if (!tenant) throw new AppError('UNAUTHENTICATED', 'Unknown organization');
-    return this.prisma.withTenant(auth.tenantId, (tx) => this.authz.resolve(tx, tenant, auth.userId));
-  }
-
   /**
-   * No privilege escalation: an actor without role.record.manage may only give roles whose permissions they hold
-   * themselves (403 FORBIDDEN details.permission = first key they lack).
+   * Privilege rules for callers WITHOUT role.record.manage (role managers are bounded only by the last-role-manager
+   * guard). Every role given must hold only permissions the actor holds (403 FORBIDDEN details.permission) and a data
+   * scope no broader than the actor's (403 FORBIDDEN details.reason SCOPE_ESCALATION, H-1 / H3).
    */
-  private async assertNoEscalation(auth: AuthContext, roles: Pick<Role, 'permissionKeys'>[]) {
-    const mine = await this.actorAuthz(auth);
-    if (mine.permissions.has(PERM.roleManage)) return;
+  private assertGrantable(actor: EffectiveAuthz, roles: Pick<Role, 'permissionKeys' | 'dataScope'>[]) {
+    if (actor.permissions.has(PERM.roleManage)) return;
     for (const r of roles) {
-      const lacking = r.permissionKeys.find((k) => !mine.permissions.has(k));
+      const lacking = r.permissionKeys.find((k) => !actor.permissions.has(k));
       if (lacking) {
         throw new AppError('FORBIDDEN', 'You cannot give a role with permissions you do not have', {
           permission: lacking,
         });
       }
+      if (SCOPE_BREADTH[r.dataScope] > SCOPE_BREADTH[actor.dataScope]) {
+        throw new AppError('FORBIDDEN', 'You cannot give a role that sees more than you do', {
+          reason: 'SCOPE_ESCALATION',
+          dataScope: r.dataScope,
+          permission: PERM.roleManage,
+        });
+      }
     }
   }
 
-  private async detailOf(
+  /**
+   * Target-subset rule (H-2): without role.record.manage you may only change users whose effective permissions are a
+   * subset of yours and whose scope is not broader than yours (403 FORBIDDEN details.permission / details.reason
+   * SCOPE_ESCALATION), and never your own role set (403 details.reason OWN_ROLES).
+   */
+  private async assertMayManage(
     tx: Tx,
-    tenant: { id: string; authzVersion: number; entitlementVersion: number },
-    user: User,
-  ): Promise<AdminUserDetail> {
+    tenant: TenantRef,
+    auth: AuthContext,
+    actor: EffectiveAuthz,
+    targetUserId: string,
+    opts: { roles?: boolean } = {},
+  ) {
+    if (actor.permissions.has(PERM.roleManage)) return;
+    if (targetUserId === auth.userId) {
+      if (opts.roles) {
+        throw new AppError('FORBIDDEN', 'You cannot change your own roles', {
+          reason: 'OWN_ROLES',
+          permission: PERM.roleManage,
+        });
+      }
+      return;
+    }
+    const target = await this.authz.resolve(tx, tenant, targetUserId);
+    const lacking = [...target.permissions].sort().find((k) => !actor.permissions.has(k));
+    if (lacking) {
+      throw new AppError('FORBIDDEN', 'You cannot change a user who has permissions you do not have', {
+        permission: lacking,
+      });
+    }
+    if (SCOPE_BREADTH[target.dataScope] > SCOPE_BREADTH[actor.dataScope]) {
+      throw new AppError('FORBIDDEN', 'You cannot change a user who sees more than you do', {
+        reason: 'SCOPE_ESCALATION',
+        dataScope: target.dataScope,
+        permission: PERM.roleManage,
+      });
+    }
+  }
+
+  private async detailOf(tx: Tx, tenant: TenantRef, user: User, auth: AuthContext): Promise<AdminUserDetail> {
     const [row] = await this.rows(tx, [user]);
     const links = await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } });
     const roles = await tx.role.findMany({
@@ -93,9 +142,12 @@ export class AdminUsersService {
       permissions: [...eff.permissions].sort(),
       locationDisclosureAcceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
       reportsToUserId: user.reportsToUserId,
-      reportsTo: user.reportsToUserId
-        ? await tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
-        : null,
+      // The manager's name only when the caller may see the manager (or it is the caller's own manager): no name leak.
+      reportsTo:
+        user.reportsToUserId &&
+        (user.id === auth.userId || (await this.scope.isVisible(tx, this.scope.visible(auth), user.reportsToUserId)))
+          ? await tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
+          : null,
       version: user.version,
     };
   }
@@ -105,7 +157,7 @@ export class AdminUsersService {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
     const user = await tx.user.findUnique({ where: { id } });
     if (!user) throw new AppError('NOT_FOUND', 'User not found');
-    this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
+    await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
     if (version !== undefined && user.version !== version) {
       throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
         reason: 'VERSION_CONFLICT',
@@ -127,7 +179,8 @@ export class AdminUsersService {
     input: z.infer<typeof AdminUserUpdateRequest>,
     held: ReadonlySet<string>,
   ) {
-    if (input.status === 'INACTIVE' && !held.has(PERM.employeeDeactivate)) {
+    // Any status change (deactivate AND reactivate) needs employee.record.deactivate (audit L-1).
+    if (input.status !== undefined && !held.has(PERM.employeeDeactivate)) {
       throw new AppError('FORBIDDEN', 'You do not have access to this function', {
         permission: PERM.employeeDeactivate,
       });
@@ -137,23 +190,38 @@ export class AdminUsersService {
       // Serialize manager changes per organization: two concurrent moves cannot together build a cycle.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-tree:${auth.tenantId}`}, 0))`;
       const user = await this.lockedUser(tx, auth, id, input.version);
+      const actor = await this.authz.resolve(tx, tenant, auth.userId);
+      await this.assertMayManage(tx, tenant, auth, actor, user.id);
       if (input.status === 'INACTIVE' && user.id === auth.userId) {
         throw new AppError('CONFLICT', 'You cannot deactivate yourself', { reason: 'SELF_LOCKOUT' });
       }
+      // Only INACTIVE ↔ ACTIVE here; EXITED / LOCKED / SUSPENDED have their own flows (audit L-1).
+      if (input.status !== undefined && input.status !== user.status && !['ACTIVE', 'INACTIVE'].includes(user.status)) {
+        throw new AppError('INVALID_TRANSITION', `A ${user.status} user cannot be set to ${input.status} here`, {
+          from: user.status,
+          to: input.status,
+        });
+      }
       if (input.reportsToUserId !== undefined && input.reportsToUserId !== null) {
-        const manager = await tx.user.findUnique({ where: { id: input.reportsToUserId } });
-        if (!manager) {
+        const manager = await tx.user.findUnique({
+          where: { id: input.reportsToUserId },
+          select: { id: true, status: true },
+        });
+        // Unknown and out-of-scope answer the same (no existence oracle, audit M-2).
+        if (!manager || !(await this.scope.isVisible(tx, this.scope.visible(auth), manager.id))) {
           throw new AppError('VALIDATION_FAILED', 'Unknown manager', [
             { path: 'reportsToUserId', message: 'unknown user' },
           ]);
         }
-        const edges = await tx.user.findMany({ select: { id: true, reportsToUserId: true } });
-        const managerOf = new Map(edges.map((e) => [e.id, e.reportsToUserId]));
-        if (wouldCycle(managerOf, user.id, manager.id)) {
-          throw new AppError('VALIDATION_FAILED', 'This manager reports to the user (cycle)', {
-            reason: 'CYCLE',
-            path: 'reportsToUserId',
-          });
+        if (manager.status !== 'ACTIVE') {
+          throw new AppError('VALIDATION_FAILED', 'The manager is not active', [
+            { path: 'reportsToUserId', message: 'inactive user' },
+          ]);
+        }
+        if (await this.scope.wouldCycle(tx, user.id, manager.id)) {
+          throw new AppError('VALIDATION_FAILED', 'This manager reports to the user (cycle)', [
+            { path: 'reportsToUserId', message: 'CYCLE', reason: 'CYCLE' },
+          ]);
         }
       }
       const reactivating = input.status === 'ACTIVE' && user.status !== 'ACTIVE';
@@ -162,18 +230,24 @@ export class AdminUsersService {
         const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
         await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
       }
-      const updated = await tx.user.update({
-        where: { id: user.id },
-        data: {
-          ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.email !== undefined ? { email: input.email } : {}),
-          ...(input.status !== undefined ? { status: input.status } : {}),
-          ...(input.reportsToUserId !== undefined ? { reportsToUserId: input.reportsToUserId } : {}),
-          version: { increment: 1 },
-        },
-      });
+      const write = () =>
+        tx.user.update({
+          where: { id: user.id },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.email !== undefined ? { email: input.email } : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.reportsToUserId !== undefined ? { reportsToUserId: input.reportsToUserId } : {}),
+            version: { increment: 1 },
+          },
+        });
+      // Deactivating the last user who can manage roles is refused (409 LAST_ROLE_MANAGER).
+      const updated = input.status === 'INACTIVE' ? await keepRoleManagers(tx, auth.userId, write) : await write();
       const treeChanged = input.reportsToUserId !== undefined && input.reportsToUserId !== user.reportsToUserId;
       const statusChanged = input.status !== undefined && input.status !== user.status;
+      if (treeChanged) {
+        await this.scope.subtreeMoved(tx, user.id, user.reportsToUserId, updated.reportsToUserId);
+      }
       const ref = treeChanged || statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
       let revokedSessions = 0;
       if (statusChanged && input.status === 'INACTIVE') {
@@ -219,7 +293,7 @@ export class AdminUsersService {
         eventType: 'user.updated',
         payload: { userId: user.id, status: updated.status, reportsToUserId: updated.reportsToUserId },
       });
-      return { detail: await this.detailOf(tx, ref, updated), reactivating };
+      return { detail: await this.detailOf(tx, ref, updated, auth), reactivating };
     });
     // Quota threshold alerts after a reactivation (GAPS: Phase 3 close-out), never fails the update.
     if (out.reactivating) await this.quotaAlerts.check(auth.tenantId);
@@ -238,8 +312,8 @@ export class AdminUsersService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id } });
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
-      this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
-      return this.detailOf(tx, tenant, user);
+      await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
+      return this.detailOf(tx, tenant, user, auth);
     });
   }
 
@@ -250,8 +324,8 @@ export class AdminUsersService {
    */
   async setRoles(auth: AuthContext, id: string, input: z.infer<typeof AdminUserRolesRequest>) {
     const roleIds = [...new Set(input.roleIds)];
+    const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
       const user = await this.lockedUser(tx, auth, id, input.version);
       const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
       const issues = roleIds.flatMap((rid, i) => {
@@ -262,28 +336,22 @@ export class AdminUsersService {
         return [];
       });
       if (issues.length) throw new AppError('VALIDATION_FAILED', 'Only active roles can be given', issues);
-      await this.assertNoEscalation(auth, roles);
-      const tenantBefore = await this.tenantRef(auth.tenantId);
-      const before = await this.detailOf(tx, tenantBefore, user);
-      if (user.id === auth.userId && before.permissions.includes(PERM.roleManage)) {
-        const keeps = roles.some(
-          (r) => GRANTING_ROLE_STATUSES.includes(r.status) && r.permissionKeys.includes(PERM.roleManage),
-        );
-        if (!keeps) {
-          throw new AppError('CONFLICT', 'You cannot remove your own last role that manages roles', {
-            reason: 'SELF_LOCKOUT',
-          });
-        }
-      }
-      await tx.userRole.deleteMany({ where: { userId: user.id, roleId: { notIn: roleIds } } });
-      await tx.userRole.createMany({
-        data: roleIds.map((roleId) => ({ tenantId: auth.tenantId, userId: user.id, roleId })),
-        skipDuplicates: true,
+      // The actor is resolved in THIS transaction (no second pool connection while the user row is locked, M13).
+      const actor = await this.authz.resolve(tx, tenant, auth.userId);
+      await this.assertMayManage(tx, tenant, auth, actor, user.id, { roles: true });
+      this.assertGrantable(actor, roles);
+      const before = await this.detailOf(tx, tenant, user, auth);
+      const updated = await keepRoleManagers(tx, auth.userId, async () => {
+        await tx.userRole.deleteMany({ where: { userId: user.id, roleId: { notIn: roleIds } } });
+        await tx.userRole.createMany({
+          data: roleIds.map((roleId) => ({ tenantId: auth.tenantId, userId: user.id, roleId })),
+          skipDuplicates: true,
+        });
+        return tx.user.update({ where: { id: user.id }, data: { version: { increment: 1 } } });
       });
-      const updated = await tx.user.update({ where: { id: user.id }, data: { version: { increment: 1 } } });
-      const tenant = await this.authz.bump(tx, auth.tenantId);
-      const revokedSessions = await this.authz.revokeLostChannelSessions(tx, tenant, [user.id], new Date());
-      const after = await this.detailOf(tx, tenant, updated);
+      const ref = await this.authz.bump(tx, auth.tenantId);
+      const revokedSessions = await this.authz.revokeLostChannelSessions(tx, ref, { userIds: [user.id] }, new Date());
+      const after = await this.detailOf(tx, ref, updated, auth);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
@@ -317,8 +385,19 @@ export class AdminUsersService {
         await tx.role.findMany({ where: { id: { in: [...new Set(links.map((l) => l.roleId))] }, deletedAt: null } })
       ).map((r) => [r.id, r.key]),
     );
+    // One pass each (no per-user filter / find: O(n), review M15).
+    const levelOf = new Map<string, (typeof levels)[number]>();
+    for (const l of levels) if (!levelOf.has(l.userId)) levelOf.set(l.userId, l);
+    const keysOf = new Map<string, string[]>();
+    for (const l of links) {
+      const k = roles.get(l.roleId);
+      if (!k) continue;
+      const list = keysOf.get(l.userId) ?? [];
+      list.push(k);
+      keysOf.set(l.userId, list);
+    }
     return users.map((u) => {
-      const lvl = levels.find((l) => l.userId === u.id);
+      const lvl = levelOf.get(u.id);
       return {
         id: u.id,
         employeeCode: u.employeeCode,
@@ -326,11 +405,7 @@ export class AdminUsersService {
         mobile: u.mobile,
         email: u.email,
         status: u.status,
-        roleKeys: links
-          .filter((l) => l.userId === u.id)
-          .map((l) => roles.get(l.roleId) ?? '')
-          .filter(Boolean)
-          .sort(),
+        roleKeys: (keysOf.get(u.id) ?? []).sort(),
         level: lvl ? { treeKey: lvl.treeKey, levelOrder: lvl.levelOrder } : null,
         lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
         createdAt: u.createdAt.toISOString(),
@@ -340,24 +415,32 @@ export class AdminUsersService {
 
   async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>, opts: { export?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const visible = await this.scope.visible(tx, auth);
-      const where: Prisma.UserWhereInput = {
-        ...this.scope.where(visible, 'id'),
-        ...(q.status ? { status: q.status } : {}),
-        ...(q.search
-          ? {
-              OR: [
-                { name: { contains: q.search, mode: 'insensitive' } },
-                { employeeCode: { contains: q.search, mode: 'insensitive' } },
-                { mobile: { contains: q.search } },
-              ],
-            }
-          : {}),
+      const visible = this.scope.visible(auth);
+      // Scope as a SQL subquery (no visible-id list, review M3); pages of ids are then loaded by Prisma.
+      const like = q.search ? `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+      const where = Prisma.sql`WHERE ${this.scope.sql(visible, Prisma.sql`u.id`)}
+        ${q.status ? Prisma.sql`AND u.status::text = ${q.status}` : Prisma.empty}
+        ${
+          like
+            ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like} OR u.mobile LIKE ${like})`
+            : Prisma.empty
+        }`;
+      const page = async (limit: number, offset: number) => {
+        const ids = (
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT u.id::text AS id FROM users u ${where}
+            ORDER BY u.created_at ASC, u.id ASC LIMIT ${limit} OFFSET ${offset}`
+        ).map((r) => r.id);
+        const users = ids.length ? await tx.user.findMany({ where: { id: { in: ids } } }) : [];
+        const byId = new Map(users.map((u) => [u.id, u]));
+        return ids.map((i) => byId.get(i)).filter((u): u is User => !!u);
       };
+      const [{ n: total } = { n: 0 }] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM users u ${where}`;
       if (opts.export) {
-        const total = await tx.user.count({ where });
         assertExportSize(total, this.config.EXPORT_MAX_ROWS);
-        const users = await tx.user.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        const users: User[] = [];
+        for (let offset = 0; offset < total; offset += EXPORT_CHUNK) users.push(...(await page(EXPORT_CHUNK, offset)));
         const rows = await this.rows(tx, users);
         await this.audit.record(tx, {
           tenantId: auth.tenantId,
@@ -366,20 +449,15 @@ export class AdminUsersService {
           entity: 'export',
           entityId: 'users',
           reason: 'CSV export of users',
-          metadata: { rows: rows.length, scope: visible.scope, filters: { search: q.search, status: q.status } },
+          metadata: {
+            rows: rows.length,
+            scope: visible.scope,
+            filters: { search: maskSearch(q.search), status: q.status },
+          },
         });
         return { total, items: rows };
       }
-      const [users, total] = await Promise.all([
-        tx.user.findMany({
-          where,
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          skip: (q.page - 1) * q.pageSize,
-          take: q.pageSize,
-        }),
-        tx.user.count({ where }),
-      ]);
-      return { total, items: await this.rows(tx, users) };
+      return { total, items: await this.rows(tx, await page(q.pageSize, (q.page - 1) * q.pageSize)) };
     });
   }
 
@@ -427,7 +505,7 @@ export class AdminUsersService {
             { path: 'roleKeys', message: missing.join(', ') },
           ]);
         }
-        await this.assertNoEscalation(auth, roles);
+        this.assertGrantable(await this.authz.resolve(tx, tenant, auth.userId), roles);
         const clash = await tx.user.findFirst({
           where: { mobile: input.mobile, status: { not: 'EXITED' } },
           select: { id: true },

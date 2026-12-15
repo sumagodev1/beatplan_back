@@ -136,7 +136,11 @@ export const RollbackResponse = z
       masterValues: z.number().int(),
       workflows: z.number().int(),
       roles: z.number().int(),
+      /** Role / employee policy overrides restored (Phase 4 review M12) */
+      policyOverrides: z.number().int(),
     }),
+    /** Sessions revoked because a restored role removed their channel (Phase 4 review L-4) */
+    revokedSessions: z.number().int(),
     /** Items that could not be restored exactly (e.g. a role created later that still has users) */
     warnings: z.array(z.string()),
   })

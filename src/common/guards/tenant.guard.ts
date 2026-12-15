@@ -2,6 +2,7 @@ import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/com
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuthzService } from '../../rbac/authz.service.js';
+import { DisclosureService } from '../../rbac/disclosure.service.js';
 import { assertTenantAccessible } from '../../tenancy/tenant-access.js';
 import { TenantDirectoryService } from '../../tenancy/tenant-directory.service.js';
 import { RequestContext } from '../context/request-context.js';
@@ -23,6 +24,7 @@ export class TenantGuard implements CanActivate {
     private readonly tenants: TenantDirectoryService,
     private readonly prisma: PrismaService,
     private readonly authz: AuthzService,
+    private readonly disclosure: DisclosureService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -51,7 +53,7 @@ export class TenantGuard implements CanActivate {
       }
       const user = await tx.user.findFirst({
         where: { id: userId },
-        select: { status: true, version: true, locationDisclosureAcceptedAt: true },
+        select: { status: true, version: true, locationDisclosureAcceptedAt: true, locationDisclosureVersion: true },
       });
       return { kind: 'ok', session, user } as const;
     });
@@ -70,7 +72,7 @@ export class TenantGuard implements CanActivate {
       sessionDeviceId: found.session.deviceId,
       sessionChannel: found.session.channel,
       authz,
-      locationDisclosureAccepted: !!found.user.locationDisclosureAcceptedAt,
+      locationDisclosureAccepted: await this.disclosure.accepted(found.user),
     };
     return true;
   }

@@ -8,6 +8,24 @@ import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
+import { PolicyService } from '../policy/policy.service.js';
+import type { Tenant } from '../generated/prisma/client.js';
+
+/**
+ * Device limit of one user (review M10): the user's EFFECTIVE policy `device.maxDevicesPerUser` (organization → role
+ * → employee overrides, bounded by policy_fields) ∩ the plan entitlement. Read inside the caller's transaction.
+ */
+export async function deviceLimitFor(
+  tx: Tx,
+  policy: PolicyService,
+  entitlements: EntitlementService,
+  tenant: Tenant,
+  userId: string,
+) {
+  const { effective } = await policy.effectiveFor(tx, tenant.id, userId);
+  const v = Number(effective.device?.maxDevicesPerUser);
+  return entitlements.maxDevicesPerUser(tenant, Number.isInteger(v) && v >= 1 ? v : 1);
+}
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
 /**
@@ -28,12 +46,13 @@ export class DevicesService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly entitlements: EntitlementService,
+    private readonly policy: PolicyService,
   ) {}
 
   /**
    * Registers (or refreshes) the caller's device and binds the current session to it. Binding policy: at most
-   * min(`device.maxPerUser` tenant policy, `max_devices_per_user` entitlement) ACTIVE devices per user (close-out E6)
-   * → DEVICE_LIMIT_REACHED; re-registering the same
+   * min(the user's effective `device.maxDevicesPerUser` policy, `max_devices_per_user` entitlement) ACTIVE devices per
+   * user (close-out E6, review M10) → DEVICE_LIMIT_REACHED; re-registering the same
    * device id is idempotent. A revoked device cannot re-register itself (DEVICE_REVOKED + wipe). Contract C8: the
    * body deviceId must equal the X-Device-Id header (checked by the controller) and a session already bound to
    * another device is never re-bound (DEVICE_NOT_ALLOWED).
@@ -41,10 +60,10 @@ export class DevicesService {
   async register(auth: AuthContext, input: DeviceRegisterRequest) {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
-    const limits = await this.entitlements.maxDevicesPerUser(tenant);
-    const maxDevices = limits.maxDevices;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await lockUserForDeviceBinding(tx, auth.userId);
+      const limits = await deviceLimitFor(tx, this.policy, this.entitlements, tenant, auth.userId);
+      const maxDevices = limits.maxDevices;
       const key = {
         tenantId_userId_deviceKey: { tenantId: auth.tenantId, userId: auth.userId, deviceKey: input.deviceId },
       };

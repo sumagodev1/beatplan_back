@@ -19,7 +19,7 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { SYNC_PUSH_PERMISSIONS } from '../rbac/permission-keys.js';
+import { SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
@@ -30,7 +30,12 @@ import { SyncUnitOfWork } from './sync.types.js';
 type Actor = {
   tenantId: string;
   userId: string;
-  authz?: { permissions: ReadonlySet<string>; locationDisclosureAccepted: boolean };
+  authz?: {
+    permissions: ReadonlySet<string>;
+    locationDisclosureAccepted: boolean;
+    /** permission_gates (data): gate key → any-of permission keys */
+    gates: ReadonlyMap<string, readonly string[]>;
+  };
 };
 type Row = CustomerRow | VisitRow | AttendanceRow;
 /** Subscription + module state of the organization, read once per push. */
@@ -123,7 +128,9 @@ export class SyncPushService {
    */
   private deniedBy(op: SyncOperation, actor: Actor): SyncPushResult | null {
     if (!actor.authz) return null;
-    const anyOf = SYNC_PUSH_PERMISSIONS[op.entity][op.op] ?? [];
+    const gate = SYNC_PUSH_GATES[op.entity][op.op];
+    // Unknown gate / empty set: nobody passes (fail closed).
+    const anyOf = (gate && actor.authz.gates.get(gate)) || [];
     if (!anyOf.some((k) => actor.authz!.permissions.has(k))) {
       return {
         operationId: op.operationId,

@@ -25,6 +25,7 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { clientInfo } from '../security/client-info.js';
 import { AuthService } from './auth.service.js';
+import { AuthenticatedOnly } from '../rbac/decorators.js';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -144,6 +145,7 @@ export class AuthController {
     return this.auth.logout(refreshToken);
   }
 
+  @AuthenticatedOnly()
   @Post('password/change')
   @ApiBearerAuth()
   @SkipDevice()
@@ -157,6 +159,7 @@ export class AuthController {
     return this.auth.changePassword(auth, currentPassword, newPassword, clientInfo(req));
   }
 
+  @AuthenticatedOnly()
   @Get('me')
   @ApiBearerAuth()
   @SkipDevice()
@@ -166,6 +169,7 @@ export class AuthController {
     return this.auth.me(auth);
   }
 
+  @AuthenticatedOnly()
   @Get('sessions')
   @ApiBearerAuth()
   @SkipDevice()
@@ -175,6 +179,7 @@ export class AuthController {
     return this.auth.listOwnSessions(auth);
   }
 
+  @AuthenticatedOnly()
   @Delete('sessions/:id')
   @ApiBearerAuth()
   @SkipDevice()

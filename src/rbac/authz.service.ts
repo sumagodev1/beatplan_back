@@ -4,8 +4,14 @@ import type { DataScope, RoleStatus } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
-import { isTenantPermission, PermissionCatalogueService, unavailableReason } from './catalogue.service.js';
-import { unionChannels } from './channel.js';
+import {
+  calculateChannel,
+  isTenantPermission,
+  PermissionCatalogueService,
+  unavailableReason,
+} from './catalogue.service.js';
+import { grantedChannel, unionChannels } from './channel.js';
+import { type RevokeTarget, revokeLostChannels } from './revocation.js';
 
 /** Role states that grant permissions and channels (§3: DRAFT / PENDING / INACTIVE grant nothing). */
 export const GRANTING_ROLE_STATUSES: readonly RoleStatus[] = ['ACTIVE', 'RECONFIRMATION_REQUIRED'];
@@ -38,14 +44,15 @@ export type EffectiveAuthz = {
   authzVersion: number;
 };
 
-type TenantRef = { id: string; authzVersion: number; entitlementVersion: number };
+export type TenantRef = { id: string; authzVersion: number; entitlementVersion: number; timezone: string };
 type CacheEntry = { key: string; value: EffectiveAuthz };
 const MAX_CACHE = 5000;
 
 /**
  * Effective authorization read from the database (never from the token / client), cached per user by
- * (tenant authz_version, user version, entitlement_version): any role, assignment, scope or plan change bumps one of
- * them, so a cached entry can never outlive the change that invalidated it (M.2 #18).
+ * (tenant authz_version, user version, entitlement_version, subscription active today): any role, assignment, scope
+ * or plan change bumps one of them and a date-based subscription expiry flips the last one, so a cached entry can
+ * never outlive the change that invalidated it (M.2 #18). Eviction is LRU (oldest entry first).
  */
 @Injectable()
 export class AuthzService {
@@ -57,19 +64,30 @@ export class AuthzService {
     private readonly entitlements: EntitlementService,
   ) {}
 
-  private async modules(tenant: TenantRef): Promise<ReadonlySet<string>> {
-    const s = await this.entitlements.snapshot(tenant.id);
-    return new Set(s.subscriptionActive ? enabledModules(s.entitlements) : []);
+  /**
+   * Modules of the plan (channel calculation: unselectable permissions never add a channel, F.6) and the modules in
+   * effect today (permissions: none while the subscription is inactive).
+   */
+  async modules(tenant: TenantRef): Promise<{ plan: ReadonlySet<string>; active: ReadonlySet<string>; on: boolean }> {
+    const s = await this.entitlements.snapshot(tenant);
+    const plan = new Set(enabledModules(s.entitlements));
+    return { plan, active: s.subscriptionActive ? plan : new Set(), on: s.subscriptionActive };
   }
 
   /** Cached effective authorization (request path). `userVersion` comes from the user row the guard already read. */
   async get(tenant: TenantRef, userId: string, userVersion: number): Promise<EffectiveAuthz> {
     const cacheKey = `${tenant.id}:${userId}`;
-    const versionKey = `${tenant.authzVersion}:${userVersion}:${tenant.entitlementVersion}`;
+    const { on } = await this.modules(tenant);
+    const versionKey = `${tenant.authzVersion}:${userVersion}:${tenant.entitlementVersion}:${on ? 1 : 0}`;
     const hit = this.cache.get(cacheKey);
-    if (hit && hit.key === versionKey) return hit.value;
+    if (hit && hit.key === versionKey) {
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey, hit);
+      return hit.value;
+    }
     const value = await this.prisma.withTenant(tenant.id, (tx) => this.resolve(tx, tenant, userId));
-    if (this.cache.size >= MAX_CACHE) this.cache.clear();
+    this.cache.delete(cacheKey);
+    if (this.cache.size >= MAX_CACHE) this.cache.delete(this.cache.keys().next().value as string);
     this.cache.set(cacheKey, { key: versionKey, value });
     return value;
   }
@@ -95,7 +113,7 @@ export class AuthzService {
     for (const r of roles) {
       for (const k of r.permissionKeys) {
         const e = cat.byKey.get(k);
-        if (isTenantPermission(e) && unavailableReason(e, modules) === null) permissions.add(k);
+        if (isTenantPermission(e) && unavailableReason(e, modules.active) === null) permissions.add(k);
       }
     }
     let dataScope: DataScope = 'OWN';
@@ -103,7 +121,11 @@ export class AuthzService {
     return {
       userId,
       permissions,
-      channels: unionChannels(roles.map((r) => r.confirmedChannel)),
+      // Confirmed channel ∩ what the permissions calculate to on the current plan (M8: a module removed from the plan
+      // can never keep a stale MOBILE / WEB channel alive).
+      channels: unionChannels(
+        roles.map((r) => grantedChannel(r.confirmedChannel, calculateChannel(cat, r.permissionKeys, modules.plan))),
+      ),
       dataScope,
       roles: roles.map((r) => ({
         id: r.id,
@@ -119,30 +141,20 @@ export class AuthzService {
   }
 
   /**
-   * Revokes the live sessions of `userIds` that are on a channel the user no longer has (after a role change /
-   * reassignment). Runs inside the caller's tenant transaction AFTER the change. Returns the number revoked.
+   * Revokes the live sessions (of `target`) that are on a channel their user no longer has, after a role change /
+   * reassignment / rollback. Batched (one query per step, never a per-user resolve); runs inside the caller's tenant
+   * transaction AFTER the change. Returns the number revoked.
    */
-  async revokeLostChannelSessions(tx: Tx, tenant: TenantRef, userIds: Iterable<string>, now: Date): Promise<number> {
-    let revoked = 0;
-    for (const userId of new Set(userIds)) {
-      const authz = await this.resolve(tx, tenant, userId);
-      const sessions = await tx.session.findMany({
-        where: { userId, revokedAt: null, channel: { notIn: authz.channels } },
-        select: { id: true },
-      });
-      if (!sessions.length) continue;
-      const ids = sessions.map((s) => s.id);
-      await tx.session.updateMany({
-        where: { id: { in: ids } },
-        data: { revokedAt: now, revokeReason: 'CHANNEL_REMOVED' },
-      });
-      await tx.refreshToken.updateMany({
-        where: { sessionId: { in: ids }, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      revoked += ids.length;
-    }
-    return revoked;
+  async revokeLostChannelSessions(
+    tx: Tx,
+    tenant: TenantRef,
+    target: RevokeTarget,
+    now: Date,
+    planModules?: ReadonlySet<string>,
+  ): Promise<number> {
+    const cat = await this.catalogue.load();
+    const plan = planModules ?? (await this.modules(tenant)).plan;
+    return revokeLostChannels(tx, cat, plan, target, now);
   }
 
   /** Bumps tenants.authz_version inside the change's transaction; returns the tenant ref with the new version. */
@@ -150,7 +162,7 @@ export class AuthzService {
     return tx.tenant.update({
       where: { id: tenantId },
       data: { authzVersion: { increment: 1 } },
-      select: { id: true, authzVersion: true, entitlementVersion: true },
+      select: { id: true, authzVersion: true, entitlementVersion: true, timezone: true },
     });
   }
 }

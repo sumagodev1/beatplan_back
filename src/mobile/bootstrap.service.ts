@@ -12,6 +12,8 @@ import { readBranding } from '../tenants/branding.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { loadPublishedWorkflow } from './workflow.js';
 import { AuthzService } from '../rbac/authz.service.js';
+import { DisclosureService } from '../rbac/disclosure.service.js';
+import { legacyView } from '../policy/policy-engine.js';
 
 @Injectable()
 export class BootstrapService {
@@ -22,6 +24,7 @@ export class BootstrapService {
     private readonly authz: AuthzService,
     private readonly policy: PolicyService,
     private readonly navigation: NavigationService,
+    private readonly disclosure: DisclosureService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -40,6 +43,7 @@ export class BootstrapService {
       const authz = await this.authz.resolve(tx, tenant, user.id);
       // Effective policy of this user (Organization → Role → Employee, §6); the flat Phase 1–3 `policies` derive from it.
       const { effective } = await this.policy.effectiveFor(tx, tenant.id, user.id);
+      const fields = await this.policy.fields();
       const visit = await loadPublishedWorkflow(tx, 'visit');
       if (!visit) throw new AppError('INTERNAL_ERROR', 'Visit workflow is not configured');
       return {
@@ -58,14 +62,13 @@ export class BootstrapService {
         dataScope: authz.dataScope,
         roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
         authzVersion: authz.authzVersion,
-        mustAcceptLocationDisclosure: user.locationDisclosureAcceptedAt === null,
+        // A new disclosure text version (platform setting) forces re-acceptance (audit L-7).
+        mustAcceptLocationDisclosure: !(await this.disclosure.accepted(user)),
         // Menu as data, so it works offline (max 4 tabs; extra → drawer)
         navigation: await this.navigation.mobile(tenant.id, authz),
         policy: effective as BootstrapResponse['policy'],
-        policies: {
-          allowOfflineAttendance: effective.attendance?.offlineAllowed === true,
-          visitRadiusMeters: Number(effective.visit?.radiusM ?? 0),
-        },
+        // Flat Phase 1–3 keys derived from policy_fields.legacy_key (one mapping, review M11).
+        policies: legacyView(fields, effective) as BootstrapResponse['policies'],
         workflows: { visit: visit.definition },
       };
     });
@@ -78,9 +81,16 @@ export class LocationDisclosureService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly disclosure: DisclosureService,
   ) {}
 
-  accept(auth: AuthContext, textVersion: string) {
+  async accept(auth: AuthContext, textVersion: string) {
+    const current = await this.disclosure.currentVersion();
+    if (current !== null && textVersion !== current) {
+      throw new AppError('VALIDATION_FAILED', 'This is not the current disclosure text', [
+        { path: 'textVersion', message: `current version is ${current}` },
+      ]);
+    }
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');

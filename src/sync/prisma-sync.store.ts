@@ -1,3 +1,4 @@
+import { legacyView } from '../policy/policy-engine.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { Injectable } from '@nestjs/common';
 import { TenantPolicies } from '../contracts/bootstrap.js';
@@ -76,7 +77,7 @@ export class PrismaSyncStore implements SyncStore {
     private readonly actorUserId: string,
     private readonly auditSvc: AuditService,
     private readonly outboxSvc: OutboxService,
-    private readonly policy: Pick<PolicyService, 'effectiveFor'>,
+    private readonly policy: Pick<PolicyService, 'effectiveFor' | 'fields'>,
   ) {}
 
   async findProcessed(operationId: string) {
@@ -264,10 +265,8 @@ export class PrismaSyncStore implements SyncStore {
     if (!t) throw new AppError('INTERNAL_ERROR', 'Organization not found');
     // The actor's effective policy (Organization → Role → Employee, §6) — e.g. an employee override of offline attendance.
     const { effective } = await this.policy.effectiveFor(this.tx, this.tenantId, this.actorUserId);
-    const policies = TenantPolicies.safeParse({
-      allowOfflineAttendance: effective.attendance?.offlineAllowed === true,
-      visitRadiusMeters: effective.visit?.radiusM,
-    });
+    // Flat keys derived from policy_fields.legacy_key (one mapping, review M11).
+    const policies = TenantPolicies.safeParse(legacyView(await this.policy.fields(), effective));
     if (!policies.success) throw new AppError('INTERNAL_ERROR', 'Organization policies are not configured');
     return { policies: policies.data, timezone: t.timezone };
   }

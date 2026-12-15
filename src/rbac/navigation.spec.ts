@@ -1,4 +1,4 @@
-import { NAVIGATION } from '../../prisma/seed-rbac.js';
+import { NAVIGATION, PERMISSION_GATES } from '../../prisma/seed-rbac.js';
 import { buildNavigation, type NavRow, splitMobile } from './navigation.js';
 
 const row = (key: string, o: Partial<NavRow> = {}): NavRow => ({
@@ -35,7 +35,7 @@ describe('navigation filter', () => {
       new Set(),
       new Set(),
     );
-    const m = splitMobile(items, [items[0]!]);
+    const m = splitMobile(items, [items[0]!], 4);
     expect(m.tabs.map((i) => i.key)).toEqual(['t1', 't2', 't3', 't4']);
     expect(m.drawer.map((i) => i.key)).toEqual(['t5', 't1']);
   });
@@ -55,7 +55,7 @@ describe('navigation filter', () => {
         row(n.key, {
           parentKey: n.parent ?? null,
           route: n.route ?? null,
-          permissionKeys: n.perms ?? [],
+          permissionKeys: n.gate ? PERMISSION_GATES.find((g) => g.key === n.gate)!.anyOf : (n.perms ?? []),
           moduleKey: n.module ?? null,
           order: i,
         }),

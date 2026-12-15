@@ -1,3 +1,5 @@
+import { RequireAnyPermission } from '../rbac/decorators.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { LocationDisclosureRequest } from '../contracts/auth.js';
 import { parseOrThrow } from '../common/validation/parse.js';
@@ -12,6 +14,8 @@ import { BootstrapService, LocationDisclosureService } from './bootstrap.service
 @ApiBearerAuth()
 @Controller('mobile')
 @RequireChannel('MOBILE')
+// Every /mobile/* route needs the mobile portal permission (audit L-2).
+@RequireAnyPermission(PERM.mobileAccess)
 export class BootstrapController {
   constructor(
     private readonly bootstrap: BootstrapService,

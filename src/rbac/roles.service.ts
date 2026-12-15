@@ -15,10 +15,11 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import type { DataScope, Role, RoleStatus } from '../generated/prisma/client.js';
+import { DataScope, type Role, type RoleStatus } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
-import { AuthzService } from './authz.service.js';
+import { tenantLocale } from '../tenants/tenant-locale.js';
+import { AuthzService, GRANTING_ROLE_STATUSES } from './authz.service.js';
 import {
   calculateChannel,
   type Catalogue,
@@ -26,14 +27,31 @@ import {
   PermissionCatalogueService,
   unavailableReason,
 } from './catalogue.service.js';
-import type { RoleChannel } from './channel.js';
+import { grantedChannel, loginChannelsOf, type RoleChannel } from './channel.js';
 import { PermissionsService } from './permissions.service.js';
 import { RolePolicyReader } from './role-policy.reader.js';
+import { keepRoleManagers } from './role-managers.js';
+import type { RevokeTarget } from './revocation.js';
 
 type Ctx = { cat: Catalogue; modules: ReadonlySet<string> };
-type RoleView = ReturnType<typeof roleView>;
 
-const TENANT_SCOPES = new Set<string>(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']);
+const TENANT_SCOPES = new Set<string>(Object.values(DataScope));
+const granting = (s: RoleStatus) => GRANTING_ROLE_STATUSES.includes(s);
+
+/**
+ * Can a holder of this role have lost a login channel through the change `before → after`? (H2: renames, description
+ * or scope edits and channel-widening changes skip the revocation pass entirely.)
+ */
+export function mayLoseChannel(
+  before: Pick<Role, 'status' | 'confirmedChannel' | 'calculatedChannel'>,
+  after: Pick<Role, 'status' | 'confirmedChannel' | 'calculatedChannel'>,
+): boolean {
+  if (!granting(before.status)) return false;
+  if (!granting(after.status)) return true;
+  const b = loginChannelsOf(grantedChannel(before.confirmedChannel, before.calculatedChannel as RoleChannel));
+  const a = loginChannelsOf(grantedChannel(after.confirmedChannel, after.calculatedChannel as RoleChannel));
+  return b.some((c) => !a.includes(c));
+}
 
 /** Audit / history snapshot of a role (what changed is visible in before / after). */
 function roleView(r: Role) {
@@ -234,9 +252,11 @@ export class RolesService {
     return [...new Set(keys)].sort();
   }
 
-  /** The state change must be a row of role_status_transitions (data) → else 409 INVALID_TRANSITION. */
+  /**
+   * The state change must be a row of role_status_transitions (data) → else 409 INVALID_TRANSITION. Same-state edits
+   * are rows too (review L3), never an implicit skip.
+   */
   private async assertTransition(tx: Tx, from: RoleStatus, to: RoleStatus, action: string): Promise<void> {
-    if (from === to) return;
     const row = await tx.roleStatusTransition.findUnique({
       where: { fromStatus_toStatus_action: { fromStatus: from, toStatus: to, action } },
     });
@@ -248,19 +268,23 @@ export class RolesService {
       });
   }
 
-  private async holders(tx: Tx, roleId: string): Promise<string[]> {
-    return (await tx.userRole.findMany({ where: { roleId }, select: { userId: true } })).map((l) => l.userId);
+  private holderCount(tx: Tx, roleId: string): Promise<number> {
+    return tx.userRole.count({ where: { roleId } });
   }
 
-  /** History + audit + outbox + version bumps + lost-channel session revocation; returns the role detail. */
+  /**
+   * History + audit + outbox + authz / config version bumps + lost-channel session revocation (batched, and skipped
+   * when no holder can have lost a channel); returns the role detail. The tenant authz_version bump alone drops every
+   * cached authorization of the organization, so holders' rows are not touched (H2).
+   */
   private async commit(
     tx: Tx,
     auth: AuthContext,
     action: string,
-    before: RoleView | null,
+    before: Role | null,
     role: Role,
     reason: string,
-    affectedUserIds: string[],
+    revoke: RevokeTarget | null,
     metadata: Record<string, unknown> = {},
   ) {
     const after = roleView(role);
@@ -275,26 +299,26 @@ export class RolesService {
         reason,
       },
     });
-    if (affectedUserIds.length) {
-      await tx.user.updateMany({ where: { id: { in: affectedUserIds } }, data: { version: { increment: 1 } } });
-    }
     const tenant = await this.authz.bump(tx, auth.tenantId);
     await this.config.bump(tx, auth.tenantId, {
       changeType: 'roles',
       reason,
       actor: { type: 'TENANT_USER', id: auth.userId },
     });
-    const revokedSessions = await this.authz.revokeLostChannelSessions(tx, tenant, affectedUserIds, new Date());
+    const revokedSessions =
+      revoke && (!before || mayLoseChannel(before, role))
+        ? await this.authz.revokeLostChannelSessions(tx, tenant, revoke, new Date())
+        : 0;
     await this.audit.record(tx, {
       tenantId: auth.tenantId,
       actorUserId: auth.userId,
       action: `role.${action}`,
       entity: 'role',
       entityId: role.id,
-      before,
+      before: before ? roleView(before) : null,
       after,
       reason,
-      metadata: { sensitive: true, revokedSessions, affectedUsers: affectedUserIds.length, ...metadata },
+      metadata: { sensitive: true, revokedSessions, ...metadata },
     });
     await this.outbox.enqueue(tx, {
       tenantId: auth.tenantId,
@@ -338,7 +362,7 @@ export class RolesService {
             status: calc === 'NONE' ? 'DRAFT' : 'PENDING_CHANNEL_CONFIRMATION',
           },
         });
-        return this.commit(tx, auth, action, null, role, reason, [], metadata);
+        return this.commit(tx, auth, action, null, role, reason, null, metadata);
       });
     } catch (e) {
       if (isUniqueViolation(e)) throw new AppError('DUPLICATE', 'A role with this key already exists');
@@ -362,6 +386,10 @@ export class RolesService {
 
   async fromTemplate(auth: AuthContext, input: z.infer<typeof RoleFromTemplateRequest>) {
     const ctx = await this.ctx(auth.tenantId);
+    const tenant = await this.prisma.client.tenant.findUnique({
+      where: { id: auth.tenantId },
+      select: { policyDefaults: true },
+    });
     const t = await this.prisma.client.roleTemplate.findUnique({ where: { key: input.templateKey } });
     if (!t || !t.isActive || t.platformOnly || !TENANT_SCOPES.has(t.dataScope)) {
       throw new AppError('VALIDATION_FAILED', 'Unknown role template', [{ path: 'templateKey', message: 'unknown' }]);
@@ -371,13 +399,15 @@ export class RolesService {
       const e = ctx.cat.byKey.get(k);
       return isTenantPermission(e) && !unavailableReason(e, ctx.modules);
     });
-    const labels = (t.labels ?? {}) as { en?: string };
+    const labels = (t.labels ?? {}) as Record<string, string | undefined>;
+    const locale = tenantLocale({ policyDefaults: tenant?.policyDefaults ?? null });
     const keys = [...new Set(usable)].sort();
     return this.insert(
       auth,
       {
         key: input.key ?? t.key,
-        name: input.name ?? labels.en ?? t.key,
+        // Default name in the organization's language (review L8), English as the fallback.
+        name: input.name ?? labels[locale] ?? labels.en ?? t.key,
         dataScope: t.dataScope as DataScope,
         permissionKeys: keys,
         templateKey: t.key,
@@ -436,25 +466,55 @@ export class RolesService {
         status = calc === role.confirmedChannel ? 'ACTIVE' : 'RECONFIRMATION_REQUIRED';
       }
       await this.assertTransition(tx, role.status, status, 'permissions_changed');
-      const updated = await tx.role.update({
-        where: { id: role.id },
-        data: {
-          name: input.name,
-          description: input.description,
-          dataScope: input.dataScope,
-          policyPriority: input.policyPriority,
-          permissionKeys: nextKeys,
-          calculatedChannel: calc,
-          status,
-          version: { increment: 1 },
-        },
-      });
-      return this.commit(tx, auth, 'updated', roleView(role), updated, input.reason, await this.holders(tx, role.id));
+      // System roles are editable too, but never so that the organization (or the actor) loses role management.
+      const updated = await keepRoleManagers(tx, auth.userId, () =>
+        tx.role.update({
+          where: { id: role.id },
+          data: {
+            name: input.name,
+            description: input.description,
+            dataScope: input.dataScope,
+            policyPriority: input.policyPriority,
+            permissionKeys: nextKeys,
+            calculatedChannel: calc,
+            status,
+            version: { increment: 1 },
+          },
+        }),
+      );
+      return this.commit(tx, auth, 'updated', role, updated, input.reason, { roleIds: [role.id] });
     });
   }
 
   async confirmChannel(auth: AuthContext, id: string, input: z.infer<typeof RoleConfirmChannelRequest>) {
     const ctx = await this.ctx(auth.tenantId);
+    try {
+      return await this.confirmIn(auth, id, input, ctx);
+    } catch (e) {
+      // CHANNEL_CHANGED: store the recalculated channel first (own transaction — the failed one rolled back), so the
+      // role list shows what must be confirmed and the next confirm with that value succeeds (no UI loop, review M8).
+      const calc =
+        e instanceof AppError && e.code === 'CONFLICT'
+          ? (e.details as { calculatedChannel?: unknown } | undefined)?.calculatedChannel
+          : undefined;
+      if (typeof calc === 'string') {
+        await this.prisma.withTenant(auth.tenantId, (tx) =>
+          tx.role.updateMany({
+            where: { id, deletedAt: null, NOT: { calculatedChannel: calc } },
+            data: { calculatedChannel: calc },
+          }),
+        );
+      }
+      throw e;
+    }
+  }
+
+  private confirmIn(
+    auth: AuthContext,
+    id: string,
+    input: z.infer<typeof RoleConfirmChannelRequest>,
+    ctx: Ctx,
+  ): Promise<AdminRoleDetail & { revokedSessions: number }> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const role = await this.lock(tx, id, input.version);
       await this.assertTransition(tx, role.status, 'ACTIVE', 'confirm_channel');
@@ -486,10 +546,10 @@ export class RolesService {
         tx,
         auth,
         'channel_confirmed',
-        roleView(role),
+        role,
         updated,
         input.reason,
-        await this.holders(tx, role.id),
+        { roleIds: [role.id] },
         {
           previousChannel: role.confirmedChannel,
           channel: calc,
@@ -506,33 +566,40 @@ export class RolesService {
       }
       await this.assertTransition(tx, role.status, 'INACTIVE', 'deactivate');
       if (role.status === 'INACTIVE') throw new AppError('INVALID_TRANSITION', 'The role is already inactive');
-      const holders = await this.holders(tx, role.id);
-      if (holders.length && !input.reassignToRoleId) {
+      const holders = await this.holderCount(tx, role.id);
+      if (holders && !input.reassignToRoleId) {
         throw new AppError('INVALID_TRANSITION', 'Users still hold this role; reassign them first', {
           reason: 'ROLE_IN_USE',
-          userCount: holders.length,
+          userCount: holders,
         });
       }
-      if (holders.length && input.reassignToRoleId) {
-        const target = await tx.role.findFirst({ where: { id: input.reassignToRoleId, deletedAt: null } });
-        if (!target || target.id === role.id || !['ACTIVE', 'RECONFIRMATION_REQUIRED'].includes(target.status)) {
+      let target: Role | null = null;
+      if (holders && input.reassignToRoleId) {
+        target = await tx.role.findFirst({ where: { id: input.reassignToRoleId, deletedAt: null } });
+        if (!target || target.id === role.id || !granting(target.status)) {
           throw new AppError('VALIDATION_FAILED', 'Reassign to an active role', [
             { path: 'reassignToRoleId', message: 'must be another ACTIVE role' },
           ]);
         }
-        await tx.userRole.createMany({
-          data: holders.map((userId) => ({ tenantId: auth.tenantId, userId, roleId: target.id })),
-          skipDuplicates: true,
-        });
-        await tx.userRole.deleteMany({ where: { roleId: role.id } });
       }
-      const updated = await tx.role.update({
-        where: { id: role.id },
-        data: { status: 'INACTIVE', version: { increment: 1 } },
+      // Reassignment + deactivation must leave someone (and the actor, if they had it) able to manage roles.
+      const updated = await keepRoleManagers(tx, auth.userId, async () => {
+        if (target) {
+          // Set-based move (no per-holder list in memory): holders get the target role, then lose this one.
+          await tx.$executeRaw`
+            INSERT INTO user_roles (id, tenant_id, user_id, role_id, created_at)
+            SELECT gen_random_uuid(), ur.tenant_id, ur.user_id, ${target.id}::uuid, now()
+            FROM user_roles ur WHERE ur.role_id = ${role.id}::uuid
+            ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING`;
+          await tx.userRole.deleteMany({ where: { roleId: role.id } });
+        }
+        return tx.role.update({ where: { id: role.id }, data: { status: 'INACTIVE', version: { increment: 1 } } });
       });
-      return this.commit(tx, auth, 'deactivated', roleView(role), updated, input.reason, holders, {
+      // Former holders are re-checked through the role they now hold.
+      const revoke: RevokeTarget | null = target ? { roleIds: [target.id] } : null;
+      return this.commit(tx, auth, 'deactivated', role, updated, input.reason, revoke, {
         reassignToRoleId: input.reassignToRoleId ?? null,
-        reassignedUsers: holders.length,
+        reassignedUsers: holders,
       });
     });
   }
@@ -552,7 +619,7 @@ export class RolesService {
         where: { id: role.id },
         data: { status, calculatedChannel: calc, version: { increment: 1 } },
       });
-      return this.commit(tx, auth, 'activated', roleView(role), updated, input.reason, await this.holders(tx, role.id));
+      return this.commit(tx, auth, 'activated', role, updated, input.reason, { roleIds: [role.id] });
     });
   }
 
@@ -560,11 +627,11 @@ export class RolesService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const role = await this.lock(tx, id, input.version);
       if (role.isSystem) throw new AppError('CONFLICT', 'System roles cannot be deleted', { reason: 'SYSTEM_ROLE' });
-      const holders = await this.holders(tx, role.id);
-      if (holders.length) {
+      const holders = await this.holderCount(tx, role.id);
+      if (holders) {
         throw new AppError('CONFLICT', 'Users still hold this role', {
           reason: 'ROLE_IN_USE',
-          userCount: holders.length,
+          userCount: holders,
         });
       }
       if (role.confirmedChannel) {
@@ -576,7 +643,7 @@ export class RolesService {
         where: { id: role.id },
         data: { deletedAt: new Date(), version: { increment: 1 } },
       });
-      const out = await this.commit(tx, auth, 'deleted', roleView(role), updated, input.reason, []);
+      const out = await this.commit(tx, auth, 'deleted', role, updated, input.reason, null);
       return { deleted: true as const, id: out.id, revokedSessions: out.revokedSessions };
     });
   }

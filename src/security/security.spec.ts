@@ -1,4 +1,4 @@
-import { unionChannels as channelsFromRoles } from '../rbac/channel.js';
+import { unionChannels } from '../rbac/channel.js';
 import { isMobilePlatformHeader, requestChannel } from './channels.js';
 import { maskIdentifier } from './client-info.js';
 import { lockRemainingSeconds, registerFailure } from './lockout.js';
@@ -29,10 +29,8 @@ describe('password policy (tenant data, not constants)', () => {
     const p = tenantSecurityPolicy({ visitRadiusMeters: 200 });
     expect(p.auth.loginMethods).toEqual(['OTP', 'PASSWORD']);
     expect(p.auth.lockout).toEqual({ maxFailedAttempts: 5, lockoutMinutes: 15 });
-    expect(p.device.maxPerUser).toBe(1);
     expect(tenantSecurityPolicy(null).auth.password).toEqual(DEFAULT_PASSWORD_POLICY);
     expect(tenantSecurityPolicy({ device: { maxPerUser: 3 }, auth: { loginMethods: ['OTP'] } })).toMatchObject({
-      device: { maxPerUser: 3 },
       auth: { loginMethods: ['OTP'] },
     });
   });
@@ -66,12 +64,12 @@ describe('lockout', () => {
 
 describe('login channel', () => {
   it('union of confirmed role channels (Phase 4: rbac/channel unionChannels)', () => {
-    expect(channelsFromRoles(['MOBILE'])).toEqual(['MOBILE']);
-    expect(channelsFromRoles(['WEB'])).toEqual(['WEB']);
-    expect(channelsFromRoles(['BOTH'])).toEqual(['WEB', 'MOBILE']);
-    expect(channelsFromRoles(['WEB', 'MOBILE'])).toEqual(['WEB', 'MOBILE']);
-    expect(channelsFromRoles(['PLATFORM', 'nonsense'])).toEqual([]);
-    expect(channelsFromRoles([])).toEqual([]);
+    expect(unionChannels(['MOBILE'])).toEqual(['MOBILE']);
+    expect(unionChannels(['WEB'])).toEqual(['WEB']);
+    expect(unionChannels(['BOTH'])).toEqual(['WEB', 'MOBILE']);
+    expect(unionChannels(['WEB', 'MOBILE'])).toEqual(['WEB', 'MOBILE']);
+    expect(unionChannels(['PLATFORM', 'nonsense'])).toEqual([]);
+    expect(unionChannels([])).toEqual([]);
   });
   it('request channel from X-App-Platform', () => {
     expect(requestChannel('android')).toBe('MOBILE');

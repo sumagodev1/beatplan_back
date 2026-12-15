@@ -12,6 +12,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { contrastWarnings, mergeBranding, readBranding } from './branding.js';
 import { DomainVerifier, verificationRecordName } from './domain-verifier.js';
 import { type ChannelFor, planRollback } from './config-rollback.js';
+import { AuthzService } from '../rbac/authz.service.js';
 import { calculateChannel, PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { PermissionsService } from '../rbac/permissions.service.js';
 import { type ConfigSnapshotData, ConfigSnapshotDataSchema, TenantConfigService } from './tenant-config.service.js';
@@ -54,6 +55,7 @@ export class TenantSettingsService {
     private readonly audit: AuditService,
     private readonly catalogue: PermissionCatalogueService,
     private readonly permissions: PermissionsService,
+    private readonly authz: AuthzService,
   ) {}
 
   /** F.6 channel of a permission set in this organization (rollback restores roles through the role state machine). */
@@ -317,9 +319,14 @@ export class TenantSettingsService {
           { reason: 'SECURITY_CHANGES_REQUIRE_CONFIRMATION', changes: plan.security },
         );
       }
-      const counts = await plan.apply(tx);
-      // Restored roles change who can do what: drop every cached authorization of the organization (M.2 #18).
-      if (counts.roles) await tx.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+      const counts = await plan.apply(tx, reason);
+      // Restored roles change who can do what: drop every cached authorization of the organization (M.2 #18) and
+      // revoke sessions on a channel their user no longer has (audit L-4, batched).
+      let revokedSessions = 0;
+      if (counts.roles) {
+        const ref = await this.authz.bump(tx, tenantId);
+        revokedSessions = await this.authz.revokeLostChannelSessions(tx, ref, { allUsers: true }, new Date());
+      }
       const warnings = plan.warnings;
       const configVersion = await this.config.bump(tx, tenantId, {
         changeType: 'rollback',
@@ -337,10 +344,11 @@ export class TenantSettingsService {
           restored: counts,
           warnings,
           securityChanges: plan.security.length > 0,
+          revokedSessions,
         },
         reason,
       });
-      return { restoredFromVersion: version, configVersion, restored: counts, warnings };
+      return { restoredFromVersion: version, configVersion, restored: counts, revokedSessions, warnings };
     });
   }
 }

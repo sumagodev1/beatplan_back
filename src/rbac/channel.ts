@@ -54,3 +54,16 @@ export function permissionAllowsChannel(permissionChannel: string, request: Logi
   if (permissionChannel === 'BOTH') return true;
   return permissionChannel === request;
 }
+
+/**
+ * Channel a role actually grants: its confirmed channel ∩ the channel its permissions calculate to NOW (F.6). A plan /
+ * module change or a permission removal can only shrink what was confirmed, never widen it (widening needs the Org
+ * Admin's confirmation): confirmed BOTH + only WEB permissions left ⇒ WEB.
+ */
+export function grantedChannel(confirmed: string | null | undefined, calculated: RoleChannel): RoleChannel {
+  const c = loginChannelsOf(confirmed);
+  const k = loginChannelsOf(calculated);
+  const both = c.filter((x) => k.includes(x));
+  if (both.length === 2) return 'BOTH';
+  return both[0] ?? 'NONE';
+}

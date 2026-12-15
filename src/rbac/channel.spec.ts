@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { channelOf, loginChannelsOf, permissionAllowsChannel, unionChannels } from './channel.js';
-import { PERMISSIONS, ROLE_TEMPLATES, templateChannel } from '../../prisma/seed-rbac.js';
-import { PERM } from './permission-keys.js';
+import { channelOf, grantedChannel, loginChannelsOf, permissionAllowsChannel, unionChannels } from './channel.js';
+import {
+  NAVIGATION,
+  NAVIGATION_SURFACES,
+  PERMISSION_GATES,
+  PERMISSIONS,
+  ROLE_TEMPLATES,
+  templateChannel,
+} from '../../prisma/seed-rbac.js';
+import { NAV_SURFACES } from '../contracts/rbac.js';
+import { mayLoseChannel } from './roles.service.js';
+import { GATE, PERM, SYNC_PULL_GATES, SYNC_PUSH_GATES } from './permission-keys.js';
 
 const e = (channel: string, selectable?: boolean) => ({ channel, selectable });
 
@@ -59,6 +68,45 @@ describe('seeded catalogue consistency', () => {
   });
   it('every permission key the code uses exists in the catalogue', () => {
     for (const k of Object.values(PERM)) expect(keys.has(k), k).toBe(true);
+  });
+  it('gates (review M5): every gate key the code uses is seeded, gate sets hold catalogue keys only', () => {
+    const seeded = new Map(PERMISSION_GATES.map((g) => [g.key, g.anyOf]));
+    for (const k of Object.values(GATE)) expect(seeded.has(k), k).toBe(true);
+    for (const ops of Object.values(SYNC_PUSH_GATES))
+      for (const g of Object.values(ops)) expect(seeded.has(g), g).toBe(true);
+    for (const g of Object.values(SYNC_PULL_GATES)) expect(seeded.has(g!), g).toBe(true);
+    for (const [g, anyOf] of seeded) {
+      expect(anyOf.length, g).toBeGreaterThan(0);
+      for (const k of anyOf) expect(keys.has(k), `${g}:${k}`).toBe(true);
+    }
+  });
+  it('navigation (review M5): surfaces = the contract enum, items use seeded gates, access keys exist', () => {
+    expect(NAVIGATION_SURFACES.map((s) => s.key).sort()).toEqual([...NAV_SURFACES].sort());
+    for (const s of NAVIGATION_SURFACES) expect(keys.has(s.access), s.key).toBe(true);
+    const gates = new Set(PERMISSION_GATES.map((g) => g.key));
+    for (const n of NAVIGATION) {
+      if (n.gate) {
+        expect(gates.has(n.gate), n.key).toBe(true);
+        expect(n.perms, `${n.key}: gate OR perms, never both`).toBeUndefined();
+      }
+      for (const k of n.perms ?? []) expect(keys.has(k), `${n.key}:${k}`).toBe(true);
+    }
+  });
+  it('grantedChannel = confirmed ∩ calculated (review M8: a plan change can only shrink a confirmed channel)', () => {
+    expect(grantedChannel('BOTH', 'WEB')).toBe('WEB');
+    expect(grantedChannel('WEB', 'BOTH')).toBe('WEB');
+    expect(grantedChannel('MOBILE', 'WEB')).toBe('NONE');
+    expect(grantedChannel(null, 'BOTH')).toBe('NONE');
+    expect(grantedChannel('BOTH', 'BOTH')).toBe('BOTH');
+  });
+  it('mayLoseChannel (review H2): revocation runs only when a holder can lose a channel', () => {
+    const r = (status: string, confirmedChannel: string | null, calculatedChannel: string) =>
+      ({ status, confirmedChannel, calculatedChannel }) as Parameters<typeof mayLoseChannel>[0];
+    expect(mayLoseChannel(r('ACTIVE', 'BOTH', 'BOTH'), r('ACTIVE', 'BOTH', 'BOTH'))).toBe(false);
+    expect(mayLoseChannel(r('ACTIVE', 'WEB', 'WEB'), r('RECONFIRMATION_REQUIRED', 'WEB', 'BOTH'))).toBe(false);
+    expect(mayLoseChannel(r('ACTIVE', 'BOTH', 'BOTH'), r('RECONFIRMATION_REQUIRED', 'BOTH', 'WEB'))).toBe(true);
+    expect(mayLoseChannel(r('ACTIVE', 'WEB', 'WEB'), r('INACTIVE', 'WEB', 'WEB'))).toBe(true);
+    expect(mayLoseChannel(r('DRAFT', null, 'NONE'), r('PENDING_CHANNEL_CONFIRMATION', null, 'WEB'))).toBe(false);
   });
   it('templates reference catalogue keys only; tenant templates hold no PLATFORM key', () => {
     for (const t of ROLE_TEMPLATES) {

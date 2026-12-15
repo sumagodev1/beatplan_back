@@ -123,7 +123,9 @@ export function resolvePolicy(
   const effective: PolicyDoc = {};
   const sources: Record<string, PolicySource> = {};
   // Winner per path: highest priority, then lower key → iterate in that order and take the first that sets it.
-  const roles = [...layers.roles].sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key));
+  // "Lower role key" = plain code-unit order, locale independent (review L1): 'AB' < 'A_B' since 'B' < '_'.
+  const byKey = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  const roles = [...layers.roles].sort((a, b) => b.priority - a.priority || byKey(a.key, b.key));
   for (const f of fields) {
     const [s, k] = f.path.split('.') as [string, string];
     let value: unknown = f.defaultValue;
@@ -173,6 +175,20 @@ export function withLegacyKeys(
       out[s] = sec;
     } else if (v === undefined) delete out[f.legacyKey];
     else out[f.legacyKey] = v;
+  }
+  return out;
+}
+
+/**
+ * Flat Phase 1–3 view of an effective policy (mobile bootstrap `policies`, sync push settings): one entry per field
+ * whose `legacyKey` is a top-level key (no dot), e.g. attendance.offlineAllowed → allowOfflineAttendance. The mapping
+ * is the policy_fields data, never written by hand (review M11).
+ */
+export function legacyView(fields: readonly PolicyFieldDef[], effective: PolicyDoc): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (!f.legacyKey || f.legacyKey.includes('.')) continue;
+    out[f.legacyKey] = valueAt(effective, f.path);
   }
   return out;
 }

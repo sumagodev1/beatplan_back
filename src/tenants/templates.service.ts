@@ -3,11 +3,11 @@ import type { z } from 'zod';
 import { TemplateBundle, type TemplateCreateRequest, type TemplateUpdateRequest } from '../contracts/tenants.js';
 import { AppError } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import type { DataScope, Prisma, TenantTemplate } from '../generated/prisma/client.js';
+import { DataScope, type Prisma, type TenantTemplate } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { calculateChannel, isTenantPermission, PermissionCatalogueService } from '../rbac/catalogue.service.js';
 
-const TENANT_SCOPES = new Set(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']);
+const TENANT_SCOPES = new Set<string>(Object.values(DataScope));
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { mergeBranding } from './branding.js';
 import type { ConfigActor } from './tenant-config.service.js';
@@ -156,7 +156,14 @@ export class TemplatesService {
   /**
    * Copies a bundle into a NEW organization (inside its withTenant transaction). Returns the role ids by key.
    */
-  async apply(tx: Tx, tenantId: string, bundle: TemplateBundle, _actor: ConfigActor): Promise<Map<string, string>> {
+  async apply(
+    tx: Tx,
+    tenantId: string,
+    bundle: TemplateBundle,
+    _actor: ConfigActor,
+    /** Enabled modules of the new organization's plan: unselectable permissions never add a channel (review L6) */
+    modules: ReadonlySet<string> | null = null,
+  ): Promise<Map<string, string>> {
     const roleIds = new Map<string, string>();
     const cat = await this.catalogue.load();
     const templates = new Map(
@@ -168,7 +175,7 @@ export class TemplatesService {
     for (const r of bundle.roles) {
       // Template roles are Sumago-defined: created ACTIVE with confirmed = calculated channel (F.6, never typed).
       const keys = [...new Set(r.permissionKeys)].sort();
-      const calc = calculateChannel(cat, keys, null);
+      const calc = calculateChannel(cat, keys, modules);
       const scope = r.dataScope ?? templates.get(r.key) ?? 'OWN';
       const role = await tx.role.create({
         data: {

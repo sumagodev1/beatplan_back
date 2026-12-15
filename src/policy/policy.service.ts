@@ -123,14 +123,17 @@ export class PolicyService {
     const fields = await this.fields();
     const t = await this.prisma.client.tenant.findUniqueOrThrow({
       where: { id: auth.tenantId },
-      select: { policyDefaults: true, configVersion: true },
+      select: { policyDefaults: true, policyVersion: true },
     });
     const policy = orgLayer(fields, t.policyDefaults);
     const { effective, sources } = resolvePolicy(fields, { org: policy, roles: [], user: {} });
-    return { policy, effective, sources, fields: this.fieldViews(fields), version: t.configVersion };
+    return { policy, effective, sources, fields: this.fieldViews(fields), version: t.policyVersion };
   }
 
-  /** Replaces the organization's own values (paths not sent fall back to the platform default). version = configVersion. */
+  /**
+   * Replaces the organization's own values (paths not sent fall back to the platform default). `version` =
+   * tenants.policy_version — the policy's own counter, so unrelated configuration changes never conflict (M16).
+   */
   async putOrg(auth: AuthContext, input: Input) {
     const fields = await this.fields();
     const policy = parsed(fields, input.policy);
@@ -139,9 +142,9 @@ export class PolicyService {
       await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${auth.tenantId}::uuid FOR UPDATE`;
       const t = await tx.tenant.findUniqueOrThrow({
         where: { id: auth.tenantId },
-        select: { policyDefaults: true, configVersion: true },
+        select: { policyDefaults: true, policyVersion: true },
       });
-      if (t.configVersion !== input.version) throw conflict(t.configVersion);
+      if (t.policyVersion !== input.version) throw conflict(t.policyVersion);
       const before = orgLayer(fields, t.policyDefaults);
       const raw = (t.policyDefaults && typeof t.policyDefaults === 'object' ? t.policyDefaults : {}) as Record<
         string,
@@ -160,7 +163,10 @@ export class PolicyService {
       }
       for (const [s, vals] of Object.entries(policy)) base[s] = { ...(base[s] ?? {}), ...vals };
       const next = withLegacyKeys(fields, base, policy);
-      await tx.tenant.update({ where: { id: auth.tenantId }, data: { policyDefaults: next as Prisma.InputJsonValue } });
+      await tx.tenant.update({
+        where: { id: auth.tenantId },
+        data: { policyDefaults: next as Prisma.InputJsonValue, policyVersion: { increment: 1 } },
+      });
       await this.record(tx, auth, 'policy.org_updated', 'tenant', auth.tenantId, before, policy, input.reason);
     });
     return this.getOrg(auth);
@@ -224,7 +230,7 @@ export class PolicyService {
   private async user(tx: Tx, auth: AuthContext, id: string) {
     const u = await tx.user.findUnique({ where: { id }, select: { id: true } });
     if (!u) throw new AppError('NOT_FOUND', 'User not found');
-    this.scope.assertVisible(await this.scope.visible(tx, auth), u.id);
+    await this.scope.assertVisible(tx, this.scope.visible(auth), u.id);
     return u;
   }
 
@@ -240,6 +246,13 @@ export class PolicyService {
   }
 
   async putUser(auth: AuthContext, userId: string, input: Input) {
+    // Nobody writes a policy exception for themselves (audit L-6) — another policy manager must do it.
+    if (userId === auth.userId) {
+      throw new AppError('FORBIDDEN', 'You cannot set a policy override for yourself', {
+        reason: 'SELF_OVERRIDE',
+        permission: 'org.policy.manage',
+      });
+    }
     const fields = await this.fields();
     const policy = parsed(fields, input.policy);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {

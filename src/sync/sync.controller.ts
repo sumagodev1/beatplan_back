@@ -3,7 +3,8 @@ import type { Request } from 'express';
 import type { GuardedRequest } from '../common/guards/guard-utils.js';
 import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission } from '../rbac/decorators.js';
-import { PERM, SYNC_PULL_PERMISSIONS } from '../rbac/permission-keys.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { PERM, SYNC_PULL_GATES } from '../rbac/permission-keys.js';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PULL_DATASETS, SyncPullQuery, SyncPushRequest, type SyncPushResponse } from '../contracts/sync.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
@@ -24,6 +25,7 @@ export class SyncController {
   constructor(
     private readonly pushService: SyncPushService,
     private readonly pullService: SyncPullService,
+    private readonly gates: GatesService,
   ) {}
 
   @Post('push')
@@ -48,6 +50,7 @@ export class SyncController {
       authz: {
         permissions: authz.permissions,
         locationDisclosureAccepted: (req as GuardedRequest).beatplan?.locationDisclosureAccepted === true,
+        gates: await this.gates.gates(),
       },
     };
     return { results: await this.pushService.push(actor, operations) };
@@ -65,10 +68,10 @@ export class SyncController {
   @ApiQuery({ name: 'dataset', enum: PULL_DATASETS })
   @ApiQuery({ name: 'cursor', required: false })
   @ApiEnvelope('SyncPullResponse')
-  pull(@Auth() auth: AuthContext, @Query() query: Record<string, unknown>, @Req() req: Request) {
+  async pull(@Auth() auth: AuthContext, @Query() query: Record<string, unknown>, @Req() req: Request) {
     const q = parseOrThrow(SyncPullQuery, { dataset: query.dataset, cursor: query.cursor || undefined });
-    const anyOf = (SYNC_PULL_PERMISSIONS as Partial<Record<string, readonly string[]>>)[q.dataset];
-    if (anyOf) assertAnyHeld(req, anyOf);
+    const gate = SYNC_PULL_GATES[q.dataset];
+    if (gate) assertAnyHeld(req, await this.gates.anyOf(gate));
     return this.pullService.pull(auth, q.dataset, q.cursor);
   }
 }

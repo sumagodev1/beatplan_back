@@ -1,4 +1,11 @@
-import { orgLayer, type PolicyFieldDef, resolvePolicy, validatePolicy, withLegacyKeys } from './policy-engine.js';
+import {
+  legacyView,
+  orgLayer,
+  type PolicyFieldDef,
+  resolvePolicy,
+  validatePolicy,
+  withLegacyKeys,
+} from './policy-engine.js';
 
 const F = (p: Partial<PolicyFieldDef> & { path: string; kind: string; defaultValue: unknown }): PolicyFieldDef => ({
   section: p.path.split('.')[0]!,
@@ -114,5 +121,24 @@ describe('policy engine', () => {
     expect(withLegacyKeys(fields, { allowOfflineAttendance: true, device: { maxPerUser: 2 } }, {})).toEqual({
       device: {},
     });
+  });
+
+  it('tie on priority → lower key by code-unit order, never locale order (review L1)', () => {
+    // localeCompare puts 'A_B' before 'AB' in most ICU locales; code-unit order puts 'AB' first ('B' < '_').
+    const r = resolvePolicy(fields, {
+      org: {},
+      roles: [
+        { key: 'A_B', priority: 1, policy: { visit: { radiusM: 300 } } },
+        { key: 'AB', priority: 1, policy: { visit: { radiusM: 400 } } },
+      ],
+      user: {},
+    });
+    expect(r.sources['visit.radiusM']).toBe('ROLE:AB');
+    expect(r.effective.visit).toEqual({ radiusM: 400 });
+  });
+
+  it('legacyView derives the flat Phase 1–3 keys from legacy_key (dotted legacy keys are not flat)', () => {
+    const { effective } = resolvePolicy(fields, { org: { visit: { radiusM: 150 } }, roles: [], user: {} });
+    expect(legacyView(fields, effective)).toEqual({ allowOfflineAttendance: false, visitRadiusMeters: 150 });
   });
 });

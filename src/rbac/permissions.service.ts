@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { PermissionCatalogueResponse } from '../contracts/rbac.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
-import { enabledModules } from '../saas/entitlements.js';
 import { isTenantPermission, PermissionCatalogueService, unavailableReason } from './catalogue.service.js';
 
 /** GET /admin/permissions — the catalogue grouped, with selectability for the caller's organization (F.6). */
@@ -14,8 +13,7 @@ export class PermissionsService {
 
   /** Enabled entitlement modules of the organization (empty while the subscription is inactive). */
   async modules(tenantId: string): Promise<ReadonlySet<string>> {
-    const s = await this.entitlements.snapshot(tenantId);
-    return new Set(s.subscriptionActive ? enabledModules(s.entitlements) : []);
+    return new Set(await this.entitlements.enabledModules(tenantId));
   }
 
   async list(tenantId: string): Promise<PermissionCatalogueResponse> {

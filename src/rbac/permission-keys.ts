@@ -32,43 +32,47 @@ export const PERM = {
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
 /**
- * Any-of permission sets of each sync push operation and pull dataset (PHASE4_CONTRACT §11 — the same sets gate the
- * mobile screens). A Mobile-only field role holds the MOBILE keys; web / both roles hold the record keys.
+ * Gate keys (contract identifiers) of the any-of permission sets shared by sync push / pull and the mobile navigation
+ * (PHASE4_CONTRACT §11). WHICH permissions open a gate is platform data (`permission_gates`, prisma/seed-rbac.ts) —
+ * only the keys live in code, like PERM. A key listed here must exist in the seed (unit test).
  */
-export const SYNC_PUSH_PERMISSIONS: Record<'customer' | 'visit' | 'attendance', Record<string, readonly string[]>> = {
+export const GATE = {
+  customers: 'mobile.customers',
+  visits: 'mobile.visits',
+  attendance: 'mobile.attendance',
+  customerCreate: 'mobile.customer.create',
+  customerEdit: 'mobile.customer.edit',
+  visitCreate: 'mobile.visit.create',
+  visitEdit: 'mobile.visit.edit',
+  attendanceMark: 'mobile.attendance.mark',
+} as const;
+export type GateKey = (typeof GATE)[keyof typeof GATE];
+
+/** Gate of each sync push operation (entity × op). */
+export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record<string, GateKey>> = {
   customer: {
-    CREATE: [PERM.customerFieldCreate, PERM.customerCreate],
-    UPDATE: [PERM.customerEdit, PERM.customerFieldCreate],
-    DELETE: [PERM.customerEdit, PERM.customerFieldCreate],
-    ACTION: [PERM.customerEdit, PERM.customerFieldCreate],
+    CREATE: GATE.customerCreate,
+    UPDATE: GATE.customerEdit,
+    DELETE: GATE.customerEdit,
+    ACTION: GATE.customerEdit,
   },
-  visit: {
-    CREATE: [PERM.visitExecute, PERM.visitUnplanned],
-    UPDATE: [PERM.visitExecute],
-    DELETE: [PERM.visitExecute],
-    ACTION: [PERM.visitExecute],
-  },
+  visit: { CREATE: GATE.visitCreate, UPDATE: GATE.visitEdit, DELETE: GATE.visitEdit, ACTION: GATE.visitEdit },
   attendance: {
-    CREATE: [PERM.attendanceMark],
-    UPDATE: [PERM.attendanceMark],
-    DELETE: [PERM.attendanceMark],
-    ACTION: [PERM.attendanceMark],
+    CREATE: GATE.attendanceMark,
+    UPDATE: GATE.attendanceMark,
+    DELETE: GATE.attendanceMark,
+    ACTION: GATE.attendanceMark,
   },
 };
-export const SYNC_PULL_PERMISSIONS: Record<'customers' | 'visits' | 'attendance', readonly string[]> = {
-  customers: [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute],
-  visits: [PERM.visitView, PERM.visitExecute],
-  attendance: [PERM.attendanceView, PERM.attendanceMark],
+/** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */
+export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
+  customers: GATE.customers,
+  visits: GATE.visits,
+  attendance: GATE.attendance,
 };
 
 /**
- * Portal access permission of each navigation surface (contract identifiers of the catalogue): a user sees a surface
- * only while holding its portal key; items then filter by their own any-of keys + module.
+ * The permission that marks an organization administrator for system messages (onboarding invitation resend, quota
+ * alerts): role.record.manage, which only the Org Admin template holds (review L5 / audit L-9).
  */
-export const NAV_SURFACE_ACCESS: Record<string, string> = {
-  WEB_ORG: 'portal.org.access',
-  WEB_MANAGER: 'portal.manager.access',
-  WEB_EMPLOYEE: 'portal.employee.access',
-  MOBILE_TAB: PERM.mobileAccess,
-  MOBILE_DRAWER: PERM.mobileAccess,
-};
+export const ORG_ADMIN_MARKER = PERM.roleManage;

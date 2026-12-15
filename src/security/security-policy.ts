@@ -22,6 +22,7 @@ export const DEFAULT_TENANT_SECURITY = {
     password: DEFAULT_PASSWORD_POLICY,
     lockout: DEFAULT_LOCKOUT_POLICY,
   },
+  /** Seed default of the legacy key mirrored from policy field device.maxDevicesPerUser (its bounds are policy_fields) */
   device: { maxPerUser: 1 },
 };
 /** Platform (Super Admin) defaults — stored in platform_settings by the seed. */
@@ -58,15 +59,13 @@ const TenantSecuritySchema = z.object({
       lockout: LockoutPolicySchema.default(DEFAULT_LOCKOUT_POLICY),
     })
     .default(DEFAULT_TENANT_SECURITY.auth),
-  device: z
-    .object({ maxPerUser: z.number().int().min(1).max(20).default(DEFAULT_TENANT_SECURITY.device.maxPerUser) })
-    .default(DEFAULT_TENANT_SECURITY.device),
 });
 export type TenantSecurityPolicy = z.infer<typeof TenantSecuritySchema>;
 
 /** Reads the security part of tenants.policy_settings; invalid / missing parts fall back to the defaults. */
 export function tenantSecurityPolicy(policySettings: unknown): TenantSecurityPolicy {
   const raw = (policySettings && typeof policySettings === 'object' ? policySettings : {}) as Record<string, unknown>;
-  const parsed = TenantSecuritySchema.safeParse({ auth: raw.auth, device: raw.device });
+  // The device limit is the policy field device.maxDevicesPerUser (bounds in policy_fields — one upper bound, M10).
+  const parsed = TenantSecuritySchema.safeParse({ auth: raw.auth });
   return parsed.success ? parsed.data : TenantSecuritySchema.parse({});
 }

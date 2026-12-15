@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { MasterValueRecord, TerminologyRecord } from '../contracts/records.js';
@@ -36,10 +37,14 @@ export class SyncPullService {
   async pull(auth: AuthContext, dataset: PullDataset, cursor: string | undefined): Promise<SyncPullResponse> {
     const now = Date.now();
     const scoped = SCOPED_DATASETS.has(dataset);
-    const visible = scoped ? await this.prisma.withTenant(auth.tenantId, (tx) => this.scope.visible(tx, auth)) : null;
-    // The cursor is bound to the visible set too: when the caller's scope changes (role / manager change) the
-    // client gets resetRequired and pulls the dataset again, so newly visible history is never skipped.
-    const boundDataset: CursorCheck['dataset'] = visible ? `${dataset}|${this.scope.fingerprint(visible)}` : dataset;
+    const visible = scoped ? this.scope.visible(auth) : null;
+    // The cursor is bound to the scope + the caller's scope_version (M4): when the visible set changes in a way that
+    // matters (role scope change, a user WITH records moved into / out of the subtree) the client gets resetRequired
+    // and pulls the dataset again, so newly visible history is never skipped.
+    const binding = visible
+      ? await this.prisma.withTenant(auth.tenantId, (tx) => this.scope.cursorBinding(tx, visible))
+      : null;
+    const boundDataset: CursorCheck['dataset'] = binding ? `${dataset}|${binding}` : dataset;
     const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
     let position: CursorPosition = null;
     if (cursor) {
@@ -55,7 +60,7 @@ export class SyncPullService {
     const limit = this.config.SYNC_PULL_PAGE_SIZE;
     const upTo = new Date(now - this.config.SYNC_PULL_SAFETY_LAG_MS);
     const page = await this.prisma.withTenant(auth.tenantId, (tx) =>
-      this.fetch(tx, dataset, visible?.userIds ?? null, position, upTo, limit + 1),
+      this.fetch(tx, dataset, visible, position, upTo, limit + 1),
     );
     const hasMore = page.changes.length > limit;
     const changes = page.changes.slice(0, limit);
@@ -73,6 +78,37 @@ export class SyncPullService {
     };
   }
 
+  /**
+   * Ids of the next page of a scoped dataset: cursor window + scope as ONE SQL query (scope subquery, never an id list,
+   * review M3); the rows are then loaded by Prisma in that order.
+   */
+  private async scopedIds(
+    tx: Tx,
+    table: 'customers' | 'visits' | 'attendance_days',
+    userColumn: 'assigned_user_id' | 'user_id',
+    visible: Visible,
+    pos: CursorPosition,
+    upTo: Date,
+    take: number,
+  ): Promise<string[]> {
+    const t = Prisma.raw(table);
+    const col = Prisma.raw(`t.${userColumn}`);
+    const after = pos
+      ? Prisma.sql`AND (t.updated_at > ${new Date(pos.ts)} OR (t.updated_at = ${new Date(pos.ts)} AND t.id > ${pos.id}::uuid))`
+      : Prisma.empty;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT t.id::text AS id FROM ${t} t
+      WHERE t.updated_at <= ${upTo} ${after} AND ${this.scope.sql(visible, col)}
+      ORDER BY t.updated_at ASC, t.id ASC
+      LIMIT ${take}`;
+    return rows.map((r) => r.id);
+  }
+
+  private inOrder<R extends { id: string }>(ids: string[], rows: R[]): R[] {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((i) => byId.get(i)).filter((r): r is R => !!r);
+  }
+
   private after(position: CursorPosition, upTo: Date) {
     const window = { updatedAt: { lte: upTo } };
     if (!position) return window;
@@ -85,8 +121,8 @@ export class SyncPullService {
   private async fetch(
     tx: Tx,
     dataset: PullDataset,
-    /** Visible user ids (data scope, §5); null = the whole organization (ORG) */
-    users: string[] | null,
+    /** Data scope (§5) of scoped datasets; null = not scoped (masters, terminology) */
+    visible: Visible | null,
     pos: CursorPosition,
     upTo: Date,
     take: number,
@@ -96,11 +132,8 @@ export class SyncPullService {
     switch (dataset) {
       case 'customers': {
         // Data scope (§5): customers assigned to a visible user (ORG: every customer).
-        const rows = await tx.customer.findMany({
-          where: { AND: [where, users ? { assignedUserId: { in: users } } : {}] },
-          orderBy,
-          take,
-        });
+        const ids = await this.scopedIds(tx, 'customers', 'assigned_user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(ids, ids.length ? await tx.customer.findMany({ where: { id: { in: ids } } }) : []);
         return {
           changes: rows.map((r) => {
             const row = customerRow(r);
@@ -116,11 +149,8 @@ export class SyncPullService {
         };
       }
       case 'visits': {
-        const rows = await tx.visit.findMany({
-          where: { AND: [where, users ? { userId: { in: users } } : {}] },
-          orderBy,
-          take,
-        });
+        const ids = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
         return {
           changes: rows.map((r) => ({
             entity: 'visit',
@@ -134,11 +164,11 @@ export class SyncPullService {
         };
       }
       case 'attendance': {
-        const rows = await tx.attendanceDay.findMany({
-          where: { AND: [where, users ? { userId: { in: users } } : {}] },
-          orderBy,
-          take,
-        });
+        const ids = await this.scopedIds(tx, 'attendance_days', 'user_id', visible!, pos, upTo, take);
+        const rows = this.inOrder(
+          ids,
+          ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
+        );
         return {
           changes: rows.map((r) => ({
             entity: 'attendance',

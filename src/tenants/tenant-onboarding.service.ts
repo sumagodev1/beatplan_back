@@ -1,4 +1,4 @@
-import { PERM } from '../rbac/permission-keys.js';
+import { ORG_ADMIN_MARKER } from '../rbac/permission-keys.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { OnboardTenantRequest } from '../contracts/tenants.js';
@@ -12,15 +12,14 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { LIMIT_KEYS, resolveEntitlements } from '../saas/entitlements.js';
+import { enabledModules, LIMIT_KEYS, resolveEntitlements } from '../saas/entitlements.js';
 import { findPrice } from '../saas/pricing.js';
 import { TenantConfigService } from './tenant-config.service.js';
 import { TenantsService } from './tenants.service.js';
 import { TemplatesService } from './templates.service.js';
 
-/** Permission key that marks an organization-admin role (seeded ORG_ADMIN holds it; S-L4 resend-invite target). */
-/** Holders of this permission are organization admins for invitations (data: which role holds it). */
-export const ADMIN_PERMISSION = PERM.roleManage;
+/** Holders of this permission are organization admins for invitations (data: which role holds it; review L5). */
+export const ADMIN_PERMISSION = ORG_ADMIN_MARKER;
 
 type Input = OnboardTenantRequest;
 
@@ -152,7 +151,7 @@ export class TenantOnboardingService {
               createdBy: actorId,
             },
           });
-          const roleIds = await this.templates.apply(tx, tenantId, bundle, actor);
+          const roleIds = await this.templates.apply(tx, tenantId, bundle, actor, new Set(enabledModules(effective)));
           const user = await tx.user.create({
             data: {
               tenantId,

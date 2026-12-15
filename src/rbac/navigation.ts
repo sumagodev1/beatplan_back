@@ -55,7 +55,11 @@ export function buildNavigation(
   return build(null, 0);
 }
 
-/** Mobile: at most `max` tabs; extra tabs move to the top of the drawer. */
-export function splitMobile(tabs: NavItem[], drawer: NavItem[], max = 4): { tabs: NavItem[]; drawer: NavItem[] } {
+/** Mobile: at most `max` tabs (navigation_surfaces.max_items); extra tabs move to the top of the drawer. */
+export function splitMobile(
+  tabs: NavItem[],
+  drawer: NavItem[],
+  max = Number.POSITIVE_INFINITY,
+): { tabs: NavItem[]; drawer: NavItem[] } {
   return { tabs: tabs.slice(0, max), drawer: [...tabs.slice(max), ...drawer] };
 }

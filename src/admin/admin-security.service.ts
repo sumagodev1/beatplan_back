@@ -4,8 +4,9 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { DEVICE_REVOKED_REASON } from '../common/guards/session-state.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import { lockUserForDeviceBinding } from '../devices/devices.service.js';
-import type { Device, Prisma } from '../generated/prisma/client.js';
+import { deviceLimitFor, lockUserForDeviceBinding } from '../devices/devices.service.js';
+import { PolicyService } from '../policy/policy.service.js';
+import { type Device, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
@@ -41,6 +42,7 @@ export class AdminSecurityService {
     private readonly tenants: TenantDirectoryService,
     private readonly entitlements: EntitlementService,
     private readonly scope: ScopeService,
+    private readonly policy: PolicyService,
   ) {}
 
   private async withUsers(tx: Tx, devices: Device[]): Promise<DeviceWithUser[]> {
@@ -57,24 +59,22 @@ export class AdminSecurityService {
     q: { userId?: string; status?: Device['status']; page: number; pageSize: number },
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const visible = await this.scope.visible(tx, auth);
-      const where: Prisma.DeviceWhereInput = {
-        AND: [
-          this.scope.where(visible, 'userId'),
-          q.userId ? { userId: q.userId } : {},
-          q.status ? { status: q.status } : {},
-        ],
-      };
-      const [total, rows] = await Promise.all([
-        tx.device.count({ where }),
-        tx.device.findMany({
-          where,
-          orderBy: [{ lastSeenAt: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
-          skip: (q.page - 1) * q.pageSize,
-          take: q.pageSize,
-        }),
+      // Scope as a SQL subquery (no visible-id list, review M3); the page of ids is then loaded by Prisma.
+      const where = Prisma.sql`WHERE ${this.scope.sql(this.scope.visible(auth), Prisma.sql`d.user_id`)}
+        ${q.userId ? Prisma.sql`AND d.user_id = ${q.userId}::uuid` : Prisma.empty}
+        ${q.status ? Prisma.sql`AND d.status::text = ${q.status}` : Prisma.empty}`;
+      const [count, page] = await Promise.all([
+        tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM devices d ${where}`,
+        tx.$queryRaw<{ id: string }[]>`
+          SELECT d.id::text AS id FROM devices d ${where}
+          ORDER BY d.last_seen_at DESC NULLS LAST, d.id ASC
+          LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`,
       ]);
-      return { total, items: (await this.withUsers(tx, rows)).map(deviceRow) };
+      const ids = page.map((r) => r.id);
+      const rows = ids.length ? await tx.device.findMany({ where: { id: { in: ids } } }) : [];
+      const byId = new Map(rows.map((d) => [d.id, d]));
+      const ordered = ids.map((id) => byId.get(id)).filter((d): d is Device => !!d);
+      return { total: count[0]?.n ?? 0, items: (await this.withUsers(tx, ordered)).map(deviceRow) };
     });
   }
 
@@ -82,7 +82,7 @@ export class AdminSecurityService {
   async revokeDevice(auth: AuthContext, deviceId: string, input: { reason: string; wipe: boolean }) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const device = await tx.device.findUnique({ where: { id: deviceId } });
-      if (device) this.scope.assertVisible(await this.scope.visible(tx, auth), device.userId, 'Device');
+      if (device) await this.scope.assertVisible(tx, this.scope.visible(auth), device.userId, 'Device');
       if (!device) throw new AppError('NOT_FOUND', 'Device not found');
       const now = new Date();
       const updated = await tx.device.update({
@@ -140,17 +140,17 @@ export class AdminSecurityService {
   async reactivateDevice(auth: AuthContext, deviceId: string, reason: string) {
     const tenant = await this.tenants.findById(auth.tenantId);
     if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
-    const limits = await this.entitlements.maxDevicesPerUser(tenant);
-    const maxDevices = limits.maxDevices;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const device = await tx.device.findUnique({ where: { id: deviceId } });
-      if (device) this.scope.assertVisible(await this.scope.visible(tx, auth), device.userId, 'Device');
+      if (device) await this.scope.assertVisible(tx, this.scope.visible(auth), device.userId, 'Device');
       if (!device) throw new AppError('NOT_FOUND', 'Device not found');
       if (device.status !== 'REVOKED') {
         throw new AppError('INVALID_TRANSITION', 'Only a revoked device can be reactivated', { status: device.status });
       }
       // Same per-user serialization as registration: the limit check and the status change are atomic.
       await lockUserForDeviceBinding(tx, device.userId);
+      const limits = await deviceLimitFor(tx, this.policy, this.entitlements, tenant, device.userId);
+      const maxDevices = limits.maxDevices;
       const active = await tx.device.count({ where: { userId: device.userId, status: 'ACTIVE' } });
       if (active >= maxDevices) {
         throw new AppError('DEVICE_LIMIT_REACHED', 'The user already has the maximum number of active devices', {
@@ -187,7 +187,7 @@ export class AdminSecurityService {
   async loginHistory(auth: AuthContext, userId: string, page: number, pageSize: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
-      if (user) this.scope.assertVisible(await this.scope.visible(tx, auth), user.id);
+      if (user) await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
       const where = { userId };
       const [total, rows] = await Promise.all([
@@ -219,18 +219,17 @@ export class AdminSecurityService {
 
   async listSessions(auth: AuthContext, userId?: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const visible = await this.scope.visible(tx, auth);
-      const sessions = await tx.session.findMany({
-        where: {
-          AND: [
-            { revokedAt: null, expiresAt: { gt: new Date() } },
-            this.scope.where(visible, 'userId'),
-            userId ? { userId } : {},
-          ],
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 500,
-      });
+      const page = await tx.$queryRaw<{ id: string }[]>`
+        SELECT s.id::text AS id FROM sessions s
+        WHERE s.revoked_at IS NULL AND s.expires_at > ${new Date()}
+          AND ${this.scope.sql(this.scope.visible(auth), Prisma.sql`s.user_id`)}
+          ${userId ? Prisma.sql`AND s.user_id = ${userId}::uuid` : Prisma.empty}
+        ORDER BY s.created_at DESC, s.id ASC
+        LIMIT 500`;
+      const ids = page.map((r) => r.id);
+      const found = ids.length ? await tx.session.findMany({ where: { id: { in: ids } } }) : [];
+      const byId = new Map(found.map((x) => [x.id, x]));
+      const sessions = ids.map((id) => byId.get(id)!).filter(Boolean);
       const deviceIds = sessions.map((s) => s.deviceId).filter((d): d is string => !!d);
       const devices = deviceIds.length
         ? await tx.device.findMany({ where: { id: { in: deviceIds } }, select: { id: true, deviceKey: true } })
@@ -262,7 +261,7 @@ export class AdminSecurityService {
   async revokeSession(auth: AuthContext, sessionId: string, reason: string) {
     await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const session = await tx.session.findUnique({ where: { id: sessionId } });
-      if (session) this.scope.assertVisible(await this.scope.visible(tx, auth), session.userId, 'Session');
+      if (session) await this.scope.assertVisible(tx, this.scope.visible(auth), session.userId, 'Session');
       if (!session) throw new AppError('NOT_FOUND', 'Session not found');
       if (session.revokedAt) return;
       const now = new Date();

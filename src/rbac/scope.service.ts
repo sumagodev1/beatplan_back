@@ -1,19 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { AppError } from '../common/errors/app-error.js';
-import type { DataScope } from '../generated/prisma/client.js';
+import { type DataScope, Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 
-/** Visible users: null = the whole organization (ORG scope), else the explicit id list (always incl. the actor). */
-export type Visible = { scope: DataScope; userIds: string[] | null };
+/** The actor's data scope. No id list is ever materialized: filters are SQL subqueries (M3). */
+export type Visible = { scope: DataScope; actorId: string };
 
 /**
  * Data-scope engine (PHASE4_CONTRACT §5), applied in the services (repository layer), never in controllers. The
  * caller's scope comes from TenantGuard (database, cached by authz version) — never from the client. Interim
- * implementation over users.reports_to_user_id (recursive CTE, UNION = cycle safe); Phase 5 swaps the implementation
- * behind the same interface (closure table, territories).
+ * implementation over users.reports_to_user_id: the visible set is a recursive CTE (UNION = cycle safe) embedded as a
+ * SQL subquery in the caller's query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter
+ * limit, one plan). Phase 5 swaps `subtree()` for the closure table behind the same interface.
  */
 @Injectable()
 export class ScopeService {
@@ -22,32 +22,92 @@ export class ScopeService {
     return RequestContext.get()?.dataScope ?? 'OWN';
   }
 
-  async visible(tx: Tx, auth: AuthContext, scope: DataScope = this.scopeOf()): Promise<Visible> {
-    if (scope === 'ORG') return { scope, userIds: null };
-    if (scope === 'OWN') return { scope, userIds: [auth.userId] };
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      WITH RECURSIVE sub(id) AS (
-        SELECT id FROM users WHERE id = ${auth.userId}::uuid
-        UNION
-        SELECT u.id FROM users u JOIN sub ON u.reports_to_user_id = sub.id
-      )
-      SELECT id::text AS id FROM sub`;
-    return { scope, userIds: rows.map((r) => r.id).sort() };
+  visible(auth: Pick<AuthContext, 'userId'>, scope: DataScope = this.scopeOf()): Visible {
+    return { scope, actorId: auth.userId };
   }
 
-  /** Prisma filter on a user-id column; `{}` for ORG. */
-  where<K extends string>(v: Visible, column: K): Partial<Record<K, { in: string[] }>> {
-    return v.userIds ? ({ [column]: { in: v.userIds } } as Record<K, { in: string[] }>) : {};
+  /** `SELECT id` of the users reporting to `root`, recursively, root included. */
+  subtree(root: string): Prisma.Sql {
+    return Prisma.sql`WITH RECURSIVE sub(id) AS (
+        SELECT id FROM users WHERE id = ${root}::uuid
+        UNION
+        SELECT u.id FROM users u JOIN sub ON u.reports_to_user_id = sub.id
+      ) SELECT id FROM sub`;
+  }
+
+  /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */
+  sql(v: Visible, column: Prisma.Sql): Prisma.Sql {
+    switch (v.scope) {
+      case 'ORG':
+        return Prisma.sql`TRUE`;
+      case 'OWN':
+        return Prisma.sql`${column} = ${v.actorId}::uuid`;
+      case 'REPORTING_SUBTREE':
+      case 'TERRITORY_SUBTREE':
+        return Prisma.sql`${column} IN (${this.subtree(v.actorId)})`;
+    }
+  }
+
+  /** One EXISTS query (no list). */
+  async isVisible(tx: Tx, v: Visible, userId: string): Promise<boolean> {
+    if (v.scope === 'ORG') return true;
+    if (v.scope === 'OWN') return userId === v.actorId;
+    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM (${this.subtree(v.actorId)}) s WHERE s.id = ${userId}::uuid) AS ok`;
+    return row?.ok === true;
   }
 
   /** Out-of-scope id → 404 NOT_FOUND (no existence leak, §5). */
-  assertVisible(v: Visible, userId: string, what = 'User'): void {
-    if (v.userIds && !v.userIds.includes(userId)) throw new AppError('NOT_FOUND', `${what} not found`);
+  async assertVisible(tx: Tx, v: Visible, userId: string, what = 'User'): Promise<void> {
+    if (!(await this.isVisible(tx, v, userId))) throw new AppError('NOT_FOUND', `${what} not found`);
   }
 
-  /** Stable fingerprint of the visible set (sync cursors reset when the scope changes). */
-  fingerprint(v: Visible): string {
-    if (!v.userIds) return 'ORG';
-    return `${v.scope}:${createHash('sha256').update(v.userIds.join(',')).digest('base64url').slice(0, 16)}`;
+  /**
+   * What a sync cursor of a scoped dataset is bound to (M4): the scope + the actor's `users.scope_version`, which is
+   * bumped only when a user WITH scoped records moves into / out of the actor's subtree. A hire or a transfer of a
+   * user without records no longer forces the whole management chain to re-pull.
+   */
+  async cursorBinding(tx: Tx, v: Visible): Promise<string> {
+    if (v.scope === 'ORG' || v.scope === 'OWN') return v.scope;
+    const u = await tx.user.findUnique({ where: { id: v.actorId }, select: { scopeVersion: true } });
+    return `${v.scope}:${u?.scopeVersion ?? 0}`;
+  }
+
+  /**
+   * After `userId` moved from `oldManager` to `newManager` (same tx): bumps `scope_version` of everyone above both
+   * (their visible set changed) — but only when the moved subtree holds scoped records (customers assigned, visits,
+   * attendance), since an empty subtree changes nothing a phone has pulled. Returns the number of users bumped.
+   */
+  async subtreeMoved(tx: Tx, userId: string, oldManager: string | null, newManager: string | null): Promise<number> {
+    const [has] = await tx.$queryRaw<{ ok: boolean }[]>`
+      WITH moved AS (${this.subtree(userId)})
+      SELECT (
+        EXISTS (SELECT 1 FROM customers c WHERE c.assigned_user_id IN (SELECT id FROM moved))
+        OR EXISTS (SELECT 1 FROM visits v WHERE v.user_id IN (SELECT id FROM moved))
+        OR EXISTS (SELECT 1 FROM attendance_days a WHERE a.user_id IN (SELECT id FROM moved))
+      ) AS ok`;
+    if (!has?.ok) return 0;
+    const roots = [oldManager, newManager].filter((x): x is string => !!x);
+    if (!roots.length) return 0;
+    return tx.$executeRaw`
+      WITH RECURSIVE up(id, m) AS (
+        SELECT id, reports_to_user_id FROM users WHERE id = ANY(${roots}::uuid[])
+        UNION
+        SELECT u.id, u.reports_to_user_id FROM users u JOIN up ON u.id = up.m
+      )
+      UPDATE users SET scope_version = scope_version + 1 WHERE id IN (SELECT id FROM up)`;
+  }
+
+  /** Would making `managerId` the manager of `userId` create a cycle? One recursive walk UP from the manager (M2). */
+  async wouldCycle(tx: Tx, userId: string, managerId: string): Promise<boolean> {
+    if (userId === managerId) return true;
+    const [row] = await tx.$queryRaw<{ cycle: boolean }[]>`
+      WITH RECURSIVE up(id, m) AS (
+        SELECT id, reports_to_user_id FROM users WHERE id = ${managerId}::uuid
+        UNION
+        SELECT u.id, u.reports_to_user_id FROM users u JOIN up ON u.id = up.m
+      )
+      SELECT EXISTS (SELECT 1 FROM up WHERE id = ${userId}::uuid) AS cycle`;
+    return row?.cycle === true;
   }
 }

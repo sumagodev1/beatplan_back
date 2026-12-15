@@ -5,12 +5,27 @@ import { httpRequest, skipsTenantChain } from '../common/guards/guard-utils.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { PermissionCatalogueService } from './catalogue.service.js';
 import { permissionAllowsChannel } from './channel.js';
-import { REQUIRE_ANY_PERMISSION, REQUIRE_LOCATION_DISCLOSURE, REQUIRE_PERMISSIONS } from './decorators.js';
+import { AUTHENTICATED_ONLY, REQUIRE_ANY_PERMISSION, REQUIRE_PERMISSIONS } from './decorators.js';
+
+/** Declared authorization of a route: all-of keys, any-of groups (class + method, AND-ed) and the explicit marker. */
+export type RouteAuthz = { all: string[]; anyGroups: string[][]; authenticatedOnly: boolean };
+
+export function routeAuthz(reflector: Reflector, handler: object, cls: object): RouteAuthz {
+  const all = reflector.getAllAndMerge<string[]>(REQUIRE_PERMISSIONS, [handler as never, cls as never]) ?? [];
+  const anyGroups = [handler, cls]
+    .map((t) => reflector.get<string[] | undefined>(REQUIRE_ANY_PERMISSION, t as never))
+    .filter((g): g is string[] => !!g && g.length > 0);
+  const authenticatedOnly =
+    reflector.getAllAndOverride<boolean>(AUTHENTICATED_ONLY, [handler as never, cls as never]) === true;
+  return { all, anyGroups, authenticatedOnly };
+}
 
 /**
  * F.1 step "permission" (after ChannelGuard): the effective permissions loaded by TenantGuard (database, cached by
  * version) must hold the route's permissions. Missing → 403 FORBIDDEN details.permission; held, but the permission's
  * catalogue channel does not include the request channel → 403 CHANNEL_NOT_ALLOWED details.permission.
+ * Default-deny (review M6): a tenant route that declares nothing is refused; open-to-every-user routes carry
+ * @AuthenticatedOnly(). Any-of groups of the class and the method are AND-ed (review M7).
  */
 @Injectable()
 export class PermissionGuard implements CanActivate {
@@ -21,14 +36,14 @@ export class PermissionGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     if (skipsTenantChain(this.reflector, ctx)) return true;
-    const targets = [ctx.getHandler(), ctx.getClass()];
-    const all = this.reflector.getAllAndMerge<string[]>(REQUIRE_PERMISSIONS, targets);
-    const any = this.reflector.getAllAndOverride<string[] | undefined>(REQUIRE_ANY_PERMISSION, targets) ?? [];
-    const disclosure = this.reflector.getAllAndOverride<boolean>(REQUIRE_LOCATION_DISCLOSURE, targets) === true;
+    const { all, anyGroups, authenticatedOnly } = routeAuthz(this.reflector, ctx.getHandler(), ctx.getClass());
     const req = httpRequest(ctx);
-    if (!all.length && !any.length && !disclosure) return true;
     const authz = req.beatplan?.authz;
     if (!authz) throw new AppError('FORBIDDEN', 'You do not have access to this function');
+    if (!all.length && !anyGroups.length) {
+      if (authenticatedOnly) return true;
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', { reason: 'NO_PERMISSION_DECLARED' });
+    }
     const channel = RequestContext.get()?.channel ?? 'WEB';
     const cat = await this.catalogue.load();
     const onChannel = (k: string) => {
@@ -46,7 +61,7 @@ export class PermissionGuard implements CanActivate {
         });
       }
     }
-    if (any.length) {
+    for (const any of anyGroups) {
       const held = any.filter((k) => authz.permissions.has(k));
       if (!held.length) {
         throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: any[0], anyOf: any });
@@ -57,9 +72,6 @@ export class PermissionGuard implements CanActivate {
           channel,
         });
       }
-    }
-    if (disclosure && !req.beatplan?.locationDisclosureAccepted) {
-      throw new AppError('FORBIDDEN', 'Accept the location disclosure first', { reason: 'LOCATION_DISCLOSURE' });
     }
     return true;
   }

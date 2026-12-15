@@ -1,3 +1,5 @@
+import { RequireAnyPermission } from '../rbac/decorators.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { Body, Controller, HttpCode, Patch, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -13,6 +15,8 @@ import { DevicesService } from './devices.service.js';
 @ApiBearerAuth()
 @Controller('mobile')
 @RequireChannel('MOBILE')
+// Every /mobile/* route needs the mobile portal permission (audit L-2).
+@RequireAnyPermission(PERM.mobileAccess)
 export class DevicesController {
   constructor(private readonly devices: DevicesService) {}
 

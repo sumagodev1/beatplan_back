@@ -1,23 +1,25 @@
 import { Controller, Get, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { NavigationQuery } from '../contracts/rbac.js';
+import { NAV_SURFACES, NavigationQuery } from '../contracts/rbac.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { SkipDevice } from '../common/decorators/route-flags.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope } from '../openapi/api-docs.js';
 import { authzOf } from './assert-permission.js';
+import { AuthenticatedOnly } from './decorators.js';
 import { NavigationService } from './navigation.service.js';
 
 @ApiTags('auth')
 @ApiBearerAuth()
 @Controller('me')
 @SkipDevice()
+@AuthenticatedOnly()
 export class NavigationController {
   constructor(private readonly navigation: NavigationService) {}
 
   @Get('navigation')
-  @ApiQuery({ name: 'surface', enum: ['WEB_ORG', 'WEB_MANAGER', 'WEB_EMPLOYEE', 'MOBILE_TAB', 'MOBILE_DRAWER'] })
+  @ApiQuery({ name: 'surface', enum: NAV_SURFACES })
   @ApiOperation({
     summary:
       'Menu items the caller may see on a surface (portal access + any-of permission + enabled module), nested; ' +

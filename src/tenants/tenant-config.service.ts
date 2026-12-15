@@ -58,10 +58,16 @@ export const ConfigSnapshotDataSchema = z
         dataScope: z.string().nullish(),
         status: z.string().nullish(),
         confirmedChannel: z.string().nullish(),
+        /** Phase 4 review (M12) on: absent in older snapshots = not restored */
+        description: z.string().nullish(),
+        policyPriority: z.number().int().optional(),
         isSystem: z.boolean(),
         deletedAt: Stamp.optional(),
       }),
     ),
+    /** Role / employee policy overrides (Phase 4 review M12); absent in older snapshots = not restored */
+    roleOverrides: z.array(z.object({ roleId: z.uuid(), policy: z.unknown() })).optional(),
+    userOverrides: z.array(z.object({ userId: z.uuid(), policy: z.unknown() })).optional(),
   })
   .superRefine((d, ctx) => {
     const lists = new Set(d.masterLists.map((l) => l.id));
@@ -103,9 +109,13 @@ export type ConfigSnapshotData = {
     dataScope?: string | null;
     status?: string | null;
     confirmedChannel?: string | null;
+    description?: string | null;
+    policyPriority?: number;
     isSystem: boolean;
     deletedAt?: string | null;
   }[];
+  roleOverrides?: { roleId: string; policy: unknown }[];
+  userOverrides?: { userId: string; policy: unknown }[];
 };
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -123,12 +133,14 @@ export class TenantConfigService {
       where: { id: tenantId },
       select: { branding: true, policyDefaults: true },
     });
-    const [terminology, lists, values, workflows, roles] = await Promise.all([
+    const [terminology, lists, values, workflows, roles, roleOverrides, userOverrides] = await Promise.all([
       tx.tenantTerminology.findMany({ orderBy: { key: 'asc' } }),
       tx.masterList.findMany({ orderBy: { key: 'asc' } }),
       tx.masterValue.findMany({ orderBy: [{ listId: 'asc' }, { sortOrder: 'asc' }, { code: 'asc' }] }),
       tx.workflowDefinition.findMany({ orderBy: [{ key: 'asc' }, { version: 'asc' }] }),
       tx.role.findMany({ orderBy: { key: 'asc' } }),
+      tx.rolePolicyOverride.findMany({ orderBy: { roleId: 'asc' } }),
+      tx.userPolicyOverride.findMany({ orderBy: { userId: 'asc' } }),
     ]);
     return {
       schema: 1,
@@ -170,9 +182,13 @@ export class TenantConfigService {
         dataScope: r.dataScope,
         status: r.status,
         confirmedChannel: r.confirmedChannel,
+        description: r.description,
+        policyPriority: r.policyPriority,
         isSystem: r.isSystem,
         deletedAt: iso(r.deletedAt),
       })),
+      roleOverrides: roleOverrides.map((o) => ({ roleId: o.roleId, policy: o.policy })),
+      userOverrides: userOverrides.map((o) => ({ userId: o.userId, policy: o.policy })),
     };
   }
 
