@@ -2143,7 +2143,7 @@
             "bearer": []
           }
         ],
-        "summary": "Tree version log, newest first (paged)",
+        "summary": "Tree version log, newest first (paged): action + params (i18n) + English summary. Non-organization-wide viewers see only rows about nodes / assignments in their scope",
         "tags": [
           "admin-hierarchy"
         ]
@@ -2433,7 +2433,7 @@
             "bearer": []
           }
         ],
-        "summary": "One applied restructure (params, impact, actor, reason, duration)",
+        "summary": "One restructure (APPLIED or FAILED; params, impact, actor, reason, duration). Organization-wide viewers only (404 otherwise)",
         "tags": [
           "admin-hierarchy"
         ]
@@ -2804,6 +2804,18 @@
             }
           },
           {
+            "name": "cursor",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
             "name": "asOf",
             "required": false,
             "in": "query",
@@ -2840,6 +2852,9 @@
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
                     }
                   }
                 }
@@ -2862,7 +2877,7 @@
             "bearer": []
           }
         ],
-        "summary": "Traversal down (depth = max distance; asOf = structure on that date)",
+        "summary": "Traversal down (depth = max distance; asOf = structure on that date), only nodes in the caller scope; keyset-paged: limit (default 2000, max 5000), cursor = pagination.nextCursor",
         "tags": [
           "admin-hierarchy"
         ]
@@ -2933,7 +2948,7 @@
             "bearer": []
           }
         ],
-        "summary": "Traversal up, root first (asOf = structure on that date)",
+        "summary": "Traversal up, root first (asOf = structure on that date); only ancestors inside the caller scope (names of the others: breadcrumb of GET /nodes/:id)",
         "tags": [
           "admin-hierarchy"
         ]
@@ -4829,7 +4844,7 @@
             "bearer": []
           }
         ],
-        "summary": "Edit a user: name, e-mail, status (INACTIVE needs employee.record.deactivate, revokes sessions), manager (reportsToUserId — interim scope source; cycle → 400 details.reason CYCLE). version → 409 VERSION_CONFLICT; out of scope → 404",
+        "summary": "Edit a user: name, e-mail, status (INACTIVE needs employee.record.deactivate, revokes sessions; reactivation → 409 QUOTA_EXCEEDED when the person's placements would break a hierarchy quota). reportsToUserId is derived from the hierarchy tree: sending it → 400 READ_ONLY_FIELD (use POST /admin/hierarchy/users/:id/transfer). version → 409 VERSION_CONFLICT; out of scope → 404",
         "tags": [
           "admin"
         ]
@@ -13322,6 +13337,10 @@
           "treeKey": {
             "type": "string"
           },
+          "levelId": {
+            "nullable": true,
+            "type": "string"
+          },
           "levelKey": {
             "nullable": true,
             "type": "string"
@@ -13329,6 +13348,10 @@
           "nodeId": {
             "nullable": true,
             "type": "string"
+          },
+          "day": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           }
         },
         "required": [
@@ -13336,8 +13359,10 @@
           "limit",
           "current",
           "treeKey",
+          "levelId",
           "levelKey",
-          "nodeId"
+          "nodeId",
+          "day"
         ]
       },
       "HierarchyLevelSettingsPreview": {
@@ -13746,7 +13771,8 @@
           "treeKey",
           "parentId",
           "code",
-          "name"
+          "name",
+          "reason"
         ]
       },
       "HierarchyNodeUpdateRequest": {
@@ -14865,6 +14891,10 @@
             "nullable": true,
             "type": "string"
           },
+          "params": {
+            "type": "object",
+            "additionalProperties": {}
+          },
           "summary": {
             "type": "string"
           },
@@ -14898,6 +14928,7 @@
           "treeVersion",
           "action",
           "entityId",
+          "params",
           "summary",
           "reason",
           "actorUserId",
@@ -17986,6 +18017,49 @@
                 "levelOrder",
                 "name"
               ]
+            }
+          },
+          "hierarchyTrees": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[A-Z][A-Z0-9_]*$"
+                },
+                "sortOrder": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "labels": {
+                  "default": {},
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "settings": {
+                  "default": {},
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "key"
+              ]
+            }
+          },
+          "hierarchyLevelFallbackLabels": {
+            "default": {},
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
             }
           }
         },
