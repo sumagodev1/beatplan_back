@@ -1,0 +1,53 @@
+[
+  {
+    "name": "schemaVersion 0 (Phase 0-5 web mock FieldDef) is migrated to v1",
+    "schema": {
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "mobile",
+          "label": "Mobile",
+          "type": "phone"
+        },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "type": "dropdown",
+          "options": ["Retail", "Wholesale"]
+        },
+        {
+          "key": "gst",
+          "label": "GST",
+          "type": "text",
+          "required": true,
+          "visibleIf": {
+            "fieldKey": "kind",
+            "operator": "eq",
+            "value": "Wholesale"
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Shop",
+      "mobile": "12345",
+      "kind": "Retail"
+    },
+    "expected": {
+      "visible": {
+        "gst": false
+      },
+      "errors": [
+        {
+          "path": "mobile",
+          "code": "PATTERN"
+        }
+      ]
+    }
+  }
+]

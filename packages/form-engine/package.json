@@ -1,0 +1,10 @@
+{
+  "name": "@beatplan/form-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Beatplan form / condition engine (PHASE6_CONTRACT §0, §3). Single dependency-free TypeScript file; clients copy src/index.ts and fixtures/*.json verbatim (npm run gen:api).",
+  "type": "module",
+  "main": "src/index.ts",
+  "files": ["src/index.ts", "fixtures/*.json"],
+  "license": "UNLICENSED"
+}

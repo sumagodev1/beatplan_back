@@ -1,0 +1,276 @@
+[
+  {
+    "name": "visibleIf / requiredIf / readOnlyIf over other values",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "status",
+          "type": "dropdown",
+          "options": [
+            {
+              "value": "OPEN"
+            },
+            {
+              "value": "CLOSED"
+            }
+          ]
+        },
+        {
+          "key": "reason",
+          "type": "text",
+          "visibleIf": {
+            "==": [
+              {
+                "var": "status"
+              },
+              "CLOSED"
+            ]
+          },
+          "required": true
+        },
+        {
+          "key": "amount",
+          "type": "currency"
+        },
+        {
+          "key": "approver",
+          "type": "text",
+          "requiredIf": {
+            ">": [
+              {
+                "var": "amount"
+              },
+              5000
+            ]
+          }
+        },
+        {
+          "key": "locked",
+          "type": "text",
+          "readOnlyIf": {
+            "==": [
+              {
+                "var": "status"
+              },
+              "CLOSED"
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "status": "CLOSED",
+      "amount": 7500
+    },
+    "expected": {
+      "visible": {
+        "reason": true,
+        "approver": true
+      },
+      "required": {
+        "reason": true,
+        "approver": true
+      },
+      "readOnly": {
+        "locked": true,
+        "amount": false
+      },
+      "errors": [
+        {
+          "path": "reason",
+          "code": "REQUIRED"
+        },
+        {
+          "path": "approver",
+          "code": "REQUIRED"
+        }
+      ]
+    }
+  },
+  {
+    "name": "condition not met hides the field (and its required flag)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "status",
+          "type": "dropdown",
+          "options": [
+            {
+              "value": "OPEN"
+            },
+            {
+              "value": "CLOSED"
+            }
+          ]
+        },
+        {
+          "key": "reason",
+          "type": "text",
+          "visibleIf": {
+            "==": [
+              {
+                "var": "status"
+              },
+              "CLOSED"
+            ]
+          },
+          "required": true
+        }
+      ]
+    },
+    "values": {
+      "status": "OPEN",
+      "reason": "left over"
+    },
+    "expected": {
+      "visible": {
+        "reason": false
+      },
+      "required": {
+        "reason": false
+      },
+      "errors": [],
+      "cleaned": {
+        "status": "OPEN"
+      }
+    }
+  },
+  {
+    "name": "fields inside a hidden section are hidden",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "hasVehicle",
+          "type": "checkbox"
+        },
+        {
+          "key": "vehicle",
+          "type": "section",
+          "labels": {
+            "en": "Vehicle"
+          },
+          "visibleIf": {
+            "var": "hasVehicle"
+          }
+        },
+        {
+          "key": "plate",
+          "type": "text",
+          "section": "vehicle",
+          "required": true
+        }
+      ]
+    },
+    "values": {
+      "hasVehicle": false
+    },
+    "expected": {
+      "visible": {
+        "vehicle": false,
+        "plate": false
+      },
+      "errors": []
+    }
+  },
+  {
+    "name": "schema-level sections and $ctx data",
+    "schema": {
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "key": "mgr",
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.role"
+              },
+              "MANAGER"
+            ]
+          }
+        }
+      ],
+      "fields": [
+        {
+          "key": "remark",
+          "type": "text",
+          "section": "mgr",
+          "required": true
+        }
+      ]
+    },
+    "values": {},
+    "ctx": {
+      "data": {
+        "role": "MANAGER"
+      }
+    },
+    "expected": {
+      "visible": {
+        "remark": true
+      },
+      "errors": [
+        {
+          "path": "remark",
+          "code": "REQUIRED"
+        }
+      ]
+    }
+  },
+  {
+    "name": "hidden values count as absent: hiding A hides B that depends on A",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "mode",
+          "type": "dropdown",
+          "options": [
+            {
+              "value": "SIMPLE"
+            },
+            {
+              "value": "FULL"
+            }
+          ]
+        },
+        {
+          "key": "vehicle",
+          "type": "checkbox",
+          "visibleIf": {
+            "==": [
+              {
+                "var": "mode"
+              },
+              "FULL"
+            ]
+          }
+        },
+        {
+          "key": "plate",
+          "type": "text",
+          "required": true,
+          "visibleIf": {
+            "var": "vehicle"
+          }
+        }
+      ]
+    },
+    "values": {
+      "mode": "SIMPLE",
+      "vehicle": true
+    },
+    "expected": {
+      "visible": {
+        "vehicle": false,
+        "plate": false
+      },
+      "errors": [],
+      "cleaned": {
+        "mode": "SIMPLE"
+      }
+    }
+  }
+]

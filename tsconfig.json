@@ -23,6 +23,6 @@
     "strictPropertyInitialization": false,
     "types": ["vitest/globals", "node"]
   },
-  "include": ["src", "test", "prisma", "scripts", "*.ts"],
+  "include": ["src", "test", "prisma", "scripts", "packages", "*.ts"],
   "exclude": ["node_modules", "dist"]
 }

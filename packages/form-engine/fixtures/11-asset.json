@@ -1,0 +1,121 @@
+[
+  {
+    "name": "Asset form of the Phase 6 exit criterion",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "assetTag",
+          "type": "text",
+          "labels": {
+            "en": "Asset tag",
+            "hi": "एसेट टैग",
+            "mr": "मालमत्ता टॅग"
+          },
+          "required": true,
+          "unique": true,
+          "regex": "[A-Z]{2}-[0-9]{4}"
+        },
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name",
+            "hi": "नाम",
+            "mr": "नाव"
+          },
+          "required": true
+        },
+        {
+          "key": "category",
+          "type": "dropdown",
+          "labels": {
+            "en": "Category"
+          },
+          "options": [
+            {
+              "value": "IT",
+              "labels": {
+                "en": "IT"
+              }
+            },
+            {
+              "value": "VEHICLE",
+              "labels": {
+                "en": "Vehicle"
+              }
+            }
+          ]
+        },
+        {
+          "key": "registration",
+          "type": "text",
+          "labels": {
+            "en": "Registration no."
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "category"
+              },
+              "VEHICLE"
+            ]
+          },
+          "required": true
+        },
+        {
+          "key": "amount",
+          "type": "currency",
+          "labels": {
+            "en": "Purchase amount"
+          },
+          "required": true,
+          "min": 0
+        },
+        {
+          "key": "purchasedOn",
+          "type": "date",
+          "labels": {
+            "en": "Purchased on"
+          }
+        },
+        {
+          "key": "amountWithTax",
+          "type": "calculated",
+          "step": 0.01,
+          "expression": {
+            "*": [
+              {
+                "var": "amount"
+              },
+              1.18
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "assetTag": "IT-0001",
+      "name": "Laptop",
+      "category": "IT",
+      "amount": 7500,
+      "registration": "MH15"
+    },
+    "expected": {
+      "visible": {
+        "registration": false
+      },
+      "calculated": {
+        "amountWithTax": 8850
+      },
+      "errors": [],
+      "cleaned": {
+        "assetTag": "IT-0001",
+        "name": "Laptop",
+        "category": "IT",
+        "amount": 7500,
+        "amountWithTax": 8850
+      }
+    }
+  }
+]

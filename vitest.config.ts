@@ -7,7 +7,7 @@ export default defineConfig({
     globals: true,
     env: { LOG_LEVEL: 'silent' },
     root: './',
-    include: ['src/**/*.spec.ts'],
+    include: ["src/**/*.spec.ts", "packages/**/*.spec.ts"],
     coverage: { provider: 'v8', include: ['src/**/*.ts'], exclude: ['src/generated/**', 'src/**/*.spec.ts'] },
   },
 });

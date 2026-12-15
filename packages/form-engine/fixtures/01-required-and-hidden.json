@@ -1,0 +1,101 @@
+[
+  {
+    "name": "required text missing; hidden required field is not validated and is stripped",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name",
+            "hi": "नाम",
+            "mr": "नाव"
+          },
+          "required": true
+        },
+        {
+          "key": "secret",
+          "type": "text",
+          "hidden": true,
+          "required": true
+        },
+        {
+          "key": "note",
+          "type": "longtext"
+        }
+      ]
+    },
+    "values": {
+      "secret": "x",
+      "note": "hello",
+      "unknown": 1
+    },
+    "expected": {
+      "visible": {
+        "name": true,
+        "secret": false,
+        "note": true
+      },
+      "required": {
+        "name": true,
+        "secret": false,
+        "note": false
+      },
+      "errors": [
+        {
+          "path": "name",
+          "code": "REQUIRED"
+        }
+      ],
+      "cleaned": {
+        "note": "hello"
+      }
+    }
+  },
+  {
+    "name": "empty string and empty array count as missing; false is a value",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "b",
+          "type": "multiselect",
+          "required": true,
+          "options": [
+            {
+              "value": "x"
+            }
+          ]
+        },
+        {
+          "key": "c",
+          "type": "checkbox",
+          "required": true
+        }
+      ]
+    },
+    "values": {
+      "a": "",
+      "b": [],
+      "c": false
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "a",
+          "code": "REQUIRED"
+        },
+        {
+          "path": "b",
+          "code": "REQUIRED"
+        }
+      ]
+    }
+  }
+]

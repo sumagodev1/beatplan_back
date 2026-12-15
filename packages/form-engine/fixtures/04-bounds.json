@@ -1,0 +1,133 @@
+[
+  {
+    "name": "min / max / length / pattern / step / rating / counts / files",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "qty",
+          "type": "number",
+          "min": 1,
+          "max": 10
+        },
+        {
+          "key": "price",
+          "type": "decimal",
+          "step": 0.05
+        },
+        {
+          "key": "code",
+          "type": "text",
+          "minLength": 3,
+          "maxLength": 5
+        },
+        {
+          "key": "pin",
+          "type": "text",
+          "regex": "[0-9]{6}"
+        },
+        {
+          "key": "score",
+          "type": "rating",
+          "max": 5
+        },
+        {
+          "key": "tags",
+          "type": "multiselect",
+          "options": [
+            {
+              "value": "a"
+            },
+            {
+              "value": "b"
+            },
+            {
+              "value": "c"
+            }
+          ],
+          "max": 2
+        },
+        {
+          "key": "pics",
+          "type": "photo",
+          "maxFiles": 1
+        },
+        {
+          "key": "from",
+          "type": "date",
+          "min": "2026-01-01"
+        }
+      ]
+    },
+    "values": {
+      "qty": 11,
+      "price": 1.07,
+      "code": "ab",
+      "pin": "12345",
+      "score": 6,
+      "tags": ["a", "b", "c"],
+      "pics": ["1.jpg", "2.jpg"],
+      "from": "2025-12-31"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "qty",
+          "code": "MAX"
+        },
+        {
+          "path": "price",
+          "code": "TYPE"
+        },
+        {
+          "path": "code",
+          "code": "MIN"
+        },
+        {
+          "path": "pin",
+          "code": "PATTERN"
+        },
+        {
+          "path": "score",
+          "code": "MAX"
+        },
+        {
+          "path": "tags",
+          "code": "MAX"
+        },
+        {
+          "path": "pics",
+          "code": "MAX"
+        },
+        {
+          "path": "from",
+          "code": "MIN"
+        }
+      ]
+    }
+  },
+  {
+    "name": "pattern is anchored (partial match fails)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "pin",
+          "type": "text",
+          "regex": "[0-9]{6}"
+        }
+      ]
+    },
+    "values": {
+      "pin": "x123456y"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "pin",
+          "code": "PATTERN"
+        }
+      ]
+    }
+  }
+]
