@@ -8,6 +8,7 @@ import {
   DEMO_PASSWORD,
   describeDb,
   type Harness,
+  login,
   platformLogin,
   runJobAndWait,
   seedTestTenant,
@@ -617,6 +618,51 @@ describeDb('Phase 5 — review regressions', () => {
         { action: 'hierarchy.level.deactivated', reason: 'not yet' },
         { action: 'hierarchy.level.reactivated', reason: 'now' },
       ]);
+    });
+  });
+
+  describe('deactivated account on the phone (phone test)', () => {
+    it('pull / heartbeat / refresh of a deactivated user → 401 ACCOUNT_INACTIVE; reactivated → SESSION_REVOKED', async () => {
+      const { T, admin } = await setup('RVDA');
+      const phone = await login(h, T.code); // field user
+      const v = (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version;
+      await h
+        .http()
+        .patch(`${api}/admin/users/${T.userId}`)
+        .set(admin.headers)
+        .send({ status: 'INACTIVE', reason: 'left', version: v })
+        .expect(200);
+      const calls = [
+        h.http().get(`${api}/mobile/sync/pull?dataset=visits`).set(phone.headers),
+        h
+          .http()
+          .post(`${api}/mobile/devices/heartbeat`)
+          .set(phone.headers)
+          .send({ appVersion: '1.0.0', appBuild: 1, osVersion: '15', batteryLevel: 50, locationPermission: 'ALWAYS' }),
+        h.http().post(`${api}/auth/refresh`).send({ refreshToken: phone.refreshToken }),
+      ];
+      for (const r of await Promise.all(calls)) {
+        expect(r.status, JSON.stringify(r.body)).toBe(401);
+        // standard envelope; only the caller's own account state is disclosed
+        expect(r.body).toMatchObject({ success: false, meta: { requestId: expect.any(String) } });
+        expect(r.body.error).toEqual({
+          code: 'ACCOUNT_INACTIVE',
+          message: 'This account is not active',
+          details: { status: 'INACTIVE' },
+          retryable: false,
+        });
+      }
+      // reactivated: the old session is simply over (sign in again), no longer "inactive"
+      const v2 = (await h.owner.user.findUniqueOrThrow({ where: { id: T.userId } })).version;
+      await h
+        .http()
+        .patch(`${api}/admin/users/${T.userId}`)
+        .set(admin.headers)
+        .send({ status: 'ACTIVE', reason: 'back', version: v2 })
+        .expect(200);
+      const again = await h.http().get(`${api}/mobile/sync/pull?dataset=visits`).set(phone.headers);
+      expect(again.status).toBe(401);
+      expect(again.body.error).toMatchObject({ code: 'UNAUTHENTICATED', details: { reason: 'SESSION_REVOKED' } });
     });
   });
 

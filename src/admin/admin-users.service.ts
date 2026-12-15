@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { assertExportSize } from '../common/export/csv.js';
@@ -273,7 +274,7 @@ export class AdminUsersService {
         if (ids.length) {
           await tx.session.updateMany({
             where: { id: { in: ids } },
-            data: { revokedAt: now, revokeReason: 'USER_DEACTIVATED' },
+            data: { revokedAt: now, revokeReason: USER_DEACTIVATED_REASON },
           });
           await tx.refreshToken.updateMany({
             where: { sessionId: { in: ids }, revokedAt: null },
