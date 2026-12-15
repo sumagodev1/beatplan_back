@@ -17,13 +17,8 @@ import { LIMIT_KEYS } from '../saas/entitlements.js';
 import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
 import { interimLevelSource } from '../saas/usage.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
-import {
-  AuthzService,
-  type EffectiveAuthz,
-  GRANTING_ROLE_STATUSES,
-  SCOPE_BREADTH,
-  type TenantRef,
-} from '../rbac/authz.service.js';
+import { AuthzService, type EffectiveAuthz, GRANTING_ROLE_STATUSES, type TenantRef } from '../rbac/authz.service.js';
+import { compareGrants, grantOf, OWN_GRANT, type ScopeGrant, scopesView } from '../rbac/scope.js';
 import { keepRoleManagers } from '../rbac/role-managers.js';
 import { PERM } from '../rbac/permission-keys.js';
 import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
@@ -57,12 +52,29 @@ export class AdminUsersService {
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
   ) {}
 
+  /** 403 SCOPE_ESCALATION: `wanted` (for `key`) covers more than the actor's own scope for that permission (CR-006). */
+  private assertScopeWithin(actor: EffectiveAuthz, key: string, wanted: ScopeGrant, message: string) {
+    if (compareGrants(wanted, actor.scopes.get(key) ?? OWN_GRANT) > 0) {
+      throw new AppError('FORBIDDEN', message, {
+        reason: 'SCOPE_ESCALATION',
+        dataScope: wanted.scope,
+        scopeMaxDepth: wanted.maxDepth,
+        scopedPermission: key,
+        permission: PERM.roleManage,
+      });
+    }
+  }
+
   /**
    * Privilege rules for callers WITHOUT role.record.manage (role managers are bounded only by the last-role-manager
-   * guard). Every role given must hold only permissions the actor holds (403 FORBIDDEN details.permission) and a data
-   * scope no broader than the actor's (403 FORBIDDEN details.reason SCOPE_ESCALATION, H-1 / H3).
+   * guard). Every role given must hold only permissions the actor holds (403 FORBIDDEN details.permission) and, per
+   * permission, a data scope no broader than the actor's scope for that same permission (403 FORBIDDEN
+   * details.reason SCOPE_ESCALATION, H-1 / H3, CR-006).
    */
-  private assertGrantable(actor: EffectiveAuthz, roles: Pick<Role, 'permissionKeys' | 'dataScope'>[]) {
+  private assertGrantable(
+    actor: EffectiveAuthz,
+    roles: Pick<Role, 'permissionKeys' | 'dataScope' | 'scopeMaxDepth'>[],
+  ) {
     if (actor.permissions.has(PERM.roleManage)) return;
     for (const r of roles) {
       const lacking = r.permissionKeys.find((k) => !actor.permissions.has(k));
@@ -71,20 +83,17 @@ export class AdminUsersService {
           permission: lacking,
         });
       }
-      if (SCOPE_BREADTH[r.dataScope] > SCOPE_BREADTH[actor.dataScope]) {
-        throw new AppError('FORBIDDEN', 'You cannot give a role that sees more than you do', {
-          reason: 'SCOPE_ESCALATION',
-          dataScope: r.dataScope,
-          permission: PERM.roleManage,
-        });
+      const g = grantOf(r.dataScope, r.scopeMaxDepth);
+      for (const k of [...r.permissionKeys].sort()) {
+        this.assertScopeWithin(actor, k, g, 'You cannot give a role that sees more than you do');
       }
     }
   }
 
   /**
    * Target-subset rule (H-2): without role.record.manage you may only change users whose effective permissions are a
-   * subset of yours and whose scope is not broader than yours (403 FORBIDDEN details.permission / details.reason
-   * SCOPE_ESCALATION), and never your own role set (403 details.reason OWN_ROLES).
+   * subset of yours and whose scope, per permission, is not broader than yours (403 FORBIDDEN details.permission /
+   * details.reason SCOPE_ESCALATION), and never your own role set (403 details.reason OWN_ROLES).
    */
   private async assertMayManage(
     tx: Tx,
@@ -105,18 +114,20 @@ export class AdminUsersService {
       return;
     }
     const target = await this.authz.resolve(tx, tenant, targetUserId);
-    const lacking = [...target.permissions].sort().find((k) => !actor.permissions.has(k));
+    const keys = [...target.permissions].sort();
+    const lacking = keys.find((k) => !actor.permissions.has(k));
     if (lacking) {
       throw new AppError('FORBIDDEN', 'You cannot change a user who has permissions you do not have', {
         permission: lacking,
       });
     }
-    if (SCOPE_BREADTH[target.dataScope] > SCOPE_BREADTH[actor.dataScope]) {
-      throw new AppError('FORBIDDEN', 'You cannot change a user who sees more than you do', {
-        reason: 'SCOPE_ESCALATION',
-        dataScope: target.dataScope,
-        permission: PERM.roleManage,
-      });
+    for (const k of keys) {
+      this.assertScopeWithin(
+        actor,
+        k,
+        target.scopes.get(k) ?? OWN_GRANT,
+        'You cannot change a user who sees more than you do',
+      );
     }
   }
 
@@ -139,25 +150,33 @@ export class AdminUsersService {
       })),
       channels: eff.channels,
       dataScope: eff.dataScope,
+      scopesByPermission: scopesView(eff.scopes),
       permissions: [...eff.permissions].sort(),
       locationDisclosureAcceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
       reportsToUserId: user.reportsToUserId,
       // The manager's name only when the caller may see the manager (or it is the caller's own manager): no name leak.
       reportsTo:
         user.reportsToUserId &&
-        (user.id === auth.userId || (await this.scope.isVisible(tx, this.scope.visible(auth), user.reportsToUserId)))
+        (user.id === auth.userId ||
+          (await this.scope.isVisible(tx, this.scope.visible(auth, PERM.employeeView), user.reportsToUserId)))
           ? await tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
           : null,
       version: user.version,
     };
   }
 
-  /** Row lock + scope (404) + optimistic version (409 VERSION_CONFLICT). */
-  private async lockedUser(tx: Tx, auth: AuthContext, id: string, version: number | undefined): Promise<User> {
+  /** Row lock + scope for the action's permissions (404, CR-006) + optimistic version (409 VERSION_CONFLICT). */
+  private async lockedUser(
+    tx: Tx,
+    auth: AuthContext,
+    id: string,
+    version: number | undefined,
+    permissions: readonly string[],
+  ): Promise<User> {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
     const user = await tx.user.findUnique({ where: { id } });
     if (!user) throw new AppError('NOT_FOUND', 'User not found');
-    await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
+    await this.scope.assertVisible(tx, this.scope.visible(auth, permissions), user.id);
     if (version !== undefined && user.version !== version) {
       throw new AppError('CONFLICT', 'The user was changed by someone else. Reload and try again.', {
         reason: 'VERSION_CONFLICT',
@@ -189,7 +208,9 @@ export class AdminUsersService {
     const out = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       // Serialize manager changes per organization: two concurrent moves cannot together build a cycle.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-tree:${auth.tenantId}`}, 0))`;
-      const user = await this.lockedUser(tx, auth, id, input.version);
+      // A status change is a deactivate / reactivate: the target must be in scope for BOTH keys (CR-006).
+      const keys = input.status !== undefined ? [PERM.employeeEdit, PERM.employeeDeactivate] : [PERM.employeeEdit];
+      const user = await this.lockedUser(tx, auth, id, input.version, keys);
       const actor = await this.authz.resolve(tx, tenant, auth.userId);
       await this.assertMayManage(tx, tenant, auth, actor, user.id);
       if (input.status === 'INACTIVE' && user.id === auth.userId) {
@@ -208,7 +229,7 @@ export class AdminUsersService {
           select: { id: true, status: true },
         });
         // Unknown and out-of-scope answer the same (no existence oracle, audit M-2).
-        if (!manager || !(await this.scope.isVisible(tx, this.scope.visible(auth), manager.id))) {
+        if (!manager || !(await this.scope.isVisible(tx, this.scope.visible(auth, PERM.employeeEdit), manager.id))) {
           throw new AppError('VALIDATION_FAILED', 'Unknown manager', [
             { path: 'reportsToUserId', message: 'unknown user' },
           ]);
@@ -312,7 +333,7 @@ export class AdminUsersService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id } });
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
-      await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
+      await this.scope.assertVisible(tx, this.scope.visible(auth, PERM.employeeView), user.id);
       return this.detailOf(tx, tenant, user, auth);
     });
   }
@@ -326,7 +347,7 @@ export class AdminUsersService {
     const roleIds = [...new Set(input.roleIds)];
     const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const user = await this.lockedUser(tx, auth, id, input.version);
+      const user = await this.lockedUser(tx, auth, id, input.version, [PERM.employeeEdit]);
       const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
       const issues = roleIds.flatMap((rid, i) => {
         const r = roles.find((x) => x.id === rid);
@@ -415,11 +436,20 @@ export class AdminUsersService {
 
   async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>, opts: { export?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const visible = this.scope.visible(auth);
+      // Export = view AND export run: the narrower of the two scopes (CR-006).
+      const visible = this.scope.visible(
+        auth,
+        opts.export ? [PERM.employeeView, PERM.reportExport] : PERM.employeeView,
+      );
       // Scope as a SQL subquery (no visible-id list, review M3); pages of ids are then loaded by Prisma.
       const like = q.search ? `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
       const where = Prisma.sql`WHERE ${this.scope.sql(visible, Prisma.sql`u.id`)}
         ${q.status ? Prisma.sql`AND u.status::text = ${q.status}` : Prisma.empty}
+        ${
+          q.roleId
+            ? Prisma.sql`AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = ${q.roleId}::uuid)`
+            : Prisma.empty
+        }
         ${
           like
             ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like} OR u.mobile LIKE ${like})`
@@ -452,7 +482,8 @@ export class AdminUsersService {
           metadata: {
             rows: rows.length,
             scope: visible.scope,
-            filters: { search: maskSearch(q.search), status: q.status },
+            scopeMaxDepth: visible.maxDepth,
+            filters: { search: maskSearch(q.search), status: q.status, roleId: q.roleId },
           },
         });
         return { total, items: rows };

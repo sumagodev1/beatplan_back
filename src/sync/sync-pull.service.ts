@@ -34,10 +34,19 @@ export class SyncPullService {
     private readonly scope: ScopeService,
   ) {}
 
-  async pull(auth: AuthContext, dataset: PullDataset, cursor: string | undefined): Promise<SyncPullResponse> {
+  /**
+   * `anyOf` = the dataset's gate (any-of permission set, §11): the scope is the broadest among the roles holding one of
+   * those keys (CR-006) — a role without any of them adds nothing.
+   */
+  async pull(
+    auth: AuthContext,
+    dataset: PullDataset,
+    cursor: string | undefined,
+    anyOf: readonly string[] = [],
+  ): Promise<SyncPullResponse> {
     const now = Date.now();
     const scoped = SCOPED_DATASETS.has(dataset);
-    const visible = scoped ? this.scope.visible(auth) : null;
+    const visible = scoped ? this.scope.visible(auth, anyOf, 'any') : null;
     // The cursor is bound to the scope + the caller's scope_version (M4): when the visible set changes in a way that
     // matters (role scope change, a user WITH records moved into / out of the subtree) the client gets resetRequired
     // and pulls the dataset again, so newly visible history is never skipped.

@@ -176,7 +176,7 @@ function setup(opts: { modules?: string[]; managers?: { total: number; actor: bo
     audit,
     outbox,
     config as unknown as TenantConfigService,
-    { roleOverride: () => Promise.resolve({}) },
+    { roleOverride: () => Promise.resolve({}), overrideCounts: () => Promise.resolve(new Map()) },
   );
   const seed = (o: Partial<RoleRow>) => {
     const r: RoleRow = {

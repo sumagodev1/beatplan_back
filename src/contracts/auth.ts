@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScopesByPermission } from './admin.js';
 
 export const OrgCode = z
   .string()
@@ -145,10 +146,20 @@ export const MeResponse = z
     /** Union of the confirmed channels of the user's ACTIVE / RECONFIRMATION_REQUIRED roles (F.6) */
     channels: z.array(LoginChannel),
     /** Granting roles only (DRAFT / PENDING / INACTIVE roles grant nothing) */
-    roles: z.array(z.object({ key: z.string(), name: z.string() })),
+    roles: z.array(
+      z.object({
+        key: z.string(),
+        name: z.string(),
+        dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+        scopeMaxDepth: z.number().int().nullable(),
+      }),
+    ),
     /** Effective permission keys (union of granting roles, modules of the plan only) — Phase 4 */
     permissions: z.array(z.string()),
+    /** Broadest scope over the granting roles — for display only; filtering uses scopesByPermission (CR-006) */
     dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+    /** Per-permission data scope (CR-006): key → { dataScope, maxDepth } */
+    scopesByPermission: ScopesByPermission,
     /** tenants.authz_version — re-read me / bootstrap when it changes */
     authzVersion: z.number().int(),
   })

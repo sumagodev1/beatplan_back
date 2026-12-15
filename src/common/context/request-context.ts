@@ -14,8 +14,16 @@ export type RequestContextStore = {
   appBuild?: number;
   ip?: string;
   userAgent?: string;
-  /** Effective data scope of the caller (TenantGuard, from the database — Phase 4 §5) */
+  /** Broadest data scope of the caller (TenantGuard, from the database — Phase 4 §5); display / audit only */
   dataScope?: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG';
+  /**
+   * Data scope of the caller PER PERMISSION (CR-006): the filter every scoped query uses (ScopeService.visible).
+   * permission key → { scope, maxDepth }.
+   */
+  scopes?: ReadonlyMap<
+    string,
+    { scope: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG'; maxDepth: number | null }
+  >;
   /** X-Device-Id as sent by the client (mobile) */
   deviceKey?: string;
 };

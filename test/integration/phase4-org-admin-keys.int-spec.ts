@@ -19,7 +19,10 @@ import {
 const api = '/api/v1';
 type Item = { key: string; children: Item[] };
 const keys = (items: Item[]): string[] => items.flatMap((i) => [i.key, ...keys(i.children)]);
-const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys;
+// The keys migration 20261215170000 adds (audit.log.export came later, migration 20261216100000).
+const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
+  (k) => k !== 'audit.log.export',
+);
 /** The Phase 4 (pre-H1) Org Admin keys, as existing organizations hold them. */
 const OLD_KEYS = [
   'portal.org.access',

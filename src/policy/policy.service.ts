@@ -7,9 +7,12 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { PERM } from '../rbac/permission-keys.js';
 import {
   cleanPolicy,
+  layerEnabled,
   orgLayer,
+  type OverrideLayer,
   type PolicyDoc,
   type PolicyFieldDef,
   resolvePolicy,
@@ -21,8 +24,8 @@ type FieldView = PolicyFieldDef & { labels: Record<string, string>; unit: string
 const TTL_MS = 30_000;
 type Input = { policy: unknown; reason: string; version: number };
 
-function parsed(fields: readonly PolicyFieldDef[], doc: unknown): PolicyDoc {
-  const r = validatePolicy(fields, doc);
+function parsed(fields: readonly PolicyFieldDef[], doc: unknown, override = false): PolicyDoc {
+  const r = validatePolicy(fields, doc, { override });
   if (!r.ok) throw new AppError('VALIDATION_FAILED', 'Invalid policy', r.issues);
   return r.policy;
 }
@@ -65,6 +68,7 @@ export class PolicyService {
       isInteger: r.isInteger,
       defaultValue: r.defaultValue,
       legacyKey: r.legacyKey,
+      orgOnly: r.orgOnly,
       labels: (r.labels ?? {}) as Record<string, string>,
       unit: r.unit,
       sortOrder: r.sortOrder,
@@ -84,6 +88,7 @@ export class PolicyService {
       integer: f.isInteger,
       unit: f.unit,
       default: f.defaultValue,
+      orgOnly: f.orgOnly === true,
       labels: f.labels,
     }));
   }
@@ -172,6 +177,27 @@ export class PolicyService {
     return this.getOrg(auth);
   }
 
+  /**
+   * A non-empty override write needs its layer switched on by the organization (S04-184) → else 409 CONFLICT
+   * details.reason OVERRIDE_LAYER_DISABLED. Clearing (`{}`) is always allowed.
+   */
+  private async assertLayer(
+    tx: Tx,
+    tenantId: string,
+    fields: readonly PolicyFieldDef[],
+    layer: OverrideLayer,
+    policy: PolicyDoc,
+  ) {
+    if (!Object.keys(policy).length) return;
+    const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
+    if (!layerEnabled(fields, orgLayer(fields, t?.policyDefaults), layer)) {
+      throw new AppError('CONFLICT', 'This organization does not allow this kind of policy override', {
+        reason: 'OVERRIDE_LAYER_DISABLED',
+        layer,
+      });
+    }
+  }
+
   // ───────────────────────────── Role overrides ─────────────────────────────
 
   private async role(tx: Tx, id: string) {
@@ -194,9 +220,10 @@ export class PolicyService {
   /** version 0 = no override yet. An empty policy clears the override. */
   async putRole(auth: AuthContext, roleId: string, input: Input) {
     const fields = await this.fields();
-    const policy = parsed(fields, input.policy);
+    const policy = parsed(fields, input.policy, true);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const role = await this.role(tx, roleId);
+      await this.assertLayer(tx, auth.tenantId, fields, 'ROLE', policy);
       await tx.$queryRaw`SELECT id FROM roles WHERE id = ${roleId}::uuid FOR UPDATE`;
       const o = await tx.rolePolicyOverride.findUnique({
         where: { tenantId_roleId: { tenantId: auth.tenantId, roleId } },
@@ -227,10 +254,11 @@ export class PolicyService {
 
   // ───────────────────────────── Employee overrides ─────────────────────────────
 
-  private async user(tx: Tx, auth: AuthContext, id: string) {
+  /** The user, in the caller's scope FOR `permission` (CR-006) → else 404. */
+  private async user(tx: Tx, auth: AuthContext, id: string, permission: string = PERM.orgProfileView) {
     const u = await tx.user.findUnique({ where: { id }, select: { id: true } });
     if (!u) throw new AppError('NOT_FOUND', 'User not found');
-    await this.scope.assertVisible(tx, this.scope.visible(auth), u.id);
+    await this.scope.assertVisible(tx, this.scope.visible(auth, permission), u.id);
     return u;
   }
 
@@ -254,9 +282,10 @@ export class PolicyService {
       });
     }
     const fields = await this.fields();
-    const policy = parsed(fields, input.policy);
+    const policy = parsed(fields, input.policy, true);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await this.user(tx, auth, userId);
+      await this.user(tx, auth, userId, PERM.orgPolicyManage);
+      await this.assertLayer(tx, auth.tenantId, fields, 'USER', policy);
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
       const o = await tx.userPolicyOverride.findUnique({
         where: { tenantId_userId: { tenantId: auth.tenantId, userId } },

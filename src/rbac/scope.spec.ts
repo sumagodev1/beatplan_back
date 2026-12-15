@@ -1,4 +1,4 @@
-import { subtreeOf, visibleUsers, wouldCycle } from './scope.js';
+import { compareGrants, grantFor, grantOf, subtreeOf, visibleUsers, wouldCycle } from './scope.js';
 
 // a ← b ← c ← d ; a ← e ; f (top, separate)
 const tree = new Map<string, string | null>([
@@ -36,5 +36,30 @@ describe('scope resolver (interim reports_to)', () => {
       ['y', 'x'],
     ]);
     expect([...subtreeOf(bad, 'x')].sort()).toEqual(['x', 'y']);
+  });
+  it('max depth (CR-002): 1 = direct reports only, 2 = two levels; null = whole subtree', () => {
+    expect([...subtreeOf(tree, 'a', 1)].sort()).toEqual(['a', 'b', 'e']);
+    expect([...subtreeOf(tree, 'a', 2)].sort()).toEqual(['a', 'b', 'c', 'e']);
+    expect([...visibleUsers('REPORTING_SUBTREE', 'a', tree, 1)!].sort()).toEqual(['a', 'b', 'e']);
+    expect(grantOf('ORG', 1).maxDepth).toBeNull(); // depth only on subtree scopes
+    expect(grantOf('OWN', 3).maxDepth).toBeNull();
+  });
+  it('grant order: breadth first, then depth (unlimited beats any depth)', () => {
+    expect(compareGrants(grantOf('ORG', null), grantOf('REPORTING_SUBTREE', null))).toBeGreaterThan(0);
+    expect(compareGrants(grantOf('REPORTING_SUBTREE', 1), grantOf('REPORTING_SUBTREE', null))).toBeLessThan(0);
+    expect(compareGrants(grantOf('REPORTING_SUBTREE', 2), grantOf('REPORTING_SUBTREE', 1))).toBeGreaterThan(0);
+    expect(compareGrants(grantOf('OWN', null), grantOf('OWN', null))).toBe(0);
+  });
+  it('per permission (CR-006): all-of = narrowest, any-of = broadest held, unknown → OWN', () => {
+    const m = new Map([
+      ['report.export.run', grantOf('ORG', null)],
+      ['employee.record.edit', grantOf('REPORTING_SUBTREE', null)],
+    ]);
+    expect(grantFor(m, ['employee.record.edit']).scope).toBe('REPORTING_SUBTREE');
+    expect(grantFor(m, ['employee.record.edit', 'report.export.run']).scope).toBe('REPORTING_SUBTREE');
+    expect(grantFor(m, ['employee.record.edit', 'report.export.run'], 'any').scope).toBe('ORG');
+    expect(grantFor(m, ['employee.record.edit', 'x.y.z']).scope).toBe('OWN');
+    expect(grantFor(m, ['x.y.z'], 'any').scope).toBe('OWN');
+    expect(grantFor(undefined, ['report.export.run']).scope).toBe('OWN');
   });
 });

@@ -27,6 +27,8 @@ import { sendCsv, toCsv } from '../common/export/csv.js';
 import { QuotasService } from '../saas/quotas.service.js';
 import { AdminSecurityService } from './admin-security.service.js';
 import { AdminUsersService } from './admin-users.service.js';
+import { AdminAuditService } from './admin-audit.service.js';
+import { AdminAuditQuery } from '../contracts/admin.js';
 
 /**
  * Organization admin screens (users, OA-28 devices, login history, sessions). Every route names its catalogue
@@ -41,6 +43,7 @@ export class AdminController {
     private readonly security: AdminSecurityService,
     private readonly users: AdminUsersService,
     private readonly quotas: QuotasService,
+    private readonly auditLogs: AdminAuditService,
   ) {}
 
   @RequirePermissions(PERM.orgProfileView)
@@ -56,6 +59,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Users of the organization (paged; search by name, code, mobile)' })
   @ApiQuery({ name: 'search', required: false })
   @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'roleId', required: false, description: 'Holders of this role only' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
   @ApiEnvelope('AdminUserList', { paginated: true })
@@ -90,6 +94,7 @@ export class AdminController {
   })
   @ApiQuery({ name: 'search', required: false })
   @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'roleId', required: false })
   async exportUsers(@Auth() auth: AuthContext, @Query() query: unknown, @Res() res: Response) {
     const q = parseOrThrow(AdminUserQuery, query);
     const r = await this.users.list(auth, q, { export: true });
@@ -224,5 +229,74 @@ export class AdminController {
   revokeSession(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     const { reason } = parseOrThrow(SessionRevokeRequest, body);
     return this.security.revokeSession(auth, uuidParam(id), reason);
+  }
+
+  @RequirePermissions(PERM.auditView)
+  @Get('audit-logs')
+  @ApiOperation({
+    summary:
+      'Audit trail of the organization (newest first, paged; action = prefix; from inclusive / to exclusive). ' +
+      'Data scope of audit.log.view: ORG = every row; narrower = rows whose actor or subject user is in scope',
+  })
+  @ApiQuery({ name: 'action', required: false })
+  @ApiQuery({ name: 'entity', required: false })
+  @ApiQuery({ name: 'entityId', required: false })
+  @ApiQuery({ name: 'actorUserId', required: false })
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('AdminAuditList', { paginated: true })
+  async auditLogList(@Auth() auth: AuthContext, @Query() query: unknown) {
+    const q = parseOrThrow(AdminAuditQuery, query);
+    const r = await this.auditLogs.list(auth, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @RequirePermissions(PERM.auditView, PERM.auditExport)
+  @Get('audit-logs/export.csv')
+  @ApiOperation({
+    summary:
+      'CSV export of the audit trail (same filters and scope; needs audit.log.export too; > EXPORT_MAX_ROWS → 400 ' +
+      'TOO_MANY_ROWS); audited audit.exported',
+  })
+  async auditLogExport(@Auth() auth: AuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(AdminAuditQuery, query);
+    const r = await this.auditLogs.list(auth, q, { export: true });
+    const json = (v: unknown) => (v === null || v === undefined ? '' : JSON.stringify(v));
+    sendCsv(
+      res,
+      `audit-${new Date().toISOString().slice(0, 10)}.csv`,
+      toCsv(
+        [
+          'createdAt',
+          'action',
+          'entity',
+          'entityId',
+          'actorUserId',
+          'actorName',
+          'channel',
+          'reason',
+          'ip',
+          'before',
+          'after',
+          'metadata',
+        ],
+        r.items.map((a) => [
+          a.createdAt,
+          a.action,
+          a.entity,
+          a.entityId,
+          a.actorUserId,
+          a.actorName,
+          a.channel,
+          a.reason,
+          a.ip,
+          json(a.before),
+          json(a.after),
+          json(a.metadata),
+        ]),
+      ),
+    );
   }
 }

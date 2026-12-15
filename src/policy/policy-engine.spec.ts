@@ -141,4 +141,34 @@ describe('policy engine', () => {
     const { effective } = resolvePolicy(fields, { org: { visit: { radiusM: 150 } }, roles: [], user: {} });
     expect(legacyView(fields, effective)).toEqual({ allowOfflineAttendance: false, visitRadiusMeters: 150 });
   });
+  it('override layers (S04-184): org-only fields refuse overrides; a switched-off layer is ignored', () => {
+    const fs = [
+      ...fields,
+      F({ path: 'overrides.roleLayerEnabled', kind: 'bool', defaultValue: true, orgOnly: true }),
+      F({ path: 'overrides.employeeLayerEnabled', kind: 'bool', defaultValue: true, orgOnly: true }),
+    ];
+    const bad = validatePolicy(fs, { overrides: { roleLayerEnabled: false } }, { override: true });
+    expect(bad).toEqual({
+      ok: false,
+      issues: [{ path: 'policy.overrides.roleLayerEnabled', message: 'organization-level only' }],
+    });
+    expect(validatePolicy(fs, { overrides: { roleLayerEnabled: false } }).ok).toBe(true);
+    const layers = {
+      roles: [
+        { key: 'R', priority: 0, policy: { visit: { radiusM: 300 }, overrides: { employeeLayerEnabled: false } } },
+      ],
+      user: { visit: { radiusM: 400 } },
+    };
+    const on = resolvePolicy(fs, { org: {}, ...layers });
+    expect(on.sources['visit.radiusM']).toBe('USER');
+    expect(on.effective.overrides!.employeeLayerEnabled).toBe(true); // a role can never switch a layer
+    const noUser = resolvePolicy(fs, { org: { overrides: { employeeLayerEnabled: false } }, ...layers });
+    expect(noUser.sources['visit.radiusM']).toBe('ROLE:R');
+    const none = resolvePolicy(fs, {
+      org: { overrides: { employeeLayerEnabled: false, roleLayerEnabled: false } },
+      ...layers,
+    });
+    expect(none.sources['visit.radiusM']).toBe('DEFAULT');
+    expect(none.effective.visit!.radiusM).toBe(200);
+  });
 });

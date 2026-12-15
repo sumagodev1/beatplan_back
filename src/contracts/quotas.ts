@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScopesByPermission } from './admin.js';
 import { Email, Mobile } from './auth.js';
 import { IsoDate, LanguageLabels, PageQuery } from './common.js';
 import { FeatureKindValue, PlanPreflight } from './billing.js';
@@ -301,7 +302,10 @@ export const AdminUserDetail = AdminUserRow.extend({
   ),
   /** Union of the confirmed channels of the granting roles (F.6) */
   channels: z.array(z.enum(['WEB', 'MOBILE'])),
+  /** Broadest scope over the granting roles — display only (CR-006) */
   dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+  /** The scope that applies, per permission (CR-006) */
+  scopesByPermission: ScopesByPermission,
   permissions: z.array(z.string()),
   locationDisclosureAcceptedAt: z.string().nullable(),
   /** Interim data-scope source until Phase 5 (the user's manager) */
@@ -339,4 +343,6 @@ export const AdminUserRolesResponse = AdminUserDetail.extend({ revokedSessions: 
 export const AdminUserQuery = PageQuery.extend({
   search: z.string().trim().max(100).optional(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'LOCKED', 'SUSPENDED', 'EXITED']).optional(),
+  /** Holders of this role only (role editor "assigned users", S04-243) */
+  roleId: z.uuid().optional(),
 });

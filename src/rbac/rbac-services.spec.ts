@@ -455,9 +455,35 @@ describe('ScopeService', () => {
   const scope = new ScopeService();
   const sqlText = (s: { strings?: readonly string[]; sql?: string }) => (s as { sql: string }).sql;
 
-  it('scopeOf: the request context scope, OWN when unknown (safe default)', () => {
-    expect(scope.scopeOf()).toBe('OWN');
-    expect(RequestContext.run({ dataScope: 'ORG' } as never, () => scope.scopeOf())).toBe('ORG');
+  it('visible(auth, permission): the scope of THAT permission (CR-006), OWN when unknown (safe default)', () => {
+    const auth = { userId: 'a' };
+    expect(scope.visible(auth, 'employee.record.view')).toEqual({ scope: 'OWN', actorId: 'a', maxDepth: null });
+    const scopes = new Map([
+      ['report.export.run', { scope: 'ORG' as const, maxDepth: null }],
+      ['employee.record.view', { scope: 'REPORTING_SUBTREE' as const, maxDepth: null }],
+      ['visit.record.view', { scope: 'REPORTING_SUBTREE' as const, maxDepth: 1 }],
+    ]);
+    const run = <T>(fn: () => T) => RequestContext.run({ dataScope: 'ORG', scopes } as never, fn);
+    // the broadest scope of the user (ORG, from the reporting role) never leaks into employee.record.view
+    expect(run(() => scope.visible(auth, 'employee.record.view').scope)).toBe('REPORTING_SUBTREE');
+    expect(run(() => scope.visible(auth, 'report.export.run').scope)).toBe('ORG');
+    // all-of → narrowest; any-of → broadest held; a key not held → OWN
+    expect(run(() => scope.visible(auth, ['employee.record.view', 'report.export.run']).scope)).toBe(
+      'REPORTING_SUBTREE',
+    );
+    expect(run(() => scope.visible(auth, ['visit.record.view', 'employee.record.view'], 'any'))).toMatchObject({
+      scope: 'REPORTING_SUBTREE',
+      maxDepth: null,
+    });
+    expect(run(() => scope.visible(auth, ['visit.record.view', 'employee.record.view']))).toMatchObject({
+      maxDepth: 1,
+    });
+    expect(run(() => scope.visible(auth, 'role.record.manage').scope)).toBe('OWN');
+  });
+  it('sql(): a depth-limited subtree stops the recursion at max depth (CR-002)', () => {
+    const col = { sql: 'u.id', strings: ['u.id'], values: [] } as never;
+    const sql = sqlText(scope.sql({ scope: 'REPORTING_SUBTREE', actorId: 'a', maxDepth: 1 }, col));
+    expect(sql).toContain('depth');
   });
   it('sql(): ORG → TRUE, OWN → equality, subtree scopes → recursive CTE subquery (no id list)', () => {
     const col = { sql: 'u.id', strings: ['u.id'], values: [] } as never;

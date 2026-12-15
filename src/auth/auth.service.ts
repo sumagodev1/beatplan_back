@@ -1,4 +1,5 @@
 import { readBranding } from '../tenants/branding.js';
+import { scopesView } from '../rbac/scope.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
@@ -806,9 +807,15 @@ export class AuthService {
         },
         tenant: { id: tenant.id, name: tenant.name, orgCode: tenant.code, status: tenant.status },
         channels: authz.channels,
-        roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
+        roles: authz.roles.map((r) => ({
+          key: r.key,
+          name: r.name,
+          dataScope: r.dataScope,
+          scopeMaxDepth: r.scopeMaxDepth,
+        })),
         permissions: [...authz.permissions].sort(),
         dataScope: authz.dataScope,
+        scopesByPermission: scopesView(authz.scopes),
         authzVersion: authz.authzVersion,
       };
     });

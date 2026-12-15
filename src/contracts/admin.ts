@@ -22,6 +22,22 @@ const RoleName = z.string().trim().min(1).max(100);
 const Reason = z.string().trim().min(1).max(500);
 const Version = z.number().int().min(1);
 const PermissionKeys = z.array(z.string().trim().min(1).max(128)).max(500);
+/**
+ * Depth limit of a subtree scope (CR-002): 1 = direct reports only; null / omitted = the whole subtree. Only for
+ * REPORTING_SUBTREE / TERRITORY_SUBTREE (else 400 VALIDATION_FAILED path scopeMaxDepth).
+ */
+const ScopeMaxDepth = z.number().int().min(1).max(20).nullable();
+
+/** Per-permission data scope (CR-006): permission key → the broadest scope among the granting roles holding it. */
+export const ScopesByPermission = z
+  .record(
+    z.string(),
+    z.object({
+      dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+      maxDepth: z.number().int().nullable(),
+    }),
+  )
+  .meta({ id: 'ScopesByPermission' });
 
 export const AdminRoleRow = z
   .object({
@@ -31,6 +47,8 @@ export const AdminRoleRow = z
     description: z.string().nullable(),
     status: z.enum(ROLE_STATUSES),
     dataScope: z.enum(DATA_SCOPES),
+    /** 1 = direct reports only (CR-002); null = whole subtree / not a subtree scope */
+    scopeMaxDepth: z.number().int().nullable(),
     calculatedChannel: z.enum(ROLE_CHANNEL_STATES),
     confirmedChannel: z.enum(['WEB', 'MOBILE', 'BOTH']).nullable(),
     /** = confirmedChannel ?? 'NONE' (kept for the Phase 3 D1 role pickers) */
@@ -43,6 +61,8 @@ export const AdminRoleRow = z
     policyPriority: z.number().int(),
     permissionCount: z.number().int(),
     userCount: z.number().int(),
+    /** Number of policy paths this role overrides (0 = no role policy override) — saves a request per row */
+    overrideCount: z.number().int(),
     version: z.number().int(),
     updatedAt: z.string(),
   })
@@ -68,6 +88,7 @@ export const RoleCreateRequest = z
     name: RoleName,
     description: z.string().trim().max(500).optional(),
     dataScope: z.enum(DATA_SCOPES),
+    scopeMaxDepth: ScopeMaxDepth.optional(),
     permissionKeys: PermissionKeys,
     policyPriority: z.number().int().min(-1000).max(1000).optional(),
     reason: Reason,
@@ -92,6 +113,7 @@ export const RoleUpdateRequest = z
     name: RoleName.optional(),
     description: z.string().trim().max(500).nullable().optional(),
     dataScope: z.enum(DATA_SCOPES).optional(),
+    scopeMaxDepth: ScopeMaxDepth.optional(),
     permissionKeys: PermissionKeys.optional(),
     policyPriority: z.number().int().min(-1000).max(1000).optional(),
     reason: Reason,
@@ -132,6 +154,7 @@ export const RoleTemplateRow = z
     labels: LanguageLabels,
     descriptionLabels: LanguageLabels,
     dataScope: z.string(),
+    scopeMaxDepth: z.number().int().nullable(),
     permissionKeys: z.array(z.string()),
     calculatedChannel: z.enum(ROLE_CHANNEL_STATES),
   })
@@ -155,3 +178,35 @@ export const RoleMatrix = z
 export const RoleDeleteResponse = z
   .object({ deleted: z.literal(true), id: z.uuid(), revokedSessions: z.number().int() })
   .meta({ id: 'RoleDeleteResponse' });
+
+/** GET /admin/audit-logs (audit.log.view; export also audit.log.export) — filters, newest first (S04-819, J.2 #41). */
+export const AdminAuditQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  /** Prefix match, e.g. `role.` or `user.roles_changed` */
+  action: z.string().trim().max(100).optional(),
+  entity: z.string().trim().max(64).optional(),
+  entityId: z.string().trim().max(128).optional(),
+  actorUserId: z.uuid().optional(),
+  /** ISO date-times, inclusive `from`, exclusive `to` */
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
+});
+export const AdminAuditRow = z
+  .object({
+    id: z.uuid(),
+    action: z.string(),
+    entity: z.string(),
+    entityId: z.string().nullable(),
+    actorUserId: z.uuid().nullable(),
+    actorName: z.string().nullable(),
+    channel: z.string().nullable(),
+    reason: z.string().nullable(),
+    ip: z.string().nullable(),
+    before: z.unknown().nullable(),
+    after: z.unknown().nullable(),
+    metadata: z.unknown().nullable(),
+    createdAt: z.string(),
+  })
+  .meta({ id: 'AdminAuditRow' });
+export const AdminAuditList = z.array(AdminAuditRow).meta({ id: 'AdminAuditList' });

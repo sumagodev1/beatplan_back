@@ -11,6 +11,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
+import { PERM } from '../rbac/permission-keys.js';
 
 type DeviceWithUser = Device & { user: { id: string; name: string; employeeCode: string } };
 
@@ -60,7 +61,7 @@ export class AdminSecurityService {
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       // Scope as a SQL subquery (no visible-id list, review M3); the page of ids is then loaded by Prisma.
-      const where = Prisma.sql`WHERE ${this.scope.sql(this.scope.visible(auth), Prisma.sql`d.user_id`)}
+      const where = Prisma.sql`WHERE ${this.scope.sql(this.scope.visible(auth, PERM.deviceView), Prisma.sql`d.user_id`)}
         ${q.userId ? Prisma.sql`AND d.user_id = ${q.userId}::uuid` : Prisma.empty}
         ${q.status ? Prisma.sql`AND d.status::text = ${q.status}` : Prisma.empty}`;
       const [count, page] = await Promise.all([
@@ -82,7 +83,8 @@ export class AdminSecurityService {
   async revokeDevice(auth: AuthContext, deviceId: string, input: { reason: string; wipe: boolean }) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const device = await tx.device.findUnique({ where: { id: deviceId } });
-      if (device) await this.scope.assertVisible(tx, this.scope.visible(auth), device.userId, 'Device');
+      if (device)
+        await this.scope.assertVisible(tx, this.scope.visible(auth, PERM.deviceRevoke), device.userId, 'Device');
       if (!device) throw new AppError('NOT_FOUND', 'Device not found');
       const now = new Date();
       const updated = await tx.device.update({
@@ -142,7 +144,8 @@ export class AdminSecurityService {
     if (!tenant) throw unauthenticated('TOKEN_INVALID', 'Unknown organization');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const device = await tx.device.findUnique({ where: { id: deviceId } });
-      if (device) await this.scope.assertVisible(tx, this.scope.visible(auth), device.userId, 'Device');
+      if (device)
+        await this.scope.assertVisible(tx, this.scope.visible(auth, PERM.deviceRevoke), device.userId, 'Device');
       if (!device) throw new AppError('NOT_FOUND', 'Device not found');
       if (device.status !== 'REVOKED') {
         throw new AppError('INVALID_TRANSITION', 'Only a revoked device can be reactivated', { status: device.status });
@@ -187,7 +190,7 @@ export class AdminSecurityService {
   async loginHistory(auth: AuthContext, userId: string, page: number, pageSize: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
-      if (user) await this.scope.assertVisible(tx, this.scope.visible(auth), user.id);
+      if (user) await this.scope.assertVisible(tx, this.scope.visible(auth, PERM.employeeView), user.id);
       if (!user) throw new AppError('NOT_FOUND', 'User not found');
       const where = { userId };
       const [total, rows] = await Promise.all([
@@ -222,7 +225,7 @@ export class AdminSecurityService {
       const page = await tx.$queryRaw<{ id: string }[]>`
         SELECT s.id::text AS id FROM sessions s
         WHERE s.revoked_at IS NULL AND s.expires_at > ${new Date()}
-          AND ${this.scope.sql(this.scope.visible(auth), Prisma.sql`s.user_id`)}
+          AND ${this.scope.sql(this.scope.visible(auth, PERM.deviceView), Prisma.sql`s.user_id`)}
           ${userId ? Prisma.sql`AND s.user_id = ${userId}::uuid` : Prisma.empty}
         ORDER BY s.created_at DESC, s.id ASC
         LIMIT 500`;
@@ -261,7 +264,8 @@ export class AdminSecurityService {
   async revokeSession(auth: AuthContext, sessionId: string, reason: string) {
     await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const session = await tx.session.findUnique({ where: { id: sessionId } });
-      if (session) await this.scope.assertVisible(tx, this.scope.visible(auth), session.userId, 'Session');
+      if (session)
+        await this.scope.assertVisible(tx, this.scope.visible(auth, PERM.deviceRevoke), session.userId, 'Session');
       if (!session) throw new AppError('NOT_FOUND', 'Session not found');
       if (session.revokedAt) return;
       const now = new Date();

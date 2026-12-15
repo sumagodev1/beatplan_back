@@ -20,6 +20,8 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { tenantLocale } from '../tenants/tenant-locale.js';
 import { AuthzService, GRANTING_ROLE_STATUSES } from './authz.service.js';
+import { grantOf } from './scope.js';
+import { countPaths } from './role-policy.reader.js';
 import {
   calculateChannel,
   type Catalogue,
@@ -61,6 +63,7 @@ function roleView(r: Role) {
     description: r.description,
     status: r.status,
     dataScope: r.dataScope,
+    scopeMaxDepth: r.scopeMaxDepth,
     permissionKeys: [...r.permissionKeys].sort(),
     calculatedChannel: r.calculatedChannel,
     confirmedChannel: r.confirmedChannel,
@@ -69,7 +72,7 @@ function roleView(r: Role) {
   };
 }
 
-export function roleRow(r: Role, userCount: number): AdminRoleRow {
+export function roleRow(r: Role, userCount: number, overrideCount = 0): AdminRoleRow {
   return {
     id: r.id,
     key: r.key,
@@ -77,6 +80,7 @@ export function roleRow(r: Role, userCount: number): AdminRoleRow {
     description: r.description,
     status: r.status,
     dataScope: r.dataScope,
+    scopeMaxDepth: r.scopeMaxDepth ?? null,
     calculatedChannel: r.calculatedChannel as AdminRoleRow['calculatedChannel'],
     confirmedChannel: (r.confirmedChannel ?? null) as AdminRoleRow['confirmedChannel'],
     channel: (r.confirmedChannel ?? 'NONE') as AdminRoleRow['channel'],
@@ -87,6 +91,7 @@ export function roleRow(r: Role, userCount: number): AdminRoleRow {
     policyPriority: r.policyPriority,
     permissionCount: r.permissionKeys.length,
     userCount,
+    overrideCount,
     version: r.version,
     updatedAt: r.updatedAt.toISOString(),
   };
@@ -124,10 +129,11 @@ export class RolesService {
 
   private async detail(tx: Tx, r: Role): Promise<AdminRoleDetail> {
     const counts = await this.userCounts(tx, [r.id]);
+    const policyOverrides = await this.policies.roleOverride(tx, r.id);
     return {
-      ...roleRow(r, counts.get(r.id) ?? 0),
+      ...roleRow(r, counts.get(r.id) ?? 0, countPaths(policyOverrides)),
       permissionKeys: [...r.permissionKeys].sort(),
-      policyOverrides: await this.policies.roleOverride(tx, r.id),
+      policyOverrides,
     };
   }
 
@@ -136,11 +142,9 @@ export class RolesService {
   list(auth: AuthContext): Promise<AdminRoleRow[]> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const roles = await tx.role.findMany({ where: { deletedAt: null }, orderBy: [{ name: 'asc' }, { key: 'asc' }] });
-      const counts = await this.userCounts(
-        tx,
-        roles.map((r) => r.id),
-      );
-      return roles.map((r) => roleRow(r, counts.get(r.id) ?? 0));
+      const ids = roles.map((r) => r.id);
+      const [counts, overrides] = await Promise.all([this.userCounts(tx, ids), this.policies.overrideCounts(tx, ids)]);
+      return roles.map((r) => roleRow(r, counts.get(r.id) ?? 0, overrides.get(r.id) ?? 0));
     });
   }
 
@@ -196,6 +200,7 @@ export class RolesService {
       labels: (t.labels ?? {}) as Record<string, string>,
       descriptionLabels: (t.descriptionLabels ?? {}) as Record<string, string>,
       dataScope: t.dataScope,
+      scopeMaxDepth: t.scopeMaxDepth ?? null,
       permissionKeys: [...t.permissionKeys],
       calculatedChannel: calculateChannel(cat, t.permissionKeys, modules),
     }));
@@ -250,6 +255,17 @@ export class RolesService {
     });
     if (issues.length) throw new AppError('VALIDATION_FAILED', 'Invalid permissions', issues);
     return [...new Set(keys)].sort();
+  }
+
+  /** scopeMaxDepth only on a subtree scope (CR-002) → else 400 VALIDATION_FAILED path scopeMaxDepth. */
+  private scopeDepth(dataScope: DataScope, depth: number | null | undefined): number | null {
+    if (depth == null) return null;
+    if (grantOf(dataScope, depth).maxDepth === null) {
+      throw new AppError('VALIDATION_FAILED', 'A depth limit needs a subtree data scope', [
+        { path: 'scopeMaxDepth', message: 'only for REPORTING_SUBTREE / TERRITORY_SUBTREE' },
+      ]);
+    }
+    return depth;
   }
 
   /**
@@ -337,6 +353,7 @@ export class RolesService {
       name: string;
       description?: string | null;
       dataScope: DataScope;
+      scopeMaxDepth?: number | null;
       permissionKeys: string[];
       policyPriority?: number;
       templateKey?: string | null;
@@ -355,6 +372,7 @@ export class RolesService {
             name: data.name,
             description: data.description ?? null,
             dataScope: data.dataScope,
+            scopeMaxDepth: this.scopeDepth(data.dataScope, data.scopeMaxDepth),
             permissionKeys: data.permissionKeys,
             policyPriority: data.policyPriority ?? 0,
             templateKey: data.templateKey ?? null,
@@ -409,6 +427,7 @@ export class RolesService {
         // Default name in the organization's language (review L8), English as the fallback.
         name: input.name ?? labels[locale] ?? labels.en ?? t.key,
         dataScope: t.dataScope as DataScope,
+        scopeMaxDepth: t.scopeMaxDepth ?? null,
         permissionKeys: keys,
         templateKey: t.key,
       },
@@ -433,6 +452,7 @@ export class RolesService {
         name: input.name,
         description: src.description,
         dataScope: src.dataScope,
+        scopeMaxDepth: src.scopeMaxDepth,
         permissionKeys: [...new Set(keys)].sort(),
         policyPriority: src.policyPriority,
         templateKey: src.templateKey,
@@ -474,6 +494,13 @@ export class RolesService {
             name: input.name,
             description: input.description,
             dataScope: input.dataScope,
+            // A scope change without a depth drops the depth (a depth belongs to the scope it was set with).
+            scopeMaxDepth:
+              input.scopeMaxDepth !== undefined
+                ? this.scopeDepth(input.dataScope ?? role.dataScope, input.scopeMaxDepth)
+                : input.dataScope !== undefined && input.dataScope !== role.dataScope
+                  ? null
+                  : undefined,
             policyPriority: input.policyPriority,
             permissionKeys: nextKeys,
             calculatedChannel: calc,

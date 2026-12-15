@@ -13,6 +13,8 @@ export type PolicyFieldDef = {
   isInteger: boolean;
   defaultValue: unknown;
   legacyKey: string | null;
+  /** Organization-level only (role / employee overrides cannot set it) */
+  orgOnly?: boolean;
 };
 export type PolicyDoc = Record<string, Record<string, unknown>>;
 export type PolicySource = 'DEFAULT' | 'ORG' | 'USER' | `ROLE:${string}`;
@@ -20,6 +22,17 @@ export type RoleLayer = { key: string; priority: number; policy: unknown };
 export type PolicyIssue = { path: string; message: string };
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Organization switches of the override layers (policy_fields rows, org-only; S04-184). Default ON (seed). A switched
+ * off layer is ignored by the engine (stored overrides are kept and apply again when it is switched back on) and its
+ * PUT endpoint answers 409 CONFLICT details.reason OVERRIDE_LAYER_DISABLED.
+ */
+export const OVERRIDE_LAYER_PATHS = {
+  ROLE: 'overrides.roleLayerEnabled',
+  USER: 'overrides.employeeLayerEnabled',
+} as const;
+export type OverrideLayer = keyof typeof OVERRIDE_LAYER_PATHS;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
@@ -60,6 +73,7 @@ function checkValue(f: PolicyFieldDef, v: unknown): string | null {
 export function validatePolicy(
   fields: readonly PolicyFieldDef[],
   doc: unknown,
+  opts: { override?: boolean } = {},
 ): { ok: true; policy: PolicyDoc } | { ok: false; issues: PolicyIssue[] } {
   const byPath = new Map(fields.map((f) => [f.path, f]));
   const issues: PolicyIssue[] = [];
@@ -74,6 +88,10 @@ export function validatePolicy(
       const f = byPath.get(`${section}.${field}`);
       if (!f) {
         issues.push({ path: `policy.${section}.${field}`, message: 'unknown policy field' });
+        continue;
+      }
+      if (opts.override && f.orgOnly) {
+        issues.push({ path: `policy.${section}.${field}`, message: 'organization-level only' });
         continue;
       }
       const err = checkValue(f, v);
@@ -115,11 +133,28 @@ export function orgLayer(fields: readonly PolicyFieldDef[], tenantPolicy: unknow
   return out;
 }
 
-/** Effective policy + per-path source. */
+/** Is an override layer switched on in the organization layer (platform default when the organization is silent)? */
+export function layerEnabled(fields: readonly PolicyFieldDef[], org: unknown, layer: OverrideLayer): boolean {
+  const path = OVERRIDE_LAYER_PATHS[layer];
+  const v = valueAt(org, path);
+  if (typeof v === 'boolean') return v;
+  const def = fields.find((f) => f.path === path)?.defaultValue;
+  return typeof def === 'boolean' ? def : true;
+}
+
+/**
+ * Effective policy + per-path source. Org-only fields ignore role / employee values; a layer switched off by the
+ * organization (OVERRIDE_LAYER_PATHS) is ignored as a whole.
+ */
 export function resolvePolicy(
   fields: readonly PolicyFieldDef[],
-  layers: { org: unknown; roles: readonly RoleLayer[]; user: unknown },
+  input: { org: unknown; roles: readonly RoleLayer[]; user: unknown },
 ): { effective: PolicyDoc; sources: Record<string, PolicySource> } {
+  const layers = {
+    org: input.org,
+    roles: layerEnabled(fields, input.org, 'ROLE') ? input.roles : [],
+    user: layerEnabled(fields, input.org, 'USER') ? input.user : {},
+  };
   const effective: PolicyDoc = {};
   const sources: Record<string, PolicySource> = {};
   // Winner per path: highest priority, then lower key → iterate in that order and take the first that sets it.
@@ -135,7 +170,7 @@ export function resolvePolicy(
       value = org;
       source = 'ORG';
     }
-    for (const r of roles) {
+    for (const r of f.orgOnly ? [] : roles) {
       const v = valueAt(r.policy, f.path);
       if (v !== undefined && checkValue(f, v) === null) {
         value = v;
@@ -143,7 +178,7 @@ export function resolvePolicy(
         break;
       }
     }
-    const u = valueAt(layers.user, f.path);
+    const u = f.orgOnly ? undefined : valueAt(layers.user, f.path);
     if (u !== undefined && checkValue(f, u) === null) {
       value = u;
       source = 'USER';

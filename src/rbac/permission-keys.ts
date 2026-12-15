@@ -28,6 +28,7 @@ export const PERM = {
   attendanceMark: 'att.record.mark',
   reportExport: 'report.export.run',
   auditView: 'audit.log.view',
+  auditExport: 'audit.log.export',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 

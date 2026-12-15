@@ -71,7 +71,8 @@ export class SyncController {
   async pull(@Auth() auth: AuthContext, @Query() query: Record<string, unknown>, @Req() req: Request) {
     const q = parseOrThrow(SyncPullQuery, { dataset: query.dataset, cursor: query.cursor || undefined });
     const gate = SYNC_PULL_GATES[q.dataset];
-    if (gate) assertAnyHeld(req, await this.gates.anyOf(gate));
-    return this.pullService.pull(auth, q.dataset, q.cursor);
+    const anyOf = gate ? await this.gates.anyOf(gate) : [];
+    if (gate) assertAnyHeld(req, anyOf);
+    return this.pullService.pull(auth, q.dataset, q.cursor, anyOf);
   }
 }

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { scopesView } from '../rbac/scope.js';
 import type { BootstrapResponse } from '../contracts/bootstrap.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
@@ -60,6 +61,7 @@ export class BootstrapService {
         permissions: [...authz.permissions].sort(),
         channels: authz.channels,
         dataScope: authz.dataScope,
+        scopesByPermission: scopesView(authz.scopes),
         roles: authz.roles.map((r) => ({ key: r.key, name: r.name })),
         authzVersion: authz.authzVersion,
         // A new disclosure text version (platform setting) forces re-acceptance (audit L-7).

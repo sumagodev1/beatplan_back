@@ -43,7 +43,7 @@ describeDb('Phase 4 — policy engine: Organization → Role → Employee (§6)'
     expect(o.fields.map((f) => f.path)).toEqual(
       expect.arrayContaining(['attendance.offlineAllowed', 'visit.radiusM', 'device.maxDevicesPerUser', 'gps.mode']),
     );
-    expect(o.fields).toHaveLength(37);
+    expect(o.fields).toHaveLength(43); // 37 + tracking days / hours / accuracy + override-layer switches (2026-12-16)
     expect(o.policy.attendance).toEqual({ offlineAllowed: false });
     expect(o.sources['attendance.offlineAllowed']).toBe('ORG');
     expect(o.sources['gps.mode']).toBe('DEFAULT');

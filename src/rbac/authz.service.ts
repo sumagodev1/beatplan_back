@@ -12,17 +12,12 @@ import {
 } from './catalogue.service.js';
 import { grantedChannel, unionChannels } from './channel.js';
 import { type RevokeTarget, revokeLostChannels } from './revocation.js';
+import { broadestGrant, grantOf, OWN_GRANT, type ScopeGrant } from './scope.js';
 
 /** Role states that grant permissions and channels (§3: DRAFT / PENDING / INACTIVE grant nothing). */
 export const GRANTING_ROLE_STATUSES: readonly RoleStatus[] = ['ACTIVE', 'RECONFIRMATION_REQUIRED'];
 
-/** Breadth order of data scopes (§5): the broadest of the user's granting roles wins. */
-export const SCOPE_BREADTH: Record<DataScope, number> = {
-  OWN: 0,
-  REPORTING_SUBTREE: 1,
-  TERRITORY_SUBTREE: 2,
-  ORG: 3,
-};
+export { SCOPE_BREADTH } from './scope.js';
 
 export type GrantingRole = {
   id: string;
@@ -30,16 +25,23 @@ export type GrantingRole = {
   name: string;
   status: RoleStatus;
   dataScope: DataScope;
+  scopeMaxDepth: number | null;
   policyPriority: number;
   confirmedChannel: string | null;
 };
 
-/** Effective authorization of one user (permissions ∪, channels ∪ confirmed, broadest scope). */
+/**
+ * Effective authorization of one user: permissions ∪, channels ∪ confirmed, and the data scope PER PERMISSION
+ * (CR-006: the broadest scope among the granting roles that hold that permission). `dataScope` / `dataScopeGrant` =
+ * the broadest over all granting roles — for display only, never for filtering.
+ */
 export type EffectiveAuthz = {
   userId: string;
   permissions: ReadonlySet<string>;
   channels: LoginChannel[];
   dataScope: DataScope;
+  dataScopeGrant: ScopeGrant;
+  scopes: ReadonlyMap<string, ScopeGrant>;
   roles: GrantingRole[];
   authzVersion: number;
 };
@@ -110,17 +112,29 @@ export class AuthzService {
         })
       : [];
     const permissions = new Set<string>();
+    const perKey = new Map<string, ScopeGrant[]>();
     for (const r of roles) {
+      const g = grantOf(r.dataScope, r.scopeMaxDepth);
       for (const k of r.permissionKeys) {
         const e = cat.byKey.get(k);
-        if (isTenantPermission(e) && unavailableReason(e, modules.active) === null) permissions.add(k);
+        if (isTenantPermission(e) && unavailableReason(e, modules.active) === null) {
+          permissions.add(k);
+          const list = perKey.get(k) ?? [];
+          list.push(g);
+          perKey.set(k, list);
+        }
       }
     }
-    let dataScope: DataScope = 'OWN';
-    for (const r of roles) if (SCOPE_BREADTH[r.dataScope] > SCOPE_BREADTH[dataScope]) dataScope = r.dataScope;
+    // CR-006: per permission, the broadest scope among the roles that hold IT (never a scope from a role lacking it).
+    const scopes = new Map<string, ScopeGrant>();
+    for (const [k, gs] of perKey) scopes.set(k, broadestGrant(gs) ?? OWN_GRANT);
+    const dataScopeGrant = broadestGrant(roles.map((r) => grantOf(r.dataScope, r.scopeMaxDepth))) ?? OWN_GRANT;
+    const dataScope: DataScope = dataScopeGrant.scope;
     return {
       userId,
       permissions,
+      scopes,
+      dataScopeGrant,
       // Confirmed channel ∩ what the permissions calculate to on the current plan (M8: a module removed from the plan
       // can never keep a stale MOBILE / WEB channel alive).
       channels: unionChannels(
@@ -133,6 +147,7 @@ export class AuthzService {
         name: r.name,
         status: r.status,
         dataScope: r.dataScope,
+        scopeMaxDepth: grantOf(r.dataScope, r.scopeMaxDepth).maxDepth,
         policyPriority: r.policyPriority,
         confirmedChannel: r.confirmedChannel,
       })),

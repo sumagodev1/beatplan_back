@@ -9,6 +9,8 @@ import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../src/rbac/disclosure-vers
 import { SYSTEM_ROLES } from './seed-catalogue.js';
 import { POLICY_FIELDS, policyFieldRow } from './seed-policy.js';
 import {
+  DEMO_ROLES,
+  demoRoleChannel,
   PERMISSION_CATALOGUE_VERSION,
   PERMISSION_GATES,
   PERMISSIONS,
@@ -56,6 +58,7 @@ export function buildAuthzSeed() {
         unit: r.unit,
         default: r.defaultValue,
         legacyKey: r.legacyKey,
+        orgOnly: r.orgOnly,
         labels: r.labels,
       };
     }),
@@ -64,6 +67,7 @@ export function buildAuthzSeed() {
       labels: t.labels,
       descriptionLabels: t.descriptionLabels,
       dataScope: t.dataScope,
+      scopeMaxDepth: t.scopeMaxDepth ?? null,
       permissionKeys: [...t.permissionKeys],
       calculatedChannel: templateChannel(t),
       platformOnly: t.platformOnly,
@@ -74,6 +78,15 @@ export function buildAuthzSeed() {
       name: r.name,
       dataScope: r.dataScope,
       permissionKeys: [...r.permissionKeys],
+    })),
+    // BUILD_GUIDE A2.4 example roles of the demo organization (demo data, not templates)
+    demoRoles: DEMO_ROLES.map((r) => ({
+      key: r.key,
+      name: r.name,
+      dataScope: r.dataScope,
+      scopeMaxDepth: r.scopeMaxDepth ?? null,
+      permissionKeys: [...r.permissionKeys],
+      calculatedChannel: demoRoleChannel(r),
     })),
     roleStatusTransitions: ROLE_STATUS_TRANSITIONS.map((t) => ({ ...t })),
     locationDisclosure: { currentVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION },

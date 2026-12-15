@@ -4,30 +4,46 @@ import { RequestContext } from '../common/context/request-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { type DataScope, Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { grantFor, type ScopeGrant } from './scope.js';
 
-/** The actor's data scope. No id list is ever materialized: filters are SQL subqueries (M3). */
-export type Visible = { scope: DataScope; actorId: string };
+/** The actor's data scope for one action. No id list is ever materialized: filters are SQL subqueries (M3). */
+export type Visible = { scope: DataScope; actorId: string; maxDepth?: number | null };
 
 /**
  * Data-scope engine (PHASE4_CONTRACT §5), applied in the services (repository layer), never in controllers. The
- * caller's scope comes from TenantGuard (database, cached by authz version) — never from the client. Interim
- * implementation over users.reports_to_user_id: the visible set is a recursive CTE (UNION = cycle safe) embedded as a
- * SQL subquery in the caller's query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter
- * limit, one plan). Phase 5 swaps `subtree()` for the closure table behind the same interface.
+ * caller's scopes come from TenantGuard (database, cached by authz version) — never from the client. Scope is resolved
+ * PER PERMISSION (CR-006, docs/generated/DATA_SCOPE_RULES.md): every call names the permission(s) of the action, and
+ * only roles holding them contribute their scope. Interim implementation over users.reports_to_user_id: the visible
+ * set is a recursive CTE (UNION = cycle safe; depth-limited when the role sets max depth) embedded as a SQL subquery
+ * in the caller's query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter limit, one
+ * plan). Phase 5 swaps `subtree()` for the closure table behind the same interface.
  */
 @Injectable()
 export class ScopeService {
-  /** Scope of the current request's actor (OWN when unknown — the safe default). */
-  scopeOf(): DataScope {
-    return RequestContext.get()?.dataScope ?? 'OWN';
+  /** Scope of the current request's actor for the action needing `keys` (`all` = every key, `any` = one of them). */
+  grantOf(keys: string | readonly string[], mode: 'all' | 'any' = 'all'): ScopeGrant {
+    return grantFor(RequestContext.get()?.scopes, typeof keys === 'string' ? [keys] : keys, mode);
   }
 
-  visible(auth: Pick<AuthContext, 'userId'>, scope: DataScope = this.scopeOf()): Visible {
-    return { scope, actorId: auth.userId };
+  /**
+   * What `auth` may see for the action needing `keys`. The permission is mandatory (no "broadest scope" shortcut):
+   * OWN when the request carries no scopes (the safe default).
+   */
+  visible(auth: Pick<AuthContext, 'userId'>, keys: string | readonly string[], mode: 'all' | 'any' = 'all'): Visible {
+    const g = this.grantOf(keys, mode);
+    return { scope: g.scope, actorId: auth.userId, maxDepth: g.maxDepth };
   }
 
-  /** `SELECT id` of the users reporting to `root`, recursively, root included. */
-  subtree(root: string): Prisma.Sql {
+  /** `SELECT id` of the users reporting to `root`, recursively (or down to `maxDepth` levels), root included. */
+  subtree(root: string, maxDepth: number | null = null): Prisma.Sql {
+    if (maxDepth != null) {
+      return Prisma.sql`WITH RECURSIVE sub(id, depth) AS (
+        SELECT id, 0 FROM users WHERE id = ${root}::uuid
+        UNION
+        SELECT u.id, sub.depth + 1 FROM users u JOIN sub ON u.reports_to_user_id = sub.id
+        WHERE sub.depth < ${maxDepth}
+      ) SELECT id FROM sub`;
+    }
     return Prisma.sql`WITH RECURSIVE sub(id) AS (
         SELECT id FROM users WHERE id = ${root}::uuid
         UNION
@@ -44,7 +60,20 @@ export class ScopeService {
         return Prisma.sql`${column} = ${v.actorId}::uuid`;
       case 'REPORTING_SUBTREE':
       case 'TERRITORY_SUBTREE':
-        return Prisma.sql`${column} IN (${this.subtree(v.actorId)})`;
+        return Prisma.sql`${column} IN (${this.subtree(v.actorId, v.maxDepth ?? null)})`;
+    }
+  }
+
+  /** As sql(), for a TEXT column holding user ids (e.g. audit_logs.entity_id): compared as text, never cast. */
+  sqlText(v: Visible, column: Prisma.Sql): Prisma.Sql {
+    switch (v.scope) {
+      case 'ORG':
+        return Prisma.sql`TRUE`;
+      case 'OWN':
+        return Prisma.sql`${column} = ${v.actorId}`;
+      case 'REPORTING_SUBTREE':
+      case 'TERRITORY_SUBTREE':
+        return Prisma.sql`${column} IN (SELECT s.id::text FROM (${this.subtree(v.actorId, v.maxDepth ?? null)}) s)`;
     }
   }
 
@@ -53,7 +82,7 @@ export class ScopeService {
     if (v.scope === 'ORG') return true;
     if (v.scope === 'OWN') return userId === v.actorId;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM (${this.subtree(v.actorId)}) s WHERE s.id = ${userId}::uuid) AS ok`;
+      SELECT EXISTS (SELECT 1 FROM (${this.subtree(v.actorId, v.maxDepth ?? null)}) s WHERE s.id = ${userId}::uuid) AS ok`;
     return row?.ok === true;
   }
 
@@ -70,7 +99,8 @@ export class ScopeService {
   async cursorBinding(tx: Tx, v: Visible): Promise<string> {
     if (v.scope === 'ORG' || v.scope === 'OWN') return v.scope;
     const u = await tx.user.findUnique({ where: { id: v.actorId }, select: { scopeVersion: true } });
-    return `${v.scope}:${u?.scopeVersion ?? 0}`;
+    // The depth is part of the binding only when set (unchanged cursors for unlimited subtrees).
+    return `${v.scope}${v.maxDepth != null ? `/d${v.maxDepth}` : ''}:${u?.scopeVersion ?? 0}`;
   }
 
   /**

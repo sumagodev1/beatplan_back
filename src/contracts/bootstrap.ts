@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
 import { MobileNavigation } from './rbac.js';
 
@@ -45,7 +46,9 @@ export const BootstrapResponse = z
     permissions: z.array(z.string()),
     /** Phase 4 §8 */
     channels: z.array(z.enum(['WEB', 'MOBILE'])),
+    /** Broadest scope — display only; filtering uses scopesByPermission (CR-006) */
     dataScope: z.enum(['OWN', 'REPORTING_SUBTREE', 'TERRITORY_SUBTREE', 'ORG']),
+    scopesByPermission: ScopesByPermission,
     roles: z.array(z.object({ key: z.string(), name: z.string() })),
     /** tenants.authz_version (also in the device heartbeat) */
     authzVersion: z.number().int(),

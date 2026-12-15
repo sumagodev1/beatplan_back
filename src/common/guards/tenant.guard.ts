@@ -64,7 +64,7 @@ export class TenantGuard implements CanActivate {
     }
 
     const authz = await this.authz.get(tenant, userId, found.user.version);
-    RequestContext.set({ tenantCode: tenant.code, dataScope: authz.dataScope });
+    RequestContext.set({ tenantCode: tenant.code, dataScope: authz.dataScope, scopes: authz.scopes });
     const req = httpRequest(ctx);
     req.beatplan = {
       ...req.beatplan,
