@@ -1860,3 +1860,64 @@ model DataJob {
   @@index([tenantId, entityKey, createdAt])
   @@map("data_jobs")
 }
+
+/// Phase 6 forms (PHASE6_CONTRACT §3, §11.4): head row (draft) + append-only published versions.
+model FormDefinition {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  description      Json                @default("{}")
+  /// Consumer of the form: custom | visit | task | claim | entity (data: which screen uses it)
+  purpose          String              @default("custom")
+  /// Forms filled about a record of this entity (purpose entity)
+  entityKey        String?             @map("entity_key")
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  draft            Json                @default("{}")
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("form_definitions")
+}
+
+model FormVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  formId      String   @map("form_id") @db.Uuid
+  formKey     String   @map("form_key")
+  version     Int
+  schema      Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, formKey, version])
+  @@map("form_versions")
+}
+
+/// Submissions keep the form key + version they were filled against; immutable (append-only).
+model FormSubmission {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  formKey     String    @map("form_key")
+  formVersion Int       @map("form_version")
+  entityKey   String?   @map("entity_key")
+  recordId    String?   @map("record_id") @db.Uuid
+  customerId  String?   @map("customer_id") @db.Uuid
+  data        Json      @default("{}")
+  submittedBy String    @map("submitted_by") @db.Uuid
+  operationId String    @map("operation_id") @db.Uuid
+  clientTime  DateTime? @map("client_time") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, formKey, createdAt])
+  @@index([tenantId, recordId])
+  @@map("form_submissions")
+}

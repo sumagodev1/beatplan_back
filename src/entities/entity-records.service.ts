@@ -169,6 +169,20 @@ export class EntityRecordsService {
     return tx.entityRecord.findUniqueOrThrow({ where: { id } });
   }
 
+  /** For other engines (forms, workflow): the record exists, is live and visible with entity.<key>.view. */
+  async assertRecordVisible(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Pick<EffectiveAuthz, 'permissions'>,
+    key: string,
+    id: string,
+    lock = false,
+  ): Promise<EntityRecord> {
+    const perm = await this.need(auth, authz, key, 'view');
+    const p = await this.published(tx, key);
+    return this.loadVisible(tx, p, this.scope.visible(auth, perm), id, lock);
+  }
+
   view(r: EntityRecord) {
     return {
       id: r.id,
