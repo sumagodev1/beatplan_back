@@ -17,6 +17,7 @@ import {
   TERMINOLOGY,
   VISIT_WORKFLOW,
 } from './seed-catalogue.js';
+import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -391,13 +392,44 @@ export async function seedPlatformUser(
   });
 }
 
+/**
+ * BUILD_GUIDE A2.4 example roles in one organization (demo data, idempotent): custom (non-system) roles, ACTIVE with
+ * confirmed = calculated channel — as if the Org Admin had created and confirmed them. Returns role ids by key.
+ */
+export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Promise<Record<string, string>> {
+  const ids: Record<string, string> = {};
+  for (const r of DEMO_ROLES) {
+    const id = seedUuid(`${tenantId}:demo-role:${r.key}`);
+    ids[r.key] = id;
+    const channel = demoRoleChannel(r);
+    if (channel === 'NONE') throw new Error(`[seed] demo role ${r.key} has no permission`);
+    const data = {
+      tenantId,
+      key: r.key,
+      name: r.name,
+      description: 'BUILD_GUIDE A2.4 example role (demo data)',
+      permissionKeys: [...new Set(r.permissionKeys)].sort(),
+      dataScope: r.dataScope,
+      scopeMaxDepth: r.scopeMaxDepth ?? null,
+      status: 'ACTIVE' as const,
+      calculatedChannel: channel,
+      confirmedChannel: channel,
+      confirmedAt: new Date(),
+      deletedAt: null,
+      isSystem: false,
+    };
+    await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
+  }
+  return ids;
+}
+
 export async function seedDemo(prisma: PrismaClient) {
   await seedPlatformCatalogue(prisma);
   await seedAppVersions(prisma);
   await seedPlatformSettings(prisma);
   const password = process.env.SEED_SUPERADMIN_PASSWORD || 'ChangeMe!2026';
   await seedPlatformUser(prisma, { email: DEV_SUPER_ADMIN.email, name: DEV_SUPER_ADMIN.name, password });
-  return seedTenant(prisma, {
+  const demo = await seedTenant(prisma, {
     code: DEMO.orgCode,
     name: 'Sumago Demo FMCG',
     mobile: DEMO.mobile,
@@ -406,4 +438,6 @@ export async function seedDemo(prisma: PrismaClient) {
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
   });
+  await seedDemoRoles(prisma, demo.tenantId);
+  return demo;
 }

@@ -17,6 +17,8 @@ export type PolicyFieldSeed = {
   unit?: string;
   integer?: boolean;
   legacyKey?: string;
+  /** Organization-level only: role / employee overrides cannot set it (validation) and are ignored for it */
+  orgOnly?: boolean;
 };
 
 export const POLICY_SECTION_KEYS = [
@@ -27,6 +29,7 @@ export const POLICY_SECTION_KEYS = [
   'device',
   'customer',
   'notification',
+  'overrides',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -218,6 +221,44 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
   { path: 'notification.quietHoursStart', kind: 'time', default: '21:00', label: 'Quiet hours from' },
   { path: 'notification.quietHoursEnd', kind: 'time', default: '07:00', label: 'Quiet hours to' },
   { path: 'notification.dailyDigestEmail', kind: 'bool', default: true, label: 'Daily digest email' },
+  // ── Added 2026-12-16 (Phase 4 audit). Appended so the sort order of the existing rows never changes; the editor
+  // groups by section. A2.5 "tracking policy engine: mode, frequency, days, hours, accuracy threshold" (P4-S1) —
+  // mode = gps.mode, frequency = gps.periodicMinutes / gps.liveSeconds; days, hours and accuracy below.
+  {
+    path: 'gps.trackingDays',
+    kind: 'select',
+    default: 'WORK_DAYS',
+    label: 'Tracking days',
+    options: ['WORK_DAYS', 'ALL_DAYS', 'MON_FRI', 'MON_SAT'],
+  },
+  { path: 'gps.trackingStart', kind: 'time', default: '09:00', label: 'Tracking from' },
+  { path: 'gps.trackingEnd', kind: 'time', default: '19:00', label: 'Tracking to' },
+  {
+    path: 'gps.accuracyThresholdM',
+    kind: 'number',
+    default: 50,
+    label: 'Accuracy threshold (points less accurate are flagged)',
+    min: 5,
+    max: 500,
+    unit: 'm',
+    integer: true,
+  },
+  // S04-184 "policy override levels enabled only when approved and configured" (P4-S5): organization switches for
+  // the Role and Employee layers. Default ON keeps every existing organization's overrides (DECISIONS_LOG 2026-12-16).
+  {
+    path: 'overrides.roleLayerEnabled',
+    kind: 'bool',
+    default: true,
+    label: 'Allow role policy overrides',
+    orgOnly: true,
+  },
+  {
+    path: 'overrides.employeeLayerEnabled',
+    kind: 'bool',
+    default: true,
+    label: 'Allow employee policy overrides',
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {
@@ -232,6 +273,7 @@ export function policyFieldRow(f: PolicyFieldSeed, i: number) {
     defaultValue: f.default,
     labels: { en: f.label },
     legacyKey: f.legacyKey ?? null,
+    orgOnly: f.orgOnly ?? false,
     sortOrder: (i + 1) * 10,
     isActive: true,
   };

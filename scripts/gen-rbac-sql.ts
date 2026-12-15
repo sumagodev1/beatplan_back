@@ -2,6 +2,7 @@
  * Prints the INSERT statements of the RBAC platform catalogue (prisma/seed-rbac.ts) for a migration:
  *   npx tsx scripts/gen-rbac-sql.ts <part...>
  *   parts: groups permissions legacy templates transitions navigation template-descriptions policy-fields
+ *          template-sync (UPDATE of every template's keys / channel / depth to the seed)
  * The seed stays the single source; migrations embed the generated rows so a migrated database works without a seed run.
  */
 import {
@@ -67,14 +68,21 @@ if (parts.has('template-descriptions')) {
 if (parts.has('policy-fields')) {
   const num = (n: number | null) => (n == null ? 'NULL' : String(n));
   out.push(
-    'INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "sort_order", "is_active", "updated_at") VALUES',
+    'INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "org_only", "sort_order", "is_active", "updated_at") VALUES',
   );
   out.push(
     POLICY_FIELDS.map((f, i) => {
       const r = policyFieldRow(f, i);
-      return `  (${q(f.path)}, ${q(r.section)}, ${q(r.kind)}, ${arr(r.options)}, ${num(r.minValue)}, ${num(r.maxValue)}, ${r.isInteger}, ${q(r.unit)}, ${j(r.defaultValue)}, ${j(r.labels)}, ${q(r.legacyKey)}, ${r.sortOrder}, true, CURRENT_TIMESTAMP)`;
+      return `  (${q(f.path)}, ${q(r.section)}, ${q(r.kind)}, ${arr(r.options)}, ${num(r.minValue)}, ${num(r.maxValue)}, ${r.isInteger}, ${q(r.unit)}, ${j(r.defaultValue)}, ${j(r.labels)}, ${q(r.legacyKey)}, ${r.orgOnly}, ${r.sortOrder}, true, CURRENT_TIMESTAMP)`;
     }).join(',\n') + '\nON CONFLICT ("path") DO NOTHING;',
   );
+}
+if (parts.has('template-sync')) {
+  for (const t of ROLE_TEMPLATES) {
+    out.push(
+      `UPDATE "role_templates" SET "permission_keys" = ${arr(t.permissionKeys)}, "calculated_channel" = ${q(templateChannel(t))}, "scope_max_depth" = ${t.scopeMaxDepth ?? 'NULL'}, "updated_at" = CURRENT_TIMESTAMP WHERE "key" = ${q(t.key)};`,
+    );
+  }
 }
 if (parts.has('transitions')) {
   out.push('INSERT INTO "role_status_transitions" ("from_status", "to_status", "action", "labels") VALUES');

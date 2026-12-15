@@ -528,6 +528,15 @@ export const PERMISSIONS: PermRow[] = [
     null,
     L('Platform audit trail', 'प्लेटफ़ॉर्म ऑडिट ट्रेल', 'प्लॅटफॉर्म लेखापरीक्षण नोंदी'),
   ),
+  // Added 2026-12-16 (Phase 4 audit P4-S12, S04-819): appended, so the sort order of the existing rows is unchanged.
+  P(
+    'audit',
+    'audit.log.export',
+    'WEB',
+    null,
+    L('Export the audit trail', 'ऑडिट ट्रेल निर्यात करें', 'लेखापरीक्षण नोंदी निर्यात करणे'),
+    true,
+  ),
 ];
 
 /**
@@ -636,6 +645,8 @@ export type RoleTemplateSeed = {
   /** OWN | REPORTING_SUBTREE | TERRITORY_SUBTREE | ORG (tenant) — PLATFORM / PARTNER are platform-only templates */
   dataScope: string;
   permissionKeys: string[];
+  /** Depth limit of a subtree scope (1 = direct reports only, CR-002); omitted = whole subtree */
+  scopeMaxDepth?: number | null;
   /** Listed only to the platform console (Super Admin / Partner templates) */
   platformOnly: boolean;
   sortOrder: number;
@@ -698,6 +709,9 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'report.builder.use',
       'report.export.run',
       'customer.record.export',
+      // I.11 "Web + Mobile": the BOTH keys calculate Mobile, so the template holds the mobile access key too
+      // (Phase 4 audit P4-B2 — a calculated channel always comes with its access key).
+      'portal.mobile.access',
     ],
     platformOnly: false,
     sortOrder: 40,
@@ -737,7 +751,18 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'छोटी टीम पाहणारा फील्ड कर्मचारी.',
     ),
     dataScope: 'REPORTING_SUBTREE',
-    permissionKeys: [...FIELD, 'dashboard.team.view', 'visit.record.view', 'att.record.view', 'task.record.create'],
+    // I.11 "REPORTING_SUBTREE (direct)": direct reports only (CR-002 max_depth 1).
+    scopeMaxDepth: 1,
+    // I.11 "Mobile + Web": the team views (BOTH keys) calculate Web, so the template holds the manager web access key
+    // (Phase 4 audit P4-B2).
+    permissionKeys: [
+      ...FIELD,
+      'portal.manager.access',
+      'dashboard.team.view',
+      'visit.record.view',
+      'att.record.view',
+      'task.record.create',
+    ],
     platformOnly: false,
     sortOrder: 70,
   },
@@ -791,6 +816,133 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
 
 /** System roles every organization starts with (STANDARD tenant template, demo seed): copies of these templates. */
 export const SYSTEM_ROLE_TEMPLATE_KEYS = ['FIELD_EMPLOYEE', 'MANAGER', 'ORG_ADMIN'] as const;
+
+// ───────────────────────────── A2.4 example roles (demo data) ─────────────────────────────
+
+export type DemoRoleSeed = {
+  key: string;
+  name: string;
+  dataScope: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG';
+  scopeMaxDepth?: number | null;
+  permissionKeys: string[];
+  /** BUILD_GUIDE A2.4 "Expected Channel" — asserted by tests against the calculated channel */
+  expectedChannel: 'WEB' | 'MOBILE' | 'BOTH';
+};
+
+/** Views + approvals of a senior head (A2.4: plan approval, dashboards, reports). */
+const HEAD = [
+  'portal.manager.access',
+  'portal.mobile.access',
+  'dashboard.org.view',
+  'dashboard.team.view',
+  'employee.record.view',
+  'bpl.plan.view',
+  'bpl.plan.approve',
+  'report.standard.view',
+  'report.export.run',
+  'approval.inbox.view',
+  'approval.request.act',
+  'notify.center.view',
+];
+
+/**
+ * BUILD_GUIDE A2.4 example roles, created in the demo organization (prisma/seed-demo.ts seedDemoRoles) and tested for
+ * their calculated channel (test/integration/phase4-audit-closeout.int-spec.ts). Custom roles, not templates. Keys the
+ * catalogue does not have yet (target cascade, orders, collections, stock feedback) come with their modules (Phase 6 /
+ * 13); the channel already matches A2.4 with the keys below. Every role that calculates a channel holds that channel's
+ * access key (P4-B2 rule).
+ */
+export const DEMO_ROLES: DemoRoleSeed[] = [
+  { key: 'NATIONAL_HEAD', name: 'National Head', dataScope: 'ORG', permissionKeys: HEAD, expectedChannel: 'BOTH' },
+  {
+    key: 'ZONAL_HEAD',
+    name: 'Zonal Head',
+    dataScope: 'TERRITORY_SUBTREE',
+    permissionKeys: HEAD,
+    expectedChannel: 'BOTH',
+  },
+  {
+    key: 'CLUSTER_MANAGER',
+    name: 'Cluster Manager',
+    dataScope: 'REPORTING_SUBTREE',
+    permissionKeys: [
+      'portal.manager.access',
+      'portal.mobile.access',
+      'dashboard.team.view',
+      'employee.record.view',
+      'bpl.plan.view',
+      'bpl.plan.create',
+      'bpl.plan.approve',
+      'bpl.plan.reassign',
+      'gps.live.view',
+      'gps.timeline.view',
+      'report.standard.view',
+      'approval.inbox.view',
+      'approval.request.act',
+      'notify.center.view',
+    ],
+    expectedChannel: 'BOTH',
+  },
+  {
+    key: 'SENIOR_SALES_EXECUTIVE',
+    name: 'Senior Sales Executive',
+    dataScope: 'OWN',
+    permissionKeys: [...FIELD, 'visit.joint.create'],
+    expectedChannel: 'MOBILE',
+  },
+  {
+    key: 'SALES_EXECUTIVE',
+    name: 'Sales Executive',
+    dataScope: 'OWN',
+    permissionKeys: FIELD,
+    expectedChannel: 'MOBILE',
+  },
+  {
+    key: 'MERCHANDISER',
+    name: 'Merchandiser',
+    dataScope: 'OWN',
+    permissionKeys: ['portal.mobile.access', 'att.record.mark', 'visit.record.create', 'task.record.execute'],
+    expectedChannel: 'MOBILE',
+  },
+  {
+    key: 'MIS_ANALYST',
+    name: 'MIS Analyst',
+    dataScope: 'ORG',
+    permissionKeys: [
+      'portal.org.access',
+      'portal.mobile.access',
+      'dashboard.org.view',
+      'report.standard.view',
+      'report.builder.use',
+      'report.export.run',
+      'notify.center.view',
+    ],
+    expectedChannel: 'BOTH',
+  },
+  {
+    key: 'HR_ADMIN',
+    name: 'HR Administrator',
+    dataScope: 'ORG',
+    permissionKeys: [
+      'portal.org.access',
+      'portal.mobile.access',
+      'employee.record.view',
+      'employee.record.create',
+      'employee.record.edit',
+      'employee.record.deactivate',
+      'employee.record.import',
+      'att.record.view',
+      'att.correction.approve',
+      'leave.request.approve',
+      'approval.inbox.view',
+      'approval.request.act',
+      'notify.center.view',
+    ],
+    expectedChannel: 'BOTH',
+  },
+];
+
+export const demoRoleChannel = (r: DemoRoleSeed) => seedChannelOf(r.permissionKeys);
 
 // ───────────────────────────── Role state machine (§3) ─────────────────────────────
 
@@ -1397,6 +1549,7 @@ export async function seedRbacCatalogue(prisma: PrismaClient) {
       labels: t.labels,
       descriptionLabels: t.descriptionLabels,
       dataScope: t.dataScope,
+      scopeMaxDepth: t.scopeMaxDepth ?? null,
       permissionKeys: t.permissionKeys,
       calculatedChannel: templateChannel(t),
       platformOnly: t.platformOnly,

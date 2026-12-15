@@ -686,6 +686,8 @@ model Role {
   permissionKeys    String[]   @default([]) @map("permission_keys")
   status            RoleStatus @default(DRAFT)
   dataScope         DataScope  @default(OWN) @map("data_scope")
+  /// Optional depth limit of a subtree scope (1 = direct reports only, CR-002); null = whole subtree
+  scopeMaxDepth     Int?       @map("scope_max_depth")
   /// WEB | MOBILE | BOTH | NONE — channelOf(permissions) at the last change
   calculatedChannel String     @default("NONE") @map("calculated_channel")
   /// Channel confirmed by the Org Admin (used for login); null until the first confirmation
@@ -743,6 +745,8 @@ model RoleTemplate {
   descriptionLabels Json     @default("{}") @map("description_labels")
   /// OWN | REPORTING_SUBTREE | TERRITORY_SUBTREE | ORG | PARTNER | PLATFORM
   dataScope         String   @map("data_scope")
+  /// Depth limit of the template's subtree scope (Team Leader = 1, CR-002)
+  scopeMaxDepth     Int?     @map("scope_max_depth")
   permissionKeys    String[] @default([]) @map("permission_keys")
   calculatedChannel String   @map("calculated_channel")
   platformOnly      Boolean  @default(false) @map("platform_only")
@@ -1384,6 +1388,8 @@ model PolicyField {
   labels       Json     @default("{}")
   /// Phase 1–3 flat tenant key mirrored on organization writes (e.g. allowOfflineAttendance)
   legacyKey    String?  @map("legacy_key")
+  /// Organization-level only: never set by a role / employee override (e.g. the override-layer switches, S04-184)
+  orgOnly      Boolean  @default(false) @map("org_only")
   sortOrder    Int      @default(0) @map("sort_order")
   isActive     Boolean  @default(true) @map("is_active")
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
