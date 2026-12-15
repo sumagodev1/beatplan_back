@@ -314,6 +314,18 @@
       }
     },
     {
+      "key": "org.hierarchy.backdate",
+      "groupKey": "hierarchy",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Back-date hierarchy assignments",
+        "hi": "पदानुक्रम असाइनमेंट पिछली तारीख से करें",
+        "mr": "पदानुक्रम नेमणूक मागील तारखेपासून करणे"
+      }
+    },
+    {
       "key": "studio.entity.manage",
       "groupKey": "studio",
       "moduleKey": "dynamic_entities",
@@ -3389,6 +3401,7 @@
         "hierarchy.level.manage",
         "hierarchy.assignment.manage",
         "hierarchy.restructure.execute",
+        "org.hierarchy.backdate",
         "studio.entity.manage",
         "studio.form.manage",
         "studio.workflow.manage",
@@ -3788,6 +3801,7 @@
         "hierarchy.level.manage",
         "hierarchy.assignment.manage",
         "hierarchy.restructure.execute",
+        "org.hierarchy.backdate",
         "studio.entity.manage",
         "studio.form.manage",
         "studio.workflow.manage",

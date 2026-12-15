@@ -3,7 +3,7 @@ import { ScopesByPermission } from './admin.js';
 import { Email, Mobile } from './auth.js';
 import { IsoDate, LanguageLabels, PageQuery } from './common.js';
 import { FeatureKindValue, PlanPreflight } from './billing.js';
-import { LevelQuotaInput, Reason, TreeKey } from './tenants.js';
+import { LevelQuotaInput, Reason } from './tenants.js';
 
 /**
  * Phase 3 — effective entitlements, overrides, level quotas, usage, dashboard and the quota-checked user creation of
@@ -265,9 +265,21 @@ export const AdminUserCreateRequest = z
     mobile: Mobile,
     email: Email.optional(),
     roleKeys: z.array(z.string().min(1).max(64)).min(1).max(10),
-    /** Temporary hierarchy level (Phase 5 replaces it with a node assignment) */
-    level: z
-      .object({ treeKey: TreeKey, levelOrder: z.number().int().min(1).max(50) })
+    /** Removed in Phase 5 (sending it → 400 with a pointer to `placement` / the hierarchy endpoints) */
+    level: z.unknown().optional(),
+    /**
+     * Phase 5: place the new person on an ORG_REPORTING (or TERRITORY) node in the same transaction (node scope,
+     * quotas and the level rules of POST /admin/hierarchy/assignments apply). Without it the person is unplaced.
+     */
+    placement: z
+      .object({
+        nodeId: z.uuid(),
+        roleId: z.uuid().nullable().optional(),
+        effectiveFrom: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional(),
+      })
       .strict()
       .optional(),
   })
@@ -282,6 +294,7 @@ export const AdminUserRow = z
     email: z.string().nullable(),
     status: z.string(),
     roleKeys: z.array(z.string()),
+    /** Position of the primary ORG_REPORTING node's level (1 = top), derived from the tree (Phase 5) */
     level: z.object({ treeKey: z.string(), levelOrder: z.number().int() }).nullable(),
     lastLoginAt: z.string().nullable(),
     createdAt: z.string(),
@@ -308,7 +321,7 @@ export const AdminUserDetail = AdminUserRow.extend({
   scopesByPermission: ScopesByPermission,
   permissions: z.array(z.string()),
   locationDisclosureAcceptedAt: z.string().nullable(),
-  /** Interim data-scope source until Phase 5 (the user's manager) */
+  /** Derived from the ORG_REPORTING tree (Phase 5): primary assignee of the nearest ancestor node; read-only */
   reportsToUserId: z.uuid().nullable(),
   reportsTo: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   version: z.number().int(),
@@ -320,6 +333,7 @@ export const AdminUserUpdateRequest = z
     email: Email.nullable().optional(),
     /** INACTIVE needs employee.record.deactivate (sessions revoked); ACTIVE re-checks the plan user limit */
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    /** Read-only since Phase 5 (derived from the tree): sending it → 400 with a pointer to the hierarchy endpoints */
     reportsToUserId: z.uuid().nullable().optional(),
     reason: z.string().trim().min(1).max(500),
     /** Optional optimistic lock: when sent, a different current version → 409 VERSION_CONFLICT */

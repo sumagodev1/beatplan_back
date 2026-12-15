@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { HierarchyMaintenanceJob } from '../hierarchy/hierarchy-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
 import { JobScheduler, SCHEDULED_JOBS, type ScheduledJob } from '../jobs/scheduled-job.js';
 import { TenantsModule } from '../tenants/tenants.module.js';
@@ -32,7 +33,13 @@ import { SubscriptionsService } from './subscriptions.service.js';
     {
       provide: SCHEDULED_JOBS,
       useFactory: (...jobs: ScheduledJob[]) => jobs,
-      inject: [SubscriptionExpiryJob, UsageMeteringJob, RenewalReminderJob, IdempotencyPurgeJob],
+      inject: [
+        SubscriptionExpiryJob,
+        UsageMeteringJob,
+        RenewalReminderJob,
+        IdempotencyPurgeJob,
+        HierarchyMaintenanceJob,
+      ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },
   ],

@@ -17,3 +17,4 @@ export * from './admin.js';
 export * from './platform-admin.js';
 export * from './rbac.js';
 export * from './policy.js';
+export * from './hierarchy.js';

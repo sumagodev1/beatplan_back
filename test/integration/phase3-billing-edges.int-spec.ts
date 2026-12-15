@@ -330,9 +330,10 @@ describeDb('Phase 3 edges — billing dates, renewals, downgrades, add-ons', () 
   it('forced downgrade: refused without force, 400 without remediation plan; forced keeps every user and record', async () => {
     const t = await onboard(); // GROWTH, 100 users, 5 levels
     await bulkUsers(t.id, 26); // admin + 26 = 27 active users > STARTER 25
-    const lvlUser = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.id, employeeCode: 'BULK-0' } });
-    await h.owner.interimUserLevel.create({
-      data: { tenantId: t.id, userId: lvlUser.id, treeKey: 'ORG_REPORTING', levelOrder: 4 },
+    // Phase 5: the onboarded reporting tree has the template's 3 levels; a 4th level makes the used depth 4.
+    expect(await h.owner.hierarchyLevel.count({ where: { tenantId: t.id, treeKey: 'ORG_REPORTING' } })).toBe(3);
+    await h.owner.hierarchyLevel.create({
+      data: { tenantId: t.id, treeKey: 'ORG_REPORTING', levelOrder: 40, key: 'L4', labels: { en: 'Beat' } },
     });
 
     const pre = await get(`/tenants/${t.id}/subscription/preflight?planKey=STARTER`).expect(200);
@@ -361,7 +362,9 @@ describeDb('Phase 3 edges — billing dates, renewals, downgrades, add-ons', () 
     expect(forced.body.data).toMatchObject({ applied: 'IMMEDIATE', subscription: { planKey: 'STARTER' } });
     // Nothing deleted or deactivated.
     expect(await h.owner.user.count({ where: { tenantId: t.id, status: 'ACTIVE' } })).toBe(27);
-    expect(await h.owner.interimUserLevel.count({ where: { tenantId: t.id, levelOrder: 4 } })).toBe(1);
+    expect(
+      await h.owner.hierarchyLevel.count({ where: { tenantId: t.id, treeKey: 'ORG_REPORTING', removedAt: null } }),
+    ).toBe(4);
     expect((await h.owner.tenant.findUniqueOrThrow({ where: { id: t.id } })).maxHierarchyLevels).toBe(3);
     const audit = await h.owner.platformAuditLog.findFirstOrThrow({
       where: { tenantId: t.id, action: 'platform.subscription.downgrade_forced' },
@@ -372,8 +375,14 @@ describeDb('Phase 3 edges — billing dates, renewals, downgrades, add-ons', () 
     const admin = await webOtpLogin(h, t.code, '9000000001');
     const blocked = await createUser(admin, 1).expect(409);
     expect(blocked.body.error).toMatchObject({ code: 'USER_LIMIT_EXCEEDED', details: { limit: 25, used: 27 } });
-    const deep = await createUser(admin, 2, { treeKey: 'ORG_REPORTING', levelOrder: 4 }).expect(409);
-    expect(deep.body.error.code).toBe('HIERARCHY_LIMIT_EXCEEDED');
+    // Phase 5: the tree cannot grow deeper than the new plan depth (4 levels already, limit 3).
+    const deep = await h
+      .http()
+      .post(`${api}/admin/hierarchy/trees/ORG_REPORTING/levels`)
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ key: 'L5', labels: { en: 'Level 5' }, reason: 'deeper' })
+      .expect(409);
+    expect(deep.body.error).toMatchObject({ code: 'HIERARCHY_LIMIT_EXCEEDED', details: { limit: 3, current: 4 } });
   });
 
   it('add-on limits × quantity: quantities add up, the raised limit is enforced to the exact edge, removal is preflighted', async () => {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 
 export const OrgCode = z
@@ -162,6 +163,8 @@ export const MeResponse = z
     scopesByPermission: ScopesByPermission,
     /** tenants.authz_version — re-read me / bootstrap when it changes */
     authzVersion: z.number().int(),
+    /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
+    hierarchy: UserHierarchySummary,
   })
   .meta({ id: 'MeResponse' });
 export type MeResponse = z.infer<typeof MeResponse>;

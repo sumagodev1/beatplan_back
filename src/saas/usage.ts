@@ -1,11 +1,12 @@
+import { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { LIMIT_KEYS } from './entitlements.js';
 
 /**
- * Hierarchy level source (BUILD_GUIDE Phase 3 "quotas per tree and level"). The dynamic hierarchy (nodes, closure
- * table, node-user assignments) arrives in Phase 5; until then the level of a user is recorded in
- * interim_user_levels when the user is created and the "used depth" is the deepest level that has users or a quota
- * row. Phase 5 replaces this implementation with node assignments (DECISIONS_LOG / GAPS).
+ * Hierarchy level source (BUILD_GUIDE Phase 3 "quotas per tree and level"). Since Phase 5 it reads the dynamic
+ * hierarchy: a user is "at level N" when their primary assignment valid today (organization timezone) is on a live
+ * node of the N-th live level (1 = top) of the tree; the "used depth" is the largest live level count of a tree (or the
+ * deepest quota row, whichever is larger). interim_user_levels is read-only history (GAPS).
  */
 export interface HierarchyLevelSource {
   usersAtLevel(tx: Tx, treeKey: string, levelOrder: number): Promise<number>;
@@ -14,25 +15,31 @@ export interface HierarchyLevelSource {
   depthUsed(tx: Tx): Promise<number>;
 }
 
-export const interimLevelSource: HierarchyLevelSource = {
+const LEVEL_POSITIONS = Prisma.sql`
+  SELECT l.id, l.tree_key, (row_number() OVER (PARTITION BY l.tree_key ORDER BY l.level_order))::int AS position
+    FROM hierarchy_levels l WHERE l.removed_at IS NULL`;
+
+export const treeLevelSource: HierarchyLevelSource = {
   async usersAtLevel(tx, treeKey, levelOrder) {
-    const rows = await tx.$queryRaw<{ n: bigint }[]>`
-      SELECT count(*)::bigint AS n FROM interim_user_levels l JOIN users u ON u.tenant_id = l.tenant_id AND u.id = l.user_id
-      WHERE l.tree_key = ${treeKey} AND l.level_order = ${levelOrder} AND u.status = 'ACTIVE'`;
-    return Number(rows[0]?.n ?? 0);
+    return (await treeLevelSource.usersPerLevel(tx)).get(`${treeKey}:${levelOrder}`) ?? 0;
   },
   async usersPerLevel(tx) {
-    const rows = await tx.$queryRaw<{ tree_key: string; level_order: number; n: bigint }[]>`
-      SELECT l.tree_key, l.level_order, count(*)::bigint AS n
-        FROM interim_user_levels l JOIN users u ON u.tenant_id = l.tenant_id AND u.id = l.user_id
-       WHERE u.status = 'ACTIVE'
-       GROUP BY l.tree_key, l.level_order`;
-    return new Map(rows.map((r) => [`${r.tree_key}:${r.level_order}`, Number(r.n)]));
+    const rows = await tx.$queryRaw<{ tree_key: string; position: number; n: bigint }[]>`
+      WITH lv AS (${LEVEL_POSITIONS})
+      SELECT lv.tree_key, lv.position, count(DISTINCT a.user_id)::bigint AS n
+        FROM node_user_assignments a
+        JOIN hierarchy_nodes n ON n.id = a.node_id AND n.deleted_at IS NULL
+        JOIN lv ON lv.id = n.level_id
+        JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
+       WHERE a.is_primary AND a.effective_from <= hierarchy_today()
+         AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())
+       GROUP BY lv.tree_key, lv.position`;
+    return new Map(rows.map((r) => [`${r.tree_key}:${r.position}`, Number(r.n)]));
   },
   async depthUsed(tx) {
     const rows = await tx.$queryRaw<{ d: number | null }[]>`
       SELECT GREATEST(
-        (SELECT max(level_order) FROM interim_user_levels),
+        (SELECT max(c) FROM (SELECT count(*)::int AS c FROM hierarchy_levels WHERE removed_at IS NULL GROUP BY tree_key) x),
         (SELECT max(level_order) FROM tenant_hierarchy_quotas)
       ) AS d`;
     return Number(rows[0]?.d ?? 0);
@@ -74,7 +81,7 @@ export type TenantUsage = {
 };
 
 /** Current usage of one organization (runs in its withTenant transaction). */
-export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = interimLevelSource): Promise<TenantUsage> {
+export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = treeLevelSource): Promise<TenantUsage> {
   const [activeUsers, totalUsers, devices, depth, moduleRecords] = await Promise.all([
     tx.user.count({ where: { status: 'ACTIVE' } }),
     tx.user.count(),

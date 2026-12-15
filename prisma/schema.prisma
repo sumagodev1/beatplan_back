@@ -602,8 +602,8 @@ model User {
   locationDisclosureVersion    String?    @map("location_disclosure_version")
   /// Row version: +1 on every role / status / scope / override change (authorization cache key, optimistic locking)
   version                      Int        @default(1)
-  /// Interim data-scope source (Phase 4 §5) until the Phase 5 hierarchy: the user's manager (same tenant, FK + no
-  /// self in raw SQL; cycles refused by the API)
+  /// DERIVED since Phase 5 (read-only): primary ORG_REPORTING assignee of the nearest ancestor node of the user's
+  /// primary node, recomputed in the same transaction as every tree / assignment write and by hierarchy.maintenance
   reportsToUserId              String?    @map("reports_to_user_id") @db.Uuid
   /// Sync-cursor binding of scoped datasets: +1 when a user with scoped records moves into / out of this user's
   /// reporting subtree (Phase 4 review M4)
@@ -1471,4 +1471,184 @@ model PermissionGate {
   updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("permission_gates")
+}
+
+// ───────────────────────────── Phase 5 — hierarchy (tenant, FORCE RLS) ─────────────────────────────
+
+/// Hierarchy trees of an organization (PHASE5_CONTRACT §1): ORG_REPORTING, TERRITORY, more as data. `version` is
+/// bumped by every structural write (restructure previews are bound to it).
+model HierarchyTree {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String
+  labels    Json     @default("{}")
+  isSystem  Boolean  @default(false) @map("is_system")
+  sortOrder Int      @default(0) @map("sort_order")
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@unique([tenantId, id])
+  @@map("hierarchy_trees")
+}
+
+/// Levels of a tree; level_order spaced 10/20/30 (insertion between). Live = removed_at null. Partial uniques
+/// (tenant, tree, key) and (tenant, tree, level_order) WHERE removed_at IS NULL are raw SQL.
+model HierarchyLevel {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  treeKey       String    @map("tree_key")
+  levelOrder    Int       @map("level_order")
+  key           String
+  labels        Json      @default("{}")
+  active        Boolean   @default(true)
+  settings      Json      @default("{}")
+  /// Saved, validated, not yet published settings (draft → preview → publish)
+  draftSettings Json?     @map("draft_settings")
+  version       Int       @default(1)
+  removedAt     DateTime? @map("removed_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@map("hierarchy_levels")
+}
+
+/// Nodes. Code unique per tenant + tree among live nodes (partial unique on lower(code), raw SQL). `boundary` is
+/// GeoJSON (JSONB) until PostGIS is available everywhere (GAPS).
+model HierarchyNode {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  treeKey   String    @map("tree_key")
+  levelId   String    @map("level_id") @db.Uuid
+  parentId  String?   @map("parent_id") @db.Uuid
+  code      String
+  name      String
+  labels    Json      @default("{}")
+  status    String    @default("ACTIVE")
+  boundary  Json?
+  metadata  Json      @default("{}")
+  version   Int       @default(1)
+  createdBy String?   @map("created_by") @db.Uuid
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, parentId])
+  @@index([tenantId, levelId])
+  @@map("hierarchy_nodes")
+}
+
+/// Closure table of the live structure (self rows depth 0); maintained in SQL in the writing transaction.
+model HierarchyClosure {
+  tenantId     String @map("tenant_id") @db.Uuid
+  treeKey      String @map("tree_key")
+  ancestorId   String @map("ancestor_id") @db.Uuid
+  descendantId String @map("descendant_id") @db.Uuid
+  depth        Int
+
+  @@id([ancestorId, descendantId])
+  @@index([tenantId, descendantId, depth])
+  @@index([tenantId, ancestorId, depth])
+  @@map("hierarchy_closure")
+}
+
+/// Effective-dated node assignments (one primary per user + tree on any date: exclusion constraint, raw SQL).
+model NodeUserAssignment {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  treeKey       String    @map("tree_key")
+  nodeId        String    @map("node_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  roleId        String?   @map("role_id") @db.Uuid
+  isPrimary     Boolean   @default(true) @map("is_primary")
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  version       Int       @default(1)
+  createdBy     String?   @map("created_by") @db.Uuid
+  endedBy       String?   @map("ended_by") @db.Uuid
+  endReason     String?   @map("end_reason")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, nodeId])
+  @@index([tenantId, userId, treeKey])
+  @@map("node_user_assignments")
+}
+
+/// Temporal structure history [valid_from, valid_to) — "as of" traversal.
+model HierarchyNodeHistory {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  treeKey   String    @map("tree_key")
+  nodeId    String    @map("node_id") @db.Uuid
+  parentId  String?   @map("parent_id") @db.Uuid
+  levelId   String    @map("level_id") @db.Uuid
+  code      String
+  name      String
+  status    String
+  validFrom DateTime  @map("valid_from") @db.Timestamptz(3)
+  validTo   DateTime? @map("valid_to") @db.Timestamptz(3)
+
+  @@index([tenantId, treeKey, validFrom])
+  @@index([tenantId, nodeId])
+  @@map("hierarchy_node_history")
+}
+
+/// Tree version log (append-only for the API role). Restructures carry a snapshot.
+model HierarchyVersion {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  treeKey                String   @map("tree_key")
+  version                Int
+  action                 String
+  entityId               String?  @map("entity_id")
+  summary                String
+  reason                 String?
+  actorUserId            String?  @map("actor_user_id") @db.Uuid
+  restructureOperationId String?  @map("restructure_operation_id") @db.Uuid
+  snapshot               Json?
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, treeKey, createdAt])
+  @@map("hierarchy_versions")
+}
+
+model RestructureOperation {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  treeKey           String   @map("tree_key")
+  operation         String
+  params            Json
+  impact            Json
+  status            String
+  reason            String
+  actorUserId       String?  @map("actor_user_id") @db.Uuid
+  treeVersionBefore Int      @map("tree_version_before")
+  treeVersionAfter  Int      @map("tree_version_after")
+  durationMs        Int?     @map("duration_ms")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, treeKey, createdAt])
+  @@map("restructure_operations")
+}
+
+/// Restructure preview tokens (15 min, bound to the tree version and the request body hash).
+model RestructurePreview {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  treeKey     String    @map("tree_key")
+  treeVersion Int       @map("tree_version")
+  paramsHash  String    @map("params_hash")
+  impact      Json
+  actorUserId String    @map("actor_user_id") @db.Uuid
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("restructure_previews")
 }

@@ -19,9 +19,11 @@ import {
 const api = '/api/v1';
 type Item = { key: string; children: Item[] };
 const keys = (items: Item[]): string[] => items.flatMap((i) => [i.key, ...keys(i.children)]);
-// The keys migration 20261215170000 adds (audit.log.export came later, migration 20261216100000).
+// The keys migration 20261215170000 adds (audit.log.export came later, migration 20261216100000;
+// org.hierarchy.backdate in Phase 5, migration 20261217100000).
+const LATER_KEYS = new Set(['audit.log.export', 'org.hierarchy.backdate']);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
-  (k) => k !== 'audit.log.export',
+  (k) => !LATER_KEYS.has(k),
 );
 /** The Phase 4 (pre-H1) Org Admin keys, as existing organizations hold them. */
 const OLD_KEYS = [

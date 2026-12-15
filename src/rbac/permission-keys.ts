@@ -29,6 +29,12 @@ export const PERM = {
   reportExport: 'report.export.run',
   auditView: 'audit.log.view',
   auditExport: 'audit.log.export',
+  hierarchyView: 'hierarchy.node.view',
+  hierarchyNodeManage: 'hierarchy.node.manage',
+  hierarchyLevelManage: 'hierarchy.level.manage',
+  hierarchyAssign: 'hierarchy.assignment.manage',
+  hierarchyRestructure: 'hierarchy.restructure.execute',
+  hierarchyBackdate: 'org.hierarchy.backdate',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 

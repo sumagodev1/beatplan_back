@@ -13,8 +13,16 @@ import {
 } from '../support/harness.js';
 import { grantToRole } from '../support/rbac.js';
 
+import { nodeOf, placeUnder } from '../support/hierarchy.js';
+
 const api = '/api/v1';
-type Detail = { id: string; version: number; reportsToUserId: string | null; status: string };
+type Detail = {
+  id: string;
+  version: number;
+  reportsToUserId: string | null;
+  reportsTo: { id: string; name: string } | null;
+  status: string;
+};
 
 describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, sessions, sync pull, export (§5)', () => {
   let h: Harness;
@@ -92,45 +100,53 @@ describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, 
     expect(r.body.error.code).toBe('NOT_FOUND');
   });
 
-  it('PATCH reportsToUserId: cycle → 400 CYCLE; self → 400; other tenant user → 400; moving a user changes scope', async () => {
+  it('reportsToUserId is derived (PATCH → 400 READ_ONLY_FIELD); tree moves: cycle → 400 CYCLE; a move changes scope', async () => {
     const { T, admin, mgr, outsiderId } = await setup('SCP');
     const m = await detail(admin, T.managerId);
-    const cyc = await patch(admin, T.managerId, { reportsToUserId: T.userId, reason: 'x', version: m.version });
+    const ro = await patch(admin, T.managerId, { reportsToUserId: T.userId, reason: 'x', version: m.version });
+    expect(ro.status).toBe(400);
+    // Standard issues list with path (review L2) and a pointer to the tree endpoints.
+    expect(ro.body.error).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'reportsToUserId', reason: 'READ_ONLY_FIELD' }],
+    });
+    expect(ro.body.error.details[0].message).toContain('/admin/hierarchy/');
+    // cycle on the tree: the manager's node cannot move below the field user's node
+    const mgrNode = (await nodeOf(h, T.managerId))!;
+    const node = (await h.http().get(`${api}/admin/hierarchy/nodes/${mgrNode}`).set(admin.headers).expect(200)).body
+      .data as { version: number };
+    const cyc = await h
+      .http()
+      .post(`${api}/admin/hierarchy/nodes/${mgrNode}/move`)
+      .set(admin.headers)
+      .send({ newParentId: (await nodeOf(h, T.userId))!, reason: 'x', version: node.version });
     expect(cyc.status).toBe(400);
-    // Standard issues list with path (review L2).
     expect(cyc.body.error).toMatchObject({
       code: 'VALIDATION_FAILED',
-      details: [{ path: 'reportsToUserId', message: 'CYCLE', reason: 'CYCLE' }],
+      details: [{ path: 'newParentId', message: 'CYCLE', reason: 'CYCLE' }],
     });
-    const self = await patch(admin, T.managerId, { reportsToUserId: T.managerId, reason: 'x', version: m.version });
-    expect(self.status).toBe(400);
+    // a node of another organization is unknown
     const O = await seedTestTenant(h, 'SCPO');
-    const cross = await patch(admin, outsiderId, {
-      reportsToUserId: O.managerId,
-      reason: 'x',
-      version: (await detail(admin, outsiderId)).version,
-    });
-    expect(cross.status).toBe(400);
-    // move the outsider under the manager → visible to the manager
-    const o = await detail(admin, outsiderId);
-    const moved = await patch(admin, outsiderId, {
-      reportsToUserId: T.managerId,
-      reason: 'joins team',
-      version: o.version,
-    });
-    expect(moved.status).toBe(200);
-    expect(moved.body.data.reportsToUserId).toBe(T.managerId);
-    expect(moved.body.data.reportsTo).toEqual({ id: T.managerId, name: 'Sneha Kulkarni' });
-    // version is optional on PATCH (the web sends { reportsToUserId, reason })
-    const noVersion = await patch(admin, outsiderId, { reportsToUserId: null, reason: 'back to top' });
-    expect(noVersion.status).toBe(200);
-    expect(noVersion.body.data.reportsTo).toBeNull();
-    const back = await patch(admin, outsiderId, { reportsToUserId: T.managerId, reason: 'joins team again' }).expect(
-      200,
-    );
-    expect(back.body.data.reportsToUserId).toBe(T.managerId);
+    const cross = await h
+      .http()
+      .post(`${api}/admin/hierarchy/assignments`)
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ nodeId: O.nodeIds.ORG_REPORTING!.mgr, userId: outsiderId, reason: 'x' });
+    expect(cross.status).toBe(404);
+    // move the outsider under the manager → visible to the manager, reportsTo derived from the tree
+    await get(mgr, `/users/${outsiderId}`).expect(404);
+    await placeUnder(h, admin.headers, outsiderId, T.managerId, { reason: 'joins team' });
+    const moved = await detail(admin, outsiderId);
+    expect(moved.reportsToUserId).toBe(T.managerId);
+    expect(moved.reportsTo).toEqual({ id: T.managerId, name: 'Sneha Kulkarni' });
     await get(mgr, `/users/${outsiderId}`).expect(200);
-    const stale = await patch(admin, outsiderId, { name: 'x', reason: 'x', version: o.version }); // stale (3 edits since)
+    // back to the top of the tree (below the admin) → out of the manager's scope again
+    await placeUnder(h, admin.headers, outsiderId, T.adminId, { reason: 'back to top' });
+    const top = await detail(admin, outsiderId);
+    expect(top.reportsTo).toEqual({ id: T.adminId, name: 'Org Admin' });
+    await get(mgr, `/users/${outsiderId}`).expect(404);
+    await patch(admin, outsiderId, { name: 'Renamed', reason: 'x', version: top.version }).expect(200);
+    const stale = await patch(admin, outsiderId, { name: 'x', reason: 'x', version: top.version });
     expect(stale.status).toBe(409);
     // the manager may not edit users (no employee.record.edit) → 403
     const denied = await patch(mgr, T.userId, { name: 'x', reason: 'x', version: 1 });
@@ -189,8 +205,7 @@ describeDb('Phase 4 — data scope engine (interim reports_to): users, devices, 
     const team = await pull(mgrMobile);
     expect(team.changes.map((c) => c.record?.userId).sort()).toEqual([T.userId]);
     // the outsider joins the manager's team → the manager's cursor is reset (newly visible history is re-pulled)
-    const o = await detail(admin, outsiderId);
-    await patch(admin, outsiderId, { reportsToUserId: T.managerId, reason: 'team', version: o.version }).expect(200);
+    await placeUnder(h, admin.headers, outsiderId, T.managerId, { reason: 'team' });
     const again = await pull(mgrMobile, team.nextCursor);
     expect(again.resetRequired).toBe(true);
     const full = await pull(mgrMobile);

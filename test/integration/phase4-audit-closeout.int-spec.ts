@@ -17,6 +17,8 @@ import {
   type WebSession,
 } from '../support/harness.js';
 
+import { placeUnder } from '../support/hierarchy.js';
+
 const api = '/api/v1';
 const CLOSEOUT_MIGRATION = path.resolve(
   import.meta.dirname,
@@ -68,8 +70,8 @@ describeDb('Phase 4 audit close-out', () => {
       roleKeys: ['FIELD_EMPLOYEE'],
     }).expect(200);
     const id = r.body.data.id as string;
-    if (reportsTo)
-      await send(admin, 'patch', `/users/${id}`, { reportsToUserId: reportsTo, reason: 'tree' }).expect(200);
+    // Phase 5: "reports to" = a node of its own directly below the manager's node.
+    if (reportsTo) await placeUnder(h, admin.headers, id, reportsTo, { reason: 'tree' });
     return id;
   }
 
@@ -181,6 +183,13 @@ describeDb('Phase 4 audit close-out', () => {
     it('REPORTING_SUBTREE with max depth 1 sees direct reports only; depth only on subtree scopes', async () => {
       const T = await seedTestTenant(h, 'DEP');
       const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      // A 4th level below the field user's team (the seeded tree has 3; the plan depth is raised for the test).
+      await h.owner.tenant.update({ where: { id: T.tenantId }, data: { maxHierarchyLevels: 5 } });
+      await send(admin, 'post', '/hierarchy/trees/ORG_REPORTING/levels', {
+        key: 'BEAT',
+        labels: { en: 'Beat' },
+        reason: 'deeper tree',
+      }).expect(200);
       const grandchild = await newUser(admin, '9833333333', T.userId); // manager → field → grandchild
       const bad = await send(admin, 'post', '/roles', {
         key: key(),

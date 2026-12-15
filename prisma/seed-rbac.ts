@@ -225,6 +225,14 @@ export const PERMISSIONS: PermRow[] = [
     L('Execute restructures (insert / collapse levels)', 'पुनर्गठन करें (स्तर जोड़ें / हटाएँ)', 'पुनर्रचना करणे (स्तर जोडणे / काढणे)'),
     true,
   ),
+  P(
+    'hierarchy',
+    'org.hierarchy.backdate',
+    'WEB',
+    null,
+    L('Back-date hierarchy assignments', 'पदानुक्रम असाइनमेंट पिछली तारीख से करें', 'पदानुक्रम नेमणूक मागील तारखेपासून करणे'),
+    true,
+  ),
   // Metadata studio
   P(
     'studio',

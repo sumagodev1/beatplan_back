@@ -7,7 +7,7 @@ import { maskMobile } from '../common/logging/logger.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { interimLevelSource } from '../saas/usage.js';
+import { treeLevelSource } from '../saas/usage.js';
 
 /** `a***@example.com` — first character of the local part, then the domain. */
 export function maskEmail(email: string | null): string | null {
@@ -172,19 +172,38 @@ export class PlatformTenantViewsService {
     });
   }
 
-  /** Users per (tree, level) — interim level source until the Phase 5 hierarchy; quota rows give the level names. */
+  /**
+   * Users per (tree, level position) from the Phase 5 trees: every live level (name = its English label, else the
+   * quota's level name) plus quota rows without a level.
+   */
   hierarchySummary(tenantId: string, viewerId: string) {
     return this.view(tenantId, viewerId, 'hierarchy-summary', async (tx) => {
-      const [counts, quotas] = await Promise.all([
-        interimLevelSource.usersPerLevel(tx),
+      const [counts, quotas, levels] = await Promise.all([
+        treeLevelSource.usersPerLevel(tx),
         tx.tenantHierarchyQuota.findMany({ select: { treeKey: true, levelOrder: true, levelName: true } }),
+        tx.hierarchyLevel.findMany({
+          where: { removedAt: null },
+          orderBy: [{ treeKey: 'asc' }, { levelOrder: 'asc' }],
+          select: { treeKey: true, labels: true },
+        }),
       ]);
       const keys = new Map<string, { treeKey: string; levelOrder: number; levelName: string | null }>();
-      for (const q of quotas) keys.set(`${q.treeKey}:${q.levelOrder}`, q);
-      for (const k of counts.keys()) {
-        if (keys.has(k)) continue;
-        const [treeKey, level] = k.split(':');
-        keys.set(k, { treeKey: treeKey!, levelOrder: Number(level), levelName: null });
+      const position = new Map<string, number>();
+      for (const l of levels) {
+        const n = (position.get(l.treeKey) ?? 0) + 1;
+        position.set(l.treeKey, n);
+        const en = (l.labels as Record<string, unknown> | null)?.en;
+        keys.set(`${l.treeKey}:${n}`, {
+          treeKey: l.treeKey,
+          levelOrder: n,
+          levelName: typeof en === 'string' ? en : null,
+        });
+      }
+      for (const q of quotas) {
+        const k = `${q.treeKey}:${q.levelOrder}`;
+        const cur = keys.get(k);
+        if (!cur) keys.set(k, q);
+        else if (!cur.levelName) cur.levelName = q.levelName;
       }
       return [...keys.entries()]
         .map(([k, v]) => ({ ...v, users: counts.get(k) ?? 0 }))

@@ -1,0 +1,256 @@
+import { Prisma } from '../generated/prisma/client.js';
+import type { IsoDay } from '../common/dates.js';
+import type { Tx } from '../prisma/prisma.service.js';
+
+/**
+ * SQL building blocks of the hierarchy engine (PHASE5_CONTRACT §2–§4). Every statement runs in the caller's tenant
+ * transaction (RLS) so the closure table, the structure history and the business change commit together. `Db` is
+ * the transaction client (or the owner client in seeds / tests).
+ */
+export type Db = Pick<Tx, '$executeRaw' | '$queryRaw'>;
+
+export const REPORTING_TREE = 'ORG_REPORTING';
+export const TERRITORY_TREE = 'TERRITORY';
+
+/** SQL date expression: the given day, or today in the organization's timezone. */
+export function dayExpr(day?: IsoDay | null): Prisma.Sql {
+  return day ? Prisma.sql`${day}::date` : Prisma.sql`hierarchy_today()`;
+}
+
+/** Assignment alias `a` valid on `day` (today when omitted). */
+export function validOn(alias: string, day?: IsoDay | null): Prisma.Sql {
+  const a = Prisma.raw(alias);
+  const d = dayExpr(day);
+  return Prisma.sql`(${a}.effective_from <= ${d} AND (${a}.effective_to IS NULL OR ${a}.effective_to >= ${d}))`;
+}
+
+// ───────────────────────────── closure maintenance ─────────────────────────────
+
+/** New node: its self row + one row per ancestor of the parent. */
+export async function closureInsertNode(
+  db: Db,
+  tenantId: string,
+  treeKey: string,
+  nodeId: string,
+  parentId: string | null,
+): Promise<void> {
+  await db.$executeRaw`
+    INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
+    SELECT ${tenantId}::uuid, ${treeKey}, ${nodeId}::uuid, ${nodeId}::uuid, 0
+    ${
+      parentId
+        ? Prisma.sql`UNION ALL
+      SELECT ${tenantId}::uuid, ${treeKey}, c.ancestor_id, ${nodeId}::uuid, c.depth + 1
+        FROM hierarchy_closure c WHERE c.descendant_id = ${parentId}::uuid`
+        : Prisma.empty
+    }`;
+}
+
+/**
+ * Re-parents the subtree of `nodeId`: rows linking the subtree to its old ancestors are deleted, rows to the new
+ * ancestors inserted (rows inside the subtree are untouched — "rewritten for the subtree only").
+ */
+export async function closureMoveSubtree(
+  db: Db,
+  tenantId: string,
+  treeKey: string,
+  nodeId: string,
+  newParentId: string | null,
+): Promise<void> {
+  await db.$executeRaw`
+    DELETE FROM hierarchy_closure
+     WHERE descendant_id IN (SELECT descendant_id FROM hierarchy_closure WHERE ancestor_id = ${nodeId}::uuid)
+       AND ancestor_id IN (SELECT ancestor_id FROM hierarchy_closure
+                            WHERE descendant_id = ${nodeId}::uuid AND ancestor_id <> ${nodeId}::uuid)`;
+  if (newParentId) {
+    await db.$executeRaw`
+      INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
+      SELECT ${tenantId}::uuid, ${treeKey}, sup.ancestor_id, sub.descendant_id, sup.depth + sub.depth + 1
+        FROM hierarchy_closure sup CROSS JOIN hierarchy_closure sub
+       WHERE sup.descendant_id = ${newParentId}::uuid AND sub.ancestor_id = ${nodeId}::uuid`;
+  }
+}
+
+/** Removes a (leaf / soft-deleted) node from the closure table. */
+export async function closureRemoveNode(db: Db, nodeId: string): Promise<void> {
+  await db.$executeRaw`
+    DELETE FROM hierarchy_closure WHERE descendant_id = ${nodeId}::uuid OR ancestor_id = ${nodeId}::uuid`;
+}
+
+/**
+ * Expected closure of the live nodes of a tree, recomputed from the parent links (cycle-guarded). Walks UP from every
+ * node through primary-key lookups (robust plan on large trees even with stale statistics).
+ */
+function expectedClosure(treeKey: string): Prisma.Sql {
+  return Prisma.sql`WITH RECURSIVE r(anc, des, depth, up) AS (
+      SELECT n.id, n.id, 0, n.parent_id FROM hierarchy_nodes n WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL
+      UNION ALL
+      SELECT p.id, r.des, r.depth + 1, p.parent_id
+        FROM r JOIN hierarchy_nodes p ON p.id = r.up AND p.deleted_at IS NULL AND p.tree_key = ${treeKey}
+       WHERE r.depth < 1000
+    )`;
+}
+
+/** Whole-tree rebuild in SQL (restructure apply, repair job). Returns the number of closure rows. */
+export async function closureRebuildTree(db: Db, tenantId: string, treeKey: string): Promise<number> {
+  await db.$executeRaw`DELETE FROM hierarchy_closure WHERE tree_key = ${treeKey}`;
+  return db.$executeRaw`
+    INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
+    ${expectedClosure(treeKey)}
+    SELECT ${tenantId}::uuid, ${treeKey}, anc, des, depth FROM r`;
+}
+
+export type IntegrityCounts = {
+  nodes: number;
+  closureRows: number;
+  missingRows: number;
+  extraRows: number;
+  wrongDepth: number;
+  orphans: number;
+};
+
+/**
+ * Closure == transitive closure of the parent links (no missing / extra rows, correct depths) and no orphans (a
+ * live node whose parent is missing, deleted, in another tree, or not on a level above its own).
+ */
+export async function closureCheck(db: Db, treeKey: string): Promise<IntegrityCounts> {
+  const [row] = await db.$queryRaw<
+    {
+      nodes: number;
+      closure_rows: number;
+      missing: number;
+      extra: number;
+      wrong: number;
+      orphans: number;
+    }[]
+  >`
+    ${expectedClosure(treeKey)}
+    SELECT
+      (SELECT count(*)::int FROM hierarchy_nodes n WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL) AS nodes,
+      (SELECT count(*)::int FROM hierarchy_closure c WHERE c.tree_key = ${treeKey}) AS closure_rows,
+      (SELECT count(*)::int FROM r WHERE NOT EXISTS (
+         SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = r.anc AND c.descendant_id = r.des)) AS missing,
+      (SELECT count(*)::int FROM hierarchy_closure c WHERE c.tree_key = ${treeKey} AND NOT EXISTS (
+         SELECT 1 FROM r WHERE r.anc = c.ancestor_id AND r.des = c.descendant_id)) AS extra,
+      (SELECT count(*)::int FROM r JOIN hierarchy_closure c ON c.ancestor_id = r.anc AND c.descendant_id = r.des
+        WHERE c.depth <> r.depth) AS wrong,
+      (SELECT count(*)::int FROM hierarchy_nodes n
+         JOIN hierarchy_levels l ON l.id = n.level_id
+         LEFT JOIN hierarchy_nodes p ON p.id = n.parent_id
+         LEFT JOIN hierarchy_levels pl ON pl.id = p.level_id
+        WHERE n.tree_key = ${treeKey} AND n.deleted_at IS NULL
+          AND (l.removed_at IS NOT NULL
+               OR (n.parent_id IS NOT NULL AND (p.id IS NULL OR p.deleted_at IS NOT NULL OR p.tree_key <> n.tree_key
+                                                OR pl.level_order >= l.level_order)))) AS orphans`;
+  return {
+    nodes: row?.nodes ?? 0,
+    closureRows: row?.closure_rows ?? 0,
+    missingRows: row?.missing ?? 0,
+    extraRows: row?.extra ?? 0,
+    wrongDepth: row?.wrong ?? 0,
+    orphans: row?.orphans ?? 0,
+  };
+}
+
+// ───────────────────────────── structure history ─────────────────────────────
+
+/**
+ * Closes the open history row of every node matching `where` (alias `n` on hierarchy_nodes) and opens one with the
+ * node's current state (deleted nodes: closed only). Run AFTER the change, in the same transaction.
+ */
+export async function historize(db: Db, tenantId: string, where: Prisma.Sql): Promise<void> {
+  await db.$executeRaw`
+    UPDATE hierarchy_node_history h SET valid_to = now()
+     WHERE h.valid_to IS NULL AND h.node_id IN (SELECT n.id FROM hierarchy_nodes n WHERE ${where})`;
+  await db.$executeRaw`
+    INSERT INTO hierarchy_node_history (id, tenant_id, tree_key, node_id, parent_id, level_id, code, name, status, valid_from)
+    SELECT gen_random_uuid(), ${tenantId}::uuid, n.tree_key, n.id, n.parent_id, n.level_id, n.code, n.name, n.status, now()
+      FROM hierarchy_nodes n WHERE (${where}) AND n.deleted_at IS NULL`;
+}
+
+/** Instant at the END of `day` in the organization's timezone ("as of" a date = the state at the close of that day). */
+export function endOfDay(day: IsoDay): Prisma.Sql {
+  return Prisma.sql`((${day}::date + 1)::timestamp AT TIME ZONE COALESCE(
+    (SELECT t.timezone FROM tenants t WHERE t.id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid), 'UTC'))`;
+}
+
+/** History rows (alias h) valid at the end of `day`. */
+export function historyOn(alias: string, day: IsoDay): Prisma.Sql {
+  const h = Prisma.raw(alias);
+  const t = endOfDay(day);
+  return Prisma.sql`(${h}.valid_from < ${t} AND (${h}.valid_to IS NULL OR ${h}.valid_to >= ${t}))`;
+}
+
+// ───────────────────────────── derived data ─────────────────────────────
+
+/**
+ * users.reports_to_user_id is DERIVED (PHASE5_CONTRACT §3): the primary ORG_REPORTING assignee (valid today) of the
+ * nearest strict ancestor node that has one (earliest start, then id). Set-based, whole organization.
+ */
+export async function recomputeReportsTo(db: Db): Promise<number> {
+  return db.$executeRaw`
+    WITH cur AS (
+      SELECT a.user_id, a.node_id, a.effective_from FROM node_user_assignments a
+       WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary AND ${validOn('a')}
+    ), mgr AS (
+      SELECT DISTINCT ON (c.user_id) c.user_id, m.user_id AS manager_id
+        FROM cur c
+        JOIN hierarchy_closure hc ON hc.descendant_id = c.node_id AND hc.depth >= 1
+        JOIN cur m ON m.node_id = hc.ancestor_id AND m.user_id <> c.user_id
+       ORDER BY c.user_id, hc.depth, m.effective_from, m.user_id
+    ), target AS (
+      SELECT u.id, mgr.manager_id FROM users u LEFT JOIN mgr ON mgr.user_id = u.id
+    )
+    UPDATE users u SET reports_to_user_id = t.manager_id
+      FROM target t
+     WHERE u.id = t.id AND u.reports_to_user_id IS DISTINCT FROM t.manager_id`;
+}
+
+/** Do the users of `userIds` (a SELECT of ids) own scoped records (customers, visits, attendance)? */
+export async function ownScopedRecords(db: Db, userIds: Prisma.Sql): Promise<boolean> {
+  const [r] = await db.$queryRaw<{ ok: boolean }[]>`
+    WITH ids AS (${userIds})
+    SELECT (
+      EXISTS (SELECT 1 FROM customers c WHERE c.assigned_user_id IN (SELECT * FROM ids))
+      OR EXISTS (SELECT 1 FROM visits v WHERE v.user_id IN (SELECT * FROM ids))
+      OR EXISTS (SELECT 1 FROM attendance_days a WHERE a.user_id IN (SELECT * FROM ids))
+    ) AS ok`;
+  return r?.ok === true;
+}
+
+/**
+ * Sync-cursor binding: +1 scope_version for everyone anchored (any valid assignment of the tree) on an ancestor-or-self
+ * of the nodes in `nodeIds` (a SELECT of node ids) — their visible subtree changed. Returns the users bumped.
+ */
+export async function bumpAnchorsAbove(db: Db, treeKey: string, nodeIds: Prisma.Sql): Promise<number> {
+  return db.$executeRaw`
+    UPDATE users SET scope_version = scope_version + 1
+     WHERE id IN (
+       SELECT a.user_id FROM node_user_assignments a
+         JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
+        WHERE a.tree_key = ${treeKey} AND ${validOn('a')}
+          AND c.descendant_id IN (${nodeIds}))`;
+}
+
+/** +1 scope_version for the given users (a SELECT of ids). */
+export async function bumpUsers(db: Db, userIds: Prisma.Sql): Promise<number> {
+  return db.$executeRaw`UPDATE users SET scope_version = scope_version + 1 WHERE id IN (${userIds})`;
+}
+
+/** Live levels of a tree with their 1-based position (= tenant_hierarchy_quotas.level_order). */
+export async function liveLevels(db: Db, treeKey: string) {
+  return db.$queryRaw<
+    {
+      id: string;
+      key: string;
+      level_order: number;
+      labels: Record<string, string>;
+      settings: Record<string, unknown>;
+      position: number;
+    }[]
+  >`
+    SELECT l.id::text, l.key, l.level_order, l.labels, l.settings,
+           (row_number() OVER (ORDER BY l.level_order))::int AS position
+      FROM hierarchy_levels l WHERE l.tree_key = ${treeKey} AND l.removed_at IS NULL
+     ORDER BY l.level_order`;
+}
