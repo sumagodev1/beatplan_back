@@ -149,6 +149,18 @@ export const PHASE7_MASTERS: MasterListSeed[] = [
       v('OTHER', 9, L('Other', 'अन्य', 'इतर'), { metadata: { remarkRequired: true } }),
     ],
   },
+  {
+    key: 'exit_reason',
+    labels: L('Exit reason', 'नौकरी छोड़ने का कारण', 'नोकरी सोडण्याचे कारण'),
+    values: [
+      v('RESIGNED', 1, L('Resigned', 'इस्तीफ़ा', 'राजीनामा')),
+      v('TERMINATED', 2, L('Terminated', 'सेवा समाप्त', 'सेवा समाप्त')),
+      v('CONTRACT_ENDED', 3, L('Contract ended', 'अनुबंध समाप्त', 'करार संपला')),
+      v('RETIRED', 4, L('Retired', 'सेवानिवृत्त', 'निवृत्त')),
+      v('ABSCONDED', 5, L('Absconded', 'बिना सूचना अनुपस्थित', 'न कळवता गैरहजर')),
+      v('OTHER', 9, L('Other', 'अन्य', 'इतर')),
+    ],
+  },
 ];
 
 export const MASTER_DEFAULTS: MasterListSeed[] = [

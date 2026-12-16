@@ -276,3 +276,129 @@ export const MeEmployeeProfile = EmployeeProfileFields.extend({
   correctionRequest: ProfileCorrection.nullable(),
 }).meta({ id: 'MeEmployeeProfile' });
 export type MeEmployeeProfile = z.infer<typeof MeEmployeeProfile>;
+
+// ───────────────────────────── Transfer / exit wizards ─────────────────────────────
+
+/** Dependent groups a transfer / exit can hand over (extended by later modules: beats). */
+export const DEPENDENT_GROUPS = ['customers', 'beats', 'visits', 'records'] as const;
+export const DependentGroup = z.enum(DEPENDENT_GROUPS).meta({ id: 'DependentGroup' });
+export const ReassignMode = z.enum(['KEEP', 'REASSIGN', 'UNASSIGN']).meta({ id: 'ReassignMode' });
+
+export const Reassignment = z
+  .object({ group: DependentGroup, mode: ReassignMode, toUserId: z.uuid().nullish() })
+  .strict()
+  .meta({ id: 'Reassignment' });
+
+export const EmployeeDependent = z
+  .object({
+    group: z.string(),
+    /** Open items now (customers assigned, future planned visits from effectiveFrom, live owned records, …) */
+    count: z.number().int(),
+    /** Modes this group accepts (KEEP / REASSIGN / UNASSIGN) or AUTO (re-routed / ended by the system) */
+    modes: z.array(z.string()),
+    defaultTransferMode: z.string(),
+    defaultExitMode: z.string(),
+    /** Up to 5 example items `{id, label}` */
+    sample: z.array(z.object({ id: z.string(), label: z.string() })),
+  })
+  .meta({ id: 'EmployeeDependent' });
+export const EmployeeDependents = z
+  .object({ userId: z.uuid(), effectiveFrom: IsoDate, groups: z.array(EmployeeDependent) })
+  .meta({ id: 'EmployeeDependents' });
+
+export const EmployeeTransferRequest = z
+  .object({
+    /** Default today; earlier needs org.hierarchy.backdate (hierarchy rules) */
+    effectiveFrom: IsoDate.optional(),
+    /** New ORG_REPORTING position (needs hierarchy.assignment.manage) */
+    reporting: z.object({ toNodeId: z.uuid(), roleId: z.uuid().nullish() }).strict().optional(),
+    /** New TERRITORY nodes (needs hierarchy.assignment.manage) */
+    territories: z
+      .object({ primaryNodeId: z.uuid().nullable(), additionalNodeIds: z.array(z.uuid()).max(20).default([]) })
+      .strict()
+      .optional(),
+    /** New primary team (null = leave every team) */
+    teamId: z.uuid().nullish(),
+    /** New calendar from effectiveFrom (null = organization default; needs org.calendar.manage) */
+    calendarId: z.uuid().nullish(),
+    reassignments: z.array(Reassignment).max(10).default([]),
+    reason: Reason,
+  })
+  .strict()
+  .meta({ id: 'EmployeeTransferRequest' });
+
+export const EmployeeExitRequest = z
+  .object({
+    /** DEACTIVATE = INACTIVE (placements kept; reactivation possible); EXIT = EXITED (placements and teams end) */
+    kind: z.enum(['DEACTIVATE', 'EXIT']),
+    /** Last working day (today or earlier; default today) — placements and memberships end on it (EXIT) */
+    lastWorkingDay: IsoDate.optional(),
+    reassignments: z.array(Reassignment).max(10).default([]),
+    /** Revoke the person's devices (default true for EXIT) */
+    revokeDevices: z.boolean().optional(),
+    /** Ask revoked devices to wipe local data (default false) */
+    wipe: z.boolean().default(false),
+    /** Master `exit_reason` code (optional) */
+    exitReasonCode: z.string().max(64).optional(),
+    reason: Reason,
+  })
+  .strict()
+  .meta({ id: 'EmployeeExitRequest' });
+
+const Snapshot = z.object({
+  status: z.string(),
+  reporting: NodeRef.nullable(),
+  territories: z.array(NodeRef.extend({ isPrimary: z.boolean() })),
+  team: Ref.nullable(),
+  calendarId: z.uuid().nullable(),
+});
+
+export const EmployeeMoveResult = z
+  .object({
+    userId: z.uuid(),
+    kind: z.enum(['TRANSFER', 'DEACTIVATE', 'EXIT']),
+    /** true = dry run (nothing saved) */
+    preview: z.boolean(),
+    effectiveFrom: IsoDate,
+    before: Snapshot,
+    after: Snapshot,
+    reassignments: z.array(
+      z.object({ group: z.string(), mode: z.string(), toUserId: z.uuid().nullable(), count: z.number().int() }),
+    ),
+    /** Pending approval steps re-routed away from the person */
+    approvalsRerouted: z.number().int(),
+    revokedSessions: z.number().int(),
+    revokedDevices: z.number().int(),
+    warnings: z.array(z.object({ code: z.string(), params: z.record(z.string(), z.unknown()) })),
+    /** employee_transfer_history row (null in preview) */
+    historyId: z.uuid().nullable(),
+  })
+  .meta({ id: 'EmployeeMoveResult' });
+
+export const EmployeeHistoryEntry = z
+  .object({
+    id: z.uuid(),
+    type: z.enum(['STATUS', 'TRANSFER', 'EXIT']),
+    at: z.string(),
+    effectiveOn: IsoDate,
+    actor: Ref.nullable(),
+    reason: z.string().nullable(),
+    fromStatus: z.string().nullable(),
+    toStatus: z.string().nullable(),
+    before: z.unknown().nullable(),
+    after: z.unknown().nullable(),
+    reassignments: z.unknown().nullable(),
+  })
+  .meta({ id: 'EmployeeHistoryEntry' });
+export const EmployeeHistory = z.array(EmployeeHistoryEntry).meta({ id: 'EmployeeHistory' });
+
+export const EmployeeAsOf = z
+  .object({
+    userId: z.uuid(),
+    asOf: IsoDate,
+    reporting: NodeRef.nullable(),
+    territories: z.array(NodeRef.extend({ isPrimary: z.boolean() })),
+    team: Ref.nullable(),
+    managerUserId: z.uuid().nullable(),
+  })
+  .meta({ id: 'EmployeeAsOf' });

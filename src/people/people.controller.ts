@@ -8,6 +8,8 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
   CorrectionResolveRequest,
   EmployeeCreateRequest,
+  EmployeeExitRequest,
+  EmployeeTransferRequest,
   EmployeesQuery,
   EmployeeTerritoriesPutRequest,
   EmployeeUpdateRequest,
@@ -22,7 +24,9 @@ import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js'
 import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { ACTIVE_SUBSCRIPTION } from '../saas/module-keys.js';
+import { IsoDate } from '../contracts/common.js';
 import { EmployeesService } from './employees.service.js';
+import { TransferService } from './transfer.service.js';
 import { TeamsService } from './teams.service.js';
 
 /** PHASE7_CONTRACT §2 / §11.2 — employees (users + profile + territories + teams) and teams (core, no module). */
@@ -35,6 +39,7 @@ export class PeopleController {
   constructor(
     private readonly employees: EmployeesService,
     private readonly teams: TeamsService,
+    private readonly moves: TransferService,
   ) {}
 
   @Get('employees')
@@ -132,6 +137,111 @@ export class PeopleController {
   @ApiEnvelope('ProfileCorrection')
   resolveCorrection(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.employees.resolveCorrection(auth, uuidParam(id), parseOrThrow(CorrectionResolveRequest, body));
+  }
+
+  // ── transfer / exit wizards, history ──
+  @Get('employees/:id/dependents')
+  @RequirePermissions(PERM.employeeView)
+  @ApiOperation({
+    summary: 'Open work of the person per group (wizard step 1): counts, allowed modes, defaults, samples',
+  })
+  @ApiQuery({ name: 'effectiveFrom', required: false })
+  @ApiEnvelope('EmployeeDependents')
+  dependents(@Auth() auth: AuthContext, @Param('id') id: string, @Query('effectiveFrom') effectiveFrom?: string) {
+    return this.moves.dependents(auth, uuidParam(id), effectiveFrom ? parseOrThrow(IsoDate, effectiveFrom) : undefined);
+  }
+
+  @Post('employees/:id/transfer/preview')
+  @HttpCode(200)
+  @RequirePermissions(PERM.employeeTransfer)
+  @ApiOperation({ summary: 'Dry run of the transfer (same checks and result as commit; nothing saved)' })
+  @ApiZodBody('EmployeeTransferRequest')
+  @ApiEnvelope('EmployeeMoveResult')
+  transferPreview(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.moves.transfer(
+      auth,
+      uuidParam(id),
+      parseOrThrow(EmployeeTransferRequest, body),
+      authzOf(req).permissions,
+      true,
+    );
+  }
+
+  @Post('employees/:id/transfer')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.employeeTransfer)
+  @ApiOperation({
+    summary:
+      'Transfer: reporting position / territories (+ hierarchy.assignment.manage), team, calendar (+ org.calendar.manage) ' +
+      'from effectiveFrom; open work handed over; pending approvals re-routed; history row. One transaction',
+  })
+  @ApiZodBody('EmployeeTransferRequest')
+  @ApiEnvelope('EmployeeMoveResult')
+  transfer(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.moves.transfer(
+      auth,
+      uuidParam(id),
+      parseOrThrow(EmployeeTransferRequest, body),
+      authzOf(req).permissions,
+      false,
+    );
+  }
+
+  @Post('employees/:id/exit/preview')
+  @HttpCode(200)
+  @RequirePermissions(PERM.employeeDeactivate)
+  @ApiOperation({ summary: 'Dry run of deactivate / exit (nothing saved)' })
+  @ApiZodBody('EmployeeExitRequest')
+  @ApiEnvelope('EmployeeMoveResult')
+  exitPreview(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.moves.exit(
+      auth,
+      uuidParam(id),
+      parseOrThrow(EmployeeExitRequest, body),
+      authzOf(req).permissions,
+      true,
+    );
+  }
+
+  @Post('employees/:id/exit')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.employeeDeactivate)
+  @ApiOperation({
+    summary:
+      'Deactivate (INACTIVE) or exit (EXITED: placements / territories / teams end on the last working day, needs ' +
+      'hierarchy.assignment.manage); work handed over, approvals re-routed, sessions (and devices: device.record.revoke) revoked',
+  })
+  @ApiZodBody('EmployeeExitRequest')
+  @ApiEnvelope('EmployeeMoveResult')
+  exit(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.moves.exit(
+      auth,
+      uuidParam(id),
+      parseOrThrow(EmployeeExitRequest, body),
+      authzOf(req).permissions,
+      false,
+    );
+  }
+
+  @Get('employees/:id/history')
+  @RequirePermissions(PERM.employeeView)
+  @ApiOperation({ summary: 'Status changes, transfers and exits (newest first)' })
+  @ApiEnvelope('EmployeeHistory')
+  history(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.moves.history(auth, uuidParam(id));
+  }
+
+  @Get('employees/:id/as-of')
+  @RequirePermissions(PERM.employeeView)
+  @ApiOperation({
+    summary: 'Reporting position, territories, team and manager of the person on a given day (past reads)',
+  })
+  @ApiQuery({ name: 'date', required: true })
+  @ApiEnvelope('EmployeeAsOf')
+  asOf(@Auth() auth: AuthContext, @Param('id') id: string, @Query('date') date?: string) {
+    return this.moves.asOf(auth, uuidParam(id), parseOrThrow(IsoDate, date));
   }
 
   // ── teams ──
