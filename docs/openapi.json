@@ -18648,6 +18648,30 @@
         "operationId": "GeoController_boundaries",
         "parameters": [
           {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "geometry",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "full",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "name": "bbox",
             "required": false,
             "in": "query",
@@ -18685,6 +18709,9 @@
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
                     }
                   }
                 }
@@ -19009,7 +19036,43 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BoundaryDeleted"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -19037,7 +19100,43 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BoundaryHistory"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -19357,9 +19456,55 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionedReasonRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/GeofenceDeleted"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -19377,16 +19522,154 @@
         "operationId": "CustomersController_list",
         "parameters": [
           {
-            "name": "pageSize",
+            "name": "search",
             "required": false,
             "in": "query",
-            "schema": {}
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "verificationStatus",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "type",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "category",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "customerClass",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "priority",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "territoryNodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "assignedUserId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "unassigned",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "beatId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "name",
+              "type": "string",
+              "enum": [
+                "name",
+                "code",
+                "updatedAt"
+              ]
+            }
           },
           {
             "name": "page",
             "required": false,
             "in": "query",
-            "schema": {}
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
           }
         ],
         "responses": {
@@ -19508,6 +19791,62 @@
         ]
       }
     },
+    "/api/v1/admin/customers/verification-states": {
+      "get": {
+        "operationId": "CustomersController_verificationStates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CustomerVerificationStates"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "States of the published customer_verification workflow (for filters / badges)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/customers/export": {
       "get": {
         "operationId": "CustomersController_export",
@@ -19621,7 +19960,7 @@
             "bearer": []
           }
         ],
-        "summary": "Duplicate candidates for a draft customer (same rules as create; nothing is stored)",
+        "summary": "Duplicate candidates for a draft customer (same rules as create; nothing is stored). Candidates outside the caller’s customer scope are redacted (outOfScope: true, only matchedOn). Rate-limited (PROBE_RATE_LIMIT_*).",
         "tags": [
           "admin"
         ]
@@ -20474,16 +20813,96 @@
         "operationId": "BeatsController_list",
         "parameters": [
           {
-            "name": "pageSize",
+            "name": "q",
             "required": false,
             "in": "query",
-            "schema": {}
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "active",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "territoryNodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "assigneeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "assignedUserId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "customerId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
           },
           {
             "name": "page",
             "required": false,
             "in": "query",
-            "schema": {}
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
           }
         ],
         "responses": {
@@ -20758,7 +21177,43 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BeatHistory"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -30549,7 +31004,7 @@
           "maxVertices": {
             "type": "integer",
             "minimum": 4,
-            "maximum": 20000
+            "maximum": 5000
           }
         },
         "required": [
@@ -30622,6 +31077,9 @@
           "customerCode": {
             "$ref": "#/components/schemas/EmployeeIdSettings"
           },
+          "beatCode": {
+            "$ref": "#/components/schemas/EmployeeIdSettings"
+          },
           "geo": {
             "$ref": "#/components/schemas/GeoSettings"
           },
@@ -30649,6 +31107,7 @@
           "planning",
           "employeeId",
           "customerCode",
+          "beatCode",
           "geo",
           "version",
           "updatedAt"
@@ -30812,13 +31271,39 @@
               }
             }
           },
+          "beatCode": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "prefix": {
+                "nullable": true,
+                "type": "string",
+                "maxLength": 16
+              },
+              "reset": {
+                "type": "string",
+                "enum": [
+                  "NEVER",
+                  "YEARLY",
+                  "MONTHLY"
+                ]
+              }
+            }
+          },
           "geo": {
             "type": "object",
             "properties": {
               "maxVertices": {
                 "type": "integer",
                 "minimum": 4,
-                "maximum": 20000
+                "maximum": 5000
               }
             }
           },
@@ -31093,6 +31578,10 @@
             "items": {
               "$ref": "#/components/schemas/WeeklyOff"
             }
+          },
+          "effectiveFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           },
           "version": {
             "type": "integer",
@@ -31958,6 +32447,24 @@
               "name"
             ]
           },
+          "committedBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
           "createdAt": {
             "type": "string"
           },
@@ -31994,6 +32501,7 @@
           "processedRows",
           "error",
           "createdBy",
+          "committedBy",
           "createdAt",
           "startedAt",
           "validatedAt",
@@ -42994,670 +43502,6 @@
           "revokedSessions"
         ]
       },
-      "SyncOperation": {
-        "type": "object",
-        "properties": {
-          "operationId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "entity": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "visit",
-              "attendance"
-            ]
-          },
-          "entityId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "op": {
-            "type": "string",
-            "enum": [
-              "CREATE",
-              "UPDATE",
-              "DELETE",
-              "ACTION"
-            ]
-          },
-          "action": {
-            "nullable": true,
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "payload": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "baseVersion": {
-            "nullable": true,
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "clientTime": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          }
-        },
-        "required": [
-          "operationId",
-          "entity",
-          "entityId",
-          "op",
-          "payload",
-          "baseVersion",
-          "clientTime"
-        ]
-      },
-      "SyncPushRequest": {
-        "type": "object",
-        "required": [
-          "operations"
-        ],
-        "properties": {
-          "operations": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 100,
-            "items": {
-              "$ref": "#/components/schemas/SyncOperation"
-            }
-          }
-        }
-      },
-      "SyncPushResult": {
-        "type": "object",
-        "properties": {
-          "operationId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "ACCEPTED",
-              "REJECTED",
-              "CONFLICT",
-              "RETRYABLE_FAILURE",
-              "BLOCKED_BY_POLICY",
-              "DUPLICATE_ALREADY_PROCESSED"
-            ]
-          },
-          "serverVersion": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "serverRecord": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              },
-              "details": {
-                "type": "object",
-                "properties": {
-                  "permission": {
-                    "type": "string"
-                  },
-                  "reason": {
-                    "type": "string"
-                  },
-                  "candidates": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": {}
-                    }
-                  },
-                  "issues": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": {}
-                    }
-                  },
-                  "field": {
-                    "type": "string"
-                  },
-                  "missing": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "anyOf": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        },
-        "required": [
-          "operationId",
-          "status"
-        ]
-      },
-      "SyncPushResponse": {
-        "type": "object",
-        "properties": {
-          "results": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SyncPushResult"
-            }
-          }
-        },
-        "required": [
-          "results"
-        ]
-      },
-      "SyncPullQuery": {
-        "type": "object",
-        "properties": {
-          "dataset": {
-            "type": "string",
-            "enum": [
-              "customers",
-              "visits",
-              "attendance",
-              "masters",
-              "terminology",
-              "beats"
-            ]
-          },
-          "cursor": {
-            "type": "string",
-            "maxLength": 2048
-          }
-        },
-        "required": [
-          "dataset"
-        ]
-      },
-      "PullChange": {
-        "type": "object",
-        "properties": {
-          "entity": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "deleted": {
-            "type": "boolean"
-          },
-          "record": {
-            "type": "object",
-            "additionalProperties": {}
-          }
-        },
-        "required": [
-          "entity",
-          "id",
-          "version",
-          "deleted"
-        ]
-      },
-      "SyncPullResponse": {
-        "type": "object",
-        "properties": {
-          "changes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PullChange"
-            }
-          },
-          "nextCursor": {
-            "type": "string"
-          },
-          "hasMore": {
-            "type": "boolean"
-          },
-          "resetRequired": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "changes",
-          "nextCursor",
-          "hasMore",
-          "resetRequired"
-        ]
-      },
-      "CustomerRecord": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "code": {
-            "nullable": true,
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "phone": {
-            "nullable": true,
-            "type": "string"
-          },
-          "category": {
-            "nullable": true,
-            "type": "string"
-          },
-          "address": {
-            "nullable": true,
-            "type": "string"
-          },
-          "lat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "lng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "customData": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "type": {
-            "nullable": true,
-            "type": "string"
-          },
-          "customerClass": {
-            "nullable": true,
-            "type": "string"
-          },
-          "priority": {
-            "nullable": true,
-            "type": "string"
-          },
-          "visitFrequency": {
-            "nullable": true,
-            "type": "string"
-          },
-          "visitEveryDays": {
-            "nullable": true,
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "parentCustomerId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "territoryNodeId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "territoryName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "assignedUserId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "status": {
-            "type": "string"
-          },
-          "verificationStatus": {
-            "nullable": true,
-            "type": "string"
-          },
-          "verificationLabels": {
-            "nullable": true,
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
-          "verificationCategory": {
-            "nullable": true,
-            "type": "string"
-          },
-          "taxId": {
-            "nullable": true,
-            "type": "string"
-          },
-          "email": {
-            "nullable": true,
-            "type": "string"
-          },
-          "addressLine2": {
-            "nullable": true,
-            "type": "string"
-          },
-          "city": {
-            "nullable": true,
-            "type": "string"
-          },
-          "district": {
-            "nullable": true,
-            "type": "string"
-          },
-          "state": {
-            "nullable": true,
-            "type": "string"
-          },
-          "pinCode": {
-            "nullable": true,
-            "type": "string"
-          },
-          "pincode": {
-            "nullable": true,
-            "type": "string"
-          },
-          "locationAccuracyM": {
-            "nullable": true,
-            "type": "number"
-          },
-          "locationCapturedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "contacts": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "designation": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "phone": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "email": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "isPrimary": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "id",
-                "name",
-                "designation",
-                "phone",
-                "email",
-                "isPrimary"
-              ]
-            }
-          }
-        },
-        "required": [
-          "id",
-          "code",
-          "name",
-          "phone",
-          "category",
-          "address",
-          "lat",
-          "lng",
-          "version"
-        ]
-      },
-      "VisitRecord": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "customerId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "plannedDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "sequence": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "status": {
-            "type": "string"
-          },
-          "outcome": {
-            "nullable": true,
-            "type": "string"
-          },
-          "notes": {
-            "nullable": true,
-            "type": "string"
-          },
-          "missedReason": {
-            "nullable": true,
-            "type": "string"
-          },
-          "checkInAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "checkInLat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "checkInLng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "completedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "id",
-          "customerId",
-          "plannedDate",
-          "sequence",
-          "status",
-          "outcome",
-          "notes",
-          "missedReason",
-          "checkInAt",
-          "checkInLat",
-          "checkInLng",
-          "completedAt",
-          "version"
-        ]
-      },
-      "AttendanceRecord": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "date": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "checkInAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "checkInLat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "checkInLng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "checkOutAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "checkOutLat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "checkOutLng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "id",
-          "date",
-          "checkInAt",
-          "checkInLat",
-          "checkInLng",
-          "checkOutAt",
-          "checkOutLat",
-          "checkOutLng",
-          "version"
-        ]
-      },
-      "MasterValueRecord": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "listKey": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "sort": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "labels": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
-          "color": {
-            "nullable": true,
-            "type": "string"
-          },
-          "metadata": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "parentValueId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "parentCode": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "listKey",
-          "code",
-          "sort",
-          "active",
-          "labels"
-        ]
-      },
-      "TerminologyRecord": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "labels"
-        ]
-      },
       "BeatAssignee": {
         "type": "object",
         "properties": {
@@ -43837,9 +43681,11 @@
             "type": "string"
           },
           "name": {
+            "nullable": true,
             "type": "string"
           },
           "status": {
+            "nullable": true,
             "type": "string"
           },
           "lat": {
@@ -43855,6 +43701,9 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "outOfScope": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -43865,7 +43714,8 @@
           "status",
           "lat",
           "lng",
-          "assignedUserId"
+          "assignedUserId",
+          "outOfScope"
         ]
       },
       "BeatHistoryEntry": {
@@ -44010,6 +43860,11 @@
               "$ref": "#/components/schemas/BeatCustomer"
             }
           },
+          "hiddenCustomers": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "assignmentHistory": {
             "type": "array",
             "items": {
@@ -44043,6 +43898,7 @@
           "createdAt",
           "updatedAt",
           "customers",
+          "hiddenCustomers",
           "assignmentHistory",
           "history"
         ]
@@ -44734,6 +44590,33 @@
               "via"
             ]
           },
+          "assignments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "effectiveFrom": {
+                  "type": "string"
+                },
+                "effectiveTo": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "via": {
+                  "type": "string",
+                  "enum": [
+                    "EMPLOYEE",
+                    "TEAM"
+                  ]
+                }
+              },
+              "required": [
+                "effectiveFrom",
+                "effectiveTo",
+                "via"
+              ]
+            }
+          },
           "effectiveFrom": {
             "type": "string"
           },
@@ -44763,6 +44646,7 @@
           "customers",
           "customerIds",
           "assignment",
+          "assignments",
           "effectiveFrom",
           "effectiveTo",
           "version"
@@ -44773,6 +44657,693 @@
         "items": {
           "$ref": "#/components/schemas/BeatRecord"
         }
+      },
+      "BeatHistory": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/BeatHistoryEntry"
+        }
+      },
+      "SyncOperation": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "entity": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "visit",
+              "attendance"
+            ]
+          },
+          "entityId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "CREATE",
+              "UPDATE",
+              "DELETE",
+              "ACTION"
+            ]
+          },
+          "action": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "baseVersion": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "clientTime": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          }
+        },
+        "required": [
+          "operationId",
+          "entity",
+          "entityId",
+          "op",
+          "payload",
+          "baseVersion",
+          "clientTime"
+        ]
+      },
+      "SyncPushRequest": {
+        "type": "object",
+        "required": [
+          "operations"
+        ],
+        "properties": {
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/SyncOperation"
+            }
+          }
+        }
+      },
+      "SyncPushResult": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACCEPTED",
+              "REJECTED",
+              "CONFLICT",
+              "RETRYABLE_FAILURE",
+              "BLOCKED_BY_POLICY",
+              "DUPLICATE_ALREADY_PROCESSED"
+            ]
+          },
+          "serverVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "serverRecord": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "permission": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "candidates": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": {}
+                    }
+                  },
+                  "hiddenMatches": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "issues": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": {}
+                    }
+                  },
+                  "field": {
+                    "type": "string"
+                  },
+                  "missing": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "anyOf": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "operationId",
+          "status"
+        ]
+      },
+      "SyncPushResponse": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncPushResult"
+            }
+          }
+        },
+        "required": [
+          "results"
+        ]
+      },
+      "SyncPullQuery": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "enum": [
+              "customers",
+              "visits",
+              "attendance",
+              "masters",
+              "terminology",
+              "beats"
+            ]
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "dataset"
+        ]
+      },
+      "PullChange": {
+        "type": "object",
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "record": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "entity",
+          "id",
+          "version",
+          "deleted"
+        ]
+      },
+      "SyncPullResponse": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullChange"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "resetRequired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changes",
+          "nextCursor",
+          "hasMore",
+          "resetRequired"
+        ]
+      },
+      "CustomerRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "code": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string"
+          },
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "address": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "customerClass": {
+            "nullable": true,
+            "type": "string"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "visitFrequency": {
+            "nullable": true,
+            "type": "string"
+          },
+          "visitEveryDays": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "parentCustomerId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "territoryNodeId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "territoryName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "assignedUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "status": {
+            "type": "string"
+          },
+          "verificationStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "verificationLabels": {
+            "nullable": true,
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "verificationCategory": {
+            "nullable": true,
+            "type": "string"
+          },
+          "taxId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "addressLine2": {
+            "nullable": true,
+            "type": "string"
+          },
+          "city": {
+            "nullable": true,
+            "type": "string"
+          },
+          "district": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pinCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pincode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "locationAccuracyM": {
+            "nullable": true,
+            "type": "number"
+          },
+          "locationCapturedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "contacts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "designation": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "phone": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "email": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "isPrimary": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "designation",
+                "phone",
+                "email",
+                "isPrimary"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "name",
+          "phone",
+          "category",
+          "address",
+          "lat",
+          "lng",
+          "version"
+        ]
+      },
+      "VisitRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "plannedDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string"
+          },
+          "outcome": {
+            "nullable": true,
+            "type": "string"
+          },
+          "notes": {
+            "nullable": true,
+            "type": "string"
+          },
+          "missedReason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkInAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkInLat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "checkInLng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "completedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkOutAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkOutLat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "checkOutLng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "customerId",
+          "plannedDate",
+          "sequence",
+          "status",
+          "outcome",
+          "notes",
+          "missedReason",
+          "checkInAt",
+          "checkInLat",
+          "checkInLng",
+          "completedAt",
+          "version"
+        ]
+      },
+      "AttendanceRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "checkInAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkInLat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "checkInLng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "checkOutAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkOutLat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "checkOutLng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "date",
+          "checkInAt",
+          "checkInLat",
+          "checkInLng",
+          "checkOutAt",
+          "checkOutLat",
+          "checkOutLng",
+          "version"
+        ]
+      },
+      "MasterValueRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "listKey": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "parentValueId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "parentCode": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "listKey",
+          "code",
+          "sort",
+          "active",
+          "labels"
+        ]
+      },
+      "TerminologyRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "labels"
+        ]
       },
       "SupportGrantRequest": {
         "type": "object",
@@ -47553,7 +48124,67 @@
       "TerritoryBoundaryList": {
         "type": "array",
         "items": {
-          "$ref": "#/components/schemas/TerritoryBoundary"
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "nodeCode": {
+              "type": "string"
+            },
+            "nodeName": {
+              "type": "string"
+            },
+            "geometry": {
+              "nullable": true,
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/AreaGeometry"
+                }
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "GEOJSON",
+                "KML",
+                "DRAWN"
+              ]
+            },
+            "vertexCount": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "areaKm2": {
+              "type": "number"
+            },
+            "bbox": {
+              "$ref": "#/components/schemas/GeoBBox"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "updatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "nodeId",
+            "nodeCode",
+            "nodeName",
+            "geometry",
+            "source",
+            "vertexCount",
+            "areaKm2",
+            "bbox",
+            "version",
+            "updatedAt"
+          ]
         }
       },
       "GeoWarning": {
@@ -47651,7 +48282,7 @@
           "geometry": {},
           "kml": {
             "type": "string",
-            "maxLength": 5000000
+            "maxLength": 1000000
           },
           "version": {
             "type": "integer",
@@ -48104,7 +48735,7 @@
         ],
         "additionalProperties": false
       },
-      "DuplicateCandidate": {
+      "BoundaryHistoryEntry": {
         "type": "object",
         "properties": {
           "id": {
@@ -48112,7 +48743,110 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "action": {
+            "type": "string"
+          },
+          "vertexCount": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actorUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "at": {
+            "type": "string"
+          },
+          "geometry": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AreaGeometry"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "action",
+          "vertexCount",
+          "reason",
+          "actorUserId",
+          "at",
+          "geometry"
+        ]
+      },
+      "BoundaryHistory": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/BoundaryHistoryEntry"
+        }
+      },
+      "BoundaryDeleted": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "deleted": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "nodeId",
+          "deleted"
+        ]
+      },
+      "GeofenceDeleted": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "deleted": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "deleted"
+        ]
+      },
+      "DuplicateCandidate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "name": {
+            "nullable": true,
             "type": "string"
           },
           "code": {
@@ -48124,6 +48858,7 @@
             "type": "number"
           },
           "score": {
+            "nullable": true,
             "type": "number"
           },
           "matchedOn": {
@@ -48137,6 +48872,9 @@
                 "name"
               ]
             }
+          },
+          "outOfScope": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -48145,7 +48883,8 @@
           "code",
           "distanceM",
           "score",
-          "matchedOn"
+          "matchedOn",
+          "outOfScope"
         ]
       },
       "CustomerContact": {
@@ -48289,6 +49028,9 @@
               }
             ]
           },
+          "active": {
+            "type": "boolean"
+          },
           "verificationStatus": {
             "nullable": true,
             "type": "string"
@@ -48394,6 +49136,7 @@
           "assignedUserName",
           "status",
           "statusLabels",
+          "active",
           "verificationStatus",
           "verificationLabels",
           "verificationCategory",
@@ -48500,6 +49243,9 @@
                 "$ref": "#/components/schemas/LanguageLabels"
               }
             ]
+          },
+          "active": {
+            "type": "boolean"
           },
           "verificationStatus": {
             "nullable": true,
@@ -48655,6 +49401,7 @@
           "assignedUserName",
           "status",
           "statusLabels",
+          "active",
           "verificationStatus",
           "verificationLabels",
           "verificationCategory",
@@ -49731,16 +50478,21 @@
             "type": "string"
           },
           "candidateId": {
+            "nullable": true,
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "candidateName": {
+            "nullable": true,
             "type": "string"
           },
           "candidateCode": {
             "nullable": true,
             "type": "string"
+          },
+          "candidateOutOfScope": {
+            "type": "boolean"
           },
           "matchedOn": {
             "type": "array",
@@ -49804,6 +50556,7 @@
           "candidateId",
           "candidateName",
           "candidateCode",
+          "candidateOutOfScope",
           "matchedOn",
           "score",
           "distanceM",
@@ -49908,6 +50661,11 @@
               "$ref": "#/components/schemas/DuplicateCandidate"
             }
           },
+          "hiddenMatches": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "rules": {
             "type": "object",
             "properties": {
@@ -49930,8 +50688,37 @@
         },
         "required": [
           "candidates",
+          "hiddenMatches",
           "rules"
         ]
+      },
+      "CustomerVerificationStates": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "labels": {
+              "$ref": "#/components/schemas/LanguageLabels"
+            },
+            "category": {
+              "type": "string"
+            },
+            "sort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "code",
+            "labels",
+            "category",
+            "sort"
+          ]
+        }
       },
       "HealthResponse": {
         "type": "object",
