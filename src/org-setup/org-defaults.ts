@@ -23,6 +23,7 @@ export const ORG_SETTINGS_DEFAULTS = {
   planning: { daysAhead: 7, lockTime: '09:00', sameDayChange: 'APPROVAL' },
   employeeId: { enabled: true, pattern: '{PREFIX}-{SEQ:4}', prefix: 'EMP', reset: 'NEVER' },
   customerCode: { enabled: true, pattern: '{PREFIX}-{SEQ:5}', prefix: 'CUS', reset: 'NEVER' },
+  beatCode: { enabled: true, pattern: '{PREFIX}-{SEQ:4}', prefix: 'BEAT', reset: 'NEVER' },
   geo: { maxVertices: 2000 },
 } as const;
 
@@ -55,7 +56,7 @@ export type OrgSetupBundle = typeof ORG_SETUP_DEFAULTS;
 
 type OrgSetupInput = NonNullable<TemplateBundle['orgSetup']>;
 /** Minimal client surface (a tenant transaction or the seed's owner client). */
-type Db = Pick<Prisma.TransactionClient, 'orgSettings' | 'calendar' | 'shift' | 'weeklyOff'>;
+type Db = Pick<Prisma.TransactionClient, 'orgSettings' | 'calendar' | 'shift' | 'weeklyOff' | 'defaultCalendarPeriod'>;
 
 /** Creates the organization's settings row and calendars (new organization / seed). Idempotent per calendar code. */
 export async function applyOrgSetup(db: Db, tenantId: string, input: OrgSetupInput | undefined): Promise<void> {
@@ -79,6 +80,7 @@ export async function applyOrgSetup(db: Db, tenantId: string, input: OrgSetupInp
       planning: s.planning as Prisma.InputJsonValue,
       employeeId: s.employeeId as Prisma.InputJsonValue,
       customerCode: s.customerCode as Prisma.InputJsonValue,
+      beatCode: s.beatCode as Prisma.InputJsonValue,
       geo: s.geo as Prisma.InputJsonValue,
     },
   });
@@ -88,6 +90,12 @@ export async function applyOrgSetup(db: Db, tenantId: string, input: OrgSetupInp
     const cal = await db.calendar.create({
       data: { tenantId, code: c.code, name: c.name, labels: c.labels ?? {}, isDefault: c.isDefault ?? false },
     });
+    if (c.isDefault)
+      await db.defaultCalendarPeriod.upsert({
+        where: { tenantId_effectiveFrom: { tenantId, effectiveFrom: new Date('1900-01-01T00:00:00Z') } },
+        update: {},
+        create: { tenantId, calendarId: cal.id, effectiveFrom: new Date('1900-01-01T00:00:00Z') },
+      });
     for (const sh of c.shifts ?? []) {
       await db.shift.create({
         data: {

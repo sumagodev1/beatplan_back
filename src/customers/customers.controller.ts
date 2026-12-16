@@ -17,7 +17,7 @@ import {
   DuplicateResolveRequest,
   DuplicatesQuery,
 } from '../contracts/customers.js';
-import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
 import { authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -37,13 +37,20 @@ export class CustomersController {
   @Get()
   @RequirePermissions(PERM.customerView)
   @ApiOperation({ summary: 'Customers in the caller’s scope (assigned employee visible; TERRITORY_SUBTREE: node too)' })
-  @ApiQuery({ name: 'page', required: false })
-  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiZodQuery(CustomersQuery)
   @ApiEnvelope('CustomerList', { paginated: true })
   async list(@Auth() auth: AuthContext, @Query() query: unknown) {
     const q = parseOrThrow(CustomersQuery, query);
     const r = await this.s.list(auth, q);
     return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Get('verification-states')
+  @RequirePermissions(PERM.customerView)
+  @ApiOperation({ summary: 'States of the published customer_verification workflow (for filters / badges)' })
+  @ApiEnvelope('CustomerVerificationStates')
+  verificationStates(@Auth() auth: AuthContext) {
+    return this.s.verificationStates(auth);
   }
 
   @Get('export')

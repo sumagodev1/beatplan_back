@@ -70,6 +70,10 @@ export const VisitRecord = z
     checkInLat: z.number().nullable(),
     checkInLng: z.number().nullable(),
     completedAt: z.string().nullable(),
+    /** Review fix M12 (§11.8): GPS evidence of the transition out of IN_PROGRESS (DONE / MISSED / …), server time */
+    checkOutAt: z.string().nullable().optional(),
+    checkOutLat: z.number().nullable().optional(),
+    checkOutLng: z.number().nullable().optional(),
     version: z.number().int(),
   })
   .meta({ id: 'VisitRecord' });
@@ -200,6 +204,12 @@ export const VisitActionPayload = z.object({
   missedReason: MasterCode.nullish(),
   checkInLat: Lat.nullish(),
   checkInLng: Lng.nullish(),
+  /**
+   * Review fix M12 (§11.8): the device position at this transition (evidence.gps). Stored as check-in GPS when the
+   * target state is IN_PROGRESS, as check-out GPS otherwise. checkInLat/Lng are still accepted as aliases.
+   */
+  lat: Lat.nullish(),
+  lng: Lng.nullish(),
   /** Phase 7: comment of the transition (evidence.comment / reasonRequired; notes also count) */
   comment: z.string().max(2000).nullish(),
 });

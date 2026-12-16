@@ -104,3 +104,25 @@ export function isValidTimeZone(tz: string): boolean {
     return false;
   }
 }
+
+/** The instant local midnight starts `day` in `timeZone` (DST-safe to the minute). */
+export function startOfDayIn(day: IsoDay, timeZone: string): Date {
+  const utc = dayToDate(day).getTime();
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const offset = (at: number) => {
+    const p = fmt.formatToParts(new Date(at));
+    const g = (t: string) => Number(p.find((x) => x.type === t)?.value ?? 0);
+    return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - at;
+  };
+  const first = utc - offset(utc);
+  return new Date(utc - offset(first));
+}

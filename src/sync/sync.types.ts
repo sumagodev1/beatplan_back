@@ -31,6 +31,12 @@ export interface SyncStore {
   ): Promise<void>;
 
   getCustomer(id: string): Promise<CustomerRow | null>;
+  /**
+   * Review M11: may the caller plan / record a visit at this customer on `day` although it is not assigned to them —
+   * inside their customer scope (customer.record.view / customer.field.create / visit.record.create), or on a beat
+   * assigned to them (directly or through a team) on that day. Absent = only the assignee.
+   */
+  canVisitCustomer?(customerId: string, day: string): Promise<boolean>;
   /** Custom-field hook (Phase 6): cleaned + validated values to store; absent = custom fields not supported here. */
   prepareCustomData?(
     target: 'customer',

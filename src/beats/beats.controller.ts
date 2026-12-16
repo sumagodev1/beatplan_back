@@ -15,7 +15,7 @@ import {
   BeatUpdateRequest,
   MobileBeatsQuery,
 } from '../contracts/beats.js';
-import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
 import { assertAnyHeld } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { GatesService } from '../rbac/gates.service.js';
@@ -38,8 +38,7 @@ export class BeatsController {
   @Get()
   @RequirePermissions(PERM.beatView)
   @ApiOperation({ summary: 'Beats in the caller’s scope (assignee visible; TERRITORY_SUBTREE: territory node too)' })
-  @ApiQuery({ name: 'page', required: false })
-  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiZodQuery(BeatsQuery)
   @ApiEnvelope('BeatList', { paginated: true })
   async list(@Auth() auth: AuthContext, @Query() query: unknown) {
     const q = parseOrThrow(BeatsQuery, query);
@@ -69,6 +68,7 @@ export class BeatsController {
   @Get(':id/history')
   @RequirePermissions(PERM.beatView)
   @ApiOperation({ summary: 'Append-only change history of a beat (newest first)' })
+  @ApiEnvelope('BeatHistory')
   history(@Auth() auth: AuthContext, @Param('id') id: string) {
     return this.s.history(auth, uuidParam(id));
   }

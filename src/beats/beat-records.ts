@@ -1,4 +1,4 @@
-import { dateToDay, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import type { BeatRecord } from '../contracts/beats.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -6,6 +6,27 @@ import type { z } from 'zod';
 import { weekdayCodes } from './weekdays.js';
 
 type Rec = z.output<typeof BeatRecord>;
+type Window = { effectiveFrom: IsoDay; effectiveTo: IsoDay | null; via: 'EMPLOYEE' | 'TEAM' };
+
+/**
+ * Overlapping or adjacent periods → covering windows, sorted by start. `via` is EMPLOYEE when any direct period is part
+ * of the window (a direct assignment is the stronger tie), TEAM otherwise.
+ */
+export function mergeWindows(periods: Window[]): Window[] {
+  const sorted = [...periods].sort((a, b) =>
+    a.effectiveFrom < b.effectiveFrom ? -1 : a.effectiveFrom > b.effectiveFrom ? 1 : 0,
+  );
+  const out: Window[] = [];
+  for (const p of sorted) {
+    const cur = out[out.length - 1];
+    if (cur && (cur.effectiveTo === null || addDays(cur.effectiveTo, 1) >= p.effectiveFrom)) {
+      if (cur.effectiveTo !== null && (p.effectiveTo === null || p.effectiveTo > cur.effectiveTo))
+        cur.effectiveTo = p.effectiveTo;
+      if (p.via === 'EMPLOYEE') cur.via = 'EMPLOYEE';
+    } else out.push({ ...p });
+  }
+  return out;
+}
 export type MyBeat = { id: string; version: number; updatedAt: Date; deleted: boolean; record: Rec | null };
 
 /**
@@ -79,26 +100,34 @@ export async function beatsOfUser(
     SELECT bc.beat_id::text, bc.customer_id::text, bc.sequence FROM beat_customers bc
       JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL
      WHERE bc.beat_id = ANY(${ids}::uuid[]) ORDER BY bc.beat_id, bc.sequence`;
-  const assignOf = new Map<string, (typeof assigns)[number]>();
+  // Review M8: every period (direct and through teams) merged into covering windows — a direct assignment until the
+  // 10th followed by a team one from the 11th is ONE window; `assignment` is the window running on `day` (else the
+  // next one), `assignments` lists them all.
+  const periodsOf = new Map<string, Window[]>();
   for (const a of assigns) {
-    const cur = assignOf.get(a.beat_id);
-    // the earliest start wins; a direct assignment wins over a team one starting the same day
-    if (!cur || (cur.via === 'TEAM' && a.via === 'EMPLOYEE' && +cur.effective_from === +a.effective_from))
-      assignOf.set(a.beat_id, a);
-  }
-  const custOf = new Map<string, { customerId: string; sequence: number }[]>();
-  for (const m of members)
-    custOf.set(m.beat_id, [...(custOf.get(m.beat_id) ?? []), { customerId: m.customer_id, sequence: m.sequence }]);
-  return beats.map((b) => {
-    const a = assignOf.get(b.id);
-    const deleted = !!b.deleted_at || !a;
-    if (deleted) return { id: b.id, version: b.version, updatedAt: b.updated_at, deleted: true, record: null };
-    const customers = custOf.get(b.id) ?? [];
-    const assignment = {
+    const l = periodsOf.get(a.beat_id);
+    const w: Window = {
       effectiveFrom: dateToDay(a.effective_from),
       effectiveTo: a.effective_to ? dateToDay(a.effective_to) : null,
       via: a.via,
     };
+    if (l) l.push(w);
+    else periodsOf.set(a.beat_id, [w]);
+  }
+  const custOf = new Map<string, { customerId: string; sequence: number }[]>();
+  for (const m of members) {
+    const l = custOf.get(m.beat_id);
+    const item = { customerId: m.customer_id, sequence: m.sequence };
+    if (l) l.push(item);
+    else custOf.set(m.beat_id, [item]);
+  }
+  return beats.map((b) => {
+    const windows = mergeWindows(periodsOf.get(b.id) ?? []);
+    const deleted = !!b.deleted_at || !windows.length;
+    if (deleted) return { id: b.id, version: b.version, updatedAt: b.updated_at, deleted: true, record: null };
+    const customers = custOf.get(b.id) ?? [];
+    const assignment =
+      windows.find((w) => w.effectiveFrom <= day && (w.effectiveTo === null || w.effectiveTo >= day)) ?? windows[0]!;
     return {
       id: b.id,
       version: b.version,
@@ -120,10 +149,31 @@ export async function beatsOfUser(
         customers,
         customerIds: customers.map((c) => c.customerId),
         assignment,
+        assignments: windows,
         effectiveFrom: assignment.effectiveFrom,
         effectiveTo: assignment.effectiveTo,
         version: b.version,
       },
     };
   });
+}
+
+/**
+ * SQL predicate "customer `customerCol` is on a live, active beat assigned to `userId` (directly, or through a team they
+ * belong to) on `day`" — cancelled sentinel rows never count (review M11).
+ */
+export function onUsersBeatSql(customerCol: Prisma.Sql, userId: string, day: IsoDay): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM beat_customers bc
+      JOIN beats b ON b.id = bc.beat_id AND b.deleted_at IS NULL AND b.active
+      JOIN beat_assignments ba ON ba.beat_id = bc.beat_id
+     WHERE bc.customer_id = ${customerCol}
+       AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1
+       AND ba.effective_from <= ${day}::date AND (ba.effective_to IS NULL OR ba.effective_to >= ${day}::date)
+       AND (ba.user_id = ${userId}::uuid
+            OR (ba.kind = 'TEAM' AND EXISTS (
+                  SELECT 1 FROM team_memberships tm
+                   WHERE tm.team_id = ba.team_id AND tm.user_id = ${userId}::uuid
+                     AND tm.effective_from <= ${day}::date
+                     AND (tm.effective_to IS NULL OR tm.effective_to >= ${day}::date)))))`;
 }

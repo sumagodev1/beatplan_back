@@ -603,23 +603,176 @@ async function seedDemoCustomers(
         create: { id: k(`customer:${code}`), ...data },
         update: {},
       });
-      if (i % 5 === 0) {
-        const id = k(`customer:${code}`);
-        const has = await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } });
-        if (!has)
+      // every DEMO customer has a primary contact (owner); every fourth one a second (manager)
+      const id = k(`customer:${code}`);
+      const has = await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } });
+      if (!has) {
+        const owner = DEMO_OWNERS[i % DEMO_OWNERS.length]!;
+        await prisma.customerContact.create({
+          data: { tenantId, customerId: id, name: owner, designation: 'Owner', phone, isPrimary: true, sortOrder: 0 },
+        });
+        if (i % 4 === 0)
           await prisma.customerContact.create({
             data: {
               tenantId,
               customerId: id,
-              name: `Owner ${i + 1}`,
-              designation: 'Owner',
-              phone,
-              isPrimary: true,
+              name: `${DEMO_OWNERS[(i + 3) % DEMO_OWNERS.length]!} (Manager)`,
+              designation: 'Store manager',
+              phone: `96${c.key === 'NSK' ? '30' : '40'}${String(200000 + i * 6007).slice(-6)}`,
+              isPrimary: false,
+              sortOrder: 1,
             },
           });
       }
     }
   }
+  await seedDemoReviewData(prisma, tenantId, k, rahul, territory);
+}
+
+const DEMO_OWNERS = [
+  'Sunil Jadhav',
+  'Meena Kulkarni',
+  'Prakash Shinde',
+  'Anita Deshmukh',
+  'Rohit Pawar',
+  'Kavita More',
+];
+
+/**
+ * DEMO review data (Phase 7 review, idempotent): two field-captured customers waiting for verification and one
+ * suspected duplicate (same phone as CUS-NSK-001, overridden with a reason) open in the duplicate review queue.
+ */
+async function seedDemoReviewData(
+  prisma: PrismaClient,
+  tenantId: string,
+  k: (s: string) => string,
+  rahul: string,
+  territory: Record<string, string>,
+) {
+  const pending = [
+    { code: 'CUS-NSK-P01', name: 'Om Sai Kirana Nashik Road', phone: '9730555001', lat: 19.951, lng: 73.836 },
+    { code: 'CUS-NSK-P02', name: 'Laxmi Medical Dwarka', phone: '9730555002', lat: 19.987, lng: 73.799 },
+  ];
+  for (const p of pending) {
+    await prisma.customer.upsert({
+      where: { tenantId_code: { tenantId, code: p.code } },
+      create: {
+        id: k(`customer:${p.code}`),
+        tenantId,
+        code: p.code,
+        name: p.name,
+        phone: p.phone,
+        phoneNorm: p.phone,
+        type: 'RETAILER',
+        category: 'B',
+        customerClass: 'B',
+        priority: 'MEDIUM',
+        visitFrequency: 'WEEKLY',
+        address: 'Captured in the field',
+        city: 'Nashik',
+        state: 'Maharashtra',
+        pinCode: '422101',
+        lat: p.lat,
+        lng: p.lng,
+        locationAccuracyM: 12,
+        locationCapturedAt: new Date(),
+        territoryNodeId: territory.nsk ?? null,
+        assignedUserId: rahul,
+        verificationStatus: 'PENDING_VERIFICATION',
+        source: 'MOBILE',
+        createdBy: rahul,
+      },
+      update: {},
+    });
+    const id = k(`customer:${p.code}`);
+    if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } })))
+      await prisma.customerContact.create({
+        data: { tenantId, customerId: id, name: 'Shop owner', designation: 'Owner', phone: p.phone, isPrimary: true },
+      });
+  }
+  // the base outlets (OUT-*) of the DEMO organization get a priority and an owner contact too
+  const withContact = new Set(
+    (await prisma.customerContact.findMany({ where: { tenantId }, select: { customerId: true } })).map(
+      (x) => x.customerId,
+    ),
+  );
+  const bare = (
+    await prisma.customer.findMany({
+      where: { tenantId, deletedAt: null },
+      select: { id: true, phone: true, priority: true },
+      orderBy: { code: 'asc' },
+    })
+  ).filter((c) => !withContact.has(c.id));
+  for (const [i, c] of bare.entries()) {
+    if (!c.priority)
+      await prisma.customer.update({ where: { id: c.id }, data: { priority: ['HIGH', 'MEDIUM', 'LOW'][i % 3]! } });
+    await prisma.customerContact.create({
+      data: {
+        tenantId,
+        customerId: c.id,
+        name: DEMO_OWNERS[i % DEMO_OWNERS.length]!,
+        designation: 'Owner',
+        phone: c.phone,
+        isPrimary: true,
+      },
+    });
+  }
+  const original = await prisma.customer.findFirst({ where: { tenantId, code: 'CUS-NSK-001' } });
+  if (!original) return;
+  const dupCode = 'CUS-NSK-D01';
+  const dup = await prisma.customer.upsert({
+    where: { tenantId_code: { tenantId, code: dupCode } },
+    create: {
+      id: k(`customer:${dupCode}`),
+      tenantId,
+      code: dupCode,
+      name: `${original.name.split(' ').slice(0, 2).join(' ')} Traders`,
+      phone: original.phone,
+      phoneNorm: original.phoneNorm,
+      type: 'WHOLESALER',
+      category: 'A',
+      customerClass: 'A',
+      priority: 'HIGH',
+      visitFrequency: 'FORTNIGHTLY',
+      address: 'Opposite the original shop',
+      city: 'Nashik',
+      state: 'Maharashtra',
+      pinCode: original.pinCode,
+      lat: original.lat,
+      lng: original.lng === null ? null : Math.round((original.lng + 0.0004) * 1e6) / 1e6,
+      locationAccuracyM: 20,
+      territoryNodeId: original.territoryNodeId,
+      assignedUserId: rahul,
+      source: 'WEB',
+    },
+    update: {},
+  });
+  await prisma.duplicateCandidate.upsert({
+    where: { tenantId_customerId_candidateId: { tenantId, customerId: dup.id, candidateId: original.id } },
+    create: {
+      tenantId,
+      customerId: dup.id,
+      candidateId: original.id,
+      score: 1,
+      distanceM: 42,
+      matchedOn: ['phone'],
+      overrideReason: 'SHARED_PHONE',
+      remark: 'Same owner runs a second shop',
+      source: 'WEB',
+    },
+    update: {},
+  });
+  if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: dup.id } })))
+    await prisma.customerContact.create({
+      data: {
+        tenantId,
+        customerId: dup.id,
+        name: 'Second shop owner',
+        designation: 'Owner',
+        phone: original.phone,
+        isPrimary: true,
+      },
+    });
 }
 
 /**
@@ -627,9 +780,10 @@ async function seedDemoCustomers(
  * west-to-east order, assigned to him from 2026-01-01. Idempotent (skips existing codes).
  */
 const DEMO_BEATS = [
-  { code: 'NSK-B1', name: 'Nashik Road – College Road', days: [1, 4], priority: 'HIGH' },
-  { code: 'NSK-B2', name: 'Gangapur – Satpur', days: [2, 5], priority: 'MEDIUM' },
-  { code: 'NSK-B3', name: 'Panchavati – Indira Nagar', days: [3, 6], priority: 'MEDIUM' },
+  { code: 'NSK-B1', name: 'Nashik Road – College Road', days: [1, 4], priority: 'HIGH', team: null },
+  { code: 'NSK-B2', name: 'Gangapur – Satpur', days: [2, 5], priority: 'MEDIUM', team: null },
+  // covered by Rahul's team (he is a member; the area manager leads it)
+  { code: 'NSK-B3', name: 'Panchavati – Indira Nagar', days: [3, 6], priority: 'MEDIUM', team: 'NSK-FIELD-1' },
 ];
 
 async function seedDemoBeats(
@@ -663,12 +817,14 @@ async function seedDemoBeats(
     await prisma.beatCustomer.createMany({
       data: mine.map((c, j) => ({ tenantId, beatId: id, customerId: c.id, sequence: j + 1 })),
     });
+    const team = b.team ? await prisma.team.findFirst({ where: { tenantId, code: b.team, deletedAt: null } }) : null;
     await prisma.beatAssignment.create({
       data: {
         tenantId,
         beatId: id,
-        kind: 'USER',
-        userId: rahul,
+        kind: team ? 'TEAM' : 'USER',
+        userId: team ? null : rahul,
+        teamId: team?.id ?? null,
         effectiveFrom: new Date('2026-01-01T00:00:00Z'),
         reason: 'Seed',
       },

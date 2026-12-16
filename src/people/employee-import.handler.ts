@@ -19,6 +19,7 @@ import {
 import { AuditService } from '../common/audit/audit.service.js';
 import { AuthzService, GRANTING_ROLE_STATUSES, type EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
+import { MOBILE_PATTERN } from '../contracts/auth.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { EmployeesService, PROFILE_LISTS } from './employees.service.js';
 import { TeamsService } from './teams.service.js';
@@ -36,6 +37,8 @@ type State = {
   seenMobile: Map<string, number>;
   /** mobile → employee code of existing non-exited users */
   mobiles: Map<string, string>;
+  /** employee codes (lower case) of every existing person — a row for anyone else creates a person (review L8) */
+  existingCodes: Set<string>;
   canPlace: boolean;
   canCalendar: boolean;
 };
@@ -60,7 +63,8 @@ type Norm = {
 };
 
 const L = (en: string, hi: string, mr: string) => ({ en, hi, mr });
-const MOBILE = /^[6-9]\d{9}$/;
+// review L9: the one mobile rule of the API (contracts/auth.ts); per-country rules are a GAPS item
+const MOBILE = MOBILE_PATTERN;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CODE = /^[A-Za-z0-9._-]{1,32}$/;
 const PROFILE_COLUMNS = {
@@ -173,7 +177,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
     const { tx } = ctx;
     const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } });
     const actor = await this.authz.resolve(tx, tenant, ctx.actor.userId);
-    const [roles, nodes, teams, cals, mobiles] = await Promise.all([
+    const [roles, nodes, teams, cals, mobiles, codes] = await Promise.all([
       tx.role.findMany({
         where: { deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
         select: { key: true },
@@ -185,6 +189,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
       tx.team.findMany({ where: { deletedAt: null, active: true }, select: { id: true, code: true } }),
       tx.calendar.findMany({ where: { deletedAt: null, active: true }, select: { id: true, code: true } }),
       tx.user.findMany({ where: { status: { not: 'EXITED' } }, select: { mobile: true, employeeCode: true } }),
+      tx.user.findMany({ select: { employeeCode: true } }),
     ]);
     const lists = new Map<string, Set<string>>();
     for (const list of Object.values(PROFILE_LISTS))
@@ -213,6 +218,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
       seenCode: new Map(),
       seenMobile: new Map(),
       mobiles: new Map(mobiles.map((m) => [m.mobile, m.employeeCode.toLowerCase()])),
+      existingCodes: new Set(codes.map((c) => c.employeeCode.toLowerCase())),
       canPlace: actor.permissions.has(PERM.hierarchyAssign),
       canCalendar: actor.permissions.has(PERM.calendarManage),
     };
@@ -246,6 +252,9 @@ export class EmployeeImportHandler implements ImportHandler<State> {
     const unknownRoles = roleKeys.filter((k) => !s.roles.has(k));
     if (unknownRoles.length)
       errors.push(err('roles', 'NOT_FOUND', `Unknown or inactive role: ${unknownRoles.join(', ')}`));
+    // Review L8: a new person needs roles — flagged in the preview, not only when the row is applied
+    if (!roleKeys.length && code && !s.existingCodes.has(code.toLowerCase()))
+      errors.push(err('roles', 'REQUIRED', 'Roles are required for a new person'));
     const profile: Norm['profile'] = {};
     for (const [col, field] of Object.entries(PROFILE_COLUMNS) as [
       keyof typeof PROFILE_COLUMNS,
@@ -341,7 +350,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
   private async create(hctx: Ctx, s: State, n: Norm): Promise<Omit<AppliedRow, 'rowNo'>> {
     if (!n.roleKeys.length)
       throw new AppError('VALIDATION_FAILED', 'Roles are required for a new person', [
-        { path: 'roles', message: 'required' },
+        { path: 'roles', code: 'REQUIRED' },
       ]);
     const { user } = await this.employees.createIn(
       hctx,

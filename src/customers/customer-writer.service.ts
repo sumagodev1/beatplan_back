@@ -171,6 +171,13 @@ export function diffCustomer(before: Partial<Customer> | null, after: Partial<Cu
  * same master checks, scope checks, duplicate detection, verification start, assignment history, field history, audit
  * and outbox apply everywhere. Runs inside the caller's tenant transaction.
  */
+/** The customer_status master list has no live value with metadata.active = true (organization set-up). */
+const statusConfigMissing = () =>
+  new AppError('CONFLICT', 'Customer statuses are not set up: add an active value to the customer status list', {
+    reason: 'CONFIG_MISSING',
+    list: 'customer_status',
+  });
+
 @Injectable()
 export class CustomerWriter {
   constructor(
@@ -233,17 +240,34 @@ export class CustomerWriter {
   activeStatuses(ctx: WriterContext): string[] {
     const m = ctx.lists.get(CUSTOMER_LISTS.status);
     const codes = m ? [...m].filter(([, v]) => v.metadata.active === true).map(([c]) => c) : [];
-    return codes.length ? codes : ['ACTIVE'];
+    // Review L10: no literal fallback — the statuses are data; a list without an active value is a set-up error
+    if (!codes.length) throw statusConfigMissing();
+    return codes;
   }
 
   /** First live value (by sort) of customer_status whose metadata.active equals `active`. */
   defaultStatus(ctx: WriterContext, active: boolean): string | null {
     const m = ctx.lists.get(CUSTOMER_LISTS.status);
-    if (!m) return active ? 'ACTIVE' : null;
+    if (!m) {
+      if (active) throw statusConfigMissing();
+      return null;
+    }
     const v = [...m]
       .filter(([, x]) => x.active && (x.metadata.active === true) === active)
       .sort((a, b) => a[1].sort - b[1].sort)[0];
     return v ? v[0] : null;
+  }
+
+  /** The default active status (data); none configured = a set-up error, never a literal (review L10). */
+  private requiredStatus(ctx: WriterContext): string {
+    const s = this.defaultStatus(ctx, true);
+    if (!s) throw statusConfigMissing();
+    return s;
+  }
+
+  /** Whether a status code counts as active (customer_status metadata.active — data, no fallback). */
+  isActiveStatus(ctx: WriterContext, code: string): boolean {
+    return ctx.lists.get(CUSTOMER_LISTS.status)?.get(code)?.metadata.active === true;
   }
 
   statusLabels(ctx: WriterContext, code: string) {
@@ -629,7 +653,7 @@ export class CustomerWriter {
     opts: { id?: string; contacts?: ContactInput[]; override?: OverrideInput; reason?: string | null } = {},
   ): Promise<Customer> {
     const f: CustomerFields & { name: string } = { ...input };
-    if (f.status === undefined) f.status = this.defaultStatus(ctx, true) ?? 'ACTIVE';
+    if (f.status === undefined) f.status = this.requiredStatus(ctx);
     if (f.assignedUserId && f.territoryNodeId === undefined)
       f.territoryNodeId = await this.primaryTerritory(tx, ctx, f.assignedUserId);
     const issues = [...(await this.issues(tx, ctx, f, null)), ...this.contactIssues(opts.contacts)];
@@ -821,7 +845,7 @@ export class CustomerWriter {
   ): Promise<void> {
     if (!items.length) return;
     const now = new Date();
-    const status = this.defaultStatus(ctx, true) ?? 'ACTIVE';
+    const status = this.requiredStatus(ctx);
     // Review M17: same default as create() — an assignee without a territory gives the assignee's primary territory
     const needTerritory = [
       ...new Set(

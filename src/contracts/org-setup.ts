@@ -59,6 +59,8 @@ export const OrgSettings = z
     employeeId: EmployeeIdSettings,
     /** Customer codes generated when left empty (create / mobile / import); same tokens */
     customerCode: EmployeeIdSettings,
+    /** Review fix M15 (§11.8): beat codes generated when left empty (create / import); same tokens */
+    beatCode: EmployeeIdSettings,
     geo: GeoSettings,
     version: z.number().int(),
     updatedAt: z.string().nullable(),
@@ -96,6 +98,7 @@ export const OrgSettingsUpdateRequest = z
     planning: PlanningSettings.partial().optional(),
     employeeId: EmployeeIdSettings.partial().optional(),
     customerCode: EmployeeIdSettings.partial().optional(),
+    beatCode: EmployeeIdSettings.partial().optional(),
     geo: GeoSettings.partial().optional(),
     version: Version,
     reason: Reason,
@@ -182,6 +185,11 @@ export const WeeklyOffsPutRequest = z
       .array(WeeklyOff)
       .max(7)
       .refine((a) => new Set(a.map((w) => w.weekday)).size === a.length, 'one row per weekday'),
+    /**
+     * Review fix M13 (§11.8): the day the new set applies from (default today; never in the past). Earlier days keep
+     * the set that was in force then.
+     */
+    effectiveFrom: IsoDate.optional(),
     /** Calendar version */
     version: Version,
     reason: Reason,

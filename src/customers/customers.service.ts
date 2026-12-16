@@ -169,6 +169,7 @@ export class CustomersService implements OnModuleInit {
       assignedUserName: c.assignedUserId ? (names.users.get(c.assignedUserId) ?? null) : null,
       status: c.status,
       statusLabels: this.writer.statusLabels(ctx, c.status),
+      active: this.writer.isActiveStatus(ctx, c.status),
       verificationStatus: c.verificationStatus,
       verificationLabels: v.labels,
       verificationCategory: v.category,
@@ -258,6 +259,22 @@ export class CustomersService implements OnModuleInit {
     if (q.beatId)
       parts.push(Prisma.sql`c.id IN (SELECT b.customer_id FROM beat_customers b WHERE b.beat_id = ${q.beatId}::uuid)`);
     return Prisma.join(parts, ' AND ');
+  }
+
+  /**
+   * States of the published customer_verification workflow (code, labels, category, order) — the web verification
+   * filter is data, never a hard-coded list (§11.8). Empty when no workflow is published.
+   */
+  async verificationStates(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const wf = await loadPublishedWorkflow(tx, 'customer_verification');
+      return (wf?.definition.states ?? []).map((s, i) => ({
+        code: s.code,
+        labels: s.labels ?? {},
+        category: s.category,
+        sort: i + 1,
+      }));
+    });
   }
 
   async list(auth: AuthContext, q: In<typeof CustomersQuery>) {
@@ -756,19 +773,45 @@ export class CustomersService implements OnModuleInit {
         );
         return { ...impact, changing: changing.length, unchanged: rows.length - changing.length };
       }
-      for (const c of changing) {
-        const after = await this.writer.update(
-          tx,
-          { ...ctx, quiet: true },
-          c,
-          c.version,
-          {
-            ...(body.assignedUserId !== undefined ? { assignedUserId: body.assignedUserId } : {}),
-            ...(body.territoryNodeId !== undefined ? { territoryNodeId: body.territoryNodeId } : {}),
-          },
-          { reason: body.reason ?? null, action: 'REASSIGNED' },
-        );
-        if (!after) throw conflict(c.version + 1);
+      // Review M14: set-based (one UPDATE, one assignment close + open, one history insert) — the rows are locked
+      // above, so the versions read are current; the fields were validated once (writer.issues).
+      if (changing.length) {
+        const setUser = body.assignedUserId !== undefined;
+        const setNode = body.territoryNodeId !== undefined;
+        const moved = await tx.$queryRaw<
+          { id: string; version: number; user_id: string | null; node_id: string | null }[]
+        >`
+          UPDATE customers SET
+                 assigned_user_id = ${setUser ? Prisma.sql`${body.assignedUserId ?? null}::uuid` : Prisma.sql`assigned_user_id`},
+                 territory_node_id = ${setNode ? Prisma.sql`${body.territoryNodeId ?? null}::uuid` : Prisma.sql`territory_node_id`},
+                 version = version + 1, updated_by = ${auth.userId}::uuid, updated_at = now()
+           WHERE id = ANY(${changing.map((c) => c.id)}::uuid[]) AND deleted_at IS NULL
+           RETURNING id::text, version, assigned_user_id::text AS user_id, territory_node_id::text AS node_id`;
+        if (moved.length !== changing.length) throw conflict(0);
+        const ids = moved.map((m) => m.id);
+        await tx.$executeRaw`UPDATE customer_assignments SET valid_to = now()
+                              WHERE customer_id = ANY(${ids}::uuid[]) AND valid_to IS NULL`;
+        await tx.$executeRaw`
+          INSERT INTO customer_assignments (id, tenant_id, customer_id, user_id, territory_node_id, valid_from, reason, created_by)
+          SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, m.u, m.n, now(), ${body.reason ?? null}, ${auth.userId}::uuid
+            FROM unnest(${ids}::uuid[], ${moved.map((m) => m.user_id)}::uuid[], ${moved.map((m) => m.node_id)}::uuid[])
+                 AS m(id, u, n)
+           WHERE m.u IS NOT NULL OR m.n IS NOT NULL`;
+        const before = new Map(changing.map((c) => [c.id, c]));
+        const changes = moved.map((m) => {
+          const b = before.get(m.id)!;
+          const out: { field: string; from: unknown; to: unknown }[] = [];
+          if (b.assignedUserId !== m.user_id)
+            out.push({ field: 'assignedUserId', from: b.assignedUserId, to: m.user_id });
+          if (b.territoryNodeId !== m.node_id)
+            out.push({ field: 'territoryNodeId', from: b.territoryNodeId, to: m.node_id });
+          return JSON.stringify(out);
+        });
+        await tx.$executeRaw`
+          INSERT INTO customer_history (id, tenant_id, customer_id, version, action, changes, reason, source, actor_user_id)
+          SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, m.v, 'REASSIGNED', m.ch::jsonb, ${body.reason ?? null},
+                 'WEB', ${auth.userId}::uuid
+            FROM unnest(${ids}::uuid[], ${moved.map((m) => m.version)}::int[], ${changes}::text[]) AS m(id, v, ch)`;
       }
       await this.audit.record(tx, {
         tenantId: auth.tenantId,

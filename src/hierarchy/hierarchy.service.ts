@@ -1474,7 +1474,7 @@ export class HierarchyService {
   }
 
   /** Back-dating rule (§3): before today needs org.hierarchy.backdate (sensitive). */
-  private assertBackdate(ctx: Ctx, day: IsoDay, path: string) {
+  assertBackdate(ctx: Ctx, day: IsoDay, path: string) {
     if (day >= ctx.today) return;
     const held = RequestContext.get()?.scopes?.has(PERM.hierarchyBackdate) ?? false;
     if (!held) {

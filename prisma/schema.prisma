@@ -1242,6 +1242,10 @@ model Visit {
   checkInLat      Float?    @map("check_in_lat")
   checkInLng      Float?    @map("check_in_lng")
   completedAt     DateTime? @map("completed_at") @db.Timestamptz(3)
+  /// GPS evidence of the transition that left IN_PROGRESS / closed the visit (review M12)
+  checkOutAt      DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat     Float?    @map("check_out_lat")
+  checkOutLng     Float?    @map("check_out_lng")
   version         Int       @default(1)
   createdBy       String?   @map("created_by") @db.Uuid
   updatedBy       String?   @map("updated_by") @db.Uuid
@@ -2369,6 +2373,8 @@ model OrgSettings {
   employeeId      Json     @default("{}") @map("employee_id")
   /// { pattern, prefix, enabled, reset } — customer codes generated when left empty (Phase 7)
   customerCode    Json     @default("{}") @map("customer_code")
+  /// { pattern, prefix, enabled, reset } — beat codes generated when left empty (review M15)
+  beatCode        Json     @default("{}") @map("beat_code")
   /// { maxVertices } — territory boundary limits
   geo             Json     @default("{}")
   version         Int      @default(1)
@@ -2433,10 +2439,26 @@ model WeeklyOff {
   weekday    Int
   weeks      Int[]    @default([])
   halfDay    Boolean  @default(false) @map("half_day")
+  /// Review M13: a weekly-off set is effective-dated — a change applies from its day on, past days keep their answer
+  effectiveFrom DateTime  @default(dbgenerated("'1900-01-01'::date")) @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@unique([tenantId, calendarId, weekday])
+  @@unique([tenantId, calendarId, weekday, effectiveFrom])
   @@map("weekly_offs")
+}
+
+/// Review M13: which calendar was the organization default from which day (calendarFor resolves by day).
+model DefaultCalendarPeriod {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  calendarId    String   @map("calendar_id") @db.Uuid
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, effectiveFrom])
+  @@map("default_calendar_periods")
 }
 
 /// Holidays: a date with a type (master `holiday_type`), optional / mandatory, scoped to a calendar (null = every

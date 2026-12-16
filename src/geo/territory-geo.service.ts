@@ -19,7 +19,9 @@ import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import {
   areaKm2,
@@ -63,6 +65,7 @@ export class TerritoryGeoService {
     private readonly scope: ScopeService,
     private readonly audit: AuditService,
     private readonly config: TenantConfigService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   private view(b: TerritoryBoundary, n: Pick<HierarchyNode, 'code' | 'name'>) {
@@ -137,7 +140,7 @@ export class TerritoryGeoService {
       const items = bs
         .map((b) => ({
           ...this.meta(b, byId.get(b.nodeId)!),
-          geometry: withGeometry ? ((b).geometry as AreaGeometry) : null,
+          geometry: withGeometry ? (b.geometry as AreaGeometry) : null,
         }))
         .sort((a, b) => (a.nodeCode < b.nodeCode ? -1 : a.nodeCode > b.nodeCode ? 1 : 0));
       return { items, total };
@@ -457,7 +460,14 @@ export class TerritoryGeoService {
     return this.hierarchy.run(auth, async (ctx) => {
       const v = await this.hierarchy.treeVisible(auth, TERRITORY_TREE, 'view');
       const nodes = await this.nodesAt(ctx.tx, lat, lng, v);
-      const geofences = (await this.geofencesAt(ctx.tx, lat, lng)).map((g) => ({
+      // Security M5: only geofences the caller could list (geofence view / manage scope, same predicate as the list);
+      // none without a geofence permission or with the geofences module off
+      const held = RequestContext.get()?.scopes;
+      const gv =
+        held && (held.has(PERM.geofenceView) || held.has(PERM.geofenceManage))
+          ? this.scope.visible(auth, [PERM.geofenceView, PERM.geofenceManage], 'any')
+          : null;
+      const geofences = (gv ? await this.geofencesAt(ctx.tx, lat, lng, gv) : []).map((g) => ({
         id: g.id,
         code: g.code,
         name: g.name,
@@ -488,17 +498,14 @@ export class TerritoryGeoService {
       .map((c) => ({ nodeId: c.node_id, code: c.code, name: c.name, depth: c.depth }));
   }
 
-  async geofencesAt(tx: Tx, lat: number, lng: number) {
-    const rows = await tx.geofence.findMany({
-      where: {
-        deletedAt: null,
-        active: true,
-        minLat: { lte: lat },
-        maxLat: { gte: lat },
-        minLng: { lte: lng },
-        maxLng: { gte: lng },
-      },
-    });
+  async geofencesAt(tx: Tx, lat: number, lng: number, v: Visible) {
+    const ids = await tx.$queryRaw<{ id: string }[]>`
+      SELECT g.id::text FROM geofences g
+       WHERE g.deleted_at IS NULL AND g.active
+         AND g.min_lat <= ${lat} AND g.max_lat >= ${lat} AND g.min_lng <= ${lng} AND g.max_lng >= ${lng}
+         AND (g.territory_node_id IS NULL OR ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`g.territory_node_id`)})`;
+    if (!ids.length) return [];
+    const rows = await tx.geofence.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
     return rows.filter((g) => geofenceContains(g, lat, lng));
   }
 
@@ -637,11 +644,17 @@ export class TerritoryGeoService {
 
   private async linkIssues(tx: Tx, auth: AuthContext, customerId?: string | null, nodeId?: string | null) {
     const issues = [];
-    if (
-      customerId &&
-      !(await tx.customer.findFirst({ where: { id: customerId, deletedAt: null }, select: { id: true } }))
-    )
-      issues.push({ path: 'customerId', code: 'NOT_FOUND' });
+    if (customerId) {
+      // Security L3: a customer link needs the customers module on and the customer inside the caller's
+      // customer.record.view scope (an out-of-scope id answers NOT_FOUND, no existence leak)
+      const modules = await this.entitlements.enabledModules(auth.tenantId);
+      if (!modules.includes('customers')) issues.push({ path: 'customerId', code: 'MODULE_DISABLED' });
+      else if (
+        !(await tx.customer.findFirst({ where: { id: customerId, deletedAt: null }, select: { id: true } })) ||
+        !(await this.scope.isCustomerVisible(tx, this.scope.visible(auth, PERM.customerView), customerId))
+      )
+        issues.push({ path: 'customerId', code: 'NOT_FOUND' });
+    }
     if (nodeId) {
       const n = await tx.hierarchyNode.findFirst({ where: { id: nodeId, deletedAt: null } });
       if (n?.treeKey !== TERRITORY_TREE) issues.push({ path: 'territoryNodeId', code: 'NOT_A_TERRITORY_NODE' });

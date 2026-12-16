@@ -99,13 +99,32 @@ export class TeamsService {
     });
   }
 
-  private async refIssues(tx: Tx, input: { leadUserId?: string | null; territoryNodeId?: string | null }) {
+  private async refIssues(
+    tx: Tx,
+    auth: AuthContext,
+    input: { leadUserId?: string | null; territoryNodeId?: string | null },
+  ) {
     const issues: FieldIssue[] = [];
-    if (input.leadUserId && !(await tx.user.findFirst({ where: { id: input.leadUserId, status: 'ACTIVE' } })))
+    // Security L3: the lead must be an active employee inside the caller's employee.record.view scope, the territory
+    // a node inside the caller's team.record.manage scope (out of scope = NOT_FOUND / OUT_OF_SCOPE, no existence leak)
+    if (
+      input.leadUserId &&
+      (!(await tx.user.findFirst({ where: { id: input.leadUserId, status: 'ACTIVE' } })) ||
+        !(await this.scope.isVisible(tx, this.scope.visible(auth, PERM.employeeView), input.leadUserId)))
+    )
       issues.push({ path: 'leadUserId', code: 'NOT_FOUND' });
     if (input.territoryNodeId) {
       const n = await tx.hierarchyNode.findFirst({ where: { id: input.territoryNodeId, deletedAt: null } });
       if (n?.treeKey !== TERRITORY_TREE) issues.push({ path: 'territoryNodeId', code: 'NOT_A_TERRITORY_NODE' });
+      else if (
+        !(await this.scope.isNodeVisible(
+          tx,
+          this.scope.visible(auth, PERM.teamManage),
+          TERRITORY_TREE,
+          input.territoryNodeId,
+        ))
+      )
+        issues.push({ path: 'territoryNodeId', code: 'OUT_OF_SCOPE' });
     }
     if (issues.length) throw invalid('Invalid team', issues);
   }
@@ -139,7 +158,7 @@ export class TeamsService {
   async create(auth: AuthContext, input: In<typeof TeamCreateRequest>) {
     try {
       return await this.prisma.withTenant(auth.tenantId, async (tx) => {
-        await this.refIssues(tx, input);
+        await this.refIssues(tx, auth, input);
         const t = await tx.team.create({
           data: {
             tenantId: auth.tenantId,
@@ -171,7 +190,7 @@ export class TeamsService {
           reason: 'VERSION_CONFLICT',
           currentVersion: cur.version,
         });
-      await this.refIssues(tx, input);
+      await this.refIssues(tx, auth, input);
       const [before] = await this.views(tx, [cur], today);
       const t = await tx.team.update({
         where: { id },

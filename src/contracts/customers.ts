@@ -101,6 +101,8 @@ export const CustomerRow = z
     /** master customer_status (metadata.active says whether it counts as active) */
     status: z.string(),
     statusLabels: LanguageLabels.nullable(),
+    /** §11.8: the status counts as active (customer_status metadata.active, derived by the server) */
+    active: z.boolean(),
     /** customer_verification workflow state code; null = verification not required */
     verificationStatus: z.string().nullable(),
     verificationLabels: LanguageLabels.nullable(),
@@ -408,3 +410,15 @@ export const DuplicateCheckResult = z
 export const CustomerExportQuery = CustomersQuery.omit({ page: true, pageSize: true }).extend({
   format: z.enum(['csv', 'xlsx']).default('csv'),
 });
+
+/** §11.8: GET /admin/customers/verification-states — the published customer_verification workflow's states */
+export const CustomerVerificationStates = z
+  .array(
+    z.object({
+      code: z.string(),
+      labels: LanguageLabels,
+      category: z.string(),
+      sort: z.number().int(),
+    }),
+  )
+  .meta({ id: 'CustomerVerificationStates' });

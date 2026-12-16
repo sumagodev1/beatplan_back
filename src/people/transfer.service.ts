@@ -2,7 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, startOfDayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { DEVICE_REVOKED_REASON, USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
@@ -18,11 +18,15 @@ import { PERM } from '../rbac/permission-keys.js';
 import { keepRoleManagers } from '../rbac/role-managers.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { EmployeesService } from './employees.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { TeamsService } from './teams.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 export type Mode = 'KEEP' | 'REASSIGN' | 'UNASSIGN';
 type Move = { kind: 'TRANSFER' | 'DEACTIVATE' | 'EXIT'; from: IsoDay };
+const rank = (t: 'STATUS' | 'TRANSFER' | 'EXIT') => (t === 'STATUS' ? 1 : 0);
 
 /**
  * One kind of open work a person holds (PHASE7_CONTRACT §2 transfer / exit wizards). Later modules register their own
@@ -33,12 +37,27 @@ export interface DependentGroupDef {
   readonly modes: Mode[];
   readonly defaultTransferMode: Mode;
   readonly defaultExitMode: Mode;
+  /** Module of the items (security M3): a group whose module is off is skipped — never listed, counted or moved. */
+  readonly module?: string;
+  /**
+   * The group can hand over from a FUTURE effective day (its items are dated: beats, visits). Others (customers,
+   * records) change hands at once, so a future-dated REASSIGN / UNASSIGN is refused (review M5).
+   */
+  readonly datedHandover?: boolean;
+  /**
+   * Permissions needed to REASSIGN / UNASSIGN the person's items (security M3; KEEP needs none). The actor must hold
+   * each, and the person (and the new owner) must be inside each one's data scope.
+   */
+  permissions(tx: Tx, userId: string): Promise<string[]>;
   count(tx: Tx, userId: string, from: IsoDay): Promise<number>;
   sample(tx: Tx, userId: string, from: IsoDay): Promise<{ id: string; label: string }[]>;
-  /** Hands over the items (mode REASSIGN → toUserId; UNASSIGN → nobody). Returns the number of items moved. */
+  /**
+   * Hands over the items (mode REASSIGN → toUserId; UNASSIGN → nobody). `at` = when the change takes effect (local
+   * midnight of a past effective day, else now). Returns the number of items moved.
+   */
   apply(
     tx: Tx,
-    ctx: { tenantId: string; actorUserId: string; reason: string },
+    ctx: { tenantId: string; actorUserId: string; reason: string; at: Date },
     userId: string,
     mode: Exclude<Mode, 'KEEP'>,
     toUserId: string | null,
@@ -61,6 +80,7 @@ export class TransferService {
     private readonly authz: AuthzService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly entitlements: EntitlementService,
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {
     for (const g of BUILT_IN_GROUPS) this.register(g);
@@ -71,6 +91,12 @@ export class TransferService {
     this.groups.set(g.key, g);
   }
 
+  /** Groups whose module is on for the organization (security M3). */
+  private async activeGroups(tenantId: string): Promise<DependentGroupDef[]> {
+    const modules = new Set(await this.entitlements.enabledModules(tenantId));
+    return [...this.groups.values()].filter((g) => !g.module || modules.has(g.module));
+  }
+
   // ───────────────────────────── reads ─────────────────────────────
 
   dependents(auth: AuthContext, userId: string, from?: IsoDay) {
@@ -78,7 +104,7 @@ export class TransferService {
       await this.person(ctx, userId, PERM.employeeView);
       const day = from ?? ctx.today;
       const groups = [];
-      for (const g of this.groups.values()) {
+      for (const g of await this.activeGroups(auth.tenantId)) {
         groups.push({
           group: g.key,
           count: await g.count(ctx.tx, userId, day),
@@ -169,7 +195,12 @@ export class TransferService {
           after: t.after,
           reassignments: t.reassignments,
         })),
-      ].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : -1));
+      ].sort(
+        // newest first; rows of one action share the timestamp — the EXIT / TRANSFER row comes before the STATUS row it
+        // caused, then by id (stable order, §11.8)
+        (a, b) =>
+          a.at < b.at ? 1 : a.at > b.at ? -1 : rank(a.type) - rank(b.type) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
     });
   }
 
@@ -244,12 +275,14 @@ export class TransferService {
 
   // ───────────────────────────── reassignments ─────────────────────────────
 
-  private async plan(ctx: Ctx, userId: string, rs: In<typeof Reassignment>[], move: Move) {
+  private async plan(ctx: Ctx, userId: string, rs: In<typeof Reassignment>[], move: Move, held: ReadonlySet<string>) {
     const issues = [];
     const out: { def: DependentGroupDef; mode: Mode; toUserId: string | null; count: number }[] = [];
+    const warnings: { code: string; params: Record<string, unknown> }[] = [];
     const seen = new Set<string>();
+    const active = await this.activeGroups(ctx.auth.tenantId);
     for (const [i, r] of rs.entries()) {
-      const def = this.groups.get(r.group);
+      const def = active.find((g) => g.key === r.group);
       if (!def) {
         issues.push({ path: `reassignments.${i}.group`, code: 'UNKNOWN_GROUP' });
         continue;
@@ -262,9 +295,37 @@ export class TransferService {
       if (r.toUserId === userId) issues.push({ path: `reassignments.${i}.toUserId`, code: 'SAME_PERSON' });
     }
     if (issues.length) throw invalid('Invalid reassignments', issues);
-    for (const def of this.groups.values()) {
+    for (const def of active) {
       const r = rs.find((x) => x.group === def.key);
-      const mode = r?.mode ?? (move.kind === 'TRANSFER' ? def.defaultTransferMode : def.defaultExitMode);
+      let mode = r?.mode ?? (move.kind === 'TRANSFER' ? def.defaultTransferMode : def.defaultExitMode);
+      const count = await def.count(ctx.tx, userId, move.from);
+      if (mode !== 'KEEP' && count > 0) {
+        // Security M3: moving another module's items needs that module's permission(s) + scope over the person
+        const need = await def.permissions(ctx.tx, userId);
+        const missing = need.find((k) => !held.has(k));
+        if (missing && !r) {
+          // a default hand-over the actor may not do: the work stays with the person (visible as a warning)
+          warnings.push({ code: 'NO_PERMISSION_TO_MOVE', params: { group: def.key, permission: missing, count } });
+          mode = 'KEEP';
+        } else if (missing)
+          throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+            permission: missing,
+            group: def.key,
+          });
+        else
+          for (const k of need)
+            if (!(await this.scope.isVisible(ctx.tx, this.scope.visible(ctx.auth, k), userId)))
+              throw new AppError('FORBIDDEN', 'Some of this work is outside your data scope', {
+                permission: k,
+                group: def.key,
+                reason: 'ITEMS_OUT_OF_SCOPE',
+              });
+        // Review M5: undated items cannot change hands on a future day
+        if (mode !== 'KEEP' && move.from > ctx.today && !def.datedHandover)
+          throw invalid('This work changes hands at once; a future effective date is not possible for it', [
+            { path: 'reassignments', code: 'FUTURE_HANDOVER_NOT_SUPPORTED', params: { group: def.key } },
+          ]);
+      }
       const toUserId = mode === 'REASSIGN' ? (r?.toUserId ?? null) : null;
       if (mode === 'REASSIGN' && !toUserId)
         throw invalid('Choose who takes over', [
@@ -279,27 +340,31 @@ export class TransferService {
             { path: 'reassignments', code: 'NOT_ACTIVE', params: { group: def.key } },
           ]);
         await this.scope.assertVisible(ctx.tx, this.scope.visible(ctx.auth, PERM.employeeEdit), toUserId, 'Employee');
+        for (const k of await def.permissions(ctx.tx, userId))
+          await this.scope.assertVisible(ctx.tx, this.scope.visible(ctx.auth, k), toUserId, 'Employee');
       }
-      out.push({ def, mode, toUserId, count: await def.count(ctx.tx, userId, move.from) });
+      out.push({ def, mode, toUserId, count });
     }
-    return out;
+    return { groups: out, warnings };
   }
 
   private async reassign(
     ctx: Ctx,
     userId: string,
-    plan: Awaited<ReturnType<TransferService['plan']>>,
+    plan: Awaited<ReturnType<TransferService['plan']>>['groups'],
     move: Move,
     reason: string,
   ) {
     const done = [];
+    // a past effective day takes effect at its local midnight (assignment history, review M5); otherwise now
+    const at = move.from < ctx.today ? startOfDayIn(move.from, ctx.tenant.timezone) : new Date();
     for (const p of plan) {
       const count =
         p.mode === 'KEEP' || p.count === 0
           ? 0
           : await p.def.apply(
               ctx.tx,
-              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason },
+              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason, at },
               userId,
               p.mode,
               p.toUserId,
@@ -354,6 +419,8 @@ export class TransferService {
         if (user.status !== 'ACTIVE')
           throw new AppError('INVALID_TRANSITION', 'Only active people can be transferred', { from: user.status });
         const from = input.effectiveFrom ?? ctx.today;
+        // Review M16: any back-dated move (team, calendar, hand-overs too — not only placements) needs the permission
+        if (from < ctx.today) this.hierarchy.assertBackdate(ctx, from, 'effectiveFrom');
         if (
           !input.reporting &&
           !input.territories &&
@@ -361,13 +428,13 @@ export class TransferService {
           input.calendarId === undefined &&
           !input.reassignments.some((r) => r.mode !== 'KEEP')
         )
-          throw invalid('Nothing to change', [{ path: '', code: 'NO_CHANGE' }]);
+          throw invalid('Nothing to change', [{ path: 'reassignments', code: 'NO_CHANGE' }]);
         const move: Move = { kind: 'TRANSFER', from };
-        const plan = await this.plan(ctx, userId, input.reassignments, move);
+        const { groups: plan, warnings: planWarnings } = await this.plan(ctx, userId, input.reassignments, move, held);
         return this.dryRun(ctx, preview, async () => {
           const before = await this.snapshot(tx, userId, from < ctx.today ? from : ctx.today);
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: { code: string; params: Record<string, unknown> }[] = [];
+          const warnings: { code: string; params: Record<string, unknown> }[] = [...planWarnings];
           if (input.reporting) {
             const open = await tx.nodeUserAssignment.findFirst({
               where: { userId, treeKey: REPORTING_TREE, isPrimary: true, effectiveTo: null },
@@ -512,6 +579,8 @@ export class TransferService {
         const last = input.lastWorkingDay ?? ctx.today;
         if (last > ctx.today)
           throw invalid('The last working day is today or earlier', [{ path: 'lastWorkingDay', code: 'IN_FUTURE' }]);
+        // Review M16: a past last working day ends work retroactively — back-date permission
+        if (last < ctx.today) this.hierarchy.assertBackdate(ctx, last, 'lastWorkingDay');
         if (input.exitReasonCode) {
           const ok = await tx.masterValue.findFirst({
             where: {
@@ -529,11 +598,11 @@ export class TransferService {
         }
         const from = addDays(last, 1);
         const move: Move = { kind: input.kind, from: from > ctx.today ? ctx.today : from };
-        const plan = await this.plan(ctx, userId, input.reassignments, move);
+        const { groups: plan, warnings: planWarnings } = await this.plan(ctx, userId, input.reassignments, move, held);
         return this.dryRun(ctx, preview, async () => {
           const before = await this.snapshot(tx, userId, ctx.today);
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: { code: string; params: Record<string, unknown> }[] = [];
+          const warnings: { code: string; params: Record<string, unknown> }[] = [...planWarnings];
           for (const p of plan)
             if (p.mode === 'KEEP' && p.count > 0)
               warnings.push({ code: 'WORK_LEFT_WITH_PERSON', params: { group: p.def.key, count: p.count } });
@@ -684,6 +753,8 @@ export const CUSTOMERS_GROUP: DependentGroupDef = {
   modes: ['KEEP', 'REASSIGN', 'UNASSIGN'],
   defaultTransferMode: 'KEEP',
   defaultExitMode: 'UNASSIGN',
+  module: 'customers',
+  permissions: () => Promise.resolve([PERM.customerReassign]),
   count: async (tx, userId) => tx.customer.count({ where: { assignedUserId: userId, deletedAt: null } }),
   sample: async (tx, userId) =>
     (
@@ -699,26 +770,53 @@ export const CUSTOMERS_GROUP: DependentGroupDef = {
                     WHERE assigned_user_id = ${userId}::uuid AND deleted_at IS NULL`,
 };
 
-const VISITS_GROUP: DependentGroupDef = {
+/**
+ * Codes of the OPEN-category states of the published visit workflow (review H4: data, never a literal 'PLANNED' — a
+ * renamed or second open state is handed over too). No published workflow → no open visits.
+ */
+async function openVisitStates(tx: Tx): Promise<string[]> {
+  const wf = await loadPublishedWorkflow(tx, 'visit');
+  return (wf?.definition.states ?? []).filter((s) => s.category === 'OPEN').map((s) => s.code);
+}
+
+export const VISITS_GROUP: DependentGroupDef = {
   key: 'visits',
   modes: ['KEEP', 'REASSIGN'],
   defaultTransferMode: 'KEEP',
   defaultExitMode: 'KEEP',
-  count: (tx, userId, from) =>
-    tx.visit.count({ where: { userId, deletedAt: null, status: 'PLANNED', plannedDate: { gte: dayToDate(from) } } }),
+  module: 'visits',
+  datedHandover: true,
+  permissions: () => Promise.resolve([PERM.planReassign]),
+  count: async (tx, userId, from) =>
+    tx.visit.count({
+      where: {
+        userId,
+        deletedAt: null,
+        status: { in: await openVisitStates(tx) },
+        plannedDate: { gte: dayToDate(from) },
+      },
+    }),
   sample: async (tx, userId, from) =>
     (
       await tx.visit.findMany({
-        where: { userId, deletedAt: null, status: 'PLANNED', plannedDate: { gte: dayToDate(from) } },
+        where: {
+          userId,
+          deletedAt: null,
+          status: { in: await openVisitStates(tx) },
+          plannedDate: { gte: dayToDate(from) },
+        },
         orderBy: [{ plannedDate: 'asc' }, { sequence: 'asc' }],
         take: 5,
         select: { id: true, plannedDate: true, customer: { select: { name: true } } },
       })
     ).map((v) => ({ id: v.id, label: `${dateToDay(v.plannedDate)} ${v.customer.name}` })),
-  apply: (tx, ctx, userId, _mode, toUserId, from) =>
-    tx.$executeRaw`UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
-                    WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status = 'PLANNED'
-                      AND planned_date >= ${dayToDate(from)}`,
+  apply: async (tx, ctx, userId, _mode, toUserId, from) => {
+    const open = await openVisitStates(tx);
+    if (!open.length) return 0;
+    return tx.$executeRaw`UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
+                    WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
+                      AND planned_date >= ${dayToDate(from)}`;
+  },
 };
 
 const RECORDS_GROUP: DependentGroupDef = {
@@ -726,6 +824,15 @@ const RECORDS_GROUP: DependentGroupDef = {
   modes: ['KEEP', 'REASSIGN', 'UNASSIGN'],
   defaultTransferMode: 'KEEP',
   defaultExitMode: 'KEEP',
+  // entity.<key>.update of every entity the person owns records of
+  permissions: async (tx, userId) =>
+    (
+      await tx.entityRecord.findMany({
+        where: { ownerUserId: userId, deletedAt: null },
+        distinct: ['entityKey'],
+        select: { entityKey: true },
+      })
+    ).map((r) => entityPermissionKey(r.entityKey, 'update')),
   count: (tx, userId) => tx.entityRecord.count({ where: { ownerUserId: userId, deletedAt: null } }),
   sample: async (tx, userId) =>
     (

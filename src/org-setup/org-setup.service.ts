@@ -61,11 +61,22 @@ export function shiftMinutes(start: string, end: string): number {
   return d > 0 ? d : d + 24 * 60;
 }
 
-type WeeklyOffRow = { weekday: number; weeks: number[]; halfDay: boolean };
-/** FULL / HALF weekly off of `day` under `offs`, or null (working weekday). */
+type WeeklyOffRow = {
+  weekday: number;
+  weeks: number[];
+  halfDay: boolean;
+  /** Review M13: the rule's validity (absent = always) */
+  effectiveFrom?: Date | null;
+  effectiveTo?: Date | null;
+};
+const inForce = (o: WeeklyOffRow, day: IsoDay) =>
+  (!o.effectiveFrom || dateToDay(o.effectiveFrom) <= day) && (!o.effectiveTo || dateToDay(o.effectiveTo) >= day);
+/** FULL / HALF weekly off of `day` under `offs` (the rules in force that day), or null (working weekday). */
 export function weeklyOffOn(offs: readonly WeeklyOffRow[], day: IsoDay): 'FULL' | 'HALF' | null {
   const wd = isoWeekday(day);
-  const w = offs.find((o) => o.weekday === wd && (!o.weeks.length || o.weeks.includes(weekOfMonth(day))));
+  const w = offs.find(
+    (o) => o.weekday === wd && inForce(o, day) && (!o.weeks.length || o.weeks.includes(weekOfMonth(day))),
+  );
   return w ? (w.halfDay ? 'HALF' : 'FULL') : null;
 }
 
@@ -103,6 +114,7 @@ export class OrgSetupService {
       planning: { ...d.planning, ...obj(row?.planning) },
       employeeId: { ...d.employeeId, ...obj(row?.employeeId) },
       customerCode: { ...d.customerCode, ...obj(row?.customerCode) },
+      beatCode: { ...d.beatCode, ...obj(row?.beatCode) },
       geo: { ...d.geo, ...obj(row?.geo) },
       version: row?.version ?? 0,
       updatedAt: row?.updatedAt.toISOString() ?? null,
@@ -186,12 +198,13 @@ export class OrgSetupService {
         planning: { ...before.planning, ...(input.planning ?? {}) },
         employeeId: { ...before.employeeId, ...(input.employeeId ?? {}) },
         customerCode: { ...before.customerCode, ...(input.customerCode ?? {}) },
+        beatCode: { ...before.beatCode, ...(input.beatCode ?? {}) },
         geo: { ...before.geo, ...(input.geo ?? {}) },
       };
       const issues: FieldIssue[] = [];
       if (!next.languages.includes(next.defaultLanguage))
         issues.push({ path: 'defaultLanguage', code: 'NOT_IN_LANGUAGES' });
-      for (const key of ['employeeId', 'customerCode'] as const) {
+      for (const key of ['employeeId', 'customerCode', 'beatCode'] as const) {
         const e = next[key];
         for (const i of autoNumberIssues({ fields: [{ key: 'code', type: 'text' }] } as unknown as FormSchema, {
           field: 'code',
@@ -208,6 +221,7 @@ export class OrgSetupService {
         planning: next.planning as Prisma.InputJsonValue,
         employeeId: next.employeeId as Prisma.InputJsonValue,
         customerCode: next.customerCode as Prisma.InputJsonValue,
+        beatCode: next.beatCode as Prisma.InputJsonValue,
         geo: next.geo as Prisma.InputJsonValue,
         updatedBy: auth.userId,
         updatedAt: new Date(),
@@ -231,7 +245,15 @@ export class OrgSetupService {
         where: { calendarId: c.id, deletedAt: null },
         orderBy: [{ startTime: 'asc' }, { code: 'asc' }],
       }),
-      tx.weeklyOff.findMany({ where: { calendarId: c.id }, orderBy: { weekday: 'asc' } }),
+      // the set in force today (past and future sets are history, review M13)
+      tx.weeklyOff.findMany({
+        where: {
+          calendarId: c.id,
+          effectiveFrom: { lte: dayToDate(today) },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: dayToDate(today) } }],
+        },
+        orderBy: { weekday: 'asc' },
+      }),
       tx.employeeCalendar.count({
         where: {
           calendarId: c.id,
@@ -292,6 +314,7 @@ export class OrgSetupService {
       const hasDefault = await tx.calendar.count({ where: { isDefault: true, deletedAt: null } });
       const makeDefault = input.isDefault === true || hasDefault === 0;
       if (makeDefault) await this.clearDefault(tx);
+      const today0 = await this.today(tx, auth.tenantId);
       let c: Calendar;
       try {
         c = await tx.calendar.create({
@@ -309,14 +332,24 @@ export class OrgSetupService {
           throw new AppError('DUPLICATE', 'A calendar with this code exists', { field: 'code' });
         throw e;
       }
+      if (makeDefault) await this.defaultFrom(tx, auth, c.id, hasDefault === 0 ? '1900-01-01' : today0);
       for (const w of input.weeklyOffs ?? [])
         await tx.weeklyOff.create({
           data: { tenantId: auth.tenantId, calendarId: c.id, weekday: w.weekday, weeks: w.weeks, halfDay: w.halfDay },
         });
-      const view = await this.calendarView(tx, c, await this.today(tx, auth.tenantId));
+      const view = await this.calendarView(tx, c, today0);
       await this.changed(tx, auth, 'calendar.created', 'calendar', c.id, null, view, input.reason);
       return view;
     });
+  }
+
+  /** Records that `calendarId` is the default from `day` on (review M13: past days keep the previous default). */
+  private async defaultFrom(tx: Tx, auth: AuthContext, calendarId: string, day: IsoDay) {
+    await tx.$executeRaw`
+      INSERT INTO default_calendar_periods (id, tenant_id, calendar_id, effective_from, created_by)
+      VALUES (gen_random_uuid(), ${auth.tenantId}::uuid, ${calendarId}::uuid, ${day}::date, ${auth.userId}::uuid)
+      ON CONFLICT (tenant_id, effective_from) DO UPDATE SET calendar_id = EXCLUDED.calendar_id,
+             created_by = EXCLUDED.created_by, created_at = now()`;
   }
 
   private async clearDefault(tx: Tx) {
@@ -332,8 +365,11 @@ export class OrgSetupService {
       if (c.version !== input.version) throw conflict('calendar', c.version);
       if (input.active === false && (c.isDefault || input.isDefault))
         throw new AppError('CONFLICT', 'The default calendar cannot be deactivated', { reason: 'DEFAULT_CALENDAR' });
-      if (input.isDefault && !c.isDefault) await this.clearDefault(tx);
       const today = await this.today(tx, auth.tenantId);
+      if (input.isDefault && !c.isDefault) {
+        await this.clearDefault(tx);
+        await this.defaultFrom(tx, auth, id, today);
+      }
       const before = await this.calendarView(tx, c, today);
       const u = await tx.calendar.update({
         where: { id },
@@ -393,7 +429,16 @@ export class OrgSetupService {
       if (c.version !== input.version) throw conflict('calendar', c.version);
       const today = await this.today(tx, auth.tenantId);
       const before = await this.calendarView(tx, c, today);
-      await tx.weeklyOff.deleteMany({ where: { calendarId: id } });
+      // Review M13: the new set applies from `effectiveFrom` (default today, never in the past); the rules in force
+      // before it end the day before, so past days keep their answer. Sets starting on / after that day are replaced.
+      const from = input.effectiveFrom ?? today;
+      if (from < today)
+        throw invalid('Weekly offs cannot change in the past', [{ path: 'effectiveFrom', code: 'IN_PAST' }]);
+      await tx.weeklyOff.deleteMany({ where: { calendarId: id, effectiveFrom: { gte: dayToDate(from) } } });
+      await tx.weeklyOff.updateMany({
+        where: { calendarId: id, OR: [{ effectiveTo: null }, { effectiveTo: { gte: dayToDate(from) } }] },
+        data: { effectiveTo: dayToDate(addDays(from, -1)) },
+      });
       for (const w of input.items)
         await tx.weeklyOff.create({
           data: {
@@ -402,6 +447,7 @@ export class OrgSetupService {
             weekday: w.weekday,
             weeks: [...new Set(w.weeks)].sort(),
             halfDay: w.halfDay,
+            effectiveFrom: dayToDate(from),
           },
         });
       const u = await tx.calendar.update({
@@ -713,7 +759,9 @@ export class OrgSetupService {
       const byDay = new Map<string, Holiday[]>();
       for (const h of hol) {
         const d = dateToDay(h.date);
-        byDay.set(d, [...(byDay.get(d) ?? []), h]);
+        const l = byDay.get(d);
+        if (l) l.push(h);
+        else byDay.set(d, [h]);
       }
       const out = [];
       for (let d = q.from; d <= q.to; d = addDays(d, 1)) {
@@ -758,7 +806,14 @@ export class OrgSetupService {
       const c = await tx.calendar.findFirst({ where: { id: o.calendarId, deletedAt: null } });
       if (c) return { calendar: c, source: 'OVERRIDE' };
     }
-    const d = await tx.calendar.findFirst({ where: { isDefault: true, deletedAt: null } });
+    // Review M13: the default in force on `day` (history), else the current default
+    const [p] = await tx.$queryRaw<{ calendar_id: string }[]>`
+      SELECT p.calendar_id::text FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
+       WHERE p.effective_from <= ${day}::date AND c.deleted_at IS NULL
+       ORDER BY p.effective_from DESC LIMIT 1`;
+    const d = p
+      ? await tx.calendar.findFirst({ where: { id: p.calendar_id, deletedAt: null } })
+      : await tx.calendar.findFirst({ where: { isDefault: true, deletedAt: null } });
     return d ? { calendar: d, source: 'DEFAULT' } : null;
   }
 

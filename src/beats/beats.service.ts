@@ -19,6 +19,7 @@ import { Prisma, type Beat, type BeatAssignment } from '../generated/prisma/clie
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { nextSequenceCode } from '../org-setup/code-sequence.js';
+import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { TransferService } from '../people/transfer.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -49,10 +50,16 @@ export type BeatImpactValue = {
   assigneesAffected: number;
   affected: { kind: string; id: string; label: string }[];
 };
-type Ctx = { tenantId: string; actorId: string; today: IsoDay; visible: Visible };
+type Ctx = {
+  tenantId: string;
+  actorId: string;
+  today: IsoDay;
+  visible: Visible;
+  /** customer.record.view scope (members outside it are redacted in the detail, security M6) */
+  customers: Visible;
+};
 
-/** Beat code sequence (no org setting: BEAT-0001 …). */
-const BEAT_CODE = { enabled: true, pattern: '{PREFIX}-{SEQ:4}', prefix: 'BEAT', reset: 'NEVER' as const };
+/** Beat code sequence counter (the pattern is the org setting `beatCode`, review M15). */
 const BEAT_COUNTER = '__beat__';
 const LISTS = { frequency: 'visit_frequency', priority: 'priority' } as const;
 
@@ -101,6 +108,7 @@ export class BeatsService implements OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly customers: CustomersService,
     private readonly transfer: TransferService,
+    private readonly orgSetup: OrgSetupService,
   ) {}
 
   onModuleInit(): void {
@@ -113,11 +121,12 @@ export class BeatsService implements OnModuleInit {
          WHERE bc.customer_id = ANY(${ids}::uuid[]) AND b.deleted_at IS NULL
          ORDER BY b.name`;
       const out = new Map<string, { id: string; code: string; name: string; sequence: number }[]>();
-      for (const r of rows)
-        out.set(r.customer_id, [
-          ...(out.get(r.customer_id) ?? []),
-          { id: r.id, code: r.code, name: r.name, sequence: r.sequence },
-        ]);
+      for (const r of rows) {
+        const item = { id: r.id, code: r.code, name: r.name, sequence: r.sequence };
+        const l = out.get(r.customer_id);
+        if (l) l.push(item);
+        else out.set(r.customer_id, [item]);
+      }
       return out;
     });
     this.customers.registerImpact(async (tx, ids) => {
@@ -141,6 +150,7 @@ export class BeatsService implements OnModuleInit {
       actorId: auth.userId,
       today: todayIn(t.timezone),
       visible: this.scope.visible(auth, perm),
+      customers: this.scope.visible(auth, PERM.customerView),
     };
   }
 
@@ -252,7 +262,11 @@ export class BeatsService implements OnModuleInit {
     if (!beats.length) return [];
     const ids = beats.map((b) => b.id);
     const [counts, assigns] = await Promise.all([
-      tx.beatCustomer.groupBy({ by: ['beatId'], where: { beatId: { in: ids } }, _count: { _all: true } }),
+      // live customers only (review L12)
+      tx.$queryRaw<{ beat_id: string; n: number }[]>`
+        SELECT bc.beat_id::text, count(*)::int AS n FROM beat_customers bc
+          JOIN customers cu ON cu.id = bc.customer_id AND cu.deleted_at IS NULL
+         WHERE bc.beat_id = ANY(${ids}::uuid[]) GROUP BY bc.beat_id`,
       tx.beatAssignment.findMany({
         where: { beatId: { in: ids }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: dayToDate(c.today) } }] },
         orderBy: { effectiveFrom: 'asc' },
@@ -264,7 +278,7 @@ export class BeatsService implements OnModuleInit {
       assigns.map((a) => a.teamId).filter((x): x is string => !!x),
       beats.map((b) => b.territoryNodeId).filter((x): x is string => !!x),
     );
-    const count = new Map(counts.map((r) => [r.beatId, r._count._all]));
+    const count = new Map(counts.map((r) => [r.beat_id, r.n]));
     return beats.map((b) => ({
       id: b.id,
       code: b.code,
@@ -300,10 +314,11 @@ export class BeatsService implements OnModuleInit {
           lat: number | null;
           lng: number | null;
           assigned_user_id: string | null;
+          visible: boolean;
         }[]
       >`SELECT bc.customer_id::text, bc.sequence, cu.code, cu.name, cu.status, cu.lat, cu.lng,
-               cu.assigned_user_id::text
-          FROM beat_customers bc JOIN customers cu ON cu.id = bc.customer_id
+               cu.assigned_user_id::text, ${this.scope.customerSql(c.customers, 'cu')} AS visible
+          FROM beat_customers bc JOIN customers cu ON cu.id = bc.customer_id AND cu.deleted_at IS NULL
          WHERE bc.beat_id = ${b.id}::uuid ORDER BY bc.sequence`,
       tx.beatAssignment.findMany({
         where: { beatId: b.id },
@@ -319,16 +334,32 @@ export class BeatsService implements OnModuleInit {
     );
     return {
       ...row!,
-      customers: members.map((m) => ({
-        customerId: m.customer_id,
-        sequence: m.sequence,
-        code: m.code,
-        name: m.name,
-        status: m.status,
-        lat: m.lat,
-        lng: m.lng,
-        assignedUserId: m.assigned_user_id,
-      })),
+      customers: members.map((m) =>
+        m.visible
+          ? {
+              customerId: m.customer_id,
+              sequence: m.sequence,
+              code: m.code,
+              name: m.name,
+              status: m.status,
+              lat: m.lat,
+              lng: m.lng,
+              assignedUserId: m.assigned_user_id,
+              outOfScope: false,
+            }
+          : {
+              customerId: m.customer_id,
+              sequence: m.sequence,
+              code: null,
+              name: null,
+              status: null,
+              lat: null,
+              lng: null,
+              assignedUserId: null,
+              outOfScope: true,
+            },
+      ),
+      hiddenCustomers: members.filter((m) => !m.visible).length,
       assignmentHistory: all.map((a) => this.assignee(a, names)),
       history: hist.map((h) => ({
         id: h.id,
@@ -399,19 +430,34 @@ export class BeatsService implements OnModuleInit {
   // ───────────────────────────── impact ─────────────────────────────
 
   /** Employees covering the beat on / after `from` (direct + current team members). */
-  private async coverUsers(tx: Tx, beatId: string, from: IsoDay, only?: BeatAssignment): Promise<string[]> {
+  /**
+   * Employees covering the beat from `from` (live rows; cancelled sentinels never count). `only` = through that one
+   * assignment; `except` = through any OTHER assignment (review L11: who stays covered after an unassign).
+   */
+  private async coverUsers(
+    tx: Tx,
+    beatId: string,
+    from: IsoDay,
+    only?: BeatAssignment,
+    except?: BeatAssignment,
+  ): Promise<string[]> {
+    const pick = only
+      ? Prisma.sql`AND ba.id = ${only.id}::uuid`
+      : except
+        ? Prisma.sql`AND ba.id <> ${except.id}::uuid`
+        : Prisma.empty;
     const rows = await tx.$queryRaw<{ user_id: string }[]>`
       SELECT DISTINCT u.user_id::text FROM (
         SELECT ba.user_id FROM beat_assignments ba
          WHERE ba.beat_id = ${beatId}::uuid AND ba.kind = 'USER'
            AND (ba.effective_to IS NULL OR ba.effective_to >= ${from}::date)
-           ${only ? Prisma.sql`AND ba.id = ${only.id}::uuid` : Prisma.empty}
+           AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1 ${pick}
         UNION
         SELECT tm.user_id FROM beat_assignments ba JOIN team_memberships tm ON tm.team_id = ba.team_id
          WHERE ba.beat_id = ${beatId}::uuid AND ba.kind = 'TEAM'
            AND (ba.effective_to IS NULL OR ba.effective_to >= ${from}::date)
            AND (tm.effective_to IS NULL OR tm.effective_to >= ${from}::date)
-           ${only ? Prisma.sql`AND ba.id = ${only.id}::uuid` : Prisma.empty}
+           AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1 ${pick}
       ) u WHERE u.user_id IS NOT NULL`;
     return rows.map((r) => r.user_id);
   }
@@ -462,7 +508,15 @@ export class BeatsService implements OnModuleInit {
         const users = await this.coverUsers(tx, b.id, c.today);
         out.assigneesAffected = removed.length ? users.length : 0;
         out.futureVisits = await this.openVisits(tx, removed, users, c.today);
-        out.affected = removed.slice(0, 50).map((id) => ({ kind: 'customer', id, label: id }));
+        // review L11: labels are names (code + name), redacted for customers outside the caller's scope
+        const shown = removed.slice(0, 50);
+        const named = shown.length
+          ? await tx.$queryRaw<{ id: string; code: string | null; name: string }[]>`
+              SELECT cu.id::text, cu.code, cu.name FROM customers cu
+               WHERE cu.id = ANY(${shown}::uuid[]) AND ${this.scope.customerSql(c.customers, 'cu')}`
+          : [];
+        const label = new Map(named.map((r) => [r.id, r.code ? `${r.code} ${r.name}` : r.name]));
+        out.affected = shown.map((id) => ({ kind: 'customer', id, label: label.get(id) ?? '—' }));
         return out;
       }
       case 'ASSIGN':
@@ -472,8 +526,11 @@ export class BeatsService implements OnModuleInit {
         const a = await tx.beatAssignment.findFirst({ where: { id: change.assignmentId, beatId: b.id } });
         if (!a) throw new AppError('NOT_FOUND', 'Assignment not found');
         const end = change.effectiveTo ?? c.today;
-        const users = await this.coverUsers(tx, b.id, addDays(end, 1), a);
-        out.assigneesAffected = users.length || 1;
+        // review L11: only employees who lose the beat (not covered by another assignment) count, and their visits
+        const losing = await this.coverUsers(tx, b.id, addDays(end, 1), a);
+        const staying = new Set(await this.coverUsers(tx, b.id, addDays(end, 1), undefined, a));
+        const users = losing.filter((u) => !staying.has(u));
+        out.assigneesAffected = users.length;
         out.futureVisits = await this.openVisits(tx, current, users, addDays(end, 1));
         return out;
       }
@@ -573,12 +630,16 @@ export class BeatsService implements OnModuleInit {
       if (issues.length) throw invalid('Some beat fields are not valid', issues);
       let code = body.code?.trim() || null;
       if (code) await this.assertCodeFree(tx, code);
-      else
-        code = (await nextSequenceCode(tx, c.tenantId, BEAT_COUNTER, BEAT_CODE, c.today, async (x) => {
+      else {
+        const pattern = (await this.orgSetup.settingsOf(tx, c.tenantId)).beatCode;
+        code = await nextSequenceCode(tx, c.tenantId, BEAT_COUNTER, pattern, c.today, async (x) => {
           const [hit] = await tx.$queryRaw<{ id: string }[]>`
             SELECT id::text FROM beats WHERE upper(btrim(code)) = upper(${x}) AND deleted_at IS NULL LIMIT 1`;
           return !!hit;
-        }))!;
+        });
+        // automatic codes switched off → the code is required
+        if (!code) throw invalid('Some beat fields are not valid', [{ path: 'code', code: 'REQUIRED' }]);
+      }
       const b = await tx.beat.create({
         data: {
           tenantId: c.tenantId,
@@ -683,7 +744,22 @@ export class BeatsService implements OnModuleInit {
           issues.push({ path: 'targetId', code: 'NOT_FOUND' });
       } else {
         const t = await tx.team.findFirst({ where: { id: body.targetId, deletedAt: null, active: true } });
-        if (!t) issues.push({ path: 'targetId', code: 'NOT_FOUND' });
+        // Security L3: a team is a valid target only when it is in the caller's scope — its lead or one of its
+        // current members is a visible employee (an ORG grant sees every team)
+        const inScope =
+          !!t &&
+          (c.visible.scope === 'ORG' ||
+            (
+              await tx.$queryRaw<{ ok: boolean }[]>`
+                SELECT EXISTS (
+                  SELECT 1 FROM teams tt WHERE tt.id = ${t.id}::uuid AND tt.lead_user_id IS NOT NULL
+                     AND ${this.scope.sql(c.visible, Prisma.sql`tt.lead_user_id`)}
+                  UNION ALL
+                  SELECT 1 FROM team_memberships tm WHERE tm.team_id = ${t.id}::uuid
+                     AND (tm.effective_to IS NULL OR tm.effective_to >= ${c.today}::date)
+                     AND ${this.scope.sql(c.visible, Prisma.sql`tm.user_id`)}) AS ok`
+            )[0]?.ok === true);
+        if (!inScope) issues.push({ path: 'targetId', code: 'NOT_FOUND' });
       }
       if (issues.length) throw invalid('The assignment is not valid', issues);
       const col = body.kind === 'USER' ? Prisma.sql`user_id` : Prisma.sql`team_id`;
@@ -746,6 +822,12 @@ export class BeatsService implements OnModuleInit {
       const wanted = body.effectiveTo ?? c.today;
       if (wanted < addDays(c.today, -1))
         throw invalid('The end date is in the past', [{ path: 'effectiveTo', code: 'IN_PAST' }]);
+      // Review M7: unassigning never extends an assignment beyond its current end (that would be a new assignment,
+      // with its overlap check)
+      if (curEnd !== null && wanted > curEnd)
+        throw invalid('The assignment already ends earlier', [
+          { path: 'effectiveTo', code: 'AFTER_CURRENT_END', params: { currentEnd: curEnd } },
+        ]);
       // An assignment that has not started yet is cancelled (ends the day before it starts).
       const end = wanted < from ? addDays(from, -1) : wanted;
       await this.confirm(tx, c, before, { op: 'UNASSIGN', assignmentId, effectiveTo: end }, body.confirmImpact);

@@ -6,10 +6,17 @@ import type { SyncEntity } from '../contracts/sync.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import type { AttendanceDay, Customer, CustomerContact, Prisma, Visit } from '../generated/prisma/client.js';
+import {
+  Prisma,
+  type AttendanceDay,
+  type Customer,
+  type CustomerContact,
+  type Visit,
+} from '../generated/prisma/client.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
 import { grantFor } from '../rbac/scope.js';
-import type { Visible } from '../rbac/scope.service.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { onUsersBeatSql } from '../beats/beat-records.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { CustomerWriter, type CustomerFields, type WriterContext } from '../customers/customer-writer.service.js';
@@ -103,6 +110,9 @@ export const visitRow = (v: Visit): VisitRow => ({
   checkInLat: v.checkInLat,
   checkInLng: v.checkInLng,
   completedAt: iso(v.completedAt),
+  checkOutAt: iso(v.checkOutAt),
+  checkOutLat: v.checkOutLat,
+  checkOutLng: v.checkOutLng,
   version: v.version,
   userId: v.userId,
   deletedAt: iso(v.deletedAt),
@@ -132,8 +142,23 @@ export class PrismaSyncStore implements SyncStore {
     private readonly policy: Pick<PolicyService, 'effectiveFor' | 'fields'>,
     private readonly customFields?: CustomFieldsService,
     private readonly writer?: CustomerWriter,
+    private readonly scope?: ScopeService,
   ) {
     if (writer) this.customerRules = this.rules(writer);
+  }
+
+  async canVisitCustomer(customerId: string, day: string): Promise<boolean> {
+    if (!this.scope) return false;
+    const g = grantFor(
+      RequestContext.get()?.scopes,
+      [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute],
+      'any',
+    );
+    const v: Visible = { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+    const [row] = await this.tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT (${this.scope.customerSql(v, 'c')} OR ${onUsersBeatSql(Prisma.sql`c.id`, this.actorUserId, day)}) AS ok
+        FROM customers c WHERE c.id = ${customerId}::uuid AND c.deleted_at IS NULL`;
+    return row?.ok === true;
   }
 
   customerRules?: SyncStore['customerRules'];
@@ -307,7 +332,7 @@ export class PrismaSyncStore implements SyncStore {
     return visitRow(v);
   }
   async updateVisit(id: string, expectedVersion: number, patch: VisitPatch, actorId: string) {
-    const { deleted, plannedDate, checkInAt, completedAt, ...fields } = patch;
+    const { deleted, plannedDate, checkInAt, completedAt, checkOutAt, ...fields } = patch;
     const n = await this.tx.visit.updateMany({
       where: { id, version: expectedVersion },
       data: {
@@ -315,6 +340,7 @@ export class PrismaSyncStore implements SyncStore {
         ...(plannedDate !== undefined ? { plannedDate: toDate(plannedDate) } : {}),
         ...(checkInAt !== undefined ? { checkInAt: ts(checkInAt) } : {}),
         ...(completedAt !== undefined ? { completedAt: ts(completedAt) } : {}),
+        ...(checkOutAt !== undefined ? { checkOutAt: ts(checkOutAt) } : {}),
         ...(deleted ? { deletedAt: new Date() } : {}),
         version: { increment: 1 },
         updatedBy: actorId,
@@ -414,6 +440,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly policy: PolicyService,
     private readonly customFields: CustomFieldsService,
     private readonly writer: CustomerWriter,
+    private readonly scope: ScopeService,
   ) {
     super();
   }
@@ -430,6 +457,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
           this.policy,
           this.customFields,
           this.writer,
+          this.scope,
         ),
       ),
     );

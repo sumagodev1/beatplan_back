@@ -70,6 +70,7 @@ export const PERM = {
   beatView: 'beat.record.view',
   beatManage: 'beat.record.manage',
   beatAssign: 'beat.assignment.manage',
+  planReassign: 'bpl.plan.reassign',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 

@@ -16,8 +16,11 @@ export const customersTransferGroup: DependentGroupDef = {
        RETURNING id::text, version, territory_node_id::text`;
     if (!moved.length) return 0;
     const ids = moved.map((m) => m.id);
-    const at = new Date();
-    await tx.$executeRaw`UPDATE customer_assignments SET valid_to = ${at}
+    // the transfer's effective moment (local midnight of a past effective day, review M5); the real time stays in
+    // created_at
+    const at = ctx.at;
+    // never before the row's own start (a row opened after the back-dated moment closes at its start)
+    await tx.$executeRaw`UPDATE customer_assignments SET valid_to = greatest(valid_from, ${at})
                           WHERE customer_id = ANY(${ids}::uuid[]) AND valid_to IS NULL`;
     await tx.$executeRaw`
       INSERT INTO customer_assignments (id, tenant_id, customer_id, user_id, territory_node_id, valid_from, reason, created_by)

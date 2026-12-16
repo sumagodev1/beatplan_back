@@ -194,3 +194,22 @@ export const GeofenceUpdateRequest = z
   })
   .strict()
   .meta({ id: 'GeofenceUpdateRequest' });
+
+/** §11.8: one saved / removed version of a node's boundary (GET /admin/territories/:nodeId/boundary/history) */
+export const BoundaryHistoryEntry = z
+  .object({
+    id: z.uuid(),
+    version: z.number().int(),
+    action: z.string(),
+    vertexCount: z.number().int().nullable(),
+    reason: z.string().nullable(),
+    actorUserId: z.uuid().nullable(),
+    at: z.string(),
+    geometry: AreaGeometry.nullable(),
+  })
+  .meta({ id: 'BoundaryHistoryEntry' });
+export const BoundaryHistory = z.array(BoundaryHistoryEntry).meta({ id: 'BoundaryHistory' });
+/** §11.8: DELETE /admin/territories/:nodeId/boundary */
+export const BoundaryDeleted = z.object({ nodeId: z.uuid(), deleted: z.literal(true) }).meta({ id: 'BoundaryDeleted' });
+/** §11.8: DELETE /admin/geofences/:id */
+export const GeofenceDeleted = z.object({ id: z.uuid(), deleted: z.literal(true) }).meta({ id: 'GeofenceDeleted' });

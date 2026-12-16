@@ -80,11 +80,17 @@ export const BeatCustomer = z
     customerId: z.uuid(),
     sequence: z.number().int(),
     code: z.string().nullable(),
-    name: z.string(),
-    status: z.string(),
+    /** null when `outOfScope` (review fix, security M6 §11.8) */
+    name: z.string().nullable(),
+    status: z.string().nullable(),
     lat: z.number().nullable(),
     lng: z.number().nullable(),
     assignedUserId: z.uuid().nullable(),
+    /**
+     * The member is outside the caller's customer.record.view scope: only its id + sequence are sent (keep it when
+     * saving the sequence; show "a customer you cannot see").
+     */
+    outOfScope: z.boolean(),
   })
   .meta({ id: 'BeatCustomer' });
 
@@ -103,7 +109,10 @@ export const BeatHistoryEntry = z
   .meta({ id: 'BeatHistoryEntry' });
 
 export const BeatDetail = BeatRow.extend({
+  /** Live members in sequence order (soft-deleted customers are left out, review L12) */
   customers: z.array(BeatCustomer),
+  /** How many of `customers` are outOfScope (security M6) */
+  hiddenCustomers: z.number().int(),
   /** Every assignment, ended ones included (newest first) */
   assignmentHistory: z.array(BeatAssignee),
   history: z.array(BeatHistoryEntry),
@@ -247,6 +256,18 @@ export const BeatRecord = z
       effectiveTo: z.string().nullable(),
       via: z.enum(['EMPLOYEE', 'TEAM']),
     }),
+    /**
+     * Review fix M8 (§11.8): every assignment window of the caller from today on (direct and team periods merged when
+     * they overlap or touch), by start. `assignment` is the one running today, else the next. Nothing bumps the beat
+     * when a window ends — the phone uses these dates (never only `version`).
+     */
+    assignments: z.array(
+      z.object({
+        effectiveFrom: z.string(),
+        effectiveTo: z.string().nullable(),
+        via: z.enum(['EMPLOYEE', 'TEAM']),
+      }),
+    ),
     effectiveFrom: z.string(),
     effectiveTo: z.string().nullable(),
     version: z.number().int(),
@@ -254,3 +275,5 @@ export const BeatRecord = z
   .meta({ id: 'BeatRecord' });
 export const MobileBeatsQuery = z.object({ date: IsoDate.optional() });
 export const MobileBeats = z.array(BeatRecord).meta({ id: 'MobileBeats' });
+/** §11.8: GET /admin/beats/:id/history */
+export const BeatHistory = z.array(BeatHistoryEntry).meta({ id: 'BeatHistory' });

@@ -473,7 +473,10 @@ export class SyncPushService {
       if (await store.getVisit(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
       const customer = await store.getCustomer(p.customerId);
       if (!customer || customer.deletedAt) throw reject('NOT_FOUND', 'Customer not found');
-      if (customer.assignedUserId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
+      // Review M11: the caller's own customer, one inside their customer scope (territory / team), or one on a beat
+      // assigned to them on the planned day.
+      if (customer.assignedUserId !== actor.userId && !(await store.canVisitCustomer?.(p.customerId, p.plannedDate)))
+        throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
       const firstOpen = wf.definition.states.find((s) => s.category === 'OPEN');
       if (!firstOpen) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
       let initial = firstOpen;
@@ -568,7 +571,9 @@ export class SyncPushService {
           throw reject('INVALID_TRANSITION', 'The conditions for this action are not met', { reason: 'GUARD_FAILED' });
       }
       const missing: string[] = [];
-      if (t.evidence?.gps && (p.checkInLat == null || p.checkInLng == null)) missing.push('gps');
+      const lat = p.lat ?? p.checkInLat;
+      const lng = p.lng ?? p.checkInLng;
+      if (t.evidence?.gps && (lat == null || lng == null)) missing.push('gps');
       if ((t.evidence?.comment || t.reasonRequired) && !(p.comment ?? p.notes)) missing.push('comment');
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
       const category = categoryOf(wf.definition, t.to);
@@ -579,8 +584,12 @@ export class SyncPushService {
         missedReason: p.missedReason,
       };
       // Server time wins: lifecycle timestamps follow the target state's category (data-driven, not state names).
+      // Review M12: GPS evidence is kept for every transition — check-in fields when entering IN_PROGRESS, check-out
+      // fields otherwise (a DONE / MISSED with evidence.gps no longer drops it).
       if (category === 'IN_PROGRESS') {
-        Object.assign(patch, { checkInAt: now.toISOString(), checkInLat: p.checkInLat, checkInLng: p.checkInLng });
+        Object.assign(patch, { checkInAt: now.toISOString(), checkInLat: lat, checkInLng: lng });
+      } else if (lat != null && lng != null) {
+        Object.assign(patch, { checkOutAt: now.toISOString(), checkOutLat: lat, checkOutLng: lng });
       }
       if (category === 'DONE') patch.completedAt = now.toISOString();
       const after =

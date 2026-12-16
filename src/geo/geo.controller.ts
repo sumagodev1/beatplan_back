@@ -99,6 +99,7 @@ export class GeoController {
   @Delete('territories/:nodeId/boundary')
   @RequirePermissions(PERM.boundaryManage)
   @ApiZodBody('BoundaryDeleteRequest')
+  @ApiEnvelope('BoundaryDeleted')
   deleteBoundary(@Auth() auth: AuthContext, @Param('nodeId') nodeId: string, @Body() body: unknown) {
     return this.s.deleteBoundary(auth, uuidParam(nodeId), parseOrThrow(BoundaryDeleteRequest, body));
   }
@@ -106,6 +107,7 @@ export class GeoController {
   @Get('territories/:nodeId/boundary/history')
   @RequireAnyPermission(...TREE_VIEW)
   @ApiOperation({ summary: 'Saved / removed versions of the node’s boundary (newest first)' })
+  @ApiEnvelope('BoundaryHistory')
   boundaryHistory(@Auth() auth: AuthContext, @Param('nodeId') nodeId: string) {
     return this.s.boundaryHistory(auth, uuidParam(nodeId));
   }
@@ -155,6 +157,8 @@ export class GeoController {
 
   @Delete('geofences/:id')
   @RequirePermissions(PERM.geofenceManage)
+  @ApiZodBody('VersionedReasonRequest')
+  @ApiEnvelope('GeofenceDeleted')
   deleteGeofence(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.s.deleteGeofence(auth, uuidParam(id), parseOrThrow(VersionedReason, body));
   }
