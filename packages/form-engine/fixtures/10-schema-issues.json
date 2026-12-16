@@ -105,7 +105,7 @@
     }
   },
   {
-    "name": "visibility may not depend on itself through other fields (a value-only self reference is allowed)",
+    "name": "visibility may not depend on itself, directly or through other fields",
     "schema": {
       "schemaVersion": 1,
       "fields": [
@@ -173,7 +173,8 @@
       "schemaIssues": [
         "fields.1.visibleIf:VISIBILITY_CYCLE",
         "fields.2.visibleIf:VISIBILITY_CYCLE",
-        "fields.3.visibleIf:VISIBILITY_CYCLE"
+        "fields.3.visibleIf:VISIBILITY_CYCLE",
+        "fields.4.visibleIf:VISIBILITY_CYCLE"
       ]
     }
   }

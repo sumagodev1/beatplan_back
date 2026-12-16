@@ -1,0 +1,659 @@
+[
+  {
+    "name": "unsafe patterns are refused at save (nested / ambiguous repetition, long chains, back-references, look-arounds)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "p0",
+          "type": "text",
+          "regex": "((a+))+"
+        },
+        {
+          "key": "p1",
+          "type": "text",
+          "regex": "(a|a)+"
+        },
+        {
+          "key": "p2",
+          "type": "text",
+          "regex": "(a|aa)+b"
+        },
+        {
+          "key": "p3",
+          "type": "text",
+          "regex": "\\d*\\d*\\d*\\d*x"
+        },
+        {
+          "key": "p4",
+          "type": "text",
+          "regex": "(a?){25}a{25}"
+        },
+        {
+          "key": "p5",
+          "type": "text",
+          "regex": "(?:(?:a)+)+"
+        },
+        {
+          "key": "p6",
+          "type": "text",
+          "regex": "(a)\\1"
+        },
+        {
+          "key": "p7",
+          "type": "text",
+          "regex": "(?=a)a"
+        },
+        {
+          "key": "p8",
+          "type": "text",
+          "regex": "[0-9]{10}"
+        },
+        {
+          "key": "p9",
+          "type": "text",
+          "regex": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+"
+        },
+        {
+          "key": "p10",
+          "type": "text",
+          "regex": "(\\d{3}-){2}\\d{4}"
+        },
+        {
+          "key": "p11",
+          "type": "text",
+          "regex": "("
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.0.regex:UNSAFE_PATTERN",
+        "fields.1.regex:UNSAFE_PATTERN",
+        "fields.2.regex:UNSAFE_PATTERN",
+        "fields.3.regex:UNSAFE_PATTERN",
+        "fields.4.regex:UNSAFE_PATTERN",
+        "fields.5.regex:UNSAFE_PATTERN",
+        "fields.6.regex:UNSAFE_PATTERN",
+        "fields.7.regex:UNSAFE_PATTERN",
+        "fields.11.regex:INVALID_PATTERN"
+      ]
+    }
+  },
+  {
+    "name": "Object.prototype names are refused as keys",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "constructor",
+          "type": "text"
+        },
+        {
+          "key": "valueOf",
+          "type": "number"
+        },
+        {
+          "key": "ok",
+          "type": "text"
+        }
+      ],
+      "rules": [
+        {
+          "key": "toString",
+          "condition": true
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.0.key:INVALID_KEY",
+        "fields.1.key:INVALID_KEY",
+        "rules.0.key:INVALID_KEY"
+      ]
+    }
+  },
+  {
+    "name": "a calculated field may not show / hide itself on its own value",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "number"
+        },
+        {
+          "key": "c",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "a"
+              },
+              1
+            ]
+          },
+          "visibleIf": {
+            ">": [
+              {
+                "var": "c"
+              },
+              5
+            ]
+          }
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.1.visibleIf:VISIBILITY_CYCLE"
+      ]
+    }
+  },
+  {
+    "name": "repeat rows: maxRows ceiling (200) and calculation cycles inside a row",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "rows",
+          "type": "repeat",
+          "maxRows": 201,
+          "fields": [
+            {
+              "key": "a",
+              "type": "calculated",
+              "expression": {
+                "var": "b"
+              }
+            },
+            {
+              "key": "b",
+              "type": "calculated",
+              "expression": {
+                "var": "a"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.0.maxRows:INVALID_FIELD",
+        "fields.0.fields.0.expression:CALCULATION_CYCLE",
+        "fields.0.fields.1.expression:CALCULATION_CYCLE"
+      ]
+    }
+  },
+  {
+    "name": "calculated chain of 6 in reverse field order settles in one pass",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "c6",
+          "type": "calculated",
+          "expression": {
+            "*": [
+              {
+                "var": "c5"
+              },
+              2
+            ]
+          }
+        },
+        {
+          "key": "c5",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "c4"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "c4",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "c3"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "c3",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "c2"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "c2",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "c1"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "c1",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "base"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "base",
+          "type": "number"
+        }
+      ]
+    },
+    "values": {
+      "base": 10,
+      "c6": 999
+    },
+    "expected": {
+      "calculated": {
+        "c1": 11,
+        "c2": 12,
+        "c3": 13,
+        "c4": 14,
+        "c5": 15,
+        "c6": 30
+      },
+      "errors": [],
+      "cleaned": {
+        "base": 10,
+        "c1": 11,
+        "c2": 12,
+        "c3": 13,
+        "c4": 14,
+        "c5": 15,
+        "c6": 30
+      }
+    }
+  },
+  {
+    "name": "a hidden calculated field counts as absent for other calculations and conditions",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "show",
+          "type": "checkbox"
+        },
+        {
+          "key": "base",
+          "type": "number"
+        },
+        {
+          "key": "subtotal",
+          "type": "calculated",
+          "expression": {
+            "*": [
+              {
+                "var": "base"
+              },
+              2
+            ]
+          },
+          "visibleIf": {
+            "var": "show"
+          }
+        },
+        {
+          "key": "total",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "subtotal"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "note",
+          "type": "text",
+          "visibleIf": {
+            ">": [
+              {
+                "var": "subtotal"
+              },
+              5
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "show": false,
+      "base": 10,
+      "note": "x"
+    },
+    "expected": {
+      "visible": {
+        "subtotal": false,
+        "note": false
+      },
+      "calculated": {
+        "total": 1
+      },
+      "cleaned": {
+        "show": false,
+        "base": 10,
+        "total": 1
+      }
+    }
+  },
+  {
+    "name": "currency step 0.01 with 7-digit amounts (scaled-integer check)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "currency",
+          "step": 0.01
+        },
+        {
+          "key": "b",
+          "type": "currency",
+          "step": 0.01
+        },
+        {
+          "key": "c",
+          "type": "currency",
+          "step": 0.01
+        },
+        {
+          "key": "d",
+          "type": "decimal",
+          "step": 0.25
+        }
+      ]
+    },
+    "values": {
+      "a": 1234567.89,
+      "b": 9999999.99,
+      "c": 1234567.891,
+      "d": 10.3
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "c",
+          "code": "TYPE"
+        },
+        {
+          "path": "d",
+          "code": "TYPE"
+        }
+      ]
+    }
+  },
+  {
+    "name": "datetime bounds compare instants (offsets), time bounds compare seconds",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "early",
+          "type": "datetime",
+          "min": "2026-12-16T05:00:00Z"
+        },
+        {
+          "key": "late",
+          "type": "datetime",
+          "min": "2026-12-16T05:00:00Z"
+        },
+        {
+          "key": "t",
+          "type": "time",
+          "max": "18:00"
+        }
+      ]
+    },
+    "values": {
+      "early": "2026-12-16T10:00:00+05:30",
+      "late": "2026-12-16T11:00:00+05:30",
+      "t": "18:00:01"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "early",
+          "code": "MIN"
+        },
+        {
+          "path": "t",
+          "code": "MAX"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a value tested against a pattern is at most 1000 characters",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "code",
+          "type": "longtext",
+          "regex": "[a-z]+"
+        }
+      ]
+    },
+    "values": {
+      "code": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "code",
+          "code": "MAX"
+        }
+      ]
+    }
+  },
+  {
+    "name": "unanswered values (null, '', [] for a non-list field) are absent everywhere",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "text"
+        },
+        {
+          "key": "b",
+          "type": "text"
+        },
+        {
+          "key": "tags",
+          "type": "multiselect",
+          "options": [
+            {
+              "value": "x"
+            }
+          ]
+        },
+        {
+          "key": "isBlank",
+          "type": "calculated",
+          "expression": {
+            "missing": [
+              "a"
+            ]
+          }
+        },
+        {
+          "key": "bShown",
+          "type": "text",
+          "visibleIf": {
+            "==": [
+              {
+                "var": "a"
+              },
+              null
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "a": "",
+      "b": [],
+      "tags": [],
+      "bShown": "yes"
+    },
+    "expected": {
+      "calculated": {
+        "isBlank": [
+          "a"
+        ]
+      },
+      "visible": {
+        "bShown": true
+      },
+      "cleaned": {
+        "tags": [],
+        "isBlank": [
+          "a"
+        ],
+        "bShown": "yes"
+      }
+    }
+  },
+  {
+    "name": "read-only on create: a static read-only value must equal its default",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text"
+        },
+        {
+          "key": "score",
+          "type": "number",
+          "readOnly": true,
+          "default": 0
+        }
+      ]
+    },
+    "values": {
+      "name": "n",
+      "score": 999
+    },
+    "expected": {
+      "readOnlyErrors": [
+        "score:READ_ONLY"
+      ]
+    }
+  },
+  {
+    "name": "read-only on update: readOnlyIf evaluated on the stored values with $ctx.state",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text"
+        },
+        {
+          "key": "amount",
+          "type": "currency",
+          "readOnlyIf": {
+            "in": [
+              {
+                "var": "$ctx.state"
+              },
+              [
+                "ISSUED",
+                "RETIRED"
+              ]
+            ]
+          }
+        },
+        {
+          "key": "lines",
+          "type": "repeat",
+          "fields": [
+            {
+              "key": "sku",
+              "type": "text",
+              "readOnly": true
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            }
+          ]
+        }
+      ]
+    },
+    "ctx": {
+      "data": {
+        "state": "ISSUED"
+      }
+    },
+    "stored": {
+      "name": "n",
+      "amount": 9000,
+      "lines": [
+        {
+          "sku": "A",
+          "qty": 1
+        }
+      ]
+    },
+    "values": {
+      "name": "n2",
+      "amount": 9000000,
+      "lines": [
+        {
+          "sku": "B",
+          "qty": 1
+        },
+        {
+          "sku": "C",
+          "qty": 2
+        }
+      ]
+    },
+    "expected": {
+      "readOnlyErrors": [
+        "amount:READ_ONLY",
+        "lines.0.sku:READ_ONLY",
+        "lines.1.sku:READ_ONLY"
+      ]
+    }
+  }
+]

@@ -183,7 +183,15 @@ function epochDay(v: unknown): number {
 export type LogicContext = {
   /** Today as YYYY-MM-DD (organization timezone). Defaults to the UTC date of the device clock. */
   today?: string;
+  /**
+   * Shared step budget of ONE engine call (evaluate / validate / clean create it; `EVAL_BUDGET` steps). Every expression
+   * evaluated in that call draws from it, so a form can never cost more than the budget however many conditions it has.
+   */
+  budget?: { left: number };
 };
+
+/** Steps one evaluate / validate / clean call may spend over all its expressions (then: error TOO_COMPLEX). */
+export const EVAL_BUDGET = 500_000;
 
 /**
  * Evaluates `logic` against `data`. Unknown operators / broken expressions / exceeded limits throw LogicError
@@ -193,8 +201,18 @@ export type LogicContext = {
 export function applyLogic(logic: Logic, data: unknown, ctx: LogicContext = {}): unknown {
   let steps = 0;
   const today = ctx.today ?? new Date().toISOString().slice(0, 10);
+  const budget = ctx.budget;
+  /** Charges `n` steps (one per node, plus the length of the lists an operator walks natively). */
+  const charge = (n: number) => {
+    steps += n;
+    if (steps > LOGIC_LIMITS.maxSteps) throw new LogicError('LOGIC_STEP_LIMIT', 'Expression too expensive');
+    if (budget) {
+      budget.left -= n;
+      if (budget.left < 0) throw new LogicError('LOGIC_STEP_LIMIT', 'Form too expensive');
+    }
+  };
   const run = (node: unknown, scope: unknown, depth: number): unknown => {
-    if (++steps > LOGIC_LIMITS.maxSteps) throw new LogicError('LOGIC_STEP_LIMIT', 'Expression too expensive');
+    charge(1);
     if (depth > LOGIC_LIMITS.maxDepth + 2) throw new LogicError('LOGIC_TOO_DEEP', 'Expression too deep');
     if (Array.isArray(node)) return node.map((n) => run(n, scope, depth + 1));
     if (!isPlainObject(node)) return node;
@@ -212,7 +230,9 @@ export function applyLogic(logic: Logic, data: unknown, ctx: LogicContext = {}):
         return v === undefined ? (args.length > 1 ? ev(1) : null) : v;
       }
       case 'missing': {
-        const list = args.length === 1 && Array.isArray(ev(0)) ? (ev(0) as unknown[]) : args.map((_, i) => ev(i));
+        const first = args.length === 1 ? ev(0) : undefined;
+        const list = Array.isArray(first) ? (first as unknown[]) : args.map((_, i) => ev(i));
+        charge(list.length);
         return list.filter((p) => {
           const v = readPath(scope, p as string);
           return v === undefined || v === null || v === '';
@@ -272,7 +292,10 @@ export function applyLogic(logic: Logic, data: unknown, ctx: LogicContext = {}):
       case 'in': {
         const needle = ev(0);
         const hay = ev(1);
-        if (Array.isArray(hay)) return hay.includes(needle);
+        if (Array.isArray(hay)) {
+          charge(hay.length);
+          return hay.includes(needle);
+        }
         if (typeof hay === 'string')
           return typeof needle === 'string' || typeof needle === 'number' ? hay.includes(String(needle)) : false;
         return false;
@@ -319,8 +342,11 @@ export function applyLogic(logic: Logic, data: unknown, ctx: LogicContext = {}):
         const out: unknown[] = [];
         for (let i = 0; i < args.length; i++) {
           const v = ev(i);
-          if (Array.isArray(v)) out.push(...(v as unknown[]));
-          else out.push(v);
+          if (Array.isArray(v)) {
+            charge(v.length);
+            if (out.length + v.length > LOGIC_LIMITS.maxArray) throw new LogicError('LOGIC_TOO_LARGE', 'Array too long');
+            out.push(...(v as unknown[]));
+          } else out.push(v);
           if (out.length > LOGIC_LIMITS.maxArray) throw new LogicError('LOGIC_TOO_LARGE', 'Array too long');
         }
         return out;
@@ -387,6 +413,8 @@ const TYPES = new Set<string>(FIELD_TYPES);
 
 /** Layout-only types: they hold no value. */
 export const LAYOUT_TYPES: ReadonlySet<FieldType> = new Set(['section']);
+/** Types whose value is a list ([] is a value). */
+const LIST_TYPES: ReadonlySet<string> = new Set(['multiselect', 'repeat', 'photo', 'file']);
 /** Types whose static options (or `master:<listKey>`) restrict the value. */
 export const CHOICE_TYPES: ReadonlySet<FieldType> = new Set(['dropdown', 'radio', 'multiselect']);
 
@@ -443,7 +471,19 @@ export type FormRule = { key: string; condition: Logic; message?: Labels | strin
 
 export type FormSchema = { schemaVersion: 1; fields: Field[]; sections?: Section[]; rules?: FormRule[] };
 
-export type ErrorCode = 'REQUIRED' | 'MIN' | 'MAX' | 'PATTERN' | 'TYPE' | 'OPTION' | 'UNIQUE' | 'RULE';
+export type ErrorCode =
+  | 'REQUIRED'
+  | 'MIN'
+  | 'MAX'
+  | 'PATTERN'
+  | 'TYPE'
+  | 'OPTION'
+  | 'UNIQUE'
+  | 'RULE'
+  /** A read-only field (readOnly / readOnlyIf true on the stored values, or locked by the server) was changed */
+  | 'READ_ONLY'
+  /** The form's expressions need more than EVAL_BUDGET steps for these values (path '') */
+  | 'TOO_COMPLEX';
 export type FieldError = { path: string; code: ErrorCode; params?: Record<string, unknown> };
 
 export type EngineContext = LogicContext & {
@@ -451,6 +491,12 @@ export type EngineContext = LogicContext & {
   optionsFor?: (source: string) => readonly string[] | undefined;
   /** Static data available to expressions as `$ctx` (user, record state, …) */
   data?: Record<string, unknown>;
+  /**
+   * Pattern engine for field `regex` (receives the anchored source `^(?:<regex>)$`; null = pattern unusable → PATTERN).
+   * The server passes a linear-time engine (RE2). Without it the engine uses RegExp, and only for patterns that pass
+   * `patternIssue` (an unsafe stored pattern is skipped on the client; the server always checks).
+   */
+  regex?: (anchored: string) => { test(value: string): boolean } | null;
 };
 
 export type Evaluation = {
@@ -466,11 +512,251 @@ export type Evaluation = {
 export type SchemaIssue = { path: string; code: string; params?: Record<string, unknown> };
 
 const KEY_RE = /^[a-z][a-zA-Z0-9_]{0,63}$/;
-/** Bounds of a schema (save-time). */
-export const SCHEMA_LIMITS = { maxFields: 300, maxRepeatDepth: 2, maxRegex: 200, maxOptions: 500 };
+/**
+ * Names of Object.prototype members (constructor, toString, valueOf, hasOwnProperty, …): refused as field / section /
+ * rule keys (INVALID_KEY, params.reason RESERVED) so a key can never resolve to an inherited member.
+ */
+export const RESERVED_KEYS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(Object.prototype));
+const validKey = (k: unknown): k is string => typeof k === 'string' && KEY_RE.test(k) && !RESERVED_KEYS.has(k);
+const keyIssue = (k: unknown): Record<string, unknown> | undefined =>
+  typeof k === 'string' && RESERVED_KEYS.has(k) ? { reason: 'RESERVED' } : undefined;
+/**
+ * Bounds of a schema (save-time) and of the values one call accepts: a multiselect / multiple lookup holds at most
+ * `maxListItems` items, a repeat group at most its `maxRows` (default and ceiling `maxRepeatRows`).
+ */
+export const SCHEMA_LIMITS = {
+  maxFields: 300,
+  maxRepeatDepth: 2,
+  maxRegex: 200,
+  maxOptions: 500,
+  maxListItems: 500,
+  maxRepeatRows: 200,
+};
+/** A value tested against a field `regex` is at most this long (longer → MAX length), on every platform. */
+export const REGEX_MAX_INPUT = 1_000;
 
-/** Nested quantifiers such as (a+)+ or (a*)* are refused (catastrophic backtracking). */
-const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]/;
+// ───────────────────────────── Pattern safety (save time) ─────────────────────────────
+
+/** Characters an atom can match: ASCII bitmap + "some non-ASCII character". */
+type CharSet = { ascii: boolean[]; other: boolean };
+const emptySet = (): CharSet => ({ ascii: new Array<boolean>(128).fill(false), other: false });
+const fullSet = (): CharSet => ({ ascii: new Array<boolean>(128).fill(true), other: true });
+const addRange = (c: CharSet, from: number, to: number) => {
+  for (let i = Math.max(0, from); i <= Math.min(127, to); i++) c.ascii[i] = true;
+  if (to > 127) c.other = true;
+};
+const unionSet = (a: CharSet, b: CharSet): CharSet => ({
+  ascii: a.ascii.map((x, i) => x || b.ascii[i]!),
+  other: a.other || b.other,
+});
+const overlaps = (a: CharSet, b: CharSet) => (a.other && b.other) || a.ascii.some((x, i) => x && b.ascii[i]);
+function classEscape(ch: string): CharSet | null {
+  const c = emptySet();
+  const lower = ch.toLowerCase();
+  if (lower === 'd') addRange(c, 48, 57);
+  else if (lower === 'w') {
+    addRange(c, 48, 57);
+    addRange(c, 65, 90);
+    addRange(c, 97, 122);
+    c.ascii[95] = true;
+  } else if (lower === 's') {
+    for (const x of [9, 10, 11, 12, 13, 32]) c.ascii[x] = true;
+    c.other = true;
+  } else return null;
+  if (ch !== lower) return { ascii: c.ascii.map((x) => !x), other: true };
+  return c;
+}
+
+/**
+ * Why a field pattern is refused at save time, or null when it is safe. Safe = it compiles, is ≤ 200 chars, has no
+ * back-reference / look-around (not linear-time; unsupported by the server's RE2), never repeats (quantifier with a
+ * maximum > 1) a group that contains an alternation or a variable quantifier (`(a+)+`, `(a|aa)+`, `(a?){25}`), and never
+ * chains three or more variable, repeating quantifiers whose characters overlap (`\d*\d*\d*`; optional atoms or
+ * overlapping single characters in between do not separate them — two are allowed: quadratic on ≤ 1 000 chars). Linear-time on the server anyway (RE2); this keeps every client safe too.
+ */
+export function patternIssue(pattern: unknown): 'UNSAFE_PATTERN' | 'INVALID_PATTERN' | null {
+  if (typeof pattern !== 'string' || pattern.length > SCHEMA_LIMITS.maxRegex) return 'UNSAFE_PATTERN';
+  try {
+    new RegExp(pattern);
+  } catch {
+    return 'INVALID_PATTERN';
+  }
+  let i = 0;
+  const p = pattern;
+  let unsafe = false;
+  type Node = { set: CharSet; ambiguous: boolean; min: number };
+  const parseClass = (): CharSet => {
+    // p[i] === '['
+    i++;
+    let neg = false;
+    if (p[i] === '^') {
+      neg = true;
+      i++;
+    }
+    const c = emptySet();
+    let first = true;
+    while (i < p.length && (p[i] !== ']' || first)) {
+      first = false;
+      let lo: number;
+      if (p[i] === '\\') {
+        const e = p[i + 1] ?? '';
+        const cls = classEscape(e);
+        i += 2;
+        if (cls) {
+          const u = unionSet(c, cls);
+          c.ascii = u.ascii;
+          c.other = u.other;
+          continue;
+        }
+        lo = e.length ? e.charCodeAt(0) : 0;
+        if (/[^a-zA-Z0-9]/.test(e) || e === '') lo = e.charCodeAt(0);
+        else {
+          // \xhh, \uhhhh, \n, \t, …: over-approximate as any character.
+          const all = fullSet();
+          c.ascii = all.ascii;
+          c.other = true;
+          continue;
+        }
+      } else {
+        lo = p.charCodeAt(i);
+        i++;
+      }
+      if (p[i] === '-' && p[i + 1] !== ']' && i + 1 < p.length) {
+        i++;
+        let hi: number;
+        if (p[i] === '\\') {
+          hi = (p[i + 1] ?? '').charCodeAt(0);
+          i += 2;
+        } else {
+          hi = p.charCodeAt(i);
+          i++;
+        }
+        addRange(c, lo, hi);
+      } else addRange(c, lo, lo);
+    }
+    i++; // ']'
+    return neg ? { ascii: c.ascii.map((x) => !x), other: true } : c;
+  };
+  /** Parses an alternation up to ')' or the end; returns its node. */
+  const parseAlt = (): Node => {
+    let set = emptySet();
+    let ambiguous = false;
+    let min = Infinity;
+    let branches = 0;
+    for (;;) {
+      const seq = parseSeq();
+      branches++;
+      set = unionSet(set, seq.set);
+      ambiguous = ambiguous || seq.ambiguous;
+      min = Math.min(min, seq.min);
+      if (p[i] === '|') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return { set, ambiguous: ambiguous || branches > 1, min: min === Infinity ? 0 : min };
+  };
+  const parseSeq = (): Node => {
+    let set = emptySet();
+    let ambiguous = false;
+    let min = 0;
+    // Open run of variable repeating atoms that can trade characters with each other: its characters + length.
+    let chain: { set: CharSet; count: number } | null = null;
+    while (i < p.length && p[i] !== '|' && p[i] !== ')') {
+      let atom: Node;
+      const ch = p[i]!;
+      if (ch === '^' || ch === '$') {
+        i++;
+        continue;
+      } else if (ch === '(') {
+        i++;
+        if (p[i] === '?') {
+          const look = p.slice(i, i + 3);
+          if (look.startsWith('?=') || look.startsWith('?!') || look === '?<=' || look === '?<!') {
+            unsafe = true;
+            return { set, ambiguous: true, min };
+          }
+          if (p[i + 1] === ':') i += 2;
+          else if (p[i + 1] === '<') {
+            const end = p.indexOf('>', i);
+            i = end + 1;
+          } else {
+            unsafe = true;
+            return { set, ambiguous: true, min };
+          }
+        }
+        atom = parseAlt();
+        i++; // ')'
+      } else if (ch === '[') {
+        atom = { set: parseClass(), ambiguous: false, min: 1 };
+      } else if (ch === '.') {
+        i++;
+        atom = { set: fullSet(), ambiguous: false, min: 1 };
+      } else if (ch === '\\') {
+        const e = p[i + 1] ?? '';
+        i += 2;
+        if (/[1-9]/.test(e) || e === 'k') {
+          unsafe = true; // back-reference
+          return { set, ambiguous: true, min };
+        }
+        if (e === 'b' || e === 'B') continue;
+        const cls = classEscape(e);
+        if (cls) atom = { set: cls, ambiguous: false, min: 1 };
+        else if (/[a-zA-Z0-9]/.test(e)) atom = { set: fullSet(), ambiguous: false, min: 1 };
+        else {
+          const c = emptySet();
+          addRange(c, e.charCodeAt(0), e.charCodeAt(0));
+          atom = { set: c, ambiguous: false, min: 1 };
+        }
+      } else {
+        i++;
+        const c = emptySet();
+        addRange(c, ch.charCodeAt(0), ch.charCodeAt(0));
+        atom = { set: c, ambiguous: false, min: 1 };
+      }
+      // Quantifier
+      let qmin = 1;
+      let qmax = 1;
+      const q = p[i];
+      if (q === '*' || q === '+' || q === '?') {
+        qmin = q === '+' ? 1 : 0;
+        qmax = q === '?' ? 1 : Infinity;
+        i++;
+      } else if (q === '{') {
+        const m = /^\{(\d+)(,(\d*))?\}/.exec(p.slice(i));
+        if (m) {
+          qmin = Number(m[1]);
+          qmax = m[2] === undefined ? qmin : m[3] === '' ? Infinity : Number(m[3]);
+          i += m[0].length;
+        }
+      }
+      if (p[i] === '?') i++; // lazy
+      const repeats = qmax > 1;
+      const variable = qmin !== qmax;
+      if (repeats && atom.ambiguous) unsafe = true;
+      const mandatory = atom.min * qmin > 0;
+      if (repeats && variable) {
+        const linked = !!chain && overlaps(chain.set, atom.set);
+        if (linked) {
+          // Two such atoms backtrack quadratically (bounded by REGEX_MAX_INPUT); three or more are refused.
+          chain = { set: unionSet(chain!.set, atom.set), count: chain!.count + 1 };
+          if (chain.count >= 3) unsafe = true;
+        } else if (mandatory || !chain) chain = { set: atom.set, count: 1 };
+        else chain = { set: unionSet(chain.set, atom.set), count: chain.count };
+      } else if (mandatory && !(chain && overlaps(chain.set, atom.set))) {
+        chain = null; // a mandatory, different character ends the run
+      }
+      set = unionSet(set, atom.set);
+      ambiguous = ambiguous || atom.ambiguous || variable;
+      min += atom.min * qmin;
+      if (unsafe) return { set, ambiguous, min };
+    }
+    return { set, ambiguous, min };
+  };
+  parseAlt();
+  return unsafe ? 'UNSAFE_PATTERN' : null;
+}
 
 /**
  * Structural save-time check of a schema: field types, unique keys (per level), option lists, regex safety, bounds,
@@ -488,8 +774,9 @@ export function checkSchema(input: unknown): SchemaIssue[] {
     else
       input.sections.forEach((s, i) => {
         const p = `sections.${i}`;
-        if (!isPlainObject(s) || typeof s.key !== 'string' || !KEY_RE.test(s.key)) {
-          issues.push({ path: `${p}.key`, code: 'INVALID_KEY' });
+        if (!isPlainObject(s) || !validKey(s.key)) {
+          const params = isPlainObject(s) ? keyIssue(s.key) : undefined;
+          issues.push({ path: `${p}.key`, code: 'INVALID_KEY', ...(params ? { params } : {}) });
           return;
         }
         sectionKeys.add(s.key);
@@ -508,8 +795,10 @@ export function checkSchema(input: unknown): SchemaIssue[] {
         return;
       }
       const f = raw as Field;
-      if (typeof f.key !== 'string' || !KEY_RE.test(f.key)) issues.push({ path: `${p}.key`, code: 'INVALID_KEY' });
-      else if (keys.has(f.key)) issues.push({ path: `${p}.key`, code: 'DUPLICATE_KEY', params: { key: f.key } });
+      if (!validKey(f.key)) {
+        const params = keyIssue(f.key);
+        issues.push({ path: `${p}.key`, code: 'INVALID_KEY', ...(params ? { params } : {}) });
+      } else if (keys.has(f.key)) issues.push({ path: `${p}.key`, code: 'DUPLICATE_KEY', params: { key: f.key } });
       else keys.add(f.key);
       if (!TYPES.has(f.type)) {
         issues.push({ path: `${p}.type`, code: 'UNKNOWN_TYPE', params: { type: f.type } });
@@ -521,14 +810,8 @@ export function checkSchema(input: unknown): SchemaIssue[] {
       if (f.section !== undefined && !sectionKeys.has(f.section))
         issues.push({ path: `${p}.section`, code: 'UNKNOWN_SECTION', params: { section: f.section } });
       if (f.regex !== undefined) {
-        if (typeof f.regex !== 'string' || f.regex.length > SCHEMA_LIMITS.maxRegex || NESTED_QUANTIFIER.test(f.regex))
-          issues.push({ path: `${p}.regex`, code: 'UNSAFE_PATTERN' });
-        else
-          try {
-            new RegExp(f.regex);
-          } catch {
-            issues.push({ path: `${p}.regex`, code: 'INVALID_PATTERN' });
-          }
+        const bad = patternIssue(f.regex);
+        if (bad) issues.push({ path: `${p}.regex`, code: bad });
       }
       if (CHOICE_TYPES.has(f.type)) {
         if (typeof f.options === 'string') {
@@ -559,26 +842,31 @@ export function checkSchema(input: unknown): SchemaIssue[] {
       if (typeof f.min === 'number' && typeof f.max === 'number' && f.min > f.max)
         issues.push({ path: `${p}.min`, code: 'MIN_GREATER_THAN_MAX' });
       if (f.type === 'repeat') {
+        if (
+          f.maxRows !== undefined &&
+          (typeof f.maxRows !== 'number' || f.maxRows < 1 || f.maxRows > SCHEMA_LIMITS.maxRepeatRows)
+        )
+          issues.push({ path: `${p}.maxRows`, code: 'INVALID_FIELD', params: { max: SCHEMA_LIMITS.maxRepeatRows } });
         if (depth >= SCHEMA_LIMITS.maxRepeatDepth) issues.push({ path: p, code: 'REPEAT_TOO_DEEP' });
         else if (!Array.isArray(f.fields) || !f.fields.length)
           issues.push({ path: `${p}.fields`, code: 'INVALID_FIELD' });
         else walk(f.fields, `${p}.fields`, depth + 1);
       }
     });
+    // Calculation / visibility cycles are checked on every level (repeat rows have their own scope).
+    for (const c of calculationCycles(fields as Field[]))
+      issues.push({ path: `${base}.${c.index}.expression`, code: 'CALCULATION_CYCLE', params: { field: c.key } });
+    for (const c of visibilityCycles(fields as Field[]))
+      issues.push({ path: `${base}.${c.index}.visibleIf`, code: 'VISIBILITY_CYCLE', params: { field: c.key } });
   };
   walk(input.fields, 'fields', 0);
-  for (const c of calculationCycles(input.fields as Field[]))
-    issues.push({ path: `fields.${c.index}.expression`, code: 'CALCULATION_CYCLE', params: { field: c.key } });
-  for (const c of visibilityCycles(input.fields as Field[]))
-    issues.push({ path: `fields.${c.index}.visibleIf`, code: 'VISIBILITY_CYCLE', params: { field: c.key } });
   if (count > SCHEMA_LIMITS.maxFields)
     issues.push({ path: 'fields', code: 'TOO_MANY_FIELDS', params: { max: SCHEMA_LIMITS.maxFields } });
   if (input.rules !== undefined) {
     if (!Array.isArray(input.rules)) issues.push({ path: 'rules', code: 'INVALID_SCHEMA' });
     else
       input.rules.forEach((r, i) => {
-        if (!isPlainObject(r) || typeof r.key !== 'string' || !KEY_RE.test(r.key))
-          issues.push({ path: `rules.${i}.key`, code: 'INVALID_KEY' });
+        if (!isPlainObject(r) || !validKey(r.key)) issues.push({ path: `rules.${i}.key`, code: 'INVALID_KEY' });
         else issues.push(...checkLogic(r.condition, `rules.${i}.condition`));
       });
   }
@@ -632,9 +920,9 @@ function calculationCycles(fields: Field[]): { index: number; key: string }[] {
 }
 
 /**
- * Fields whose visibility depends (through other fields' visibleIf / section visibleIf / calculated expressions)
- * on themselves. Such forms have no stable answer (hiding a value can show it again), so they are refused at save
- * time. A field whose visibleIf reads only its own value is allowed; pure calculation cycles are CALCULATION_CYCLE.
+ * Fields whose visibility depends (directly, or through other fields' visibleIf / section visibleIf / calculated
+ * expressions) on themselves. Such forms have no stable answer (hiding a value can show it again), so they are refused
+ * at save time; pure calculation cycles are CALCULATION_CYCLE.
  */
 function visibilityCycles(fields: Field[]): { index: number; key: string }[] {
   if (!Array.isArray(fields)) return [];
@@ -651,7 +939,8 @@ function visibilityCycles(fields: Field[]): { index: number; key: string }[] {
       ...referencedKeys(f.visibleIf),
       ...(typeof f.section === 'string' ? (sections.get(f.section) ?? []) : []),
     ]);
-    vis.delete(f.key);
+    // A field whose visibility reads its own value is a cycle too: once hidden, its value counts as absent, which
+    // would show it again (no stable answer, and clean would not be idempotent).
     visDeps.set(f.key, vis);
     const all = new Set<string>(vis);
     if (f.type === 'calculated') for (const k of referencedKeys(f.expression)) if (k !== f.key) all.add(k);
@@ -692,67 +981,125 @@ const flag = (logic: Logic, data: unknown, ctx: EngineContext): boolean | undefi
   }
 };
 
+/** Own property of a plain object (never an inherited member such as `constructor`). */
+const own = (o: Record<string, unknown>, k: string): unknown =>
+  Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+
 const valueFields = (fields: readonly Field[]) => fields.filter((f) => !LAYOUT_TYPES.has(f.type));
 
 function scopeData(values: Record<string, unknown>, ctx: EngineContext, parent?: Record<string, unknown>) {
   return { ...values, $ctx: ctx.data ?? {}, ...(parent ? { $parent: parent } : {}) };
 }
 
+/** Field names an expression reads at this level (`record.x` counts as `x`; `$ctx` / `$parent` are not fields). */
+function levelRefs(logic: Logic): Set<string> {
+  return referencedKeys(logic);
+}
+
 /**
- * Computes calculated fields (field order, up to 3 passes so forward references settle). `values` are the visible
- * inputs only: a value sent for a calculated key is never read (the server always recomputes).
+ * Calculated fields of one level in dependency order (topological over the keys their expressions read; ties and any
+ * left-over cycle — refused at save time — in field order).
+ */
+function calcOrder(fields: readonly Field[]): Field[] {
+  const calcFields = fields.filter((f) => f.type === 'calculated');
+  if (calcFields.length < 2) return calcFields;
+  const keys = new Set(calcFields.map((f) => f.key));
+  const deps = new Map(calcFields.map((f) => [f.key, [...levelRefs(f.expression)].filter((k) => keys.has(k) && k !== f.key)]));
+  const out: Field[] = [];
+  const done = new Set<string>();
+  let progress = true;
+  while (out.length < calcFields.length && progress) {
+    progress = false;
+    for (const f of calcFields) {
+      if (done.has(f.key)) continue;
+      if ((deps.get(f.key) ?? []).every((d) => done.has(d))) {
+        out.push(f);
+        done.add(f.key);
+        progress = true;
+      }
+    }
+  }
+  for (const f of calcFields) if (!done.has(f.key)) out.push(f);
+  return out;
+}
+
+/**
+ * Computes calculated fields once, in dependency order (a calculation reading another one sees its value whatever the
+ * field order). `values` are the visible inputs only: a value sent for a calculated key is never read (the server
+ * always recomputes). Hidden calculated fields are not computed: they count as absent like any hidden value.
  */
 function calculate(
   fields: readonly Field[],
   values: Record<string, unknown>,
   ctx: EngineContext,
-  parent?: Record<string, unknown>,
+  parent: Record<string, unknown> | undefined,
+  hidden: ReadonlySet<string>,
 ) {
   const calc: Record<string, unknown> = {};
-  const calcFields = fields.filter((f) => f.type === 'calculated');
-  if (!calcFields.length) return calc;
-  for (let pass = 0; pass < 3; pass++) {
-    let changed = false;
-    for (const f of calcFields) {
-      let v: unknown;
-      try {
-        v = applyLogic(f.expression, scopeData({ ...values, ...calc }, ctx, parent), ctx);
-      } catch {
-        v = null;
-      }
-      if (typeof v === 'number' && !Number.isFinite(v)) v = null;
-      if (typeof v === 'number' && typeof f.step === 'number' && f.step > 0) v = roundTo(v, f.step);
-      if (v === undefined) v = null;
-      if (calc[f.key] !== v) {
-        calc[f.key] = v;
-        changed = true;
-      }
+  for (const f of calcOrder(fields)) {
+    if (hidden.has(f.key)) continue;
+    let v: unknown;
+    try {
+      v = applyLogic(f.expression, scopeData({ ...values, ...calc }, ctx, parent), ctx);
+    } catch {
+      v = null;
     }
-    if (!changed) break;
+    if (typeof v === 'number' && !Number.isFinite(v)) v = null;
+    if (typeof v === 'number' && typeof f.step === 'number' && f.step > 0) v = roundTo(v, f.step);
+    if (v === undefined) v = null;
+    calc[f.key] = v;
   }
   return calc;
 }
 
 function roundTo(v: number, step: number): number {
-  const decimals = Math.max(0, Math.min(10, Math.ceil(-Math.log10(step))));
+  const decimals = Math.max(0, Math.min(10, decimalsOf(step)));
   return Number((Math.round(v / step) * step).toFixed(decimals));
 }
 
-/** Inputs of one level seen by conditions / calculations: schema value fields only, hidden ones removed. */
+/** Digits after the decimal point of a number as JavaScript prints it (1e-7 → 7, 0.01 → 2, 1234567.89 → 2). */
+function decimalsOf(n: number): number {
+  const t = String(Math.abs(n));
+  const e = /e-(\d+)$/.exec(t);
+  if (e) {
+    const mant = t.slice(0, t.indexOf('e'));
+    return Number(e[1]) + (mant.includes('.') ? mant.length - mant.indexOf('.') - 1 : 0);
+  }
+  return t.includes('.') ? t.length - t.indexOf('.') - 1 : 0;
+}
+
+/** Is `v` a whole multiple of `step`? Compared as scaled integers (0.1 + 0.2 style float noise never fails it). */
+export function isStepMultiple(v: number, step: number): boolean {
+  const d = Math.max(decimalsOf(v), decimalsOf(step));
+  if (decimalsOf(v) > decimalsOf(step)) return false;
+  const scale = 10 ** d;
+  const a = Math.round(v * scale);
+  const b = Math.round(step * scale);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || b === 0) {
+    const q = v / step;
+    return Math.abs(q - Math.round(q)) <= 1e-9 * Math.max(1, Math.abs(q));
+  }
+  return a % b === 0;
+}
+
+/**
+ * Inputs of one level seen by conditions / calculations: schema value fields only, hidden ones removed, unanswered
+ * values (null / '') absent — exactly what `clean` keeps, so raw and cleaned values evaluate the same.
+ */
 function inputsOf(fields: readonly Field[], values: Record<string, unknown>, hidden: ReadonlySet<string>) {
   const out: Record<string, unknown> = {};
   for (const f of valueFields(fields)) {
     if (f.type === 'calculated' || hidden.has(f.key)) continue;
-    const v = values[f.key];
-    if (v !== undefined) out[f.key] = v;
+    const v = own(values, f.key);
+    if (v !== undefined && v !== null && v !== '') out[f.key] = v;
   }
   return out;
 }
 
 /**
- * Visibility of one level. A hidden field's value counts as absent in every condition, so visibility is iterated to a
- * fixed point (bounded by the field count): hiding A can hide B that depends on A, and the result is the same whether
- * the hidden values were sent or already stripped (`clean` is stable under re-evaluation).
+ * Visibility of one level. A hidden field's value (calculated ones included) counts as absent in every condition, so
+ * visibility is iterated to a fixed point (bounded by the field count): hiding A can hide B that depends on A, and the
+ * result is the same whether the hidden values were sent or already stripped (`clean` is stable under re-evaluation).
  */
 function visibilityOf(
   fields: readonly Field[],
@@ -761,13 +1108,14 @@ function visibilityOf(
   sections: Map<string, Logic>,
   parent: Record<string, unknown> | undefined,
 ) {
-  let hidden = new Set<string>();
+  // Statically hidden fields (and sections) are hidden from the first pass on.
+  let hidden = new Set<string>(fields.filter((f) => f.hidden).map((f) => f.key));
   let calc: Record<string, unknown> = {};
   let data: Record<string, unknown> = {};
   let visible = new Map<string, boolean>();
   for (let pass = 0; pass <= fields.length; pass++) {
     const inputs = inputsOf(fields, values, hidden);
-    calc = calculate(fields, inputs, ctx, parent);
+    calc = calculate(fields, inputs, ctx, parent, hidden);
     data = scopeData({ ...inputs, ...calc }, ctx, parent);
     const sectionVisible = new Map<string, boolean>();
     const sectionOf = (key: string): boolean => {
@@ -787,14 +1135,50 @@ function visibilityOf(
     );
     const next = new Set(fields.filter((f) => visible.get(f.key) === false).map((f) => f.key));
     if (next.size === hidden.size && [...next].every((k) => hidden.has(k))) break;
+    if (exhausted(ctx)) break;
     hidden = next;
   }
   return { visible, calc, data };
 }
 
+const exhausted = (ctx: EngineContext) => !!ctx.budget && ctx.budget.left < 0;
+/** The caller's context with a fresh step budget when it has none (one budget per engine call). */
+const withBudget = (ctx: EngineContext): EngineContext => (ctx.budget ? ctx : { ...ctx, budget: { left: EVAL_BUDGET } });
+
+/**
+ * Size checks done BEFORE any expression runs (cheap, so an oversized payload never costs CPU): a multiselect /
+ * multiple lookup holds ≤ `SCHEMA_LIMITS.maxListItems` items, a repeat group ≤ `SCHEMA_LIMITS.maxRepeatRows` rows
+ (its own `maxRows` is checked by validate as usual); repeat rows recursively. Errors are MAX (kind count / rows).
+ */
+export function sizeErrors(schema: FormSchema, values: Record<string, unknown>): FieldError[] {
+  const errors: FieldError[] = [];
+  const level = (fields: readonly Field[], vals: Record<string, unknown>, base: string) => {
+    for (const f of valueFields(fields)) {
+      const v = own(vals, f.key);
+      if (!Array.isArray(v)) continue;
+      const path = join(base, f.key);
+      if (f.type === 'repeat') {
+        const limit = SCHEMA_LIMITS.maxRepeatRows;
+        if (v.length > limit) {
+          errors.push({ path, code: 'MAX', params: { kind: 'rows', limit } });
+          continue;
+        }
+        v.forEach((row, i) => {
+          if (isPlainObject(row)) level(f.fields ?? [], row, `${path}.${i}`);
+        });
+      } else if (v.length > SCHEMA_LIMITS.maxListItems) {
+        errors.push({ path, code: 'MAX', params: { kind: 'count', limit: SCHEMA_LIMITS.maxListItems } });
+      }
+    }
+  };
+  level(schema.fields, values, '');
+  return errors;
+}
+
 /**
  * Visibility / required / read-only / calculated values of every field path, plus the validation errors
- * (same as `validate`). Paths: `key`, repeat rows `key.0.child`.
+ * (same as `validate`). Paths: `key`, repeat rows `key.0.child`. Oversized lists → only the MAX errors of
+ * `sizeErrors`; a form whose expressions need more than `EVAL_BUDGET` steps → error TOO_COMPLEX (path '').
  */
 export function evaluate(
   schema: FormSchema,
@@ -802,11 +1186,17 @@ export function evaluate(
   ctx: EngineContext = {},
 ): Evaluation {
   const out: Evaluation = { visible: {}, required: {}, readOnly: {}, calculated: {}, errors: [] };
+  const sized = sizeErrors(schema, values);
+  if (sized.length) {
+    out.errors = sized;
+    return out;
+  }
+  const c = withBudget(ctx);
   const sections = new Map<string, Logic>();
   for (const s of schema.sections ?? []) sections.set(s.key, s.visibleIf);
-  const data = evalLevel(schema.fields, values, ctx, '', out, sections, undefined);
+  const data = evalLevel(schema.fields, values, c, '', out, sections, undefined);
   for (const r of schema.rules ?? []) {
-    const ok = flag(r.condition, data, ctx);
+    const ok = flag(r.condition, data, c);
     if (ok === false) {
       const firstVisible = (r.fields ?? []).find((k) => out.visible[k] !== false);
       if (r.fields?.length && firstVisible === undefined) continue; // every field of the rule hidden → skipped
@@ -817,6 +1207,7 @@ export function evaluate(
       });
     }
   }
+  if (exhausted(c)) out.errors.push({ path: '', code: 'TOO_COMPLEX', params: { limit: EVAL_BUDGET } });
   return out;
 }
 
@@ -841,7 +1232,7 @@ function evalLevel(
     out.readOnly[path] = readOnly;
     out.required[path] = required;
     if (!visible || f.type === 'calculated') continue;
-    const v = values[f.key];
+    const v = own(values, f.key);
     if (isEmpty(v)) {
       // Required wins; an optional repeat sent as [] still has to meet minRows. false is a value (checkbox).
       if (required) out.errors.push({ path, code: 'REQUIRED' });
@@ -902,6 +1293,46 @@ function bounds(v: number | string, f: Field, kind: string): ValueError | null {
   return null;
 }
 
+/** Bounds of time / datetime values compared as numbers (seconds of the day / epoch ms); bad bounds are ignored. */
+function instantBounds(v: number, f: Field, kind: string, parse: (s: string) => number): ValueError | null {
+  const lo = typeof f.min === 'string' ? parse(f.min) : NaN;
+  const hi = typeof f.max === 'string' ? parse(f.max) : NaN;
+  if (!Number.isNaN(lo) && v < lo) return { code: 'MIN', params: { kind, limit: f.min } };
+  if (!Number.isNaN(hi) && v > hi) return { code: 'MAX', params: { kind, limit: f.max } };
+  return null;
+}
+const timeSeconds = (t: string): number => {
+  const m = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] ?? 0) : NaN;
+};
+
+const nativePatterns = new Map<string, RegExp | null>();
+/**
+ * Tests a field pattern: true / false, or undefined when it is not checked here (unsafe pattern without a safe engine).
+ * Patterns are anchored (`^(?:…)$`).
+ */
+function testPattern(pattern: string, v: string, ctx: EngineContext): boolean | undefined {
+  const anchored = `^(?:${pattern})$`;
+  if (ctx.regex) {
+    const re = ctx.regex(anchored);
+    return re ? re.test(v) : false;
+  }
+  let re = nativePatterns.get(anchored);
+  if (re === undefined) {
+    re = null;
+    if (patternIssue(pattern) === null) {
+      try {
+        re = new RegExp(anchored);
+      } catch {
+        re = null;
+      }
+    }
+    if (nativePatterns.size > 500) nativePatterns.clear();
+    nativePatterns.set(anchored, re);
+  }
+  return re ? re.test(v) : undefined;
+}
+
 function lengthBounds(s: string, f: Field): ValueError | null {
   if (typeof f.minLength === 'number' && s.length < f.minLength)
     return { code: 'MIN', params: { kind: 'length', limit: f.minLength } };
@@ -924,13 +1355,9 @@ function checkValue(f: Field, v: unknown, ctx: EngineContext): ValueError | null
       const l = lengthBounds(v, f);
       if (l) return l;
       if (f.regex) {
-        let re: RegExp | null = null;
-        try {
-          re = new RegExp(`^(?:${f.regex})$`);
-        } catch {
-          re = null;
-        }
-        if (re && !re.test(v)) return { code: 'PATTERN' };
+        if (v.length > REGEX_MAX_INPUT) return { code: 'MAX', params: { kind: 'length', limit: REGEX_MAX_INPUT } };
+        const ok = testPattern(f.regex, v, ctx);
+        if (ok === false) return { code: 'PATTERN' };
       }
       return null;
     }
@@ -947,10 +1374,8 @@ function checkValue(f: Field, v: unknown, ctx: EngineContext): ValueError | null
         if (v > max) return { code: 'MAX', params: { kind: 'value', limit: max } };
         return null;
       }
-      if (typeof f.step === 'number' && f.step > 0) {
-        const q = v / f.step;
-        if (Math.abs(q - Math.round(q)) > 1e-9) return { code: 'TYPE', params: { expected: 'step', step: f.step } };
-      }
+      if (typeof f.step === 'number' && f.step > 0 && !isStepMultiple(v, f.step))
+        return { code: 'TYPE', params: { expected: 'step', step: f.step } };
       return bounds(v, f, 'value');
     }
     case 'date':
@@ -958,10 +1383,11 @@ function checkValue(f: Field, v: unknown, ctx: EngineContext): ValueError | null
       return bounds(v, f, 'date');
     case 'time':
       if (typeof v !== 'string' || !TIME_RE.test(v)) return type('time');
-      return bounds(v, f, 'time');
+      return instantBounds(timeSeconds(v), f, 'time', timeSeconds);
     case 'datetime':
       if (typeof v !== 'string' || !DATETIME_RE.test(v) || Number.isNaN(Date.parse(v))) return type('datetime');
-      return bounds(v, f, 'datetime');
+      // Compared as instants: 10:00+05:30 is before 05:00Z.
+      return instantBounds(Date.parse(v), f, 'datetime', (x) => Date.parse(x));
     case 'dropdown':
     case 'radio': {
       if (typeof v !== 'string') return type('string');
@@ -1039,13 +1465,25 @@ export function clean(
   values: Record<string, unknown> = {},
   ctx: EngineContext = {},
 ): Record<string, unknown> {
+  // Oversized lists: no expression runs; only known keys are kept (validate reports the MAX errors).
+  if (sizeErrors(schema, values).length) {
+    const out: Record<string, unknown> = {};
+    for (const f of valueFields(schema.fields)) {
+      const v = own(values, f.key);
+      if (v !== undefined && v !== null && v !== '' && f.type !== 'calculated') out[f.key] = v;
+    }
+    return out;
+  }
   // Dropping a hidden value can hide another field (visibleIf on the dropped value, or on a calculated field that
-  // used it): repeat until nothing changes. Each pass only removes values, so this ends (bounded by the field count).
-  let current = cleanOnce(schema, values, ctx);
-  for (let i = 0; i < 64; i++) {
-    const next = cleanOnce(schema, current, ctx);
-    if (stableJson(next) === stableJson(current)) return next;
-    current = next;
+  // used it): repeat while visibility changes. Each pass only removes values, so this ends (bounded by the field
+  // count); one step budget for the whole call.
+  const c = withBudget(ctx);
+  let { cleaned: current, visible } = cleanOnce(schema, values, c);
+  for (let i = 0; i < 64 && !exhausted(c); i++) {
+    const next = cleanOnce(schema, current, c);
+    if (stableJson(next.visible) === stableJson(visible)) return next.cleaned;
+    current = next.cleaned;
+    visible = next.visible;
   }
   return current;
 }
@@ -1056,7 +1494,11 @@ function stableJson(v: unknown): string {
   );
 }
 
-function cleanOnce(schema: FormSchema, values: Record<string, unknown>, ctx: EngineContext): Record<string, unknown> {
+function cleanOnce(
+  schema: FormSchema,
+  values: Record<string, unknown>,
+  ctx: EngineContext,
+): { cleaned: Record<string, unknown>; visible: Record<string, boolean> } {
   const ev = evaluate(schema, values, ctx);
   const level = (fields: readonly Field[], vals: Record<string, unknown>, base: string): Record<string, unknown> => {
     const out: Record<string, unknown> = {};
@@ -1068,9 +1510,12 @@ function cleanOnce(schema: FormSchema, values: Record<string, unknown>, ctx: Eng
         if (c !== undefined && c !== null) out[f.key] = c;
         continue;
       }
-      const v = vals[f.key];
-      // Missing values are dropped: undefined, null and '' all mean "not answered" (never stored as a value).
+      const v = own(vals, f.key);
+      // Missing values are dropped: undefined, null and '' all mean "not answered" (never stored as a value); so is []
+      // for a field whose value is not a list.
       if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v) && !v.length && !LIST_TYPES.has(f.type) && !(f.type === 'lookup' && f.lookup?.multiple))
+        continue;
       if (f.type === 'repeat' && Array.isArray(v)) {
         out[f.key] = (v as unknown[]).map((row, i) =>
           isPlainObject(row) ? level(f.fields ?? [], row, `${path}.${i}`) : row,
@@ -1079,7 +1524,65 @@ function cleanOnce(schema: FormSchema, values: Record<string, unknown>, ctx: Eng
     }
     return out;
   };
-  return level(schema.fields, values, '');
+  return { cleaned: level(schema.fields, values, ''), visible: ev.visible };
+}
+
+/**
+ * Server-side read-only check (contract §11.1): `changes` = the values the client sent (a create's values, or an
+ * update's patch — `null` clears a key), `stored` = the values before the change (a create: `defaults(schema)`).
+ * readOnly / readOnlyIf are evaluated on the STORED values with `ctx` (so `$ctx.state` etc. apply); every read-only
+ * value path (calculated fields excluded — always recomputed) whose value would change → READ_ONLY. New repeat rows:
+ * their statically read-only children must be absent or equal to their default. `locked` adds keys the server locks
+ * (state policy / approved values) with `params.reason`.
+ */
+export function readOnlyViolations(
+  schema: FormSchema,
+  changes: Record<string, unknown>,
+  stored: Record<string, unknown>,
+  ctx: EngineContext = {},
+  locked: ReadonlyMap<string, string> = new Map(),
+): FieldError[] {
+  const errors: FieldError[] = [];
+  const touched = Object.keys(changes);
+  if (!touched.length) return errors;
+  const after: Record<string, unknown> = { ...stored };
+  for (const k of touched) {
+    const v = changes[k];
+    if (v === null || v === undefined) delete after[k];
+    else after[k] = v;
+  }
+  const same = (a: unknown, b: unknown) =>
+    stableJson(a === null || a === '' ? undefined : a) === stableJson(b === null || b === '' ? undefined : b);
+  const ev = evaluate(schema, stored, ctx);
+  const fields = fieldIndex(schema);
+  for (const k of touched) {
+    const f = fields.get(k);
+    if (!f || f.type === 'calculated') continue;
+    const reason = locked.get(k);
+    if (reason !== undefined && !same(own(stored, k), own(after, k))) {
+      errors.push({ path: k, code: 'READ_ONLY', params: { reason } });
+      continue;
+    }
+    if (ev.readOnly[k] && !same(own(stored, k), own(after, k))) {
+      errors.push({ path: k, code: 'READ_ONLY' });
+      continue;
+    }
+    if (f.type !== 'repeat') continue;
+    const before = Array.isArray(own(stored, k)) ? (own(stored, k) as unknown[]) : [];
+    const rows = Array.isArray(own(after, k)) ? (own(after, k) as unknown[]) : [];
+    rows.forEach((row, i) => {
+      if (!isPlainObject(row)) return;
+      for (const child of valueFields(f.fields ?? [])) {
+        if (child.type === 'calculated') continue;
+        const path = `${k}.${i}.${child.key}`;
+        const prevRow = isPlainObject(before[i]) ? (before[i]) : null;
+        const ro = prevRow ? ev.readOnly[path] : !!child.readOnly;
+        const was = prevRow ? own(prevRow, child.key) : child.default;
+        if (ro && !same(was, own(row, child.key))) errors.push({ path, code: 'READ_ONLY' });
+      }
+    });
+  }
+  return errors;
 }
 
 /** Default values of a new form (field `default`; checkbox false; multiselect / repeat empty). */
@@ -1281,6 +1784,8 @@ export type Fixture = {
   schema: unknown;
   values: Record<string, unknown>;
   ctx?: { today?: string; data?: Record<string, unknown>; options?: Record<string, string[]> };
+  /** Stored values before the change: `values` are then the client's changes, checked with readOnlyViolations */
+  stored?: Record<string, unknown>;
   expected: {
     visible?: Record<string, boolean>;
     required?: Record<string, boolean>;
@@ -1289,6 +1794,8 @@ export type Fixture = {
     errors?: { path: string; code: ErrorCode }[];
     cleaned?: Record<string, unknown>;
     schemaIssues?: string[];
+    /** readOnlyViolations(schema, values, stored ?? defaults(schema), ctx) as "path:CODE" */
+    readOnlyErrors?: string[];
   };
 };
 
@@ -1305,8 +1812,19 @@ export function runFixture(fx: Fixture): string[] {
     return diffs;
   }
   const schema = migrate(fx.schema);
+  // Every fixture schema (migrated ones included) must be one the studio would save.
+  const issues = checkSchema(schema);
+  if (issues.length) diffs.push(`schema has issues: ${JSON.stringify(issues)}`);
   const opts = fx.ctx?.options ?? {};
   const ctx: EngineContext = { today: fx.ctx?.today, data: fx.ctx?.data, optionsFor: (src) => opts[src] };
+  if (fx.expected.readOnlyErrors) {
+    const got = readOnlyViolations(schema, fx.values, fx.stored ?? defaults(schema), ctx)
+      .map((e) => `${e.path}:${e.code}`)
+      .sort();
+    const want = [...fx.expected.readOnlyErrors].sort();
+    if (JSON.stringify(got) !== JSON.stringify(want))
+      diffs.push(`readOnlyErrors: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+  }
   const ev = evaluate(schema, fx.values, ctx);
   for (const k of ['visible', 'required', 'readOnly', 'calculated'] as const) {
     const want = fx.expected[k];
