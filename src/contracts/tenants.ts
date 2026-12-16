@@ -106,6 +106,45 @@ export const TemplateBundle = z
         }),
       )
       .default([]),
+    /** Phase 7: organization settings + calendars (shifts, weekly offs) copied into a new organization */
+    orgSetup: z
+      .object({
+        settings: z.record(z.string(), z.unknown()).default({}),
+        calendars: z
+          .array(
+            z.object({
+              code: z.string().min(1).max(64),
+              name: z.string().min(1).max(120),
+              labels: LanguageLabels.default({}),
+              isDefault: z.boolean().default(false),
+              shifts: z
+                .array(
+                  z.object({
+                    code: z.string().min(1).max(64),
+                    name: z.string().min(1).max(120),
+                    labels: LanguageLabels.default({}),
+                    startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+                    endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+                    graceMinutes: z.number().int().min(0).default(0),
+                    breakMinutes: z.number().int().min(0).default(0),
+                    isDefault: z.boolean().default(false),
+                  }),
+                )
+                .default([]),
+              weeklyOffs: z
+                .array(
+                  z.object({
+                    weekday: z.number().int().min(1).max(7),
+                    weeks: z.array(z.number().int().min(1).max(5)).default([]),
+                    halfDay: z.boolean().default(false),
+                  }),
+                )
+                .default([]),
+            }),
+          )
+          .default([]),
+      })
+      .optional(),
     workflows: z
       .array(
         z.object({

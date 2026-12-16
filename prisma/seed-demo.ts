@@ -21,6 +21,7 @@ import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
+import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -322,6 +323,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       update: {},
     });
   }
+
+  // Phase 7: settings row + the default calendar (GENERAL shift, Sunday off) — the STANDARD bundle defaults.
+  await applyOrgSetup(prisma, tenantId, undefined);
 
   const customerIds: string[] = [];
   const n = input.customers ?? CUSTOMERS.length;

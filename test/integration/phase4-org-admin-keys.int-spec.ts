@@ -31,6 +31,21 @@ const LATER_KEYS = new Set([
   'form.submission.view',
   'form.submission.create',
   'approval.request.bulk_act',
+  // Phase 7 (migration 20261227100000)
+  'org.calendar.view',
+  'employee.record.transfer',
+  'team.record.view',
+  'team.record.manage',
+  'customer.record.import',
+  'customer.record.reassign',
+  'customer.record.deactivate',
+  'customer.duplicate.review',
+  'territory.boundary.manage',
+  'geofence.record.view',
+  'geofence.record.manage',
+  'beat.record.view',
+  'beat.record.manage',
+  'beat.assignment.manage',
 ]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),

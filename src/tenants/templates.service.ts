@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { applyOrgSetup } from '../org-setup/org-defaults.js';
 import type { z } from 'zod';
 import { TemplateBundle, type TemplateCreateRequest, type TemplateUpdateRequest } from '../contracts/tenants.js';
 import { AppError } from '../common/errors/app-error.js';
@@ -216,6 +217,7 @@ export class TemplatesService {
         });
       }
     }
+    await applyOrgSetup(tx, tenantId, bundle.orgSetup);
     for (const w of bundle.workflows) {
       await tx.workflowDefinition.create({
         data: {

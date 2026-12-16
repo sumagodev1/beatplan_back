@@ -7,6 +7,13 @@ import { APP_CONFIG } from './config/config.module.js';
 import type { AppConfig } from './config/config.schema.js';
 
 export const API_PREFIX = 'api/v1';
+export const IMPORT_UPLOAD_TYPES = [
+  'text/csv',
+  'application/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/octet-stream',
+];
+export const IMPORT_UPLOAD_LIMIT = '30mb';
 
 /** `Cache-Control: no-store` + `Pragma: no-cache` (HTTP/1.0 caches) on every response, set before any handler runs. */
 export function noStore(_req: unknown, res: { setHeader(name: string, value: string): unknown }, next: () => void) {
@@ -24,6 +31,9 @@ export function configureApp(app: INestApplication): AppConfig {
   // spoofed. Behind a reverse proxy set TRUST_PROXY to the hop count or the proxy addresses (validated config).
   express.set('trust proxy', config.TRUST_PROXY);
   express.useBodyParser('json', { limit: '1mb' });
+  // Bulk import uploads (PHASE7_CONTRACT §2): the file is the raw request body (CSV / XLSX), parsed only for these
+  // content types; the import routes refuse anything else. Other routes never read a raw body.
+  express.useBodyParser('raw', { type: IMPORT_UPLOAD_TYPES, limit: IMPORT_UPLOAD_LIMIT });
   app.use(requestContextMiddleware);
   app.use(httpLogger);
   app.use(helmet());

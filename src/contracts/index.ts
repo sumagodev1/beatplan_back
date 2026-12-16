@@ -18,3 +18,4 @@ export * from './platform-admin.js';
 export * from './rbac.js';
 export * from './policy.js';
 export * from './hierarchy.js';
+export * from './org-setup.js';

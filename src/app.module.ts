@@ -36,6 +36,8 @@ import { EntitiesModule } from './entities/entities.module.js';
 import { FormsModule } from './forms/forms.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
+import { OrgSetupModule } from './org-setup/org-setup.module.js';
+import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
 @Module({
@@ -51,6 +53,8 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     FormsModule,
     WorkflowsModule,
     ApprovalsModule,
+    OrgSetupModule,
+    ImportsModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

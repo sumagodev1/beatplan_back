@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
 import { MASTER_DEFAULTS, TERM_CATALOGUE } from './seed-masters.js';
+import { ORG_SETUP_DEFAULTS } from './seed-org.js';
 import { seedPolicyFields } from './seed-policy.js';
 import { DEFAULT_WORKFLOWS, VISIT_WORKFLOW_LABELS } from './seed-workflows.js';
 import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
@@ -268,6 +269,7 @@ export const STANDARD_TEMPLATE_BUNDLE = {
       ...(v.metadata ? { metadata: v.metadata } : {}),
     })),
   })),
+  orgSetup: ORG_SETUP_DEFAULTS,
   workflows: [
     { key: 'visit', labels: VISIT_WORKFLOW_LABELS, definition: VISIT_WORKFLOW },
     ...DEFAULT_WORKFLOWS.map((w) => ({ key: w.key, labels: w.labels, definition: w.definition })),
@@ -409,6 +411,7 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
     masters?: { key: string }[];
     terminology?: { key: string }[];
     workflows?: { key: string }[];
+    orgSetup?: unknown;
   };
   const masters = bundle.masters ?? [];
   const terminology = bundle.terminology ?? [];
@@ -416,7 +419,8 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
   const addM = STANDARD_TEMPLATE_BUNDLE.masters.filter((m) => !masters.some((x) => x.key === m.key));
   const addT = STANDARD_TEMPLATE_BUNDLE.terminology.filter((m) => !terminology.some((x) => x.key === m.key));
   const addW = STANDARD_TEMPLATE_BUNDLE.workflows.filter((m) => !workflows.some((x) => x.key === m.key));
-  if (!addM.length && !addT.length && !addW.length) return;
+  const addOrgSetup = bundle.orgSetup === undefined;
+  if (!addM.length && !addT.length && !addW.length && !addOrgSetup) return;
   await prisma.tenantTemplate.update({
     where: { key: 'STANDARD' },
     data: {
@@ -425,6 +429,7 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
         masters: [...masters, ...addM],
         terminology: [...terminology, ...addT],
         workflows: [...workflows, ...addW],
+        ...(addOrgSetup ? { orgSetup: STANDARD_TEMPLATE_BUNDLE.orgSetup } : {}),
       } as never,
     },
   });

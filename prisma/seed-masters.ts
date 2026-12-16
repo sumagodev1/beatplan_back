@@ -28,6 +28,129 @@ const v = (code: string, sort: number, labels: L3, extra: Omit<MasterValueSeed, 
   ...extra,
 });
 
+/**
+ * Phase 7 lists (PHASE7_CONTRACT §0: departments, designations, grades, employment types, holiday types, customer
+ * types, priorities, customer statuses, verification reasons, duplicate-override reasons are master lists). Appended
+ * after the Phase 6 lists so existing sort orders never move.
+ */
+export const PHASE7_MASTERS: MasterListSeed[] = [
+  {
+    key: 'department',
+    labels: L('Department', 'विभाग', 'विभाग'),
+    values: [
+      v('SALES', 1, L('Sales', 'बिक्री', 'विक्री')),
+      v('MARKETING', 2, L('Marketing', 'मार्केटिंग', 'मार्केटिंग')),
+      v('OPERATIONS', 3, L('Operations', 'संचालन', 'कामकाज')),
+      v('SERVICE', 4, L('Service', 'सेवा', 'सेवा')),
+      v('HR', 5, L('Human resources', 'मानव संसाधन', 'मनुष्यबळ')),
+      v('FINANCE', 6, L('Finance', 'वित्त', 'वित्त')),
+      v('ADMIN', 7, L('Administration', 'प्रशासन', 'प्रशासन')),
+    ],
+  },
+  {
+    key: 'designation',
+    labels: L('Designation', 'पदनाम', 'पदनाम'),
+    values: [
+      v('SALES_EXECUTIVE', 1, L('Sales executive', 'सेल्स एग्जीक्यूटिव', 'सेल्स एक्झिक्युटिव्ह')),
+      v('SENIOR_SALES_EXECUTIVE', 2, L('Senior sales executive', 'सीनियर सेल्स एग्जीक्यूटिव', 'वरिष्ठ सेल्स एक्झिक्युटिव्ह')),
+      v('MERCHANDISER', 3, L('Merchandiser', 'मर्चेंडाइज़र', 'मर्चेंडायझर')),
+      v('TEAM_LEADER', 4, L('Team leader', 'टीम लीडर', 'टीम लीडर')),
+      v('AREA_MANAGER', 5, L('Area sales manager', 'एरिया सेल्स मैनेजर', 'एरिया सेल्स व्यवस्थापक')),
+      v('REGIONAL_MANAGER', 6, L('Regional manager', 'क्षेत्रीय प्रबंधक', 'प्रादेशिक व्यवस्थापक')),
+      v('ZONAL_HEAD', 7, L('Zonal head', 'ज़ोनल हेड', 'विभाग प्रमुख')),
+      v('HR_EXECUTIVE', 8, L('HR executive', 'एचआर एग्जीक्यूटिव', 'एचआर एक्झिक्युटिव्ह')),
+      v('ADMINISTRATOR', 9, L('Administrator', 'प्रशासक', 'प्रशासक')),
+    ],
+  },
+  {
+    key: 'grade',
+    labels: L('Grade', 'ग्रेड', 'श्रेणी'),
+    values: [
+      v('G1', 1, L('Grade 1', 'ग्रेड 1', 'श्रेणी 1')),
+      v('G2', 2, L('Grade 2', 'ग्रेड 2', 'श्रेणी 2')),
+      v('G3', 3, L('Grade 3', 'ग्रेड 3', 'श्रेणी 3')),
+      v('G4', 4, L('Grade 4', 'ग्रेड 4', 'श्रेणी 4')),
+      v('G5', 5, L('Grade 5', 'ग्रेड 5', 'श्रेणी 5')),
+    ],
+  },
+  {
+    key: 'employment_type',
+    labels: L('Employment type', 'रोज़गार का प्रकार', 'रोजगाराचा प्रकार'),
+    values: [
+      v('PERMANENT', 1, L('Permanent', 'स्थायी', 'कायम')),
+      v('PROBATION', 2, L('Probation', 'परिवीक्षा', 'परिविक्षा')),
+      v('CONTRACT', 3, L('Contract', 'अनुबंध', 'करार')),
+      v('INTERN', 4, L('Intern', 'इंटर्न', 'इंटर्न')),
+    ],
+  },
+  {
+    key: 'holiday_type',
+    labels: L('Holiday type', 'छुट्टी का प्रकार', 'सुट्टीचा प्रकार'),
+    values: [
+      v('NATIONAL', 1, L('National holiday', 'राष्ट्रीय अवकाश', 'राष्ट्रीय सुट्टी'), { color: '#DC2626' }),
+      v('FESTIVAL', 2, L('Festival', 'त्योहार', 'सण'), { color: '#EA580C' }),
+      v('REGIONAL', 3, L('Regional holiday', 'क्षेत्रीय अवकाश', 'प्रादेशिक सुट्टी'), { color: '#2563EB' }),
+      v('COMPANY', 4, L('Company holiday', 'कंपनी अवकाश', 'कंपनी सुट्टी'), { color: '#0F766E' }),
+    ],
+  },
+  {
+    key: 'customer_type',
+    labels: L('Customer type', 'ग्राहक का प्रकार', 'ग्राहकाचा प्रकार'),
+    values: [
+      v('RETAILER', 1, L('Retailer', 'रिटेलर', 'किरकोळ विक्रेता')),
+      v('WHOLESALER', 2, L('Wholesaler', 'थोक विक्रेता', 'घाऊक विक्रेता')),
+      v('DISTRIBUTOR', 3, L('Distributor', 'वितरक', 'वितरक')),
+      v('MODERN_TRADE', 4, L('Modern trade', 'मॉडर्न ट्रेड', 'मॉडर्न ट्रेड')),
+      v('INSTITUTION', 5, L('Institution', 'संस्थान', 'संस्था')),
+      v('OTHER', 9, L('Other', 'अन्य', 'इतर')),
+    ],
+  },
+  {
+    key: 'priority',
+    labels: L('Priority', 'प्राथमिकता', 'प्राधान्य'),
+    values: [
+      v('HIGH', 1, L('High', 'उच्च', 'उच्च'), { color: '#DC2626' }),
+      v('MEDIUM', 2, L('Medium', 'मध्यम', 'मध्यम'), { color: '#D97706' }),
+      v('LOW', 3, L('Low', 'निम्न', 'कमी'), { color: '#16A34A' }),
+    ],
+  },
+  {
+    key: 'customer_status',
+    labels: L('Customer status', 'ग्राहक स्थिति', 'ग्राहक स्थिती'),
+    values: [
+      // metadata.active: counts as an active customer (beats, plans, duplicate checks). Never a hard-coded code list.
+      v('ACTIVE', 1, L('Active', 'सक्रिय', 'सक्रिय'), { color: '#16A34A', metadata: { active: true } }),
+      v('INACTIVE', 2, L('Inactive', 'निष्क्रिय', 'निष्क्रिय'), { color: '#6B7280', metadata: { active: false } }),
+      v('CLOSED', 3, L('Closed / shut down', 'बंद', 'बंद'), { color: '#991B1B', metadata: { active: false } }),
+    ],
+  },
+  {
+    key: 'verification_reason',
+    labels: L('Verification rejection reason', 'सत्यापन अस्वीकृति का कारण', 'पडताळणी नाकारण्याचे कारण'),
+    values: [
+      v('DUPLICATE', 1, L('Duplicate of an existing customer', 'मौजूदा ग्राहक का डुप्लिकेट', 'विद्यमान ग्राहकाची प्रत')),
+      v('WRONG_LOCATION', 2, L('Wrong location', 'गलत स्थान', 'चुकीचे स्थान')),
+      v('INCOMPLETE', 3, L('Incomplete details', 'अधूरी जानकारी', 'अपूर्ण माहिती')),
+      v('NOT_ELIGIBLE', 4, L('Not eligible', 'पात्र नहीं', 'पात्र नाही')),
+      v('OTHER', 9, L('Other', 'अन्य', 'इतर'), { metadata: { remarkRequired: true } }),
+    ],
+  },
+  {
+    key: 'duplicate_override_reason',
+    labels: L('Duplicate override reason', 'डुप्लिकेट अनदेखी का कारण', 'प्रत दुर्लक्षित करण्याचे कारण'),
+    values: [
+      v(
+        'DIFFERENT_BUSINESS',
+        1,
+        L('Different business at the same place', 'एक ही जगह अलग व्यवसाय', 'एकाच ठिकाणी वेगळा व्यवसाय'),
+      ),
+      v('NEW_BRANCH', 2, L('New branch of the same owner', 'उसी मालिक की नई शाखा', 'त्याच मालकाची नवी शाखा')),
+      v('SHARED_PHONE', 3, L('Shared phone number', 'साझा फ़ोन नंबर', 'सामायिक फोन नंबर')),
+      v('OTHER', 9, L('Other', 'अन्य', 'इतर'), { metadata: { remarkRequired: true } }),
+    ],
+  },
+];
+
 export const MASTER_DEFAULTS: MasterListSeed[] = [
   {
     key: 'customer_category',
@@ -243,6 +366,7 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('APPROVAL_DECIDED', 28, L('Approval decided', 'अनुमोदन निर्णय', 'मंजुरी निर्णय')),
     ],
   },
+  ...PHASE7_MASTERS,
 ];
 
 /**
