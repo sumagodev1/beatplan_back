@@ -4,7 +4,10 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import fc from 'fast-check';
 import {
   applyLogic,
+  buildContextData,
   checkLogic,
+  CTX_KEYS,
+  ENGINE_VERSION,
   checkSchema,
   clean,
   defaults,
@@ -41,6 +44,34 @@ describe('form engine conformance fixtures (shared with web + mobile)', () => {
   it('has fixtures', () => expect(fixtures.length).toBeGreaterThanOrEqual(15));
   it.each(fixtures.map((f) => [f.name, f] as const))('%s', (_name, fx) => {
     expect(runFixture(fx)).toEqual([]);
+  });
+});
+
+describe('engine version and $ctx (1.2.0)', () => {
+  it('ENGINE_VERSION equals package.json version; 15 fixture files', () => {
+    const pkg = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    expect(ENGINE_VERSION).toBe(pkg.version);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(15);
+  });
+  it('buildContextData gives the documented shape (roles sorted + unique, channel WEB | MOBILE | null)', () => {
+    const c = buildContextData({ userId: 'u1', roles: ['MANAGER', 'AUDITOR', 'MANAGER'], channel: 'MOBILE' });
+    expect(Object.keys(c).sort()).toEqual([...CTX_KEYS].sort());
+    expect(c).toEqual({
+      user: { id: 'u1' },
+      userId: 'u1',
+      state: null,
+      entityKey: null,
+      recordId: null,
+      roles: ['AUDITOR', 'MANAGER'],
+      channel: 'MOBILE',
+    });
+    expect(buildContextData({ channel: 'TV' as never, roles: 'x' as never })).toMatchObject({
+      userId: null,
+      roles: [],
+      channel: null,
+    });
   });
 });
 

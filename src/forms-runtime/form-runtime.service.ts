@@ -3,11 +3,14 @@ import { createRequire } from 'node:module';
 import { Injectable } from '@nestjs/common';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import { AppError } from '../common/errors/app-error.js';
+import { RequestContext } from '../common/context/request-context.js';
 import {
+  buildContextData,
   checkSchema,
   clean,
   defaults,
   type EngineContext,
+  evaluate,
   type Field,
   type FieldError,
   type FormSchema,
@@ -58,21 +61,65 @@ export type PrepareOptions = {
 
 /**
  * The ONE `$ctx` of every expression (form / entity conditions and calculations, workflow guards, approval rule
- * conditions — contract §11.1): `{ user: { id }, userId, state, entityKey, recordId }` (unknown parts null).
+ * conditions — contract §11.8.1 / §11.9): `{ user: { id }, userId, state, entityKey, recordId, roles, channel }`
+ * (engine `ExprContextData`; unknown parts null / []). `roles` (role keys held) and `channel` (WEB | MOBILE, from the
+ * verified session) default to the CALLER's when `userId` is the signed-in person of this request; for anyone else
+ * (approval rule test for another requester, system jobs) they are [] / null unless passed.
  */
 export function exprContext(input: {
   userId: string;
   state?: string | null;
   entityKey?: string | null;
   recordId?: string | null;
+  roles?: readonly string[];
+  channel?: 'WEB' | 'MOBILE' | null;
 }): Record<string, unknown> {
-  return {
-    user: { id: input.userId },
+  const rc = RequestContext.get();
+  const caller = !!rc?.userId && rc.userId === input.userId;
+  return buildContextData({
     userId: input.userId,
     state: input.state ?? null,
     entityKey: input.entityKey ?? null,
     recordId: input.recordId ?? null,
-  };
+    roles: [...(input.roles ?? (caller ? (rc?.roleKeys ?? []) : []))],
+    channel: input.channel !== undefined ? input.channel : caller ? (rc?.channel ?? null) : null,
+  });
+}
+
+/** `$ctx` of the signed-in caller of this request (no request user → the empty documented shape). */
+export function callerContext(): Record<string, unknown> {
+  const userId = RequestContext.get()?.userId;
+  return userId ? exprContext({ userId }) : buildContextData({});
+}
+
+/**
+ * Update semantics (§11.9, P6-B8): a top-level field that is hidden for this caller BOTH on the stored values and on
+ * the new values (e.g. `$ctx.roles` / `$ctx.channel` hide it, or it was already hidden) keeps its stored value — what
+ * the caller cannot see they can neither change nor erase (a value they sent for it is ignored, as before). A field
+ * the caller's own change hides (visible before, hidden now) is still dropped, like every hidden field.
+ */
+export function keepUnseen(
+  schema: FormSchema,
+  cleaned: Record<string, unknown>,
+  values: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  ctx: EngineContext,
+): Record<string, unknown> {
+  const candidates = schema.fields.filter(
+    (f) =>
+      f.type !== 'section' &&
+      f.type !== 'calculated' &&
+      !(f.key in cleaned) &&
+      Object.prototype.hasOwnProperty.call(previous, f.key) &&
+      previous[f.key] !== null &&
+      previous[f.key] !== undefined,
+  );
+  if (!candidates.length) return cleaned;
+  const before = evaluate(schema, previous, ctx).visible;
+  const now = evaluate(schema, values, ctx).visible;
+  const out = { ...cleaned };
+  for (const f of candidates) if (before[f.key] === false && now[f.key] === false) out[f.key] = previous[f.key];
+  return out;
 }
 
 /** Organization day (tenant timezone; tenants.timezone is NOT NULL with a default). */
@@ -235,7 +282,7 @@ export class FormRuntimeService {
     const today = opts.today ?? (await tenantToday(tx, tenantId));
     return {
       today,
-      data: opts.data ?? {},
+      data: opts.data ?? callerContext(),
       optionsFor: (source) => (source.startsWith('master:') ? codes.get(source.slice(7)) : undefined),
       regex: this.regex,
     };
@@ -286,7 +333,7 @@ export class FormRuntimeService {
     }
     if (!errors.length) errors.push(...(await this.checkLookups(tx, schema, cleaned, opts.lookups)));
     if (errors.length) throw validationFailed('Some values are not valid', errors);
-    return cleaned;
+    return opts.previous ? keepUnseen(schema, cleaned, values, opts.previous, ctx) : cleaned;
   }
 
   /**

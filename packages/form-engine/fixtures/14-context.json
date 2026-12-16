@@ -1,0 +1,783 @@
+[
+  {
+    "name": "$ctx.roles / $ctx.channel: a manager on the web sees cost price and the internal note; location optional on the web",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Pump",
+      "costPrice": 1200,
+      "internalNote": "check seal",
+      "auditScore": 7
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": "u1"
+        },
+        "userId": "u1",
+        "state": null,
+        "entityKey": "asset",
+        "recordId": null,
+        "roles": [
+          "MANAGER"
+        ],
+        "channel": "WEB"
+      }
+    },
+    "expected": {
+      "visible": {
+        "costPrice": true,
+        "internalNote": true,
+        "location": true,
+        "auditScore": false
+      },
+      "required": {
+        "location": false
+      },
+      "errors": [],
+      "cleaned": {
+        "name": "Pump",
+        "costPrice": 1200,
+        "internalNote": "check seal"
+      }
+    }
+  },
+  {
+    "name": "$ctx.roles / $ctx.channel: a field user on the phone — cost price and internal note hidden (values dropped), location required",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Pump",
+      "costPrice": 1200,
+      "internalNote": "check seal",
+      "auditScore": 7
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": "u1"
+        },
+        "userId": "u1",
+        "state": null,
+        "entityKey": "asset",
+        "recordId": null,
+        "roles": [
+          "FIELD_EMPLOYEE"
+        ],
+        "channel": "MOBILE"
+      }
+    },
+    "expected": {
+      "visible": {
+        "costPrice": false,
+        "internalNote": false,
+        "auditScore": false
+      },
+      "required": {
+        "location": true
+      },
+      "errors": [
+        {
+          "path": "location",
+          "code": "REQUIRED"
+        }
+      ],
+      "cleaned": {
+        "name": "Pump"
+      }
+    }
+  },
+  {
+    "name": "$ctx.roles: any-of roles with some/in; readOnlyIf by role (auditor sees the score read-only, org admin may edit it)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Pump",
+      "auditScore": 7
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": "u1"
+        },
+        "userId": "u1",
+        "state": null,
+        "entityKey": "asset",
+        "recordId": null,
+        "roles": [
+          "AUDITOR"
+        ],
+        "channel": "WEB"
+      }
+    },
+    "expected": {
+      "visible": {
+        "auditScore": true,
+        "costPrice": false
+      },
+      "readOnly": {
+        "auditScore": true
+      },
+      "errors": [],
+      "cleaned": {
+        "name": "Pump",
+        "auditScore": 7
+      }
+    }
+  },
+  {
+    "name": "$ctx.roles: org admin — auditScore visible and editable; no context (system) → role / channel fields hidden",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Pump",
+      "auditScore": 9
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": "u1"
+        },
+        "userId": "u1",
+        "state": null,
+        "entityKey": "asset",
+        "recordId": null,
+        "roles": [
+          "ORG_ADMIN"
+        ],
+        "channel": "WEB"
+      }
+    },
+    "expected": {
+      "visible": {
+        "auditScore": true
+      },
+      "readOnly": {
+        "auditScore": false
+      },
+      "errors": []
+    }
+  },
+  {
+    "name": "$ctx absent (roles [] / channel null): role- and channel-bound fields hidden, nothing required by channel",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "name": "Pump",
+      "costPrice": 1200,
+      "internalNote": "check seal",
+      "auditScore": 7
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": null
+        },
+        "userId": null,
+        "state": null,
+        "entityKey": null,
+        "recordId": null,
+        "roles": [],
+        "channel": null
+      }
+    },
+    "expected": {
+      "visible": {
+        "costPrice": false,
+        "internalNote": false,
+        "auditScore": false
+      },
+      "required": {
+        "location": false
+      },
+      "errors": [],
+      "cleaned": {
+        "name": "Pump"
+      }
+    }
+  },
+  {
+    "name": "$ctx.roles: readOnlyViolations — a non-admin changing a role-locked value is READ_ONLY",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "labels": {
+            "en": "Name"
+          },
+          "required": true
+        },
+        {
+          "key": "costPrice",
+          "type": "currency",
+          "labels": {
+            "en": "Cost price"
+          },
+          "visibleIf": {
+            "in": [
+              "MANAGER",
+              {
+                "var": "$ctx.roles"
+              }
+            ]
+          }
+        },
+        {
+          "key": "internalNote",
+          "type": "longtext",
+          "labels": {
+            "en": "Internal note"
+          },
+          "visibleIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "WEB"
+            ]
+          }
+        },
+        {
+          "key": "location",
+          "type": "geo",
+          "labels": {
+            "en": "Location"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "$ctx.channel"
+              },
+              "MOBILE"
+            ]
+          }
+        },
+        {
+          "key": "auditScore",
+          "type": "number",
+          "labels": {
+            "en": "Audit score"
+          },
+          "visibleIf": {
+            "some": [
+              {
+                "var": "$ctx.roles"
+              },
+              {
+                "in": [
+                  {
+                    "var": ""
+                  },
+                  [
+                    "AUDITOR",
+                    "ORG_ADMIN"
+                  ]
+                ]
+              }
+            ]
+          },
+          "readOnlyIf": {
+            "!": {
+              "in": [
+                "ORG_ADMIN",
+                {
+                  "var": "$ctx.roles"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "values": {
+      "auditScore": 3
+    },
+    "stored": {
+      "name": "Pump",
+      "auditScore": 7
+    },
+    "ctx": {
+      "today": "2026-12-16",
+      "data": {
+        "user": {
+          "id": "u1"
+        },
+        "userId": "u1",
+        "state": null,
+        "entityKey": "asset",
+        "recordId": null,
+        "roles": [
+          "AUDITOR"
+        ],
+        "channel": "WEB"
+      }
+    },
+    "expected": {
+      "readOnlyErrors": [
+        "auditScore:READ_ONLY"
+      ]
+    }
+  }
+]

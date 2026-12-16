@@ -13,7 +13,15 @@
  *
  * The engine never produces user-facing English: labels are tenant data ({ en, hi, mr }) and errors are stable codes
  * (REQUIRED, MIN, MAX, PATTERN, TYPE, OPTION, UNIQUE, RULE) with params; clients translate `form.error.<CODE>`.
+ *
+ * `$ctx` (EngineContext.data, read with {"var":"$ctx.<key>"}): ONE shape built by the server and by both clients —
+ * see `ExprContextData` / `CTX_KEYS`. Since 1.2.0 it carries `roles` (role keys the person holds) and `channel`
+ * (WEB | MOBILE), so a field can be shown / required by role or channel:
+ *   {"in": ["MANAGER", {"var": "$ctx.roles"}]}   ·   {"==": [{"var": "$ctx.channel"}, "MOBILE"]}
  */
+
+/** Version of this engine (PHASE6_CONTRACT §11.9). Equals packages/form-engine/package.json `version`. */
+export const ENGINE_VERSION = '1.2.0';
 
 // ───────────────────────────── JSONLogic subset ─────────────────────────────
 
@@ -487,10 +495,45 @@ export type ErrorCode =
   | 'TOO_COMPLEX';
 export type FieldError = { path: string; code: ErrorCode; params?: Record<string, unknown> };
 
+/**
+ * The documented `$ctx` (contract §11.8.1 / §11.9): built ONCE per request by the server (`exprContext`) and by the
+ * web / phone renderers from the signed-in person. Unknown parts are null ([] for roles).
+ */
+export type ExprContextData = {
+  user: { id: string | null };
+  userId: string | null;
+  /** Workflow state code of the record (null before it has one) */
+  state: string | null;
+  entityKey: string | null;
+  recordId: string | null;
+  /** Role keys the person holds (e.g. ["MANAGER", "FIELD_EMPLOYEE"]) — 1.2.0 */
+  roles: string[];
+  /** Channel of the request / app: WEB or MOBILE (null = not known, e.g. a system job) — 1.2.0 */
+  channel: 'WEB' | 'MOBILE' | null;
+};
+/** Keys of `ExprContextData` (the only `$ctx.<key>` an expression should read). */
+export const CTX_KEYS = ['user', 'userId', 'state', 'entityKey', 'recordId', 'roles', 'channel'] as const;
+
+/** Builds the documented `$ctx` (missing parts null / []); hosts use it so all three repos agree on the shape. */
+export function buildContextData(input: Partial<ExprContextData> & { userId?: string | null }): ExprContextData {
+  const userId = input.userId ?? input.user?.id ?? null;
+  const roles = Array.isArray(input.roles) ? [...new Set(input.roles.filter((r) => typeof r === 'string'))].sort() : [];
+  const channel = input.channel === 'WEB' || input.channel === 'MOBILE' ? input.channel : null;
+  return {
+    user: { id: userId },
+    userId,
+    state: input.state ?? null,
+    entityKey: input.entityKey ?? null,
+    recordId: input.recordId ?? null,
+    roles,
+    channel,
+  };
+}
+
 export type EngineContext = LogicContext & {
   /** Allowed values of an option source (`master:<listKey>`); undefined = not known here (not checked) */
   optionsFor?: (source: string) => readonly string[] | undefined;
-  /** Static data available to expressions as `$ctx` (user, record state, …) */
+  /** Data available to expressions as `$ctx` — the documented `ExprContextData` (buildContextData) */
   data?: Record<string, unknown>;
   /**
    * Pattern engine for field `regex` (receives the anchored source `^(?:<regex>)$`; null = pattern unusable → PATTERN).

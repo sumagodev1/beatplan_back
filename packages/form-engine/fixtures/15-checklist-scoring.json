@@ -1,0 +1,1063 @@
+[
+  {
+    "name": "checklist scoring (A2.3): weighted yes / no / NA answers → earned, possible, % and PASS",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "shelfClean",
+          "type": "radio",
+          "labels": {
+            "en": "Shelf clean"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "planogram",
+          "type": "radio",
+          "labels": {
+            "en": "Planogram followed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "priceTags",
+          "type": "radio",
+          "labels": {
+            "en": "Price tags visible"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "expiryChecked",
+          "type": "radio",
+          "labels": {
+            "en": "Expired stock removed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "earned",
+          "type": "calculated",
+          "labels": {
+            "en": "Points earned"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "YES"
+                    ]
+                  },
+                  2,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "YES"
+                    ]
+                  },
+                  3,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "YES"
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "YES"
+                    ]
+                  },
+                  4,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "possible",
+          "type": "calculated",
+          "labels": {
+            "en": "Points possible"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  2
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  3
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  1
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  4
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "scorePct",
+          "type": "calculated",
+          "labels": {
+            "en": "Score %"
+          },
+          "step": 1,
+          "expression": {
+            "if": [
+              {
+                ">": [
+                  {
+                    "var": "possible"
+                  },
+                  0
+                ]
+              },
+              {
+                "*": [
+                  {
+                    "/": [
+                      {
+                        "var": "earned"
+                      },
+                      {
+                        "var": "possible"
+                      }
+                    ]
+                  },
+                  100
+                ]
+              },
+              null
+            ]
+          }
+        },
+        {
+          "key": "result",
+          "type": "calculated",
+          "labels": {
+            "en": "Result"
+          },
+          "expression": {
+            "if": [
+              {
+                "==": [
+                  {
+                    "var": "scorePct"
+                  },
+                  null
+                ]
+              },
+              "NA",
+              {
+                ">=": [
+                  {
+                    "var": "scorePct"
+                  },
+                  70
+                ]
+              },
+              "PASS",
+              "FAIL"
+            ]
+          }
+        },
+        {
+          "key": "actionPlan",
+          "type": "longtext",
+          "labels": {
+            "en": "Action plan"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "result"
+              },
+              "FAIL"
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "shelfClean": "YES",
+      "planogram": "YES",
+      "priceTags": "NO",
+      "expiryChecked": "YES"
+    },
+    "expected": {
+      "calculated": {
+        "earned": 9,
+        "possible": 10,
+        "scorePct": 90,
+        "result": "PASS"
+      },
+      "required": {
+        "actionPlan": false
+      },
+      "errors": []
+    }
+  },
+  {
+    "name": "checklist scoring: NA items leave the denominator; below 70 % → FAIL and an action plan is required",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "shelfClean",
+          "type": "radio",
+          "labels": {
+            "en": "Shelf clean"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "planogram",
+          "type": "radio",
+          "labels": {
+            "en": "Planogram followed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "priceTags",
+          "type": "radio",
+          "labels": {
+            "en": "Price tags visible"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "expiryChecked",
+          "type": "radio",
+          "labels": {
+            "en": "Expired stock removed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "earned",
+          "type": "calculated",
+          "labels": {
+            "en": "Points earned"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "YES"
+                    ]
+                  },
+                  2,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "YES"
+                    ]
+                  },
+                  3,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "YES"
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "YES"
+                    ]
+                  },
+                  4,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "possible",
+          "type": "calculated",
+          "labels": {
+            "en": "Points possible"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  2
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  3
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  1
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  4
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "scorePct",
+          "type": "calculated",
+          "labels": {
+            "en": "Score %"
+          },
+          "step": 1,
+          "expression": {
+            "if": [
+              {
+                ">": [
+                  {
+                    "var": "possible"
+                  },
+                  0
+                ]
+              },
+              {
+                "*": [
+                  {
+                    "/": [
+                      {
+                        "var": "earned"
+                      },
+                      {
+                        "var": "possible"
+                      }
+                    ]
+                  },
+                  100
+                ]
+              },
+              null
+            ]
+          }
+        },
+        {
+          "key": "result",
+          "type": "calculated",
+          "labels": {
+            "en": "Result"
+          },
+          "expression": {
+            "if": [
+              {
+                "==": [
+                  {
+                    "var": "scorePct"
+                  },
+                  null
+                ]
+              },
+              "NA",
+              {
+                ">=": [
+                  {
+                    "var": "scorePct"
+                  },
+                  70
+                ]
+              },
+              "PASS",
+              "FAIL"
+            ]
+          }
+        },
+        {
+          "key": "actionPlan",
+          "type": "longtext",
+          "labels": {
+            "en": "Action plan"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "result"
+              },
+              "FAIL"
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "shelfClean": "YES",
+      "planogram": "NO",
+      "priceTags": "NA",
+      "expiryChecked": "NO"
+    },
+    "expected": {
+      "calculated": {
+        "earned": 2,
+        "possible": 9,
+        "scorePct": 22,
+        "result": "FAIL"
+      },
+      "required": {
+        "actionPlan": true
+      },
+      "errors": [
+        {
+          "path": "actionPlan",
+          "code": "REQUIRED"
+        }
+      ]
+    }
+  },
+  {
+    "name": "checklist scoring: everything NA → no score (null) and result NA",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "shelfClean",
+          "type": "radio",
+          "labels": {
+            "en": "Shelf clean"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "planogram",
+          "type": "radio",
+          "labels": {
+            "en": "Planogram followed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "priceTags",
+          "type": "radio",
+          "labels": {
+            "en": "Price tags visible"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "expiryChecked",
+          "type": "radio",
+          "labels": {
+            "en": "Expired stock removed"
+          },
+          "required": true,
+          "options": [
+            {
+              "value": "YES",
+              "labels": {
+                "en": "Yes"
+              }
+            },
+            {
+              "value": "NO",
+              "labels": {
+                "en": "No"
+              }
+            },
+            {
+              "value": "NA",
+              "labels": {
+                "en": "Not applicable"
+              }
+            }
+          ]
+        },
+        {
+          "key": "earned",
+          "type": "calculated",
+          "labels": {
+            "en": "Points earned"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "YES"
+                    ]
+                  },
+                  2,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "YES"
+                    ]
+                  },
+                  3,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "YES"
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "YES"
+                    ]
+                  },
+                  4,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "possible",
+          "type": "calculated",
+          "labels": {
+            "en": "Points possible"
+          },
+          "expression": {
+            "+": [
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "shelfClean"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  2
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "planogram"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  3
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "priceTags"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  1
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "==": [
+                      {
+                        "var": "expiryChecked"
+                      },
+                      "NA"
+                    ]
+                  },
+                  0,
+                  4
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "scorePct",
+          "type": "calculated",
+          "labels": {
+            "en": "Score %"
+          },
+          "step": 1,
+          "expression": {
+            "if": [
+              {
+                ">": [
+                  {
+                    "var": "possible"
+                  },
+                  0
+                ]
+              },
+              {
+                "*": [
+                  {
+                    "/": [
+                      {
+                        "var": "earned"
+                      },
+                      {
+                        "var": "possible"
+                      }
+                    ]
+                  },
+                  100
+                ]
+              },
+              null
+            ]
+          }
+        },
+        {
+          "key": "result",
+          "type": "calculated",
+          "labels": {
+            "en": "Result"
+          },
+          "expression": {
+            "if": [
+              {
+                "==": [
+                  {
+                    "var": "scorePct"
+                  },
+                  null
+                ]
+              },
+              "NA",
+              {
+                ">=": [
+                  {
+                    "var": "scorePct"
+                  },
+                  70
+                ]
+              },
+              "PASS",
+              "FAIL"
+            ]
+          }
+        },
+        {
+          "key": "actionPlan",
+          "type": "longtext",
+          "labels": {
+            "en": "Action plan"
+          },
+          "requiredIf": {
+            "==": [
+              {
+                "var": "result"
+              },
+              "FAIL"
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "shelfClean": "NA",
+      "planogram": "NA",
+      "priceTags": "NA",
+      "expiryChecked": "NA"
+    },
+    "expected": {
+      "calculated": {
+        "earned": 0,
+        "possible": 0,
+        "scorePct": null,
+        "result": "NA"
+      },
+      "errors": []
+    }
+  }
+]
