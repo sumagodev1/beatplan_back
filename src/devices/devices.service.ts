@@ -1,3 +1,4 @@
+import { correctionView, requestProfileCorrection } from '../people/employee-profile.js';
 import { Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
 import type { DeviceHeartbeatRequest, DeviceRegisterRequest } from '../contracts/auth.js';
@@ -175,7 +176,10 @@ export class DevicesService {
    * changes it). An e-mail used by another ACTIVE user of the organization → 409 DUPLICATE (also enforced by the
    * partial unique index idx_users_active_email).
    */
-  async confirmProfile(auth: AuthContext, input: { name?: string; email?: string }) {
+  async confirmProfile(
+    auth: AuthContext,
+    input: { name?: string; email?: string; correction?: { fields: string[]; note?: string | null } },
+  ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const before = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!before) throw unauthenticated('TOKEN_INVALID', 'User not found');
@@ -219,8 +223,20 @@ export class DevicesService {
         entityId: auth.userId,
         before: { name: before.name, email: before.email },
         after: { name: user.name, email: user.email },
+        ...(input.correction ? { metadata: { correction: input.correction } } : {}),
       });
-      return { profileConfirmedAt: user.profileConfirmedAt!.toISOString() };
+      const correctionRequest = input.correction
+        ? correctionView(await requestProfileCorrection(tx, auth.tenantId, auth.userId, input.correction))
+        : null;
+      if (input.correction)
+        await this.outbox.enqueue(tx, {
+          tenantId: auth.tenantId,
+          aggregateType: 'user',
+          aggregateId: auth.userId,
+          eventType: 'employee.correction_requested',
+          payload: { userId: auth.userId, fields: input.correction.fields },
+        });
+      return { profileConfirmedAt: user.profileConfirmedAt!.toISOString(), correctionRequest };
     });
   }
 }

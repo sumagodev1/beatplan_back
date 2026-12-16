@@ -10,5 +10,6 @@ import { AdminAuditService } from './admin-audit.service.js';
   imports: [AuthModule, BillingModule],
   controllers: [AdminController],
   providers: [AdminSecurityService, AdminUsersService, AdminAuditService],
+  exports: [AdminUsersService],
 })
 export class AdminModule {}

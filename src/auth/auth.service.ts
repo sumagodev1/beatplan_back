@@ -2,6 +2,7 @@ import { readBranding } from '../tenants/branding.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { scopesView } from '../rbac/scope.js';
 import { randomUUID } from 'node:crypto';
+import { employeeProfileOf } from '../people/employee-profile.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -826,6 +827,7 @@ export class AuthService {
         scopesByPermission: scopesView(authz.scopes),
         authzVersion: authz.authzVersion,
         hierarchy: await this.hierarchy.summary(tx, user.id),
+        employeeProfile: await employeeProfileOf(tx, tenant.id, user.id, tenant.timezone),
       };
     });
   }

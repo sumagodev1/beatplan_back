@@ -326,6 +326,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
 
   // Phase 7: settings row + the default calendar (GENERAL shift, Sunday off) — the STANDARD bundle defaults.
   await applyOrgSetup(prisma, tenantId, undefined);
+  await seedPeople(prisma, tenantId, k, userIds, nodeIds.TERRITORY ?? {});
 
   const customerIds: string[] = [];
   const n = input.customers ?? CUSTOMERS.length;
@@ -384,6 +385,83 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     today,
     nodeIds,
   };
+}
+
+/**
+ * Phase 7 people data: an employee profile per seeded person (department / designation / grade / employment type /
+ * joining date — master codes) and field teams (the field user is a primary member of the first one, led by the
+ * manager). Idempotent (natural keys).
+ */
+async function seedPeople(
+  prisma: PrismaClient,
+  tenantId: string,
+  k: (s: string) => string,
+  userIds: Record<string, string>,
+  territory: Record<string, string>,
+) {
+  const profiles: Record<
+    string,
+    { departmentCode: string; designationCode: string; gradeCode: string; joiningDate: string }
+  > = {
+    field: { departmentCode: 'SALES', designationCode: 'SALES_EXECUTIVE', gradeCode: 'G1', joiningDate: '2025-06-02' },
+    manager: { departmentCode: 'SALES', designationCode: 'AREA_MANAGER', gradeCode: 'G3', joiningDate: '2023-01-16' },
+    admin: { departmentCode: 'ADMIN', designationCode: 'ADMINISTRATOR', gradeCode: 'G4', joiningDate: '2022-04-01' },
+  };
+  for (const [slot, p] of Object.entries(profiles)) {
+    const userId = userIds[slot];
+    if (!userId) continue;
+    const data = {
+      departmentCode: p.departmentCode,
+      designationCode: p.designationCode,
+      gradeCode: p.gradeCode,
+      employmentTypeCode: 'PERMANENT',
+      joiningDate: new Date(`${p.joiningDate}T00:00:00.000Z`),
+    };
+    await prisma.employeeProfile.upsert({
+      where: { tenantId_userId: { tenantId, userId } },
+      create: { id: k(`profile:${slot}`), tenantId, userId, ...data },
+      update: {},
+    });
+  }
+  const city = territory.nsk ?? territory.city ?? null;
+  const teams = [
+    { code: 'NSK-FIELD-1', name: 'Nashik Field Team 1', hi: 'नाशिक फील्ड टीम 1', mr: 'नाशिक फील्ड टीम 1', node: city },
+    { code: 'NSK-FIELD-2', name: 'Nashik Field Team 2', hi: 'नाशिक फील्ड टीम 2', mr: 'नाशिक फील्ड टीम 2', node: city },
+    {
+      code: 'PUN-FIELD-1',
+      name: 'Pune Field Team 1',
+      hi: 'पुणे फील्ड टीम 1',
+      mr: 'पुणे फील्ड टीम 1',
+      node: territory.pune ?? null,
+    },
+  ];
+  for (const t of teams) {
+    const id = k(`team:${t.code}`);
+    const existing = await prisma.team.findFirst({ where: { tenantId, code: t.code, deletedAt: null } });
+    if (existing) continue;
+    await prisma.team.create({
+      data: {
+        id,
+        tenantId,
+        code: t.code,
+        name: t.name,
+        labels: { en: t.name, hi: t.hi, mr: t.mr },
+        leadUserId: t.code === 'NSK-FIELD-1' ? (userIds.manager ?? null) : null,
+        territoryNodeId: t.node,
+      },
+    });
+    if (t.code === 'NSK-FIELD-1' && userIds.field)
+      await prisma.teamMembership.create({
+        data: {
+          id: k(`team-member:${t.code}:field`),
+          tenantId,
+          teamId: id,
+          userId: userIds.field,
+          isPrimary: true,
+          effectiveFrom: new Date('2025-06-02T00:00:00.000Z'),
+        },
+      });
+  }
 }
 
 export async function seedAppVersions(prisma: PrismaClient) {

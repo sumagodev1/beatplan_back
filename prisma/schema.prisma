@@ -2403,3 +2403,103 @@ model ExportJob {
   @@index([tenantId, kind, createdAt])
   @@map("export_jobs")
 }
+
+// ───────────────────────────── Phase 7: people (RLS) ─────────────────────────────
+
+/// Employee profile (1:1 users; PHASE7_CONTRACT §2): HR attributes as master codes (department, designation, grade,
+/// employment_type), joining date and the profile correction request raised from the mobile confirmation.
+model EmployeeProfile {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  userId             String    @map("user_id") @db.Uuid
+  departmentCode     String?   @map("department_code")
+  designationCode    String?   @map("designation_code")
+  gradeCode          String?   @map("grade_code")
+  employmentTypeCode String?   @map("employment_type_code")
+  joiningDate        DateTime? @map("joining_date") @db.Date
+  /// { fields: string[], note, requestedAt, status: OPEN | RESOLVED, resolvedAt?, resolvedBy?, resolution? }
+  correctionRequest  Json?     @map("correction_request")
+  version            Int       @default(1)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId])
+  @@map("employee_profiles")
+}
+
+/// Status changes of an employee (append-only): ACTIVE / INACTIVE / EXITED with the effective day and reason.
+model EmployeeStatusHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  fromStatus  String?  @map("from_status")
+  toStatus    String   @map("to_status")
+  effectiveOn DateTime @map("effective_on") @db.Date
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+  @@map("employee_status_history")
+}
+
+/// Transfers (append-only): what changed (placement, territories, teams, manager) and what was reassigned.
+model EmployeeTransferHistory {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  /// TRANSFER | EXIT
+  kind          String
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  before        Json
+  after         Json
+  /// [{ group, mode, toUserId?, toNodeId?, count }]
+  reassignments Json     @default("[]")
+  reason        String
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, effectiveFrom])
+  @@map("employee_transfer_history")
+}
+
+/// Teams (PHASE7_CONTRACT §2): a named group with an optional lead and territory node.
+model Team {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  code            String
+  name            String
+  labels          Json      @default("{}")
+  leadUserId      String?   @map("lead_user_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  active          Boolean   @default(true)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@map("teams")
+}
+
+/// Team memberships, effective-dated (no overlap per team + user); one primary team per person at a time.
+model TeamMembership {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  teamId        String    @map("team_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  isPrimary     Boolean   @default(true) @map("is_primary")
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, teamId])
+  @@index([tenantId, userId])
+  @@map("team_memberships")
+}

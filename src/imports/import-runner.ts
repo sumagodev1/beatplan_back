@@ -1,6 +1,9 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { AuditService } from '../common/audit/audit.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { AuthzService } from '../rbac/authz.service.js';
+import { grantFor, OWN_GRANT, type ScopeGrant } from '../rbac/scope.js';
 import { todayIn } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -30,10 +33,13 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private running: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private handlers: Map<string, ImportHandler> | null = null;
+  /** Scope of the running job's uploader for the kind's permission (one job at a time). */
+  private grant: ScopeGrant = OWN_GRANT;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly authz: AuthzService,
     private readonly moduleRef: ModuleRef,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -153,7 +159,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         sessionId: o.actor?.sessionId ?? '',
         tenantCode: o.actor?.tenantCode ?? '',
       },
-      visible: { scope: o.scope ?? 'OWN', actorId: j.createdBy, maxDepth: o.maxDepth ?? null },
+      visible: { scope: this.grant.scope, actorId: j.createdBy, maxDepth: this.grant.maxDepth },
       today,
       jobId: j.id,
       options: j.options as Record<string, unknown>,
@@ -174,6 +180,35 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     const j = await this.claim(tenantId, jobId);
     if (!j) return;
     const h = this.handler(j.kind);
+    // The uploader's CURRENT authorization (never a snapshot): a person who lost the kind's permission since the
+    // upload gets a FAILED job. Every chunk then runs with the uploader's per-permission scopes (CR-006) in a request
+    // context, so the services reused by the handlers apply the same scope rules as the API.
+    const tenant = await this.prisma.client.tenant.findUnique({ where: { id: tenantId } });
+    if (!tenant) return;
+    const authz = await this.prisma.withTenant(tenantId, (tx) => this.authz.resolve(tx, tenant, j.createdBy));
+    if (!authz.permissions.has(h.permission)) {
+      await this.fail(tenantId, jobId, 'FORBIDDEN');
+      return;
+    }
+    const o = (j.options ?? {}) as { actor?: { sessionId?: string; tenantCode?: string } };
+    await RequestContext.run(
+      {
+        requestId: `import:${jobId}`,
+        tenantId,
+        tenantCode: tenant.code,
+        userId: j.createdBy,
+        sessionId: o.actor?.sessionId,
+        channel: 'WEB',
+        dataScope: authz.dataScope,
+        scopes: authz.scopes,
+        roleKeys: authz.roles.map((r) => r.key),
+      },
+      () => this.process(tenantId, jobId, j, h, grantFor(authz.scopes, [h.permission])),
+    );
+  }
+
+  private async process(tenantId: string, jobId: string, j: ImportJob, h: ImportHandler, grant: ScopeGrant) {
+    this.grant = grant;
     const tz = await this.prisma.client.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } });
     const today = todayIn(tz?.timezone ?? 'Asia/Kolkata');
     const opts = { timeoutMs: 120_000 };
