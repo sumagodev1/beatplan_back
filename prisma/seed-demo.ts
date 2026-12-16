@@ -332,19 +332,30 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
 
   const customerIds: string[] = [];
   const n = input.customers ?? CUSTOMERS.length;
+  const cityNodeId = nodeIds.TERRITORY?.city ?? nodeIds.TERRITORY?.nsk;
   for (let i = 0; i < n; i++) {
     const [name, area] = CUSTOMERS[i % CUSTOMERS.length]!;
     const id = k(`customer:${i + 1}`);
+    const phone = `98220${String(10000 + i * 137).slice(0, 5)}`;
     const data = {
       tenantId,
       code: `OUT-${String(i + 1).padStart(4, '0')}`,
       name,
-      phone: `98220${String(10000 + i * 137).slice(0, 5)}`,
+      phone,
+      phoneNorm: phone,
       category: ['A', 'B', 'C'][i % 3]!,
       address: `${area}, Nashik`,
       lat: 19.9975 + i * 0.004,
       lng: 73.7898 + i * 0.003,
       assignedUserId: userId,
+      // Phase 7 fields (master codes of the STANDARD bundle)
+      type: 'RETAILER',
+      customerClass: ['A', 'B', 'C'][i % 3]!,
+      visitFrequency: 'WEEKLY',
+      city: 'Nashik',
+      pinCode: '422001',
+      territoryNodeId: cityNodeId ?? null,
+      source: 'SYSTEM',
     };
     const c = await prisma.customer.upsert({
       where: { tenantId_code: { tenantId, code: data.code } },
@@ -354,6 +365,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
     });
     customerIds.push(c.id);
   }
+  if (input.hierarchy === 'demo') await seedDemoCustomers(prisma, tenantId, k, userId, nodeIds.TERRITORY ?? {});
+  await seedOpenAssignments(prisma, tenantId);
 
   const today = todayInTz(tz);
   const visitIds: string[] = [];
@@ -535,6 +548,106 @@ async function seedBoundaries(prisma: PrismaClient, tenantId: string, k: (s: str
       },
     });
   }
+}
+
+/**
+ * DEMO: 44 more customers on two grids (≈ 650 m apart, so no seeded pair looks like a duplicate): 24 around Nashik
+ * assigned to Rahul (territory NSK), 20 around Pune (territory PUN, unassigned).
+ */
+const DEMO_NAME_A = ['Shivam', 'Sai Krupa', 'Jai Bhavani', 'Navkar', 'Gurukrupa', 'Samarth', 'Vighnaharta', 'Siddhi'];
+const DEMO_NAME_B = ['Kirana', 'Medical', 'Agencies', 'Provision Stores', 'Dairy', 'Bakers'];
+const DEMO_TYPES = ['RETAILER', 'RETAILER', 'WHOLESALER', 'MODERN_TRADE', 'RETAILER', 'DISTRIBUTOR'];
+
+async function seedDemoCustomers(
+  prisma: PrismaClient,
+  tenantId: string,
+  k: (s: string) => string,
+  rahul: string,
+  territory: Record<string, string>,
+) {
+  const cities = [
+    { key: 'NSK', n: 24, lat: 19.965, lng: 73.73, node: territory.nsk, user: rahul, city: 'Nashik', pin: '4220' },
+    { key: 'PUN', n: 20, lat: 18.49, lng: 73.81, node: territory.pune, user: null, city: 'Pune', pin: '4110' },
+  ];
+  let seq = 0;
+  for (const c of cities) {
+    for (let i = 0; i < c.n; i++) {
+      seq++;
+      const code = `CUS-${c.key}-${String(i + 1).padStart(3, '0')}`;
+      const phone = `97${c.key === 'NSK' ? '30' : '40'}${String(100000 + i * 7919).slice(-6)}`;
+      const data = {
+        tenantId,
+        code,
+        name: `${DEMO_NAME_A[i % DEMO_NAME_A.length]} ${DEMO_NAME_B[(i + seq) % DEMO_NAME_B.length]} ${c.city} ${i + 1}`,
+        phone,
+        phoneNorm: phone,
+        type: DEMO_TYPES[i % DEMO_TYPES.length]!,
+        category: ['A', 'B', 'C'][i % 3]!,
+        customerClass: ['A', 'B', 'B', 'C'][i % 4]!,
+        priority: ['HIGH', 'MEDIUM', 'LOW'][i % 3]!,
+        visitFrequency: ['WEEKLY', 'FORTNIGHTLY', 'MONTHLY'][i % 3]!,
+        address: `Shop ${i + 1}, Main Road`,
+        city: c.city,
+        state: 'Maharashtra',
+        pinCode: `${c.pin}${String(1 + (i % 9)).padStart(2, '0')}`,
+        lat: Math.round((c.lat + Math.floor(i / 6) * 0.006) * 1e6) / 1e6,
+        lng: Math.round((c.lng + (i % 6) * 0.007) * 1e6) / 1e6,
+        locationAccuracyM: 15,
+        territoryNodeId: c.node ?? null,
+        assignedUserId: c.user,
+        source: 'SYSTEM',
+      };
+      await prisma.customer.upsert({
+        where: { tenantId_code: { tenantId, code } },
+        create: { id: k(`customer:${code}`), ...data },
+        update: {},
+      });
+      if (i % 5 === 0) {
+        const id = k(`customer:${code}`);
+        const has = await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } });
+        if (!has)
+          await prisma.customerContact.create({
+            data: {
+              tenantId,
+              customerId: id,
+              name: `Owner ${i + 1}`,
+              designation: 'Owner',
+              phone,
+              isPrimary: true,
+            },
+          });
+      }
+    }
+  }
+}
+
+/** Every assigned / territory customer without an open assignment row gets one (idempotent). */
+async function seedOpenAssignments(prisma: PrismaClient, tenantId: string) {
+  const rows = await prisma.customer.findMany({
+    where: {
+      tenantId,
+      deletedAt: null,
+      OR: [{ assignedUserId: { not: null } }, { territoryNodeId: { not: null } }],
+    },
+    select: { id: true, assignedUserId: true, territoryNodeId: true, createdAt: true },
+  });
+  const open = new Set(
+    (
+      await prisma.customerAssignment.findMany({ where: { tenantId, validTo: null }, select: { customerId: true } })
+    ).map((a) => a.customerId),
+  );
+  const missing = rows.filter((r) => !open.has(r.id));
+  if (missing.length)
+    await prisma.customerAssignment.createMany({
+      data: missing.map((r) => ({
+        tenantId,
+        customerId: r.id,
+        userId: r.assignedUserId,
+        territoryNodeId: r.territoryNodeId,
+        validFrom: r.createdAt,
+        reason: 'Seed',
+      })),
+    });
 }
 
 export async function seedAppVersions(prisma: PrismaClient) {

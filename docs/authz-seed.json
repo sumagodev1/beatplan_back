@@ -3886,6 +3886,22 @@
       "labels": {
         "en": "Allow employee policy overrides"
       }
+    },
+    {
+      "path": "customer.duplicateNameThreshold",
+      "section": "customer",
+      "type": "number",
+      "options": [],
+      "min": 0.5,
+      "max": 1,
+      "integer": false,
+      "unit": null,
+      "default": 0.8,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Duplicate name similarity"
+      }
     }
   ],
   "roleTemplates": [

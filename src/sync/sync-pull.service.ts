@@ -10,6 +10,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { type CursorCheck, type CursorPosition, decodeCursor, encodeCursor } from './cursor.js';
 import { attendanceRow, customerRow, visitRow } from './prisma-sync.store.js';
 import { toClientRecord } from './sync-push.service.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
 
 type Page = { changes: (PullChange & { _ts: Date })[] };
 
@@ -102,12 +103,20 @@ export class SyncPullService {
   ): Promise<string[]> {
     const t = Prisma.raw(table);
     const col = Prisma.raw(`t.${userColumn}`);
+    // Phase 7 (§3): TERRITORY_SUBTREE also reaches customers of the territory subtree and their visits.
+    const scope =
+      table === 'customers'
+        ? this.scope.customerSql(visible, 't')
+        : table === 'visits' && visible.scope === 'TERRITORY_SUBTREE'
+          ? Prisma.sql`(${this.scope.sql(visible, col)} OR EXISTS (SELECT 1 FROM customers c
+              WHERE c.id = t.customer_id AND ${this.scope.customerSql(visible, 'c')}))`
+          : this.scope.sql(visible, col);
     const after = pos
       ? Prisma.sql`AND (t.updated_at > ${new Date(pos.ts)} OR (t.updated_at = ${new Date(pos.ts)} AND t.id > ${pos.id}::uuid))`
       : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT t.id::text AS id FROM ${t} t
-      WHERE t.updated_at <= ${upTo} ${after} AND ${this.scope.sql(visible, col)}
+      WHERE t.updated_at <= ${upTo} ${after} AND ${scope}
       ORDER BY t.updated_at ASC, t.id ASC
       LIMIT ${take}`;
     return rows.map((r) => r.id);
@@ -143,9 +152,26 @@ export class SyncPullService {
         // Data scope (§5): customers assigned to a visible user (ORG: every customer).
         const ids = await this.scopedIds(tx, 'customers', 'assigned_user_id', visible!, pos, upTo, take);
         const rows = this.inOrder(ids, ids.length ? await tx.customer.findMany({ where: { id: { in: ids } } }) : []);
+        const live = rows.filter((r) => !r.deletedAt);
+        const [contacts, wf, nodes] = await Promise.all([
+          live.length
+            ? tx.customerContact.findMany({
+                where: { customerId: { in: live.map((r) => r.id) }, deletedAt: null },
+                orderBy: { sortOrder: 'asc' },
+              })
+            : Promise.resolve([]),
+          loadPublishedWorkflow(tx, 'customer_verification'),
+          tx.hierarchyNode.findMany({
+            where: { id: { in: live.map((r) => r.territoryNodeId).filter((x): x is string => !!x) } },
+            select: { id: true, name: true },
+          }),
+        ]);
+        const view = { verification: wf?.definition ?? null, territory: new Map(nodes.map((n) => [n.id, n.name])) };
+        const byCustomer = new Map<string, typeof contacts>();
+        for (const c of contacts) byCustomer.set(c.customerId, [...(byCustomer.get(c.customerId) ?? []), c]);
         return {
           changes: rows.map((r) => {
-            const row = customerRow(r);
+            const row = customerRow(r, byCustomer.get(r.id) ?? [], view);
             return {
               entity: 'customer',
               id: r.id,

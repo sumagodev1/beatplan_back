@@ -48,7 +48,24 @@ class OpOutcome extends Error {
     super(result.status);
   }
 }
-const reject = (code: ErrorCode, message: string) => new OpOutcome({ status: 'REJECTED', error: { code, message } });
+const reject = (code: ErrorCode, message: string, details?: NonNullable<SyncPushResult['error']>['details']) =>
+  new OpOutcome({ status: 'REJECTED', error: { code, message, ...(details ? { details } : {}) } });
+
+/** A business error of the shared customer writer → the operation's REJECTED result (other ops go on). */
+function rejectFrom(e: AppError): OpOutcome {
+  if (e.code === 'VALIDATION_FAILED' && Array.isArray(e.details)) {
+    const issues = e.details as { path: string; code?: string }[];
+    return reject('VALIDATION_FAILED', issues.map((x) => `${x.path}: ${x.code ?? 'invalid'}`).join('; ') || e.message, {
+      issues: issues,
+    });
+  }
+  const d = (e.details ?? {}) as { candidates?: Record<string, unknown>[]; field?: string; reason?: string };
+  return reject(e.code, e.message, {
+    ...(d.candidates ? { candidates: d.candidates } : {}),
+    ...(d.field ? { field: d.field } : {}),
+    ...(d.reason ? { reason: d.reason } : {}),
+  });
+}
 const blocked = (message: string) =>
   new OpOutcome({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN', message } });
 
@@ -56,7 +73,7 @@ const blocked = (message: string) =>
 export function toClientRecord(row: Row): Record<string, unknown> {
   const { deletedAt: _d, ...rest } = row as Row & { assignedUserId?: unknown; userId?: unknown };
   const out: Record<string, unknown> = { ...rest };
-  delete out.assignedUserId;
+  // Phase 7 (§11.0): customers carry assignedUserId; visits / attendance stay without the owner id.
   delete out.userId;
   return out;
 }
@@ -334,6 +351,7 @@ export class SyncPushService {
   // ───────────────────────── customer ─────────────────────────
   private async applyCustomer(store: SyncStore, actor: Actor, op: SyncOperation): Promise<CustomerRow> {
     const owner = (r: CustomerRow) => r.assignedUserId === actor.userId;
+    if (store.customerRules) return this.applyCustomerRules(store, store.customerRules, actor, op, owner);
     if (op.op === 'CREATE') {
       const p = this.payload(CustomerCreatePayload, op.payload);
       if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
@@ -363,7 +381,8 @@ export class SyncPushService {
       const p = this.payload(CustomerUpdatePayload, op.payload);
       const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
       await this.assertMaster(store, 'customer_category', p.category, 'category');
-      const { customData: cd, ...rest } = p;
+      // Legacy store (unit tests): the Phase 7 extras need the customer rules.
+      const { customData: cd, contacts: _c, duplicateOverride: _d, pincode: _p, ...rest } = p;
       const customData = cd === undefined ? undefined : await this.customData(store, cd, before.customData ?? {});
       const patch = { ...rest, ...(customData ? { customData } : {}) };
       const after =
@@ -376,6 +395,53 @@ export class SyncPushService {
       const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
       const after =
         (await store.updateCustomer(op.entityId, before.version, { deleted: true }, actor.userId)) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.deleted', before, after);
+      return after;
+    }
+    throw reject('VALIDATION_FAILED', 'ACTION is not supported for customer');
+  }
+
+  /**
+   * Phase 7 path (PHASE7_CONTRACT §4 / §11.0): the shared customer writer validates, checks duplicates (per-op
+   * DUPLICATE_SUSPECTED with details.candidates; `duplicateOverride` creates anyway and queues a review), starts
+   * verification per policy and writes contacts, assignment and field history. It throws before writing anything.
+   */
+  private async applyCustomerRules(
+    store: SyncStore,
+    rules: NonNullable<SyncStore['customerRules']>,
+    actor: Actor,
+    op: SyncOperation,
+    owner: (r: CustomerRow) => boolean,
+  ): Promise<CustomerRow> {
+    const run = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (e) {
+        if (e instanceof AppError && e.code !== 'INTERNAL_ERROR') throw rejectFrom(e);
+        throw e;
+      }
+    };
+    if (op.op === 'CREATE') {
+      const p = this.payload(CustomerCreatePayload, op.payload);
+      if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
+      const row = await run(() => rules.create(op.entityId, p, actor.userId));
+      await this.record(store, op, 'customer.created', null, row);
+      return row;
+    }
+    if (op.op === 'UPDATE') {
+      const p = this.payload(CustomerUpdatePayload, op.payload);
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      const after =
+        (await run(() => rules.update(op.entityId, before.version, p, actor.userId))) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.updated', before, after);
+      return after;
+    }
+    if (op.op === 'DELETE') {
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      const after =
+        (await run(() => rules.remove(op.entityId, before.version, actor.userId))) ??
         (await this.lostRace(() => store.getCustomer(op.entityId)));
       await this.record(store, op, 'customer.deleted', before, after);
       return after;

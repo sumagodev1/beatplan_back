@@ -22,6 +22,7 @@ export const ORG_SETTINGS_DEFAULTS = {
   privacyText: {},
   planning: { daysAhead: 7, lockTime: '09:00', sameDayChange: 'APPROVAL' },
   employeeId: { enabled: true, pattern: '{PREFIX}-{SEQ:4}', prefix: 'EMP', reset: 'NEVER' },
+  customerCode: { enabled: true, pattern: '{PREFIX}-{SEQ:5}', prefix: 'CUS', reset: 'NEVER' },
   geo: { maxVertices: 2000 },
 } as const;
 
@@ -77,6 +78,7 @@ export async function applyOrgSetup(db: Db, tenantId: string, input: OrgSetupInp
       privacyText: s.privacyText as Prisma.InputJsonValue,
       planning: s.planning as Prisma.InputJsonValue,
       employeeId: s.employeeId as Prisma.InputJsonValue,
+      customerCode: s.customerCode as Prisma.InputJsonValue,
       geo: s.geo as Prisma.InputJsonValue,
     },
   });

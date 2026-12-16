@@ -259,6 +259,15 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     label: 'Allow employee policy overrides',
     orgOnly: true,
   },
+  // ── Added 2026-12-16 (Phase 7 customers): fuzzy name threshold of the duplicate check (Sørensen–Dice, 0…1) ──
+  {
+    path: 'customer.duplicateNameThreshold',
+    kind: 'number',
+    default: 0.8,
+    label: 'Duplicate name similarity',
+    min: 0.5,
+    max: 1,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

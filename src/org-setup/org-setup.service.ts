@@ -102,6 +102,7 @@ export class OrgSetupService {
       privacyText: obj(row?.privacyText),
       planning: { ...d.planning, ...obj(row?.planning) },
       employeeId: { ...d.employeeId, ...obj(row?.employeeId) },
+      customerCode: { ...d.customerCode, ...obj(row?.customerCode) },
       geo: { ...d.geo, ...obj(row?.geo) },
       version: row?.version ?? 0,
       updatedAt: row?.updatedAt.toISOString() ?? null,
@@ -184,25 +185,29 @@ export class OrgSetupService {
         privacyText: { ...before.privacyText, ...(input.privacyText ?? {}) },
         planning: { ...before.planning, ...(input.planning ?? {}) },
         employeeId: { ...before.employeeId, ...(input.employeeId ?? {}) },
+        customerCode: { ...before.customerCode, ...(input.customerCode ?? {}) },
         geo: { ...before.geo, ...(input.geo ?? {}) },
       };
       const issues: FieldIssue[] = [];
       if (!next.languages.includes(next.defaultLanguage))
         issues.push({ path: 'defaultLanguage', code: 'NOT_IN_LANGUAGES' });
-      const e = next.employeeId;
-      for (const i of autoNumberIssues({ fields: [{ key: 'code', type: 'text' }] } as unknown as FormSchema, {
-        field: 'code',
-        pattern: e.pattern,
-        prefix: e.prefix ?? undefined,
-        reset: e.reset,
-      }))
-        issues.push({ ...i, path: i.path.replace('autoNumber', 'employeeId') });
+      for (const key of ['employeeId', 'customerCode'] as const) {
+        const e = next[key];
+        for (const i of autoNumberIssues({ fields: [{ key: 'code', type: 'text' }] } as unknown as FormSchema, {
+          field: 'code',
+          pattern: e.pattern,
+          prefix: e.prefix ?? undefined,
+          reset: e.reset,
+        }))
+          issues.push({ ...i, path: i.path.replace('autoNumber', key) });
+      }
       if (issues.length) throw invalid('Invalid settings', issues);
       const data = {
         ...next,
         privacyText: next.privacyText as Prisma.InputJsonValue,
         planning: next.planning as Prisma.InputJsonValue,
         employeeId: next.employeeId as Prisma.InputJsonValue,
+        customerCode: next.customerCode as Prisma.InputJsonValue,
         geo: next.geo as Prisma.InputJsonValue,
         updatedBy: auth.userId,
         updatedAt: new Date(),

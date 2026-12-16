@@ -70,7 +70,8 @@ describe('SyncPushService', () => {
     const [r] = await push([o]);
     expect(r).toMatchObject({ operationId: o.operationId, status: 'ACCEPTED', serverVersion: 1 });
     expect(r!.serverRecord).toMatchObject({ id: o.entityId, name: 'New Shop', category: 'A', version: 1 });
-    expect(r!.serverRecord).not.toHaveProperty('assignedUserId');
+    // PHASE7_CONTRACT §11.0: customers carry their assigned employee on the wire
+    expect(r!.serverRecord).toHaveProperty('assignedUserId', actor.userId);
     expect(state.audits).toEqual([{ action: 'customer.created', entityId: o.entityId }]);
     expect(state.outbox).toEqual([{ eventType: 'customer.created', aggregateId: o.entityId }]);
     expect(state.processed.get(o.operationId)?.serverVersion).toBe(1);

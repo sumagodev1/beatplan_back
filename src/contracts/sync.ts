@@ -57,7 +57,17 @@ export const SyncPushResult = z
         code: z.string(),
         message: z.string(),
         /** Phase 4: `{ permission }` (FORBIDDEN, missing permission) or `{ reason: 'LOCATION_DISCLOSURE' }` */
-        details: z.object({ permission: z.string().optional(), reason: z.string().optional() }).optional(),
+        details: z
+          .object({
+            permission: z.string().optional(),
+            reason: z.string().optional(),
+            /** Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[] }) */
+            candidates: z.array(z.record(z.string(), z.unknown())).optional(),
+            /** Phase 7: VALIDATION_FAILED field issues ({ path, code, params }) */
+            issues: z.array(z.record(z.string(), z.unknown())).optional(),
+            field: z.string().optional(),
+          })
+          .optional(),
       })
       .optional(),
   })

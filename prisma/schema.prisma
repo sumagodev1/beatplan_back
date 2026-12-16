@@ -1079,6 +1079,40 @@ model Customer {
   assignedUserId String?   @map("assigned_user_id") @db.Uuid
   /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
   customData     Json      @default("{}") @map("custom_data")
+  // ── Phase 7 (PHASE7_CONTRACT §4 / §11.5); every code is a master value ──
+  /// master customer_type
+  type               String?   @map("customer_type")
+  /// master customer_class (A / B / C)
+  customerClass      String?   @map("customer_class")
+  /// master priority
+  priority           String?
+  /// master visit_frequency (metadata.custom → visitEveryDays)
+  visitFrequency     String?   @map("visit_frequency")
+  visitEveryDays     Int?      @map("visit_every_days")
+  parentCustomerId   String?   @map("parent_customer_id") @db.Uuid
+  /// TERRITORY tree node (TERRITORY_SUBTREE scope)
+  territoryNodeId    String?   @map("territory_node_id") @db.Uuid
+  /// master customer_status (metadata.active)
+  status             String    @default("ACTIVE")
+  /// customer_verification workflow state code; null = verification not required
+  verificationStatus String?   @map("verification_status")
+  verifiedBy         String?   @map("verified_by") @db.Uuid
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(3)
+  verificationReason String?   @map("verification_reason")
+  taxId              String?   @map("tax_id")
+  email              String?
+  addressLine2       String?   @map("address_line2")
+  city               String?
+  district           String?
+  state              String?
+  pinCode            String?   @map("pin_code")
+  locationAccuracyM  Float?    @map("location_accuracy_m")
+  locationCapturedAt DateTime? @map("location_captured_at") @db.Timestamptz(3)
+  /// Normalized keys of the exact duplicate checks (digits of the phone, last 10; upper-case alphanumeric tax ID)
+  phoneNorm          String?   @map("phone_norm")
+  taxIdNorm          String?   @map("tax_id_norm")
+  /// WEB | MOBILE | IMPORT | SYSTEM
+  source             String?
   version        Int       @default(1)
   createdBy      String?   @map("created_by") @db.Uuid
   updatedBy      String?   @map("updated_by") @db.Uuid
@@ -1091,7 +1125,104 @@ model Customer {
   @@unique([tenantId, id])
   @@unique([tenantId, code])
   @@index([tenantId, assignedUserId, updatedAt, id])
+  @@index([tenantId, territoryNodeId])
+  @@index([tenantId, phoneNorm])
+  @@index([tenantId, taxIdNorm])
+  @@index([tenantId, lat, lng])
   @@map("customers")
+}
+
+/// Contacts of a customer (replaced as a list by the customer write APIs; one primary).
+model CustomerContact {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  customerId  String    @map("customer_id") @db.Uuid
+  name        String
+  designation String?
+  phone       String?
+  email       String?
+  isPrimary   Boolean   @default(false) @map("is_primary")
+  sortOrder   Int       @default(0) @map("sort_order")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId])
+  @@map("customer_contacts")
+}
+
+/// Who / which territory node a customer belonged to over time ([validFrom, validTo), one open row per customer).
+model CustomerAssignment {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  userId          String?   @map("user_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  validFrom       DateTime  @map("valid_from") @db.Timestamptz(3)
+  validTo         DateTime? @map("valid_to") @db.Timestamptz(3)
+  reason          String?
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, validFrom])
+  @@index([tenantId, userId])
+  @@map("customer_assignments")
+}
+
+/// Field-level change history of customers (append-only).
+model CustomerHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  customerId  String   @map("customer_id") @db.Uuid
+  version     Int
+  /// CREATED | UPDATED | DEACTIVATED | ACTIVATED | VERIFIED | REJECTED | REASSIGNED | DELETED
+  action      String
+  /// [{ field, from, to }]
+  changes     Json     @default("[]")
+  reason      String?
+  /// WEB | MOBILE | IMPORT | SYSTEM
+  source      String
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, createdAt])
+  @@map("customer_history")
+}
+
+/// A suspected duplicate pair kept for review (created when a user overrides the duplicate warning).
+model DuplicateCandidate {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  /// The customer created / changed despite the warning
+  customerId         String    @map("customer_id") @db.Uuid
+  /// The existing customer it resembles
+  candidateId        String    @map("candidate_id") @db.Uuid
+  score              Float?
+  distanceM          Float?    @map("distance_m")
+  matchedOn          String[]  @map("matched_on")
+  /// master duplicate_override_reason
+  overrideReason     String?   @map("override_reason")
+  remark             String?
+  source             String
+  /// OPEN | NOT_DUPLICATE | RESOLVED
+  status             String    @default("OPEN")
+  /// NOT_DUPLICATE | DEACTIVATE
+  resolution         String?
+  deactivatedId      String?   @map("deactivated_id") @db.Uuid
+  resolutionReason   String?   @map("resolution_reason")
+  resolvedBy         String?   @map("resolved_by") @db.Uuid
+  resolvedAt         DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdBy          String?   @map("created_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, customerId, candidateId])
+  @@index([tenantId, status, createdAt])
+  @@map("duplicate_candidates")
 }
 
 model Visit {
@@ -2217,6 +2348,8 @@ model OrgSettings {
   planning        Json     @default("{}")
   /// { pattern, prefix, enabled } — tokens as entity auto-numbering ({PREFIX} {YYYY} {YY} {MM} {DD} {SEQ:n})
   employeeId      Json     @default("{}") @map("employee_id")
+  /// { pattern, prefix, enabled, reset } — customer codes generated when left empty (Phase 7)
+  customerCode    Json     @default("{}") @map("customer_code")
   /// { maxVertices } — territory boundary limits
   geo             Json     @default("{}")
   version         Int      @default(1)

@@ -35,6 +35,8 @@ export const ERROR_CODES = [
   'ACCOUNT_LOCKED',
   'DEVICE_LIMIT_REACHED',
   'PASSWORD_POLICY_FAILED',
+  /** Phase 7: possible duplicate customer (details.candidates); retry with duplicateOverride */
+  'DUPLICATE_SUSPECTED',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -72,4 +74,5 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   ACCOUNT_LOCKED: { status: 423, retryable: true },
   DEVICE_LIMIT_REACHED: { status: 403, retryable: false },
   PASSWORD_POLICY_FAILED: { status: 422, retryable: false },
+  DUPLICATE_SUSPECTED: { status: 409, retryable: false },
 };

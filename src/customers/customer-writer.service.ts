@@ -1,0 +1,874 @@
+import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { AuditService } from '../common/audit/audit.service.js';
+import { todayIn, type IsoDay } from '../common/dates.js';
+import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import { CustomFieldsService } from '../entities/custom-fields.service.js';
+import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
+import { TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { nextSequenceCode } from '../org-setup/code-sequence.js';
+import { OrgSetupService } from '../org-setup/org-setup.service.js';
+import { PolicyService } from '../policy/policy.service.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { circleBBox } from '../geo/geo.js';
+import {
+  duplicateRules,
+  findDuplicates,
+  normalizeCode,
+  normalizePhone,
+  normalizeTaxId,
+  type DuplicateCandidate,
+  type DuplicateIndex,
+  type DuplicateRules,
+} from './duplicates.js';
+
+export const CUSTOMER_COUNTER = '__customer__';
+export const VERIFICATION_WORKFLOW = 'customer_verification';
+export type WriteSource = 'WEB' | 'MOBILE' | 'IMPORT' | 'SYSTEM';
+
+/** Master list of each coded customer field (PHASE7_CONTRACT §0: all codes are master data). */
+export const CUSTOMER_LISTS = {
+  type: 'customer_type',
+  category: 'customer_category',
+  customerClass: 'customer_class',
+  priority: 'priority',
+  visitFrequency: 'visit_frequency',
+  status: 'customer_status',
+} as const;
+type ListField = keyof typeof CUSTOMER_LISTS;
+
+/** Fields of a customer write (contract names; `pincode` already folded into `pinCode`). */
+export type CustomerFields = {
+  code?: string | null;
+  name?: string;
+  type?: string | null;
+  category?: string | null;
+  customerClass?: string | null;
+  priority?: string | null;
+  visitFrequency?: string | null;
+  visitEveryDays?: number | null;
+  parentCustomerId?: string | null;
+  territoryNodeId?: string | null;
+  assignedUserId?: string | null;
+  status?: string;
+  phone?: string | null;
+  email?: string | null;
+  taxId?: string | null;
+  address?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  pinCode?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  locationAccuracyM?: number | null;
+  locationCapturedAt?: string | null;
+  customData?: Record<string, unknown>;
+};
+export type ContactInput = {
+  id?: string;
+  name: string;
+  designation?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  isPrimary?: boolean;
+};
+export type OverrideInput = { reason: string; remark?: string | null; candidateIds?: string[] } | null | undefined;
+
+type ListValue = { active: boolean; metadata: Record<string, unknown>; labels: Record<string, string>; sort: number };
+
+/**
+ * Per-pass lookups (an import pass, a bulk call, a sync page): master values, rules, workflow. Built by `context()`;
+ * an import also attaches an in-memory duplicate index so 50k rows never run 50k candidate queries.
+ */
+export type WriterContext = {
+  tenantId: string;
+  actorId: string;
+  source: WriteSource;
+  /** Data scope for node / employee checks (null = no scope check: system writes) */
+  visible: Visible | null;
+  today: IsoDay;
+  lists: Map<string, Map<string, ListValue>>;
+  rules: DuplicateRules;
+  verificationRequired: boolean;
+  verification: { version: number; definition: WorkflowDefinition } | null;
+  index?: DuplicateIndex;
+  /** Skip per-row audit + outbox (imports audit the job; history rows are still written) */
+  quiet?: boolean;
+  nodeOk: Map<string, boolean>;
+  userOk: Map<string, boolean>;
+};
+
+const TRACKED: (keyof Customer)[] = [
+  'code',
+  'name',
+  'type',
+  'category',
+  'customerClass',
+  'priority',
+  'visitFrequency',
+  'visitEveryDays',
+  'parentCustomerId',
+  'territoryNodeId',
+  'assignedUserId',
+  'status',
+  'verificationStatus',
+  'phone',
+  'email',
+  'taxId',
+  'address',
+  'addressLine2',
+  'city',
+  'district',
+  'state',
+  'pinCode',
+  'lat',
+  'lng',
+  'locationAccuracyM',
+  'locationCapturedAt',
+  'customData',
+];
+const json = (v: unknown) => JSON.stringify(v instanceof Date ? v.toISOString() : (v ?? null));
+const plain = (v: unknown) => (v instanceof Date ? v.toISOString() : (v ?? null));
+
+/** Field-level differences (customer_history.changes). */
+export function diffCustomer(before: Partial<Customer> | null, after: Partial<Customer>) {
+  const out: { field: string; from: unknown; to: unknown }[] = [];
+  for (const f of TRACKED) {
+    if (!(f in after)) continue;
+    const a = before ? before[f] : null;
+    const b = after[f];
+    if (json(a) !== json(b)) out.push({ field: f, from: plain(a), to: plain(b) });
+  }
+  return out;
+}
+
+/**
+ * The ONE write path of customers (PHASE7_CONTRACT §4): web, mobile sync push and imports all go through it, so the
+ * same master checks, scope checks, duplicate detection, verification start, assignment history, field history, audit
+ * and outbox apply everywhere. Runs inside the caller's tenant transaction.
+ */
+@Injectable()
+export class CustomerWriter {
+  constructor(
+    private readonly scope: ScopeService,
+    private readonly orgSetup: OrgSetupService,
+    private readonly policy: PolicyService,
+    private readonly customFields: CustomFieldsService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  async context(
+    tx: Tx,
+    a: { tenantId: string; actorId: string; source: WriteSource; visible: Visible | null; quiet?: boolean },
+  ): Promise<WriterContext> {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: a.tenantId }, select: { timezone: true } });
+    const { effective } = await this.policy.effectiveFor(tx, a.tenantId, a.actorId);
+    const cp = ((effective as Record<string, unknown>).customer ?? {}) as Record<string, unknown>;
+    const lists = new Map<string, Map<string, ListValue>>();
+    const rows = await tx.$queryRaw<
+      { list: string; code: string; active: boolean; metadata: unknown; labels: unknown; sort: number }[]
+    >`
+      SELECT l.key AS list, v.code, v.active, v.metadata, v.labels, v.sort_order AS sort
+        FROM master_values v JOIN master_lists l ON l.id = v.list_id
+       WHERE l.deleted_at IS NULL AND v.deleted_at IS NULL
+         AND l.key IN (${Prisma.join([...Object.values(CUSTOMER_LISTS), 'duplicate_override_reason', 'verification_reason'])})`;
+    for (const r of rows) {
+      const m = lists.get(r.list) ?? new Map<string, ListValue>();
+      m.set(r.code, {
+        active: r.active,
+        metadata: (r.metadata ?? {}) as Record<string, unknown>,
+        labels: (r.labels ?? {}) as Record<string, string>,
+        sort: r.sort,
+      });
+      lists.set(r.list, m);
+    }
+    return {
+      ...a,
+      today: todayIn(t.timezone),
+      lists,
+      rules: duplicateRules(cp),
+      verificationRequired: a.source === 'MOBILE' && cp.onboardingNeedsVerification === true,
+      verification: await loadPublishedWorkflow(tx, VERIFICATION_WORKFLOW),
+      nodeOk: new Map(),
+      userOk: new Map(),
+    };
+  }
+
+  // ───────────────────────────── master-data helpers ─────────────────────────────
+
+  /** Codes of customer_status that count as active (metadata.active, data — never a hard-coded list). */
+  activeStatuses(ctx: WriterContext): string[] {
+    const m = ctx.lists.get(CUSTOMER_LISTS.status);
+    const codes = m ? [...m].filter(([, v]) => v.metadata.active === true).map(([c]) => c) : [];
+    return codes.length ? codes : ['ACTIVE'];
+  }
+
+  /** First live value (by sort) of customer_status whose metadata.active equals `active`. */
+  defaultStatus(ctx: WriterContext, active: boolean): string | null {
+    const m = ctx.lists.get(CUSTOMER_LISTS.status);
+    if (!m) return active ? 'ACTIVE' : null;
+    const v = [...m]
+      .filter(([, x]) => x.active && (x.metadata.active === true) === active)
+      .sort((a, b) => a[1].sort - b[1].sort)[0];
+    return v ? v[0] : null;
+  }
+
+  statusLabels(ctx: WriterContext, code: string) {
+    return ctx.lists.get(CUSTOMER_LISTS.status)?.get(code)?.labels ?? null;
+  }
+
+  verificationState(ctx: WriterContext, code: string | null) {
+    if (!code) return { labels: null, category: null };
+    const s = ctx.verification?.definition.states.find((x) => x.code === code);
+    return { labels: (s?.labels as Record<string, string> | undefined) ?? null, category: s?.category ?? null };
+  }
+
+  private listOk(ctx: WriterContext, list: string, code: string) {
+    const v = ctx.lists.get(list)?.get(code);
+    return !!v && v.active;
+  }
+
+  // ───────────────────────────── validation ─────────────────────────────
+
+  /**
+   * Field issues of a create (before = null) or an update (only the changed fields are checked, so a value that was
+   * valid when stored keeps working after its master value is retired).
+   */
+  async issues(tx: Tx, ctx: WriterContext, f: CustomerFields, before: Customer | null): Promise<FieldIssue[]> {
+    const issues: FieldIssue[] = [];
+    const changed = <K extends keyof CustomerFields>(k: K) =>
+      f[k] !== undefined && (!before || json(before[k as keyof Customer]) !== json(f[k]));
+    for (const [field, list] of Object.entries(CUSTOMER_LISTS) as [ListField, string][]) {
+      const v = f[field];
+      if (v === undefined || v === null || !changed(field)) continue;
+      if (!this.listOk(ctx, list, v)) issues.push({ path: field, code: 'NOT_IN_LIST', params: { list } });
+    }
+    // visit frequency: a value flagged metadata.custom needs visitEveryDays
+    const freq = f.visitFrequency !== undefined ? f.visitFrequency : (before?.visitFrequency ?? null);
+    const every = f.visitEveryDays !== undefined ? f.visitEveryDays : (before?.visitEveryDays ?? null);
+    const custom = freq ? ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(freq)?.metadata.custom === true : false;
+    if (custom && (every === null || every === undefined) && (changed('visitFrequency') || changed('visitEveryDays')))
+      issues.push({ path: 'visitEveryDays', code: 'REQUIRED' });
+
+    const lat = f.lat !== undefined ? f.lat : (before?.lat ?? null);
+    const lng = f.lng !== undefined ? f.lng : (before?.lng ?? null);
+    if ((lat === null) !== (lng === null))
+      issues.push({ path: lat === null ? 'lat' : 'lng', code: 'LOCATION_INCOMPLETE' });
+
+    if (f.parentCustomerId && changed('parentCustomerId')) {
+      const selfId = before?.id ?? null;
+      if (f.parentCustomerId === selfId) issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
+      else {
+        let cur: string | null = f.parentCustomerId;
+        let first = true;
+        for (let i = 0; cur && i < 50; i++) {
+          const p: { id: string; parentCustomerId: string | null } | null = await tx.customer.findFirst({
+            where: { id: cur, deletedAt: null },
+            select: { id: true, parentCustomerId: true },
+          });
+          if (!p) {
+            if (first) issues.push({ path: 'parentCustomerId', code: 'NOT_FOUND' });
+            break;
+          }
+          if (selfId && p.parentCustomerId === selfId) {
+            issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
+            break;
+          }
+          first = false;
+          cur = p.parentCustomerId;
+        }
+      }
+    }
+    if (f.territoryNodeId && changed('territoryNodeId') && !(await this.nodeOk(tx, ctx, f.territoryNodeId)))
+      issues.push({ path: 'territoryNodeId', code: 'NOT_FOUND' });
+    if (f.assignedUserId && changed('assignedUserId') && !(await this.userOk(tx, ctx, f.assignedUserId)))
+      issues.push({ path: 'assignedUserId', code: 'NOT_FOUND' });
+    return issues;
+  }
+
+  /** A live TERRITORY node inside the writer's scope. */
+  async nodeOk(tx: Tx, ctx: WriterContext, id: string): Promise<boolean> {
+    const hit = ctx.nodeOk.get(id);
+    if (hit !== undefined) return hit;
+    const n = await tx.hierarchyNode.findFirst({
+      where: { id, treeKey: TERRITORY_TREE, deletedAt: null },
+      select: { id: true },
+    });
+    const ok = !!n && (!ctx.visible || (await this.scope.isNodeVisible(tx, ctx.visible, TERRITORY_TREE, id)));
+    ctx.nodeOk.set(id, ok);
+    return ok;
+  }
+
+  /** An ACTIVE employee inside the writer's scope. */
+  async userOk(tx: Tx, ctx: WriterContext, id: string): Promise<boolean> {
+    const hit = ctx.userOk.get(id);
+    if (hit !== undefined) return hit;
+    const u = await tx.user.findFirst({ where: { id, status: 'ACTIVE' }, select: { id: true } });
+    const ok = !!u && (!ctx.visible || (await this.scope.isVisible(tx, ctx.visible, id)));
+    ctx.userOk.set(id, ok);
+    return ok;
+  }
+
+  /** The employee's primary TERRITORY node today (default territory of the customers they add). */
+  async primaryTerritory(tx: Tx, ctx: WriterContext, userId: string): Promise<string | null> {
+    const [row] = await tx.$queryRaw<{ node_id: string }[]>`
+      SELECT a.node_id::text AS node_id FROM node_user_assignments a
+       WHERE a.user_id = ${userId}::uuid AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
+         AND ${validOn('a', ctx.today)}
+       ORDER BY a.effective_from DESC LIMIT 1`;
+    return row?.node_id ?? null;
+  }
+
+  // ───────────────────────────── duplicates ─────────────────────────────
+
+  /** Candidates among the ACTIVE customers (SQL prefilter on the exact keys + the radius' bounding box). */
+  async candidates(
+    tx: Tx,
+    ctx: WriterContext,
+    probe: {
+      id?: string | null;
+      name: string;
+      phone?: string | null;
+      taxId?: string | null;
+      code?: string | null;
+      lat?: number | null;
+      lng?: number | null;
+    },
+  ): Promise<DuplicateCandidate[]> {
+    if (ctx.index) return ctx.index.find(probe, ctx.rules);
+    const phone = normalizePhone(probe.phone);
+    const tax = normalizeTaxId(probe.taxId);
+    const code = normalizeCode(probe.code);
+    const ors: Prisma.Sql[] = [];
+    if (phone) ors.push(Prisma.sql`c.phone_norm = ${phone}`);
+    if (tax) ors.push(Prisma.sql`c.tax_id_norm = ${tax}`);
+    if (code) ors.push(Prisma.sql`upper(btrim(c.code)) = ${code}`);
+    if (ctx.rules.fuzzyName && typeof probe.lat === 'number' && typeof probe.lng === 'number') {
+      const b = circleBBox(probe.lat, probe.lng, ctx.rules.radiusM * 1.01);
+      ors.push(Prisma.sql`(c.lat BETWEEN ${b.minLat} AND ${b.maxLat} AND c.lng BETWEEN ${b.minLng} AND ${b.maxLng})`);
+    }
+    if (!ors.length) return [];
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        name: string;
+        code: string | null;
+        phone: string | null;
+        tax_id: string | null;
+        lat: number | null;
+        lng: number | null;
+      }[]
+    >`
+      SELECT c.id::text AS id, c.name, c.code, c.phone, c.tax_id, c.lat, c.lng FROM customers c
+       WHERE c.deleted_at IS NULL AND c.status IN (${Prisma.join(this.activeStatuses(ctx))})
+         ${probe.id ? Prisma.sql`AND c.id <> ${probe.id}::uuid` : Prisma.empty}
+         AND (${Prisma.join(ors, ' OR ')})
+       LIMIT 1000`;
+    return findDuplicates(
+      probe,
+      rows.map((r) => ({ ...r, taxId: r.tax_id })),
+      ctx.rules,
+    );
+  }
+
+  private async checkDuplicates(
+    tx: Tx,
+    ctx: WriterContext,
+    probe: Parameters<CustomerWriter['candidates']>[2],
+    override: OverrideInput,
+  ): Promise<DuplicateCandidate[]> {
+    const found = await this.candidates(tx, ctx, probe);
+    if (!found.length) return [];
+    if (!override) {
+      throw new AppError('DUPLICATE_SUSPECTED', 'Possible duplicate customers found', { candidates: found });
+    }
+    if (!this.listOk(ctx, 'duplicate_override_reason', override.reason))
+      throw invalid('Invalid duplicate override', [
+        { path: 'duplicateOverride.reason', code: 'NOT_IN_LIST', params: { list: 'duplicate_override_reason' } },
+      ]);
+    return found;
+  }
+
+  private async recordCandidates(
+    tx: Tx,
+    ctx: WriterContext,
+    customerId: string,
+    found: DuplicateCandidate[],
+    override: OverrideInput,
+  ) {
+    if (!found.length || !override) return;
+    await tx.duplicateCandidate.createMany({
+      data: found.map((c) => ({
+        tenantId: ctx.tenantId,
+        customerId,
+        candidateId: c.id,
+        score: c.score,
+        distanceM: c.distanceM,
+        matchedOn: c.matchedOn,
+        overrideReason: override.reason,
+        remark: override.remark ?? null,
+        source: ctx.source,
+        createdBy: ctx.actorId,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  // ───────────────────────────── contacts / assignments / history ─────────────────────────────
+
+  contactIssues(contacts: ContactInput[] | undefined): FieldIssue[] {
+    if (!contacts) return [];
+    return contacts.filter((c) => c.isPrimary).length > 1 ? [{ path: 'contacts', code: 'MULTIPLE_PRIMARY' }] : [];
+  }
+
+  /** Replaces the contact list (ids kept, missing ones soft-deleted); the first becomes primary when none is. */
+  async setContacts(tx: Tx, ctx: WriterContext, customerId: string, contacts: ContactInput[]) {
+    const existing = await tx.customerContact.findMany({ where: { customerId, deletedAt: null } });
+    const byId = new Map(existing.map((c) => [c.id, c]));
+    const anyPrimary = contacts.some((c) => c.isPrimary);
+    const keep = new Set<string>();
+    const now = new Date();
+    for (const [i, c] of contacts.entries()) {
+      const data = {
+        name: c.name,
+        designation: c.designation ?? null,
+        phone: c.phone ?? null,
+        email: c.email ?? null,
+        isPrimary: anyPrimary ? !!c.isPrimary : i === 0,
+        sortOrder: i,
+        updatedAt: now,
+      };
+      if (c.id && byId.has(c.id)) {
+        keep.add(c.id);
+        await tx.customerContact.update({ where: { id: c.id }, data });
+      } else {
+        await tx.customerContact.create({ data: { ...data, tenantId: ctx.tenantId, customerId } });
+      }
+    }
+    const gone = existing.filter((c) => !keep.has(c.id)).map((c) => c.id);
+    if (gone.length)
+      await tx.customerContact.updateMany({ where: { id: { in: gone } }, data: { deletedAt: now, updatedAt: now } });
+  }
+
+  /** Closes the open assignment row and opens a new one (who + which node, from now). */
+  async moveAssignment(
+    tx: Tx,
+    ctx: WriterContext,
+    customerId: string,
+    to: { userId: string | null; territoryNodeId: string | null },
+    reason: string | null,
+    at = new Date(),
+  ) {
+    await tx.customerAssignment.updateMany({ where: { customerId, validTo: null }, data: { validTo: at } });
+    if (!to.userId && !to.territoryNodeId) return;
+    await tx.customerAssignment.create({
+      data: {
+        tenantId: ctx.tenantId,
+        customerId,
+        userId: to.userId,
+        territoryNodeId: to.territoryNodeId,
+        validFrom: at,
+        reason,
+        createdBy: ctx.actorId,
+      },
+    });
+  }
+
+  async history(
+    tx: Tx,
+    ctx: WriterContext,
+    c: Customer,
+    action: string,
+    changes: { field: string; from: unknown; to: unknown }[],
+    reason: string | null,
+  ) {
+    await tx.customerHistory.create({
+      data: {
+        tenantId: ctx.tenantId,
+        customerId: c.id,
+        version: c.version,
+        action,
+        changes: changes as Prisma.InputJsonValue,
+        reason,
+        source: ctx.source,
+        actorUserId: ctx.actorId,
+      },
+    });
+  }
+
+  private async trail(
+    tx: Tx,
+    ctx: WriterContext,
+    action: string,
+    before: Customer | null,
+    after: Customer,
+    reason: string | null,
+    eventType: string,
+  ) {
+    if (ctx.quiet) return;
+    await this.audit.record(tx, {
+      tenantId: ctx.tenantId,
+      actorUserId: ctx.actorId,
+      action,
+      entity: 'customer',
+      entityId: after.id,
+      before,
+      after,
+      reason: reason ?? undefined,
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: ctx.tenantId,
+      aggregateType: 'customer',
+      aggregateId: after.id,
+      eventType,
+      payload: { customerId: after.id, version: after.version, source: ctx.source },
+    });
+  }
+
+  // ───────────────────────────── create / update ─────────────────────────────
+
+  /**
+   * Create. Throws VALIDATION_FAILED (field issues), DUPLICATE (code taken) or DUPLICATE_SUSPECTED (candidates, unless
+   * `override`). Returns the stored row.
+   */
+  async create(
+    tx: Tx,
+    ctx: WriterContext,
+    input: CustomerFields & { name: string },
+    opts: { id?: string; contacts?: ContactInput[]; override?: OverrideInput; reason?: string | null } = {},
+  ): Promise<Customer> {
+    const f: CustomerFields & { name: string } = { ...input };
+    if (f.status === undefined) f.status = this.defaultStatus(ctx, true) ?? 'ACTIVE';
+    if (f.assignedUserId && f.territoryNodeId === undefined)
+      f.territoryNodeId = await this.primaryTerritory(tx, ctx, f.assignedUserId);
+    const issues = [...(await this.issues(tx, ctx, f, null)), ...this.contactIssues(opts.contacts)];
+    if (f.customData !== undefined) {
+      try {
+        f.customData = await this.customFields.prepare(tx, ctx.tenantId, 'customer', f.customData, {});
+      } catch (e) {
+        if (e instanceof AppError && e.code === 'VALIDATION_FAILED' && Array.isArray(e.details))
+          issues.push(...(e.details as FieldIssue[]));
+        else throw e;
+      }
+    }
+    if (issues.length) throw invalid('Invalid customer', issues);
+    if (f.code) await this.assertCodeFree(tx, f.code, null);
+    const found = await this.checkDuplicates(tx, ctx, { ...f, id: opts.id ?? null }, opts.override);
+    const code =
+      f.code ??
+      (await nextSequenceCode(
+        tx,
+        ctx.tenantId,
+        CUSTOMER_COUNTER,
+        (await this.orgSetup.settingsOf(tx, ctx.tenantId)).customerCode,
+        ctx.today,
+        async (c) => Boolean(await tx.customer.findFirst({ where: { code: c }, select: { id: true } })),
+      ));
+    const custom = ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(f.visitFrequency ?? '')?.metadata.custom === true;
+    const now = new Date();
+    const verification = ctx.verificationRequired ? this.initialVerification(ctx) : null;
+    const c = await tx.customer.create({
+      data: {
+        id: opts.id ?? randomUUID(),
+        tenantId: ctx.tenantId,
+        ...(this.columns({
+          ...f,
+          code,
+          visitEveryDays: custom ? (f.visitEveryDays ?? null) : null,
+        }) as Omit<Prisma.CustomerUncheckedCreateInput, 'id' | 'tenantId'>),
+        name: f.name,
+        status: f.status,
+        verificationStatus: verification,
+        source: ctx.source,
+        version: 1,
+        createdBy: ctx.actorId,
+        updatedBy: ctx.actorId,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    if (opts.contacts?.length) await this.setContacts(tx, ctx, c.id, opts.contacts);
+    if (c.assignedUserId || c.territoryNodeId)
+      await this.moveAssignment(
+        tx,
+        ctx,
+        c.id,
+        { userId: c.assignedUserId, territoryNodeId: c.territoryNodeId },
+        opts.reason ?? null,
+        now,
+      );
+    await this.recordCandidates(tx, ctx, c.id, found, opts.override);
+    await this.history(tx, ctx, c, 'CREATED', diffCustomer(null, c), opts.reason ?? null);
+    await this.trail(tx, ctx, 'customer.created', null, c, opts.reason ?? null, 'customer.created');
+    ctx.index?.add({ id: c.id, name: c.name, code: c.code, phone: c.phone, taxId: c.taxId, lat: c.lat, lng: c.lng });
+    return c;
+  }
+
+  /**
+   * Update at `expectedVersion` (null when the row moved on — the caller answers CONFLICT). Only changed fields are
+   * validated; identity fields re-run the duplicate check.
+   */
+  async update(
+    tx: Tx,
+    ctx: WriterContext,
+    before: Customer,
+    expectedVersion: number,
+    input: CustomerFields,
+    opts: { contacts?: ContactInput[]; override?: OverrideInput; reason?: string | null; action?: string } = {},
+  ): Promise<Customer | null> {
+    const f: CustomerFields = { ...input };
+    const issues = [...(await this.issues(tx, ctx, f, before)), ...this.contactIssues(opts.contacts)];
+    if (f.customData !== undefined) {
+      try {
+        f.customData = await this.customFields.prepare(
+          tx,
+          ctx.tenantId,
+          'customer',
+          f.customData,
+          (before.customData ?? {}) as Record<string, unknown>,
+        );
+      } catch (e) {
+        if (e instanceof AppError && e.code === 'VALIDATION_FAILED' && Array.isArray(e.details))
+          issues.push(...(e.details as FieldIssue[]));
+        else throw e;
+      }
+    }
+    if (issues.length) throw invalid('Invalid customer', issues);
+    if (f.code && normalizeCode(f.code) !== normalizeCode(before.code))
+      await this.assertCodeFree(tx, f.code, before.id);
+    const merged = { ...before, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) };
+    const identity = (['name', 'phone', 'taxId', 'code', 'lat', 'lng'] as const).some(
+      (k) => f[k] !== undefined && json(f[k]) !== json(before[k]),
+    );
+    const found = identity
+      ? await this.checkDuplicates(
+          tx,
+          ctx,
+          {
+            id: before.id,
+            name: merged.name,
+            phone: merged.phone,
+            taxId: merged.taxId,
+            code: merged.code,
+            lat: merged.lat,
+            lng: merged.lng,
+          },
+          opts.override,
+        )
+      : [];
+    const freq = (merged.visitFrequency) ?? '';
+    const custom = ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(freq)?.metadata.custom === true;
+    const data = this.columns(f);
+    if (f.visitFrequency !== undefined && !custom) data.visitEveryDays = null;
+    if (f.status !== undefined) data.status = f.status;
+    const n = await tx.customer.updateMany({
+      where: { id: before.id, version: expectedVersion, deletedAt: null },
+      data: { ...data, version: { increment: 1 }, updatedBy: ctx.actorId, updatedAt: new Date() },
+    });
+    if (n.count !== 1) return null;
+    const after = await tx.customer.findUniqueOrThrow({ where: { id: before.id } });
+    if (opts.contacts) await this.setContacts(tx, ctx, after.id, opts.contacts);
+    if (before.assignedUserId !== after.assignedUserId || before.territoryNodeId !== after.territoryNodeId)
+      await this.moveAssignment(
+        tx,
+        ctx,
+        after.id,
+        { userId: after.assignedUserId, territoryNodeId: after.territoryNodeId },
+        opts.reason ?? null,
+      );
+    await this.recordCandidates(tx, ctx, after.id, found, opts.override);
+    const changes = diffCustomer(before, after);
+    const action = opts.action ?? 'UPDATED';
+    await this.history(tx, ctx, after, action, changes, opts.reason ?? null);
+    await this.trail(
+      tx,
+      ctx,
+      `customer.${action.toLowerCase()}`,
+      before,
+      after,
+      opts.reason ?? null,
+      'customer.updated',
+    );
+    return after;
+  }
+
+  /**
+   * Bulk create of rows the caller already validated (imports: master codes, node / employee scope, unique codes and
+   * duplicates checked against the pass' index) — one INSERT per table instead of one round trip per row. Same
+   * columns, assignment, history and duplicate-review rows as create().
+   */
+  async createBatch(
+    tx: Tx,
+    ctx: WriterContext,
+    items: {
+      id: string;
+      fields: CustomerFields & { name: string; code: string };
+      override?: OverrideInput;
+      found?: DuplicateCandidate[];
+    }[],
+    reason: string | null,
+  ): Promise<void> {
+    if (!items.length) return;
+    const now = new Date();
+    const status = this.defaultStatus(ctx, true) ?? 'ACTIVE';
+    const rows = items.map((it) => {
+      const custom =
+        ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(it.fields.visitFrequency ?? '')?.metadata.custom === true;
+      return {
+        id: it.id,
+        tenantId: ctx.tenantId,
+        ...this.columns({ ...it.fields, visitEveryDays: custom ? (it.fields.visitEveryDays ?? null) : null }),
+        status: it.fields.status ?? status,
+        verificationStatus: null,
+        source: ctx.source,
+        version: 1,
+        createdBy: ctx.actorId,
+        updatedBy: ctx.actorId,
+        createdAt: now,
+        updatedAt: now,
+      } as Prisma.CustomerCreateManyInput;
+    });
+    await tx.customer.createMany({ data: rows });
+    const assigned = rows.filter((r) => r.assignedUserId || r.territoryNodeId);
+    if (assigned.length)
+      await tx.customerAssignment.createMany({
+        data: assigned.map((r) => ({
+          tenantId: ctx.tenantId,
+          customerId: r.id,
+          userId: r.assignedUserId ?? null,
+          territoryNodeId: r.territoryNodeId ?? null,
+          validFrom: now,
+          reason,
+          createdBy: ctx.actorId,
+        })),
+      });
+    await tx.customerHistory.createMany({
+      data: rows.map((r) => ({
+        tenantId: ctx.tenantId,
+        customerId: r.id,
+        version: 1,
+        action: 'CREATED',
+        changes: diffCustomer(null, r as unknown as Partial<Customer>) as Prisma.InputJsonValue,
+        reason,
+        source: ctx.source,
+        actorUserId: ctx.actorId,
+        createdAt: now,
+      })),
+    });
+    const reviews = items.flatMap((it) =>
+      it.override && it.found?.length
+        ? it.found.map((c) => ({
+            tenantId: ctx.tenantId,
+            customerId: it.id,
+            candidateId: c.id,
+            score: c.score,
+            distanceM: c.distanceM,
+            matchedOn: c.matchedOn,
+            overrideReason: it.override!.reason,
+            remark: it.override!.remark ?? null,
+            source: ctx.source,
+            createdBy: ctx.actorId,
+          }))
+        : [],
+    );
+    if (reviews.length) await tx.duplicateCandidate.createMany({ data: reviews, skipDuplicates: true });
+    for (const r of rows)
+      ctx.index?.add({
+        id: r.id,
+        name: r.name,
+        code: r.code ?? null,
+        phone: r.phone ?? null,
+        taxId: r.taxId ?? null,
+        lat: r.lat ?? null,
+        lng: r.lng ?? null,
+      });
+  }
+
+  /** Soft delete (mobile DELETE op). */
+  async softDelete(tx: Tx, ctx: WriterContext, before: Customer, expectedVersion: number): Promise<Customer | null> {
+    const n = await tx.customer.updateMany({
+      where: { id: before.id, version: expectedVersion, deletedAt: null },
+      data: { deletedAt: new Date(), version: { increment: 1 }, updatedBy: ctx.actorId, updatedAt: new Date() },
+    });
+    if (n.count !== 1) return null;
+    const after = await tx.customer.findUniqueOrThrow({ where: { id: before.id } });
+    await this.moveAssignment(tx, ctx, after.id, { userId: null, territoryNodeId: null }, 'Deleted');
+    await this.history(tx, ctx, after, 'DELETED', [], null);
+    await this.trail(tx, ctx, 'customer.deleted', before, after, null, 'customer.deleted');
+    return after;
+  }
+
+  // ───────────────────────────── verification ─────────────────────────────
+
+  initialVerification(ctx: WriterContext): string | null {
+    const states = ctx.verification?.definition.states ?? [];
+    return (states.find((s) => s.initial) ?? states[0])?.code ?? null;
+  }
+
+  /**
+   * Decision on a customer's verification: the transition out of the current state whose target category is DONE
+   * (approve) or CANCELLED (reject) — read from the published customer_verification workflow (data).
+   */
+  verificationTransition(ctx: WriterContext, current: string | null, decision: 'APPROVE' | 'REJECT') {
+    const def = ctx.verification?.definition;
+    if (!def || !current) return null;
+    const want = decision === 'APPROVE' ? 'DONE' : 'CANCELLED';
+    const cat = new Map(def.states.map((s) => [s.code, s.category]));
+    return def.transitions.find((t) => t.from === current && cat.get(t.to) === want) ?? null;
+  }
+
+  // ───────────────────────────── helpers ─────────────────────────────
+
+  private async assertCodeFree(tx: Tx, code: string, selfId: string | null) {
+    const [hit] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM customers WHERE upper(btrim(code)) = ${normalizeCode(code)}
+        ${selfId ? Prisma.sql`AND id <> ${selfId}::uuid` : Prisma.empty} LIMIT 1`;
+    if (hit) throw new AppError('DUPLICATE', 'Customer code already exists', { field: 'code' });
+  }
+
+  /** Contract fields → columns (+ normalized keys). Only defined fields are returned. */
+  columns(f: CustomerFields): Prisma.CustomerUncheckedUpdateInput & Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const copy = [
+      'code',
+      'name',
+      'type',
+      'category',
+      'customerClass',
+      'priority',
+      'visitFrequency',
+      'visitEveryDays',
+      'parentCustomerId',
+      'territoryNodeId',
+      'assignedUserId',
+      'phone',
+      'email',
+      'taxId',
+      'address',
+      'addressLine2',
+      'city',
+      'district',
+      'state',
+      'pinCode',
+      'lat',
+      'lng',
+      'locationAccuracyM',
+    ] as const;
+    for (const k of copy) if (f[k] !== undefined) out[k] = f[k];
+    if (f.locationCapturedAt !== undefined)
+      out.locationCapturedAt = f.locationCapturedAt ? new Date(f.locationCapturedAt) : null;
+    if (f.customData !== undefined) out.customData = f.customData;
+    if (f.phone !== undefined) out.phoneNorm = normalizePhone(f.phone);
+    if (f.taxId !== undefined) out.taxIdNorm = normalizeTaxId(f.taxId);
+    return out;
+  }
+}
+
+export type { CustomerContact };

@@ -15,7 +15,7 @@ import type {
   EmployeeTerritoriesPutRequest,
   EmployeeUpdateRequest,
 } from '../contracts/people.js';
-import { formatNumber, periodKey } from '../entities/auto-number.js';
+import { nextSequenceCode, peekSequenceCode } from '../org-setup/code-sequence.js';
 import { Prisma, type User } from '../generated/prisma/client.js';
 import { HierarchyService, type Ctx } from '../hierarchy/hierarchy.service.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -70,39 +70,17 @@ export class EmployeesService {
   /** Next employee code from the organization's pattern (counter row locked FOR UPDATE; existing codes skipped). */
   async nextCode(tx: Tx, tenantId: string, today: IsoDay): Promise<string | null> {
     const s = (await this.orgSetup.settingsOf(tx, tenantId)).employeeId;
-    if (!s.enabled) return null;
-    const a = { field: 'employeeCode', pattern: s.pattern, prefix: s.prefix ?? undefined, reset: s.reset };
-    const period = periodKey(s.reset, today);
-    for (let guard = 0; guard < 1000; guard++) {
-      await tx.$executeRaw`
-        INSERT INTO entity_number_counters (id, tenant_id, entity_key, period_key, last_value, updated_at)
-        VALUES (gen_random_uuid(), ${tenantId}::uuid, ${EMPLOYEE_COUNTER}, ${period}, 0, now())
-        ON CONFLICT (tenant_id, entity_key, period_key) DO NOTHING`;
-      const [row] = await tx.$queryRaw<{ last_value: bigint }[]>`
-        UPDATE entity_number_counters SET last_value = last_value + 1, updated_at = now()
-         WHERE tenant_id = ${tenantId}::uuid AND entity_key = ${EMPLOYEE_COUNTER} AND period_key = ${period}
-        RETURNING last_value`;
-      const code = formatNumber(a, today, row!.last_value);
-      const taken = await tx.user.findFirst({ where: { employeeCode: code }, select: { id: true } });
-      if (!taken) return code;
-    }
-    throw new AppError('CONFLICT', 'No free employee code: change the employee ID pattern', {
-      reason: 'EMPLOYEE_CODE_EXHAUSTED',
-    });
+    return nextSequenceCode(tx, tenantId, EMPLOYEE_COUNTER, s, today, async (code) =>
+      Boolean(await tx.user.findFirst({ where: { employeeCode: code }, select: { id: true } })),
+    );
   }
 
   /** Preview of the next code (does not consume it). */
   async peekCode(auth: AuthContext) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
-      const today = todayIn(t.timezone);
       const s = (await this.orgSetup.settingsOf(tx, auth.tenantId)).employeeId;
-      if (!s.enabled) return { employeeCode: null };
-      const c = await tx.entityNumberCounter.findFirst({
-        where: { entityKey: EMPLOYEE_COUNTER, periodKey: periodKey(s.reset, today) },
-      });
-      const a = { field: 'employeeCode', pattern: s.pattern, prefix: s.prefix ?? undefined, reset: s.reset };
-      return { employeeCode: formatNumber(a, today, (c?.lastValue ?? 0n) + 1n) };
+      return { employeeCode: await peekSequenceCode(tx, EMPLOYEE_COUNTER, s, todayIn(t.timezone)) };
     });
   }
 

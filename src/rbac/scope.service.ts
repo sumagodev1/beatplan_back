@@ -89,6 +89,25 @@ export class ScopeService {
     if (!(await this.isNodeVisible(tx, v, treeKey, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
   }
 
+  /**
+   * SQL predicate "customer `alias` is visible" (PHASE7_CONTRACT §3): its assigned employee is visible; with
+   * TERRITORY_SUBTREE also when its territory node is inside the actor's territory subtree (customers of a territory
+   * are visible even when unassigned or assigned to someone outside the subtree).
+   */
+  customerSql(v: Visible, alias = 'c'): Prisma.Sql {
+    const a = Prisma.raw(alias);
+    const byUser = this.sql(v, Prisma.sql`${a}.assigned_user_id`);
+    if (v.scope !== 'TERRITORY_SUBTREE') return byUser;
+    return Prisma.sql`(${byUser} OR ${this.nodeSql(v, TERRITORY_TREE, Prisma.sql`${a}.territory_node_id`)})`;
+  }
+
+  /** Is the customer (live or deleted) inside the scope? */
+  async isCustomerVisible(tx: Tx, v: Visible, customerId: string): Promise<boolean> {
+    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${this.customerSql(v, 'c')} AS ok FROM customers c WHERE c.id = ${customerId}::uuid`;
+    return row?.ok === true;
+  }
+
   /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */
   sql(v: Visible, column: Prisma.Sql): Prisma.Sql {
     switch (v.scope) {

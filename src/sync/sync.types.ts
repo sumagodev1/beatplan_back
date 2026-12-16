@@ -38,6 +38,21 @@ export interface SyncStore {
     existing: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   createCustomer(row: Omit<CustomerRow, 'version' | 'deletedAt'>, actorId: string): Promise<CustomerRow>;
+  /**
+   * Phase 7 customer rules (PHASE7_CONTRACT §4): master codes, duplicate detection (throws AppError
+   * DUPLICATE_SUSPECTED unless `duplicateOverride`), verification start, contacts, assignment + field history. When
+   * present the push delegates CREATE / UPDATE / DELETE of customers to them (absent in the in-memory unit store).
+   */
+  customerRules?: {
+    create(id: string, payload: Record<string, unknown>, actorId: string): Promise<CustomerRow>;
+    update(
+      id: string,
+      expectedVersion: number,
+      payload: Record<string, unknown>,
+      actorId: string,
+    ): Promise<CustomerRow | null>;
+    remove(id: string, expectedVersion: number, actorId: string): Promise<CustomerRow | null>;
+  };
   /** Returns null when the row's version is no longer `expectedVersion` (lost the race). */
   updateCustomer(
     id: string,

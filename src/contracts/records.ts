@@ -15,6 +15,43 @@ export const CustomerRecord = z
     /** Organization custom fields (Phase 6, optional): values of the published `customer` custom-field schema */
     customData: z.record(z.string(), z.unknown()).optional(),
     version: z.number().int(),
+    // ── Phase 7 (PHASE7_CONTRACT §11.0 / §11.5), all optional on the wire ──
+    type: z.string().nullable().optional(),
+    customerClass: z.string().nullable().optional(),
+    priority: z.string().nullable().optional(),
+    visitFrequency: z.string().nullable().optional(),
+    visitEveryDays: z.number().int().nullable().optional(),
+    parentCustomerId: z.uuid().nullable().optional(),
+    territoryNodeId: z.uuid().nullable().optional(),
+    territoryName: z.string().nullable().optional(),
+    assignedUserId: z.uuid().nullable().optional(),
+    status: z.string().optional(),
+    verificationStatus: z.string().nullable().optional(),
+    verificationLabels: z.record(z.string(), z.string()).nullable().optional(),
+    verificationCategory: z.string().nullable().optional(),
+    taxId: z.string().nullable().optional(),
+    email: z.string().nullable().optional(),
+    addressLine2: z.string().nullable().optional(),
+    city: z.string().nullable().optional(),
+    district: z.string().nullable().optional(),
+    state: z.string().nullable().optional(),
+    pinCode: z.string().nullable().optional(),
+    /** Alias of pinCode */
+    pincode: z.string().nullable().optional(),
+    locationAccuracyM: z.number().nullable().optional(),
+    locationCapturedAt: z.string().nullable().optional(),
+    contacts: z
+      .array(
+        z.object({
+          id: z.uuid(),
+          name: z.string(),
+          designation: z.string().nullable(),
+          phone: z.string().nullable(),
+          email: z.string().nullable(),
+          isPrimary: z.boolean(),
+        }),
+      )
+      .optional(),
   })
   .meta({ id: 'CustomerRecord' });
 export type CustomerRecord = z.infer<typeof CustomerRecord>;
@@ -81,6 +118,7 @@ const Lat = z.number().min(-90).max(90);
 const Lng = z.number().min(-180).max(180);
 const MasterCode = z.string().trim().min(1).max(64);
 
+const Txt = (max: number) => z.string().trim().max(max);
 export const CustomerCreatePayload = z.object({
   code: z.string().trim().max(64).nullish(),
   name: z.string().trim().min(1).max(200),
@@ -91,6 +129,48 @@ export const CustomerCreatePayload = z.object({
   lng: Lng.nullish(),
   /** Phase 6: custom-field values (UPDATE merges; null clears a key); validated against the published schema */
   customData: z.record(z.string(), z.unknown()).optional(),
+  // ── Phase 7 (§11.0 mobile names). Owner, territory, status and verification are server-owned. ──
+  type: MasterCode.nullish(),
+  customerClass: MasterCode.nullish(),
+  priority: MasterCode.nullish(),
+  visitFrequency: MasterCode.nullish(),
+  visitEveryDays: z.number().int().min(1).max(365).nullish(),
+  taxId: Txt(30).nullish(),
+  email: z
+    .email()
+    .max(254)
+    .nullish()
+    .or(z.literal('').transform(() => null)),
+  addressLine2: Txt(200).nullish(),
+  city: Txt(100).nullish(),
+  district: Txt(100).nullish(),
+  state: Txt(100).nullish(),
+  pinCode: Txt(12).nullish(),
+  pincode: Txt(12).nullish(),
+  locationAccuracyM: z.number().min(0).max(100_000).nullish(),
+  locationCapturedAt: z.iso.datetime({ offset: true }).nullish(),
+  /** Replaces the contact list (ids kept) */
+  contacts: z
+    .array(
+      z.object({
+        id: z.uuid().nullish(),
+        name: z.string().trim().min(1).max(200),
+        designation: Txt(100).nullish(),
+        phone: Txt(20).nullish(),
+        email: z
+          .email()
+          .max(254)
+          .nullish()
+          .or(z.literal('').transform(() => null)),
+        isPrimary: z.boolean().optional(),
+      }),
+    )
+    .max(20)
+    .optional(),
+  /** "Create / save anyway" after DUPLICATE_SUSPECTED: reason = master duplicate_override_reason code */
+  duplicateOverride: z
+    .object({ reason: MasterCode, remark: Txt(500).nullish(), candidateIds: z.array(z.uuid()).max(50).optional() })
+    .nullish(),
 });
 export const CustomerUpdatePayload = CustomerCreatePayload.partial();
 

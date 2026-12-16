@@ -57,6 +57,8 @@ export const OrgSettings = z
     privacyText: LanguageLabels,
     planning: PlanningSettings,
     employeeId: EmployeeIdSettings,
+    /** Customer codes generated when left empty (create / mobile / import); same tokens */
+    customerCode: EmployeeIdSettings,
     geo: GeoSettings,
     version: z.number().int(),
     updatedAt: z.string().nullable(),
@@ -93,6 +95,7 @@ export const OrgSettingsUpdateRequest = z
       .optional(),
     planning: PlanningSettings.partial().optional(),
     employeeId: EmployeeIdSettings.partial().optional(),
+    customerCode: EmployeeIdSettings.partial().optional(),
     geo: GeoSettings.partial().optional(),
     version: Version,
     reason: Reason,
