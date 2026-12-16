@@ -4324,6 +4324,153 @@
         ]
       }
     },
+    "/api/v1/masters/{key}/values": {
+      "get": {
+        "operationId": "MasterOptionsController_values",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parentCode",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "parentValueId",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MasterOptions"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active values of a list for filling a form (any signed-in user). parentValueId / parentCode filter a dependent list; unknown / deleted list → 404",
+        "tags": [
+          "masters"
+        ]
+      }
+    },
+    "/api/v1/me/terminology": {
+      "get": {
+        "operationId": "MeTerminologyController_get",
+        "parameters": [
+          {
+            "name": "lang",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "en",
+                "hi",
+                "mr"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MeTerminologyResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Effective terms for the signed-in user: label per key in `lang` (fallback en, then the key) plus all languages; version + configVersion (refetch when config_version changes)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/admin/studio/entities": {
       "get": {
         "operationId": "EntityStudioController_list",
@@ -22415,42 +22562,6 @@
           "drawer"
         ]
       },
-      "WorkflowState": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "OPEN",
-              "IN_PROGRESS",
-              "DONE",
-              "CANCELLED"
-            ]
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "color": {
-            "type": "string",
-            "pattern": "^#[0-9a-fA-F]{6}$"
-          },
-          "initial": {
-            "type": "boolean"
-          },
-          "terminal": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "code",
-          "category",
-          "labels"
-        ]
-      },
       "WorkflowEvidence": {
         "type": "object",
         "properties": {
@@ -22617,6 +22728,56 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "WorkflowState": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "IN_PROGRESS",
+              "DONE",
+              "CANCELLED"
+            ]
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "initial": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "onEnter": {
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSideEffect"
+            }
+          },
+          "onExit": {
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSideEffect"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "category",
+          "labels"
         ]
       },
       "WorkflowTransition": {
@@ -28629,6 +28790,38 @@
         ],
         "additionalProperties": false
       },
+      "EntityAutoNumber": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string",
+            "pattern": "^[a-z][a-zA-Z0-9_]{0,63}$"
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "prefix": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9\\-_/.]{0,11}$"
+          },
+          "reset": {
+            "default": "NEVER",
+            "type": "string",
+            "enum": [
+              "NEVER",
+              "YEARLY",
+              "MONTHLY"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
       "EntityDefinition": {
         "type": "object",
         "properties": {
@@ -28715,6 +28908,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/EntityEditPolicy"
+              }
+            ]
+          },
+          "autoNumber": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EntityAutoNumber"
               }
             ]
           }
@@ -29856,7 +30057,7 @@
           },
           "steps": {
             "minItems": 1,
-            "maxItems": 5,
+            "maxItems": 15,
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ApprovalStepDef"
@@ -34162,6 +34363,82 @@
           "$ref": "#/components/schemas/MasterValue"
         }
       },
+      "MasterOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "code": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "parentValueId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "parentCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "labels",
+          "color",
+          "metadata",
+          "parentValueId",
+          "parentCode",
+          "sortOrder"
+        ]
+      },
+      "MasterOptions": {
+        "type": "object",
+        "properties": {
+          "listKey": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "parentListKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MasterOption"
+            }
+          }
+        },
+        "required": [
+          "listKey",
+          "labels",
+          "parentListKey",
+          "values"
+        ]
+      },
       "MasterImportResult": {
         "type": "object",
         "properties": {
@@ -34276,6 +34553,55 @@
         "required": [
           "version",
           "terms"
+        ]
+      },
+      "MeTerminologyResponse": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          },
+          "fallbackLanguage": {
+            "type": "string",
+            "enum": [
+              "en"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "configVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "terms": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LanguageLabels"
+            }
+          }
+        },
+        "required": [
+          "language",
+          "fallbackLanguage",
+          "version",
+          "configVersion",
+          "terms",
+          "labels"
         ]
       },
       "TerminologyPutRequest": {

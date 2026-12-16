@@ -85,7 +85,10 @@ plain-language engine description `../docs/generated/HIERARCHY_ENGINE.md` and th
 
 ## Requirements
 
-* Node.js 22 (minimum 20.19, see `engines` in `package.json`) and npm (the repo uses `package-lock.json`).
+* Node.js 22 (minimum 20.19, see `engines` in `package.json`) and npm (the repo uses `package-lock.json`). The repo pins
+  **22.23.3** in `.nvmrc` — run `nvm use` in this folder. The native `re2` module (RE2 patterns of the form engine) is
+  built for the Node version that ran `npm install`: after switching Node versions (e.g. a Node 20 default shell)
+  `re2.node … NODE_MODULE_VERSION` errors are fixed with **`npm rebuild re2`** (or `npm ci`).
 * PostgreSQL 16: Docker (`docker compose up -d`) **or** the embedded PostgreSQL started by `npm run db:embedded`
   (no Docker needed; used on the build Mac and for the integration tests).
 
