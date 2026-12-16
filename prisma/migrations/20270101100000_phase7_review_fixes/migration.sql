@@ -58,3 +58,8 @@ CREATE INDEX IF NOT EXISTS "customers_phone_trgm_idx" ON "customers" USING gin (
 CREATE INDEX IF NOT EXISTS "customers_city_trgm_idx" ON "customers" USING gin ("city" gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS "beats_name_trgm_idx" ON "beats" USING gin ("name" gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS "beats_code_trgm_idx" ON "beats" USING gin ("code" gin_trgm_ops);
+
+-- ───────────────────────────── terminology: tax_id term (customer tax identifier, e.g. "GSTIN") ─────────────────────────────
+INSERT INTO "terminology_terms" ("key", "labels", "group_key", "sort_order") VALUES
+  ('tax_id', '{"en":"Tax ID","hi":"टैक्स आईडी","mr":"कर क्रमांक"}'::jsonb, 'field', 240)
+ON CONFLICT ("key") DO NOTHING;

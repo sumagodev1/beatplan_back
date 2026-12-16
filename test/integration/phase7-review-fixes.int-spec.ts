@@ -482,4 +482,24 @@ describeDb('Phase 7 review — fixes and reviewer test gaps (§11.8)', () => {
         expect(!(hist[i - 1]!.type === 'STATUS' && hist[i]!.type !== 'STATUS')).toBe(true);
     }
   });
+
+  it('§11.8.10: the tax_id term is in the catalogue (Sumago defaults) and an organization can rename it', async () => {
+    const t0 = (await get('/terminology').expect(200)).body.data as {
+      version: number;
+      terms: { key: string; defaultLabels: Record<string, string> }[];
+    };
+    expect(t0.terms.find((x) => x.key === 'tax_id')?.defaultLabels).toEqual({
+      en: 'Tax ID',
+      hi: 'टैक्स आईडी',
+      mr: 'कर क्रमांक',
+    });
+    const set = await send('put', '/terminology', {
+      terms: { tax_id: { en: 'GSTIN' } },
+      version: t0.version,
+      reason: 'Indian tax id',
+    }).expect(200);
+    expect(set.body.data.terms.find((x: { key: string }) => x.key === 'tax_id').labels).toMatchObject({ en: 'GSTIN' });
+    const mine = (await h.http().get(`${api}/me/terminology?lang=en`).set(admin.headers).expect(200)).body.data;
+    expect(mine.terms.tax_id).toBe('GSTIN');
+  });
 });
