@@ -92,3 +92,88 @@ export function workflowDiff(from: WorkflowSpec | null, to: WorkflowSpec) {
     transitionsRemoved: [...ta].filter((t) => !tb.has(t)),
   };
 }
+
+/** PHASE6_CONTRACT §11.10.1 — the record-facing view of a workflow (no guards, permissions or side effects). */
+export type PublishedWorkflowView = {
+  key: string;
+  version: number;
+  states: {
+    code: string;
+    labels: Record<string, string>;
+    category: string;
+    color: string | null;
+    initial: boolean;
+    terminal: boolean;
+    /** Only in an older version (records still on that version may sit in it) */
+    retired: boolean;
+  }[];
+  transitions: { action: string; from: string; to: string; labels: Record<string, string> }[];
+};
+
+/**
+ * Published version first (its states in studio order), then states that exist only in older versions (newest
+ * version wins for labels), so every state code a record can carry has a label. No published version → null.
+ */
+export function publishedWorkflowView(
+  key: string,
+  rows: readonly { version: number; isPublished: boolean; definition: unknown }[],
+): PublishedWorkflowView | null {
+  const current = rows.find((r) => r.isPublished);
+  const spec = current ? parseWorkflow(current.definition) : null;
+  if (!current || !spec) return null;
+  const init = initialStateOf(spec);
+  const lbl = (v: unknown) => (v && typeof v === 'object' ? { ...(v as Record<string, string>) } : {});
+  const states: PublishedWorkflowView['states'] = spec.states.map((s) => ({
+    code: s.code,
+    labels: lbl(s.labels),
+    category: s.category,
+    color: s.color ?? null,
+    initial: s.code === init,
+    terminal: !!s.terminal,
+    retired: false,
+  }));
+  const seen = new Set(states.map((s) => s.code));
+  for (const r of [...rows].filter((x) => x !== current).sort((a, b) => b.version - a.version)) {
+    const old = parseWorkflow(r.definition);
+    for (const s of old?.states ?? []) {
+      if (seen.has(s.code)) continue;
+      seen.add(s.code);
+      states.push({
+        code: s.code,
+        labels: lbl(s.labels),
+        category: s.category,
+        color: s.color ?? null,
+        initial: false,
+        terminal: !!s.terminal,
+        retired: true,
+      });
+    }
+  }
+  return {
+    key,
+    version: current.version,
+    states,
+    transitions: spec.transitions.map((t) => ({ action: t.action, from: t.from, to: t.to, labels: lbl(t.labels) })),
+  };
+}
+
+/**
+ * State-action ordering (S01-528, §11.9): from.onExit → transition.sideEffects → to.onEnter. Entry / exit actions run
+ * only when the state really changes (a reject that stays in `from` runs none); transition effects only when the
+ * transition was applied (not on an approval rejection to `rejectTo`).
+ */
+export function orderedEffects(
+  spec: WorkflowSpec,
+  from: string | null,
+  to: string,
+  t: Pick<Transition, 'sideEffects'>,
+  applied: boolean,
+): { trigger: 'EXIT' | 'TRANSITION' | 'ENTER'; state: string | null; raw: unknown }[] {
+  const moved = to !== from;
+  const stateOf = (code: string | null) => (code ? spec.states.find((x) => x.code === code) : undefined);
+  return [
+    ...(moved ? (stateOf(from)?.onExit ?? []).map((raw) => ({ trigger: 'EXIT' as const, state: from, raw })) : []),
+    ...(applied ? (t.sideEffects ?? []).map((raw) => ({ trigger: 'TRANSITION' as const, state: null, raw })) : []),
+    ...(moved ? (stateOf(to)?.onEnter ?? []).map((raw) => ({ trigger: 'ENTER' as const, state: to, raw })) : []),
+  ];
+}

@@ -278,6 +278,29 @@ export const DataJob = z
   })
   .meta({ id: 'DataJob' });
 
+export const PublishedWorkflowState = z
+  .object({
+    code: z.string(),
+    labels: LanguageLabels,
+    category: z.string(),
+    /** #RRGGBB or null */
+    color: z.string().nullable(),
+    initial: z.boolean(),
+    terminal: z.boolean(),
+    /** Only in an older workflow version (records still on that version may sit in it) */
+    retired: z.boolean(),
+  })
+  .meta({ id: 'PublishedWorkflowState' });
+export const PublishedWorkflow = z
+  .object({
+    key: z.string(),
+    /** Published workflow version */
+    version: z.number().int(),
+    states: z.array(PublishedWorkflowState),
+    transitions: z.array(z.object({ action: z.string(), from: z.string(), to: z.string(), labels: LanguageLabels })),
+  })
+  .meta({ id: 'PublishedWorkflow' });
+
 export const PublishedEntity = z
   .object({
     key: z.string(),
@@ -295,6 +318,11 @@ export const PublishedEntity = z
       export: z.boolean(),
       import: z.boolean(),
     }),
+    /**
+     * §11.10.1 — the entity's published workflow for record users (no studio permission needed): state labels,
+     * category and colour, and transition labels (history / filters). null = the entity has no published workflow.
+     */
+    workflow: PublishedWorkflow.nullable(),
   })
   .meta({ id: 'PublishedEntity' });
 export const PublishedEntityList = z.array(PublishedEntity).meta({ id: 'PublishedEntityList' });

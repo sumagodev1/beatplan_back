@@ -268,6 +268,33 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
       'COMPLETED',
       'MISSED',
     ]);
+    // §11.10.2: the organization's IANA time zone for the phone's organization day
+    expect(boot.body.data.tenant.timezone).toBe('Asia/Kolkata');
+    expect((await req('get', '/auth/me', field).expect(200)).body.data.tenant.timezone).toBe('Asia/Kolkata');
+
+    // §11.10.1: record users without studio.workflow.manage get state / transition labels with the entity
+    await req('get', '/admin/studio/workflows/asset_life', field).expect(403);
+    const ent = (await req('get', '/entities/gadget', field).expect(200)).body.data;
+    expect(ent.workflow).toMatchObject({ key: 'asset_life', version: 3 });
+    expect(ent.workflow.states.find((s: { code: string }) => s.code === 'IN_STORE')).toMatchObject({
+      labels: expect.any(Object),
+      color: '#64748B',
+      initial: true,
+      retired: false,
+    });
+    expect(ent.workflow.states.find((s: { code: string }) => s.code === 'LOST')).toMatchObject({
+      category: 'CANCELLED',
+      labels: { en: 'Lost' },
+      terminal: true,
+    });
+    expect(ent.workflow.transitions).toEqual(
+      expect.arrayContaining([{ action: 'report_lost', from: 'ASSIGNED', to: 'LOST', labels: {} }]),
+    );
+    expect(JSON.stringify(ent.workflow)).not.toMatch(/"guard"|"permissions"|"sideEffects"/);
+    const listed = (await req('get', '/entities', field).expect(200)).body.data.find(
+      (e: { key: string }) => e.key === 'gadget',
+    );
+    expect(listed.workflow.version).toBe(3);
 
     const client = new pg.Client({ connectionString: inject('appUrl') });
     await client.connect();

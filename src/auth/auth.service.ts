@@ -807,7 +807,13 @@ export class AuthService {
           employeeCode: user.employeeCode,
           profileConfirmedAt: user.profileConfirmedAt?.toISOString() ?? null,
         },
-        tenant: { id: tenant.id, name: tenant.name, orgCode: tenant.code, status: tenant.status },
+        tenant: {
+          id: tenant.id,
+          name: tenant.name,
+          orgCode: tenant.code,
+          status: tenant.status,
+          timezone: tenant.timezone,
+        },
         channels: authz.channels,
         roles: authz.roles.map((r) => ({
           key: r.key,

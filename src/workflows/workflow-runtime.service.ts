@@ -20,7 +20,14 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
-import { initialStateOf, parseWorkflow, transitionOf, transitionsFrom, type WorkflowSpec } from './workflow-spec.js';
+import {
+  initialStateOf,
+  orderedEffects,
+  parseWorkflow,
+  transitionOf,
+  transitionsFrom,
+  type WorkflowSpec,
+} from './workflow-spec.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type Transition = WorkflowSpec['transitions'][number];
@@ -470,15 +477,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
       },
     });
     // Entry / exit actions (S01-528, §11.9) run whenever the state really changes; transition effects when applied.
-    const moved = to !== r.stateKey;
-    const stateOf = (code: string | null) => (code ? spec.states.find((x) => x.code === code) : undefined);
-    const effects: { trigger: 'EXIT' | 'TRANSITION' | 'ENTER'; state: string | null; raw: unknown }[] = [
-      ...(moved
-        ? (stateOf(r.stateKey)?.onExit ?? []).map((raw) => ({ trigger: 'EXIT' as const, state: r.stateKey, raw }))
-        : []),
-      ...(applied ? (t.sideEffects ?? []).map((raw) => ({ trigger: 'TRANSITION' as const, state: null, raw })) : []),
-      ...(moved ? (stateOf(to)?.onEnter ?? []).map((raw) => ({ trigger: 'ENTER' as const, state: to, raw })) : []),
-    ];
+    const effects = orderedEffects(spec, r.stateKey, to, t, applied);
     for (const fx of effects) {
       // Re-validated at the point of use (M3): a stored definition can never smuggle a free-form config.
       const e = WorkflowSideEffect.safeParse(fx.raw);

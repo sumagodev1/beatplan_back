@@ -44,6 +44,7 @@ import {
 } from './entity-definition.js';
 import { type EntityAction, entityPermissionKey } from './entity-permissions.js';
 import { asDefinition } from './entity-studio.service.js';
+import { publishedWorkflowView } from '../workflows/workflow-spec.js';
 import { formatNumber, periodKey } from './auto-number.js';
 
 /** READ_ONLY params.reason of an auto-numbered field (§11.9). */
@@ -1091,6 +1092,18 @@ export class EntityRecordsService {
     const can = Object.fromEntries(
       await Promise.all(actions.map(async (a) => [a, await this.can(auth, authz, key, a)] as const)),
     ) as Record<(typeof actions)[number], boolean>;
+    const wfKey = p.def.workflowKey;
+    const workflow = wfKey
+      ? publishedWorkflowView(
+          wfKey,
+          await tx.workflowDefinition.findMany({
+            where: { key: wfKey },
+            select: { version: true, isPublished: true, definition: true },
+            orderBy: { version: 'desc' },
+            take: 50,
+          }),
+        )
+      : null;
     return {
       key,
       labels: (p.labels ?? {}) as Record<string, string>,
@@ -1099,6 +1112,7 @@ export class EntityRecordsService {
       version: p.version,
       definition: p.def,
       can,
+      workflow,
     };
   }
 }

@@ -122,6 +122,8 @@ export const BootstrapResponse = z
       id: z.uuid(),
       name: z.string(),
       code: z.string(),
+      /** IANA time zone of the organization (tenants.timezone) — the phone computes the organization day from it (§11.10) */
+      timezone: z.string(),
       /** Phase 3: full tenant branding (primaryColor always set; platform default when the tenant has none) */
       branding: z.object({
         primaryColor: z.string(),
