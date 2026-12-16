@@ -136,6 +136,18 @@ export class WorkflowStudioService {
   async checkOrThrow(tx: Tx, key: string, spec: WorkflowSpec, prefix = 'definition'): Promise<void> {
     const issues = workflowIssues(spec);
     const cat = await this.catalogue.loadTx(tx);
+    for (const [i, st] of spec.states.entries()) {
+      for (const on of ['onEnter', 'onExit'] as const) {
+        if (st[on] === undefined) continue;
+        if (key === VISIT_WORKFLOW_KEY) {
+          issues.push({ path: `states.${i}.${on}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 7 } });
+          continue;
+        }
+        for (const [j, e] of (st[on] ?? []).entries())
+          if (e.type === 'webhook')
+            issues.push({ path: `states.${i}.${on}.${j}`, code: 'WEBHOOK_NOT_AVAILABLE', params: { untilPhase: 12 } });
+      }
+    }
     for (const [i, t] of spec.transitions.entries()) {
       if (key === VISIT_WORKFLOW_KEY) {
         for (const f of ENGINE_ONLY_FIELDS) {

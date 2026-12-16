@@ -15,6 +15,7 @@ import { applyLogic, checkLogic, fieldIndex, type Logic } from '../form-engine/i
 import { exprContext, tenantToday } from '../forms-runtime/form-runtime.service.js';
 import type { ApprovalRule, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { WorkflowStudioService } from '../workflows/workflow-studio.service.js';
 import { ApprovalRoutingService, type ScopeTarget } from './approval-routing.service.js';
@@ -23,6 +24,11 @@ import { parseWorkflow } from '../workflows/workflow-spec.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 export type RuleDef = ApprovalRuleDefinition;
+/** Plan limit of approval levels per rule (CR-004): default when not granted explicitly, and the absolute ceiling. */
+export const APPROVAL_LEVELS_KEY = 'max_approval_levels';
+export const APPROVAL_LEVELS_DEFAULT = 5;
+export const APPROVAL_LEVELS_CEILING = 15;
+
 export type MatchInput = {
   entityKey: string;
   action: string;
@@ -31,6 +37,8 @@ export type MatchInput = {
   state: string | null;
   requesterUserId: string;
   recordId?: string | null;
+  /** `$ctx.roles` of the requester when they are not the caller (rule tester); default = the caller's */
+  requesterRoles?: string[];
 };
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -86,7 +94,19 @@ export class ApprovalRulesService implements OnModuleInit {
     private readonly config: TenantConfigService,
     private readonly routing: ApprovalRoutingService,
     private readonly workflows: WorkflowStudioService,
+    private readonly entitlements: EntitlementService,
   ) {}
+
+  /**
+   * Approval levels a rule may have (CR-004, §11.9): the plan limit `max_approval_levels` (tenant overrides apply),
+   * default 5 when the organization's entitlements do not carry it, unlimited (null) = the absolute ceiling.
+   */
+  async maxLevels(tenantId: string): Promise<number> {
+    const r = await this.entitlements.checkEntitlement(tenantId, APPROVAL_LEVELS_KEY);
+    if (r.kind !== 'LIMIT' || r.limit === undefined) return APPROVAL_LEVELS_DEFAULT;
+    if (r.limit === null) return APPROVAL_LEVELS_CEILING;
+    return Math.min(Math.max(r.limit, 1), APPROVAL_LEVELS_CEILING);
+  }
 
   onModuleInit(): void {
     // Workflow publish: a transition's approvalRule must exist.
@@ -208,7 +228,16 @@ export class ApprovalRulesService implements OnModuleInit {
   }
 
   /** Save-time checks: entity exists, condition is safe JSONLogic, named users / roles exist, tree exists. */
-  private async check(tx: Tx, entityKey: string, d: RuleDef) {
+  private async check(tx: Tx, entityKey: string, d: RuleDef, maxLevels: number) {
+    if (d.steps.length > maxLevels) {
+      throw new AppError('QUOTA_EXCEEDED', 'This rule has more approval levels than your plan allows', {
+        key: APPROVAL_LEVELS_KEY,
+        limit: maxLevels,
+        used: d.steps.length,
+        path: 'definition.steps',
+        upgradeHint: maxLevels < APPROVAL_LEVELS_CEILING,
+      });
+    }
     const issues: { path: string; code: string; params?: Record<string, unknown> }[] = [];
     if (!(await tx.dynamicEntity.findFirst({ where: { key: entityKey }, select: { id: true } }))) {
       issues.push({ path: 'entityKey', code: 'ENTITY_NOT_FOUND', params: { entity: entityKey } });
@@ -240,11 +269,12 @@ export class ApprovalRulesService implements OnModuleInit {
   }
 
   async create(auth: AuthContext, input: In<typeof ApprovalRuleCreateRequest>) {
+    const maxLevels = await this.maxLevels(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       if (await tx.approvalRule.findFirst({ where: { key: input.key }, select: { id: true } })) {
         throw new AppError('DUPLICATE', 'A rule with this key exists', { key: input.key });
       }
-      await this.check(tx, input.entityKey, input.definition);
+      await this.check(tx, input.entityKey, input.definition, maxLevels);
       const r = await tx.approvalRule.create({
         data: {
           tenantId: auth.tenantId,
@@ -269,10 +299,11 @@ export class ApprovalRulesService implements OnModuleInit {
   }
 
   async update(auth: AuthContext, key: string, input: In<typeof ApprovalRuleUpdateRequest>) {
+    const maxLevels = await this.maxLevels(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const r = await this.require(tx, key, true);
       if (r.version !== input.version) throw conflict(r.version);
-      if (input.definition) await this.check(tx, r.entityKey, input.definition);
+      if (input.definition) await this.check(tx, r.entityKey, input.definition, maxLevels);
       await tx.approvalRule.update({
         where: { id: r.id },
         data: {
@@ -297,6 +328,7 @@ export class ApprovalRulesService implements OnModuleInit {
 
   /** Publish the draft as version n+1; the first publish activates the rule. Pending requests keep their version. */
   async publish(auth: AuthContext, key: string, input: In<typeof ApprovalRulePublishRequest>) {
+    const maxLevels = await this.maxLevels(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const r = await this.require(tx, key, true);
       if (r.version !== input.version) throw conflict(r.version);
@@ -305,7 +337,7 @@ export class ApprovalRulesService implements OnModuleInit {
         throw new AppError('VALIDATION_FAILED', 'The draft is not a valid rule', [
           { path: 'definition', code: 'INVALID' },
         ]);
-      await this.check(tx, r.entityKey, d);
+      await this.check(tx, r.entityKey, d, maxLevels);
       const last = await tx.approvalRuleVersion.aggregate({ where: { ruleKey: key }, _max: { version: true } });
       const toVersion = (last._max.version ?? 0) + 1;
       await tx.approvalRuleVersion.create({
@@ -455,6 +487,7 @@ export class ApprovalRulesService implements OnModuleInit {
         state: m.state,
         entityKey: m.entityKey,
         recordId: m.recordId ?? null,
+        ...(m.requesterRoles ? { roles: m.requesterRoles } : {}),
       }),
     };
     const list = rules
@@ -509,6 +542,21 @@ export class ApprovalRulesService implements OnModuleInit {
     return t?.approvalRule ?? null;
   }
 
+  /** Keys of the granting roles a person holds (`$ctx.roles` when the rule tester names another requester). */
+  private async roleKeysOf(tx: Tx, userId: string): Promise<string[]> {
+    const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
+    if (!links.length) return [];
+    const roles = await tx.role.findMany({
+      where: {
+        id: { in: links.map((l) => l.roleId) },
+        deletedAt: null,
+        status: { in: ['ACTIVE', 'RECONFIRMATION_REQUIRED'] },
+      },
+      select: { key: true },
+    });
+    return roles.map((r) => r.key).sort();
+  }
+
   /** Rule tester (no side effects, read-only transaction work): matched rule and the approvers each step would get now. */
   async test(auth: AuthContext, input: In<typeof RuleTestRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -531,6 +579,7 @@ export class ApprovalRulesService implements OnModuleInit {
           data: input.record,
           state: input.state ?? null,
           requesterUserId: requester.id,
+          requesterRoles: await this.roleKeysOf(tx, requester.id),
         },
         input.ruleKey,
       );

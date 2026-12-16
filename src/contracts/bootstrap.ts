@@ -13,22 +13,6 @@ const WfAction = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, 'lower_snake_case');
  * plus optional engine fields — older clients ignore them. A transition = one `from` state + `action`; the same action
  * from several states is several transitions.
  */
-export const WorkflowState = z
-  .object({
-    code: WfCode,
-    category: z.enum(WORKFLOW_STATE_CATEGORIES),
-    labels: LanguageLabels,
-    /** #RRGGBB */
-    color: z
-      .string()
-      .regex(/^#[0-9a-fA-F]{6}$/)
-      .optional(),
-    /** Exactly one initial state (none = the first state, Phase 1 definitions) */
-    initial: z.boolean().optional(),
-    /** Terminal states have no outgoing transitions */
-    terminal: z.boolean().optional(),
-  })
-  .meta({ id: 'WorkflowState' });
 export const WorkflowEvidence = z
   .object({
     photo: z.boolean().optional(),
@@ -78,6 +62,29 @@ export const WorkflowSideEffect = z
   ])
   .meta({ id: 'WorkflowSideEffect' });
 export type WorkflowSideEffect = z.infer<typeof WorkflowSideEffect>;
+export const WorkflowState = z
+  .object({
+    code: WfCode,
+    category: z.enum(WORKFLOW_STATE_CATEGORIES),
+    labels: LanguageLabels,
+    /** #RRGGBB */
+    color: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional(),
+    /** Exactly one initial state (none = the first state, Phase 1 definitions) */
+    initial: z.boolean().optional(),
+    /** Terminal states have no outgoing transitions */
+    terminal: z.boolean().optional(),
+    /**
+     * Entry / exit actions (S01-528, §11.9): side effects queued whenever a record ENTERS / LEAVES this state through
+     * any transition (applied, approved, or rejected to `rejectTo`) — order: from.onExit → transition.sideEffects →
+     * to.onEnter. Not run when a record is created in the initial state. Same strict per-type configs as transitions.
+     */
+    onEnter: z.array(WorkflowSideEffect).max(10).optional(),
+    onExit: z.array(WorkflowSideEffect).max(10).optional(),
+  })
+  .meta({ id: 'WorkflowState' });
 export const WorkflowTransition = z
   .object({
     from: WfCode,

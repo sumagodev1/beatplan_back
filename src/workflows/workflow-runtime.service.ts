@@ -469,34 +469,44 @@ export class WorkflowRuntimeService implements OnModuleInit {
         ownerUserId: r.ownerUserId,
       },
     });
-    if (applied) {
-      for (const raw of t.sideEffects ?? []) {
-        // Re-validated at the point of use (M3): a stored definition can never smuggle a free-form config.
-        const e = WorkflowSideEffect.safeParse(raw);
-        if (!e.success || e.data.type === 'webhook') {
-          logger.warn(
-            { tenantId, recordId: r.id, action: t.action },
-            'workflow side effect skipped (invalid / unavailable)',
-          );
-          continue;
-        }
-        await this.outbox.enqueue(tx, {
-          tenantId,
-          aggregateType: 'entity_record',
-          aggregateId: r.id,
-          eventType: `workflow.${e.data.type}`,
-          payload: {
-            entityKey: r.entityKey,
-            recordId: r.id,
-            action: t.action,
-            from: r.stateKey,
-            to,
-            actorUserId: actor,
-            ownerUserId: r.ownerUserId,
-            config: e.data.config,
-          },
-        });
+    // Entry / exit actions (S01-528, §11.9) run whenever the state really changes; transition effects when applied.
+    const moved = to !== r.stateKey;
+    const stateOf = (code: string | null) => (code ? spec.states.find((x) => x.code === code) : undefined);
+    const effects: { trigger: 'EXIT' | 'TRANSITION' | 'ENTER'; state: string | null; raw: unknown }[] = [
+      ...(moved
+        ? (stateOf(r.stateKey)?.onExit ?? []).map((raw) => ({ trigger: 'EXIT' as const, state: r.stateKey, raw }))
+        : []),
+      ...(applied ? (t.sideEffects ?? []).map((raw) => ({ trigger: 'TRANSITION' as const, state: null, raw })) : []),
+      ...(moved ? (stateOf(to)?.onEnter ?? []).map((raw) => ({ trigger: 'ENTER' as const, state: to, raw })) : []),
+    ];
+    for (const fx of effects) {
+      // Re-validated at the point of use (M3): a stored definition can never smuggle a free-form config.
+      const e = WorkflowSideEffect.safeParse(fx.raw);
+      if (!e.success || e.data.type === 'webhook') {
+        logger.warn(
+          { tenantId, recordId: r.id, action: t.action, trigger: fx.trigger },
+          'workflow side effect skipped (invalid / unavailable)',
+        );
+        continue;
       }
+      await this.outbox.enqueue(tx, {
+        tenantId,
+        aggregateType: 'entity_record',
+        aggregateId: r.id,
+        eventType: `workflow.${e.data.type}`,
+        payload: {
+          entityKey: r.entityKey,
+          recordId: r.id,
+          action: t.action,
+          from: r.stateKey,
+          to,
+          trigger: fx.trigger,
+          state: fx.state,
+          actorUserId: actor,
+          ownerUserId: r.ownerUserId,
+          config: e.data.config,
+        },
+      });
     }
     return saved;
   }

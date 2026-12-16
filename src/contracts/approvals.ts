@@ -55,7 +55,11 @@ export const ApprovalRuleDefinition = z
     /** Higher wins when several rules match */
     priority: z.number().int().min(-1000).max(1000).default(0),
     treeKey: z.string().max(64).default('ORG_REPORTING'),
-    steps: z.array(ApprovalStepDef).min(1).max(5),
+    /**
+     * 1…N levels (CR-004): at most the plan limit `max_approval_levels` (default 5; checked at save / publish → 409
+     * QUOTA_EXCEEDED { key, limit, used }); 15 is the absolute ceiling.
+     */
+    steps: z.array(ApprovalStepDef).min(1).max(15),
     delegationAllowed: z.boolean().default(true),
     /** FORBIDDEN: the requester is never an approver of their own request */
     selfApproval: z.enum(['FORBIDDEN', 'ALLOWED']).default('FORBIDDEN'),
