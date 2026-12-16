@@ -299,6 +299,64 @@ export class MastersService {
     });
   }
 
+  /**
+   * Form filling (§11.9, P6-B5): ACTIVE values of a live list for any signed-in user of the organization (masters are
+   * configuration, not business data — every phone already pulls all of them). Inactive / deleted values and lists are
+   * never returned; `parentValueId` / `parentCode` filter a dependent list (a parent filter on a list without a parent
+   * list → 400 parentValueId|parentCode NOT_ALLOWED; an unknown parent code → empty list).
+   */
+  async options(auth: AuthContext, key: string, q: { parentValueId?: string; parentCode?: string }) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const l = await this.requireList(tx, key);
+      const parentList = l.parentListId
+        ? await tx.masterList.findFirst({ where: { id: l.parentListId }, select: { id: true, key: true } })
+        : null;
+      if ((q.parentValueId || q.parentCode) && !parentList) {
+        throw new AppError('VALIDATION_FAILED', 'This list has no parent list', [
+          { path: q.parentValueId ? 'parentValueId' : 'parentCode', code: 'NOT_ALLOWED' },
+        ]);
+      }
+      let parentId: string | null | undefined = q.parentValueId;
+      if (!parentId && q.parentCode && parentList) {
+        const p = await tx.masterValue.findFirst({
+          where: { listId: parentList.id, code: q.parentCode, deletedAt: null },
+          select: { id: true },
+        });
+        parentId = p?.id ?? null;
+      }
+      const rows =
+        parentId === null
+          ? []
+          : await tx.masterValue.findMany({
+              where: { listId: l.id, deletedAt: null, active: true, ...(parentId ? { parentValueId: parentId } : {}) },
+              orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+            });
+      const parentIds = [...new Set(rows.map((r) => r.parentValueId).filter((x): x is string => !!x))];
+      const codes = parentIds.length
+        ? new Map(
+            (await tx.masterValue.findMany({ where: { id: { in: parentIds } }, select: { id: true, code: true } })).map(
+              (p) => [p.id, p.code],
+            ),
+          )
+        : new Map<string, string>();
+      return {
+        listKey: l.key,
+        labels: labels(l.labels),
+        parentListKey: parentList?.key ?? null,
+        values: rows.map((v) => ({
+          id: v.id,
+          code: v.code,
+          labels: labels(v.labels),
+          color: v.color,
+          metadata: (v.metadata && typeof v.metadata === 'object' ? v.metadata : {}) as Record<string, unknown>,
+          parentValueId: v.parentValueId,
+          parentCode: v.parentValueId ? (codes.get(v.parentValueId) ?? null) : null,
+          sortOrder: v.sortOrder,
+        })),
+      };
+    });
+  }
+
   private async checkParent(tx: Tx, l: MasterList, parentValueId: string | null | undefined) {
     if (parentValueId === undefined || parentValueId === null) return;
     if (!l.parentListId) {

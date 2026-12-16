@@ -10,16 +10,18 @@ import {
   ListKey,
   MasterListCreateRequest,
   MasterListUpdateRequest,
+  MasterOptionsQuery,
   MasterValueCreateRequest,
   MasterValuesImportRequest,
   MasterValuesQuery,
   MasterValuesReorderRequest,
   MasterValueUpdateRequest,
+  MeTerminologyQuery,
   TerminologyPutRequest,
   VersionedReason,
 } from '../contracts/masters.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
+import { AuthenticatedOnly, RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { ACTIVE_SUBSCRIPTION } from '../saas/module-keys.js';
@@ -181,5 +183,57 @@ export class MastersController {
   @ApiEnvelope('TerminologyResponse')
   putTerminology(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.terminology.put(auth, parseOrThrow(TerminologyPutRequest, body));
+  }
+}
+
+/**
+ * §11.9 (P6-B5): master values for FORM FILLING — any signed-in user of the organization, web or mobile, active values
+ * only (DECISIONS 2026-12-16 "Master values for form filling"). The admin endpoints above stay for the editor.
+ */
+@ApiTags('masters')
+@ApiBearerAuth()
+@Controller('masters')
+@SkipDevice()
+@AuthenticatedOnly()
+@RequiresModule(ACTIVE_SUBSCRIPTION)
+export class MasterOptionsController {
+  constructor(private readonly masters: MastersService) {}
+
+  @Get(':key/values')
+  @ApiOperation({
+    summary:
+      'Active values of a list for filling a form (any signed-in user). parentValueId / parentCode filter a dependent ' +
+      'list; unknown / deleted list → 404',
+  })
+  @ApiQuery({ name: 'parentValueId', required: false })
+  @ApiQuery({ name: 'parentCode', required: false })
+  @ApiEnvelope('MasterOptions')
+  values(@Auth() auth: AuthContext, @Param('key') k: string, @Query() q: unknown) {
+    return this.masters.options(auth, key(k), parseOrThrow(MasterOptionsQuery, q));
+  }
+}
+
+/**
+ * §11.9 (P6-B6): effective terminology of the signed-in person (any authenticated user; DECISIONS 2026-12-16
+ * "Terminology for every signed-in user").
+ */
+@ApiTags('auth')
+@ApiBearerAuth()
+@Controller('me')
+@SkipDevice()
+@AuthenticatedOnly()
+export class MeTerminologyController {
+  constructor(private readonly terminology: TerminologyService) {}
+
+  @Get('terminology')
+  @ApiQuery({ name: 'lang', required: false, enum: ['en', 'hi', 'mr'] })
+  @ApiOperation({
+    summary:
+      'Effective terms for the signed-in user: label per key in `lang` (fallback en, then the key) plus all languages; ' +
+      'version + configVersion (refetch when config_version changes)',
+  })
+  @ApiEnvelope('MeTerminologyResponse')
+  get(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.terminology.mine(auth, parseOrThrow(MeTerminologyQuery, q).lang);
   }
 }

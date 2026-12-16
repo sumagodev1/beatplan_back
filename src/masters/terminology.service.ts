@@ -60,6 +60,31 @@ export class TerminologyService {
     };
   }
 
+  /**
+   * Effective terms for the signed-in person (§11.9, P6-B6) — any authenticated user of the organization.
+   * Label in `lang`: override[lang] → default[lang] → override.en → default.en → key.
+   */
+  async mine(auth: AuthContext, lang: 'en' | 'hi' | 'mr') {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const v = await this.view(tx, auth.tenantId);
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { configVersion: true } });
+      const terms: Record<string, string> = {};
+      const all: Record<string, Labels> = {};
+      for (const x of v.terms) {
+        terms[x.key] = x.labels?.[lang] ?? x.defaultLabels[lang] ?? x.labels?.en ?? x.defaultLabels.en ?? x.key;
+        all[x.key] = Object.fromEntries(Object.entries(x.effective).filter(([, l]) => !!l));
+      }
+      return {
+        language: lang,
+        fallbackLanguage: 'en' as const,
+        version: v.version,
+        configVersion: t.configVersion,
+        terms,
+        labels: all,
+      };
+    });
+  }
+
   async put(auth: AuthContext, input: z.output<typeof TerminologyPutRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${auth.tenantId}::uuid FOR UPDATE`;

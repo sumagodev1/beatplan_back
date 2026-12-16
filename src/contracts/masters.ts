@@ -134,6 +134,37 @@ export const MasterListDetail = MasterListRow.extend({ values: z.array(MasterVal
   id: 'MasterListDetail',
 });
 export const MasterValueList = z.array(MasterValueRow).meta({ id: 'MasterValueList' });
+/**
+ * Form filling (§11.9, P6-B5): `GET /masters/:key/values` — ACTIVE values of a list for any signed-in user of the
+ * organization (the same lists every phone already pulls). Optional dependent-list filter by parent id or code.
+ */
+export const MasterOptionsQuery = z
+  .object({
+    parentValueId: z.uuid().optional(),
+    parentCode: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+export const MasterOption = z
+  .object({
+    id: z.uuid(),
+    code: z.string(),
+    labels: LanguageLabels,
+    color: z.string().nullable(),
+    metadata: z.record(z.string(), z.unknown()),
+    parentValueId: z.uuid().nullable(),
+    parentCode: z.string().nullable(),
+    sortOrder: z.number().int(),
+  })
+  .meta({ id: 'MasterOption' });
+export const MasterOptions = z
+  .object({
+    listKey: z.string(),
+    labels: LanguageLabels,
+    parentListKey: z.string().nullable(),
+    values: z.array(MasterOption),
+  })
+  .meta({ id: 'MasterOptions' });
+
 export const MasterImportResult = z
   .object({
     dryRun: z.boolean(),
@@ -162,6 +193,25 @@ export const TerminologyTermRow = z
 export const TerminologyResponse = z
   .object({ version: z.number().int(), terms: z.array(TerminologyTermRow) })
   .meta({ id: 'TerminologyResponse' });
+/**
+ * Effective terminology of the signed-in person (§11.9, P6-B6): `GET /me/terminology?lang=en|hi|mr`. `terms[key]` =
+ * the label to show in `language` (override in that language → Sumago default in that language → override en →
+ * default en → key); `labels[key]` = all three languages (override per language, else default) for a client that
+ * switches language without a refetch. `version` = terminology_version; `configVersion` = tenants.config_version
+ * (every terminology change bumps both — refetch when either moved).
+ */
+export const MeTerminologyQuery = z.object({ lang: z.enum(['en', 'hi', 'mr']).default('en') }).strict();
+export const MeTerminologyResponse = z
+  .object({
+    language: z.enum(['en', 'hi', 'mr']),
+    fallbackLanguage: z.literal('en'),
+    version: z.number().int(),
+    configVersion: z.number().int(),
+    terms: z.record(z.string(), z.string()),
+    labels: z.record(z.string(), LanguageLabels),
+  })
+  .meta({ id: 'MeTerminologyResponse' });
+
 export const TerminologyPutRequest = z
   .object({
     /** The complete override set: term key → labels; a key that is absent or null falls back to the default */
