@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WORKFLOW_STATE_CATEGORIES } from './bootstrap.js';
 import { LanguageLabels } from './common.js';
 
 /** PHASE6_CONTRACT §2 / §11.3 — Entity Engine (studio + records) and custom fields of core objects. */
@@ -10,6 +11,11 @@ const FieldKey = z.string().regex(/^[a-z][a-zA-Z0-9_]{0,63}$/);
 export const FormSchemaInput = z
   .looseObject({ schemaVersion: z.number().int().optional(), fields: z.array(z.unknown()).max(300) })
   .meta({ id: 'FormSchema' });
+
+export const EntityEditPolicy = z
+  .object({ lockedCategories: z.array(z.enum(WORKFLOW_STATE_CATEGORIES)).max(4) })
+  .strict()
+  .meta({ id: 'EntityEditPolicy' });
 
 export const EntityRelationDef = z
   .object({
@@ -36,6 +42,11 @@ export const EntityDefinitionInput = z
     nodeTreeKey: z.string().max(64).nullish(),
     /** CREATOR: owner = creator; ASSIGNED: an owner in the creator's scope may be chosen */
     ownerMode: z.enum(['CREATOR', 'ASSIGNED']).default('CREATOR'),
+    /**
+     * Who may edit a record when (§11.8): records in a state of `lockedCategories` cannot be edited (409 CONFLICT
+     * RECORD_LOCKED). Default = DONE + CANCELLED. Fields an approval relied on are locked separately (READ_ONLY).
+     */
+    editPolicy: EntityEditPolicy.optional(),
   })
   .strict()
   .meta({ id: 'EntityDefinition' });
@@ -120,10 +131,26 @@ export const EntityPublishResult = z
     diff: z.object({
       added: z.array(z.string()),
       removed: z.array(z.string()),
+      /** changes: type | required | requiredIf | options | unique | visibleIf | readOnly | labels | bounds | regex |
+       * expression | lookup | fields.<child>.<change> (repeat) */
       changed: z.array(z.object({ key: z.string(), changes: z.array(z.string()) })),
     }),
-    breaking: z.array(z.object({ key: z.string(), reason: z.string() })),
-    impact: z.object({ records: z.number().int(), recordsOnOlderVersions: z.number().int() }),
+    /**
+     * REMOVED | TYPE_CHANGED | NOW_REQUIRED | NEW_REQUIRED | NOW_CONDITIONALLY_REQUIRED | NOW_UNIQUE | OPTIONS_REMOVED |
+     * OPTIONS_SOURCE_CHANGED | BOUNDS_TIGHTENED | PATTERN_CHANGED | LOOKUP_TARGET_CHANGED; repeat children as
+     * `<repeat>.<child>` (§11.8)
+     */
+    breaking: z.array(
+      z.object({ key: z.string(), reason: z.string(), params: z.record(z.string(), z.unknown()).optional() }),
+    ),
+    impact: z.object({
+      records: z.number().int(),
+      /** Records on a version older than the currently published one */
+      recordsOnOlderVersions: z.number().int(),
+      byVersion: z.array(z.object({ version: z.number().int(), records: z.number().int() })),
+      /** Newly unique fields whose existing values repeat (publish is refused: 409 UNIQUE_DUPLICATES) */
+      duplicates: z.array(z.object({ field: z.string(), values: z.array(z.string()) })),
+    }),
     entity: EntitySummary.optional(),
   })
   .meta({ id: 'EntityPublishResult' });

@@ -1,7 +1,7 @@
 import { ApprovalsService } from '../../src/approvals/approvals.service.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
-import { createPrismaClient, PrismaService, withTenantTx } from '../../src/prisma/prisma.service.js';
+import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
 import { act, createRule, req, setupAsset, transition } from '../support/approvals.js';
 import {
   createHarness,
@@ -198,9 +198,7 @@ describeDb('Phase 6 perf — 100k records list, approval routing on a 50k tree',
     expect(inbox.body.data.map((i: { id: string }) => i.id)).toEqual([requestId]);
     await time('approveStep1Routing50k', () => act(h, leadSession, requestId, 'APPROVE', 1).expect(201));
     await time('detail50k', () => req(h, 'get', `/approvals/requests/${requestId}`, manager).expect(200));
-    await time('maintenanceJob50k', () =>
-      h.app.get(PrismaService).withTenant(tid, (tx) => h.app.get(ApprovalsService).maintain(tx, tid, new Date())),
-    );
+    await time('maintenanceJob50k', () => h.app.get(ApprovalsService).maintainTenant(tid, new Date()));
     const done = await time('approveFinal', () => act(h, manager, requestId, 'APPROVE', 2).expect(201));
     expect(done.body.data.status).toBe('APPROVED');
 

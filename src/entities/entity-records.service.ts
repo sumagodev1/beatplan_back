@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { AppError } from '../common/errors/app-error.js';
+import { AppError, invalid } from '../common/errors/app-error.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { CsvError, csvObjects, parseCsv } from '../common/export/csv-parse.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -17,19 +17,21 @@ import type {
   RecordUpdateRequest,
   RelationCreateRequest,
 } from '../contracts/entities.js';
-import { fieldIndex, type FieldError } from '../form-engine/index.js';
-import { FormRuntimeService } from '../forms-runtime/form-runtime.service.js';
+import { type EngineContext, fieldIndex, type FieldError } from '../form-engine/index.js';
+import { exprContext, FormRuntimeService, type LookupVisibility } from '../forms-runtime/form-runtime.service.js';
 import { type EntityRecord, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { GATE, PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import {
   type EntityDefinition,
   fromCsvCell,
+  lockedCategoriesOf,
   recordTitle,
-  SCALAR_TYPES,
   searchText,
   toCsvCell,
   uniqueValues,
@@ -38,6 +40,8 @@ import { type EntityAction, entityPermissionKey } from './entity-permissions.js'
 import { asDefinition } from './entity-studio.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
+/** The caller's effective permissions (+ authz version: catalogue cache key, L5). */
+type Authz = Pick<EffectiveAuthz, 'permissions'> & { authzVersion?: number };
 export type Published = {
   key: string;
   version: number;
@@ -48,9 +52,10 @@ export type Published = {
 };
 const MAX_IMPORT_ROWS = 2000;
 
-/** Hook of the workflow engine (§4): initial state of a new record. Registered by WorkflowsModule. */
+/** Hook of the workflow engine (§4): initial state of a new record, category of a state. Registered by WorkflowsModule. */
 export type RecordWorkflowHook = {
   initialState(tx: Tx, workflowKey: string): Promise<{ version: number; state: string } | null>;
+  stateCategory(tx: Tx, workflowKey: string, version: number, state: string | null): Promise<string | null>;
 };
 export const RECORD_WORKFLOW_HOOK = Symbol('RECORD_WORKFLOW_HOOK');
 
@@ -68,7 +73,7 @@ function decodeCursor(c: string): { u: Date; id: string } {
     if (Number.isNaN(d.getTime()) || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('bad');
     return { u: d, id };
   } catch {
-    throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', message: 'invalid' }]);
+    throw invalid('Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
   }
 }
 
@@ -89,6 +94,7 @@ export class EntityRecordsService {
     private readonly runtime: FormRuntimeService,
     private readonly scope: ScopeService,
     private readonly catalogue: PermissionCatalogueService,
+    private readonly gates: GatesService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -100,18 +106,13 @@ export class EntityRecordsService {
   // ───────────────────────────── authorization ─────────────────────────────
 
   /** 403 FORBIDDEN / CHANNEL_NOT_ALLOWED for entity.<key>.<action>. */
-  async need(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    action: EntityAction,
-  ): Promise<string> {
+  async need(auth: AuthContext, authz: Authz, key: string, action: EntityAction): Promise<string> {
     const perm = entityPermissionKey(key, action);
     if (!authz.permissions.has(perm)) {
       throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: perm });
     }
     const channel = RequestContext.get()?.channel ?? 'WEB';
-    const e = (await this.catalogue.load(auth.tenantId)).byKey.get(perm);
+    const e = (await this.catalogue.load(auth.tenantId, authz.authzVersion)).byKey.get(perm);
     if (!e || !permissionAllowsChannel(e.channel, channel)) {
       throw new AppError('CHANNEL_NOT_ALLOWED', 'This function is not available on this channel', {
         permission: perm,
@@ -121,12 +122,7 @@ export class EntityRecordsService {
     return perm;
   }
 
-  async can(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    action: EntityAction,
-  ): Promise<boolean> {
+  async can(auth: AuthContext, authz: Authz, key: string, action: EntityAction): Promise<boolean> {
     try {
       await this.need(auth, authz, key, action);
       return true;
@@ -173,7 +169,7 @@ export class EntityRecordsService {
   async assertRecordVisible(
     tx: Tx,
     auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
+    authz: Authz,
     key: string,
     id: string,
     lock = false,
@@ -181,6 +177,87 @@ export class EntityRecordsService {
     const perm = await this.need(auth, authz, key, 'view');
     const p = await this.published(tx, key);
     return this.loadVisible(tx, p, this.scope.visible(auth, perm), id, lock);
+  }
+
+  /**
+   * Is the record inside the scope of EVERY permission in `perms` (H3/H4: scope is per permission — the view scope
+   * never widens what another permission covers)? The caller checked it holds them.
+   */
+  async inScopeOf(tx: Tx, auth: AuthContext, key: string, id: string, perms: readonly string[]): Promise<boolean> {
+    const p = await this.published(tx, key);
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT r.id FROM entity_records r
+       WHERE r.id = ${id}::uuid AND r.entity_key = ${key} AND r.deleted_at IS NULL
+         AND ${this.visibleSql(this.scope.visible(auth, perms, 'all'), p.def)}`;
+    return rows.length > 0;
+  }
+
+  /**
+   * Lookup / relation targets the caller may see (M1/M12, §11.8), as a subset of `ids` (live rows of the tenant):
+   * entity records need entity.<target>.view + its scope; customers need customer.record.view or the mobile customers
+   * gate + scope on the assigned user; users need employee.record.view + scope (else only the caller).
+   */
+  async visibleTargets(tx: Tx, auth: AuthContext, authz: Authz, target: string, ids: string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const list = Prisma.sql`ANY(${ids}::uuid[])`;
+    if (target === 'customer') {
+      const keys = [PERM.customerView, ...(await this.gates.anyOf(GATE.customers))].filter((k) =>
+        authz.permissions.has(k),
+      );
+      if (!keys.length) return new Set();
+      const v = this.scope.visible(auth, keys, 'any');
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT c.id FROM customers c WHERE c.id = ${list} AND c.deleted_at IS NULL
+           AND ${this.scope.sql(v, Prisma.raw('c.assigned_user_id'))}`;
+      return new Set(rows.map((r) => r.id));
+    }
+    if (target === 'user') {
+      if (!authz.permissions.has(PERM.employeeView)) return new Set(ids.filter((i) => i === auth.userId));
+      const v = this.scope.visible(auth, PERM.employeeView);
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT u.id FROM users u WHERE u.id = ${list} AND ${this.scope.sql(v, Prisma.raw('u.id'))}`;
+      return new Set(rows.map((r) => r.id));
+    }
+    if (!(await this.can(auth, authz, target, 'view'))) return new Set();
+    let p: Published;
+    try {
+      p = await this.published(tx, target);
+    } catch {
+      return new Set();
+    }
+    const v = this.scope.visible(auth, entityPermissionKey(target, 'view'));
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT r.id FROM entity_records r WHERE r.id = ${list} AND r.entity_key = ${target} AND r.deleted_at IS NULL
+         AND ${this.visibleSql(v, p.def)}`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /**
+   * SQL "`column` is a live record of `key` the caller sees" (entity.<key>.view + scope), or null when the caller cannot
+   * see any record of it.
+   */
+  async visibleRecordSql(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Authz,
+    key: string,
+    column: Prisma.Sql,
+  ): Promise<Prisma.Sql | null> {
+    if (!(await this.can(auth, authz, key, 'view'))) return null;
+    let p: Published;
+    try {
+      p = await this.published(tx, key);
+    } catch {
+      return null;
+    }
+    const v = this.scope.visible(auth, entityPermissionKey(key, 'view'));
+    return Prisma.sql`${column} IN (SELECT r.id FROM entity_records r
+      WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${this.visibleSql(v, p.def)})`;
+  }
+
+  /** Lookup check of the form runtime bound to the caller. */
+  lookupsFor(auth: AuthContext, authz: Authz): LookupVisibility {
+    return (tx, target, ids) => this.visibleTargets(tx, auth, authz, target, ids);
   }
 
   view(r: EntityRecord) {
@@ -207,7 +284,7 @@ export class EntityRecordsService {
 
   async list(
     auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
+    authz: Authz,
     key: string,
     q: { state?: string; ownerUserId?: string; nodeId?: string; search?: string; cursor?: string; limit: number },
     filters: Record<string, string>,
@@ -226,13 +303,15 @@ export class EntityRecordsService {
       if (q.nodeId) conds.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
       if (q.search) conds.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
       const searchable = new Set(p.def.searchFields);
+      const idx = fieldIndex(p.def.schema);
       for (const [f, val] of Object.entries(filters)) {
         if (!searchable.has(f)) {
-          throw new AppError('VALIDATION_FAILED', 'Filter on a field that is not a search field', [
-            { path: `f.${f}`, message: 'not filterable' },
-          ]);
+          throw invalid('Filter on a field that is not a search field', [{ path: `f.${f}`, code: 'NOT_FILTERABLE' }]);
         }
-        conds.push(Prisma.sql`r.data ->> ${f} = ${val}`);
+        // Containment (@>) with the typed value: served by the jsonb_path_ops GIN index (L9 / M14).
+        const typed = filterValue(idx.get(f)?.type, val);
+        if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
+        conds.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
       }
       if (q.cursor) {
         const c = decodeCursor(q.cursor);
@@ -255,7 +334,7 @@ export class EntityRecordsService {
     });
   }
 
-  async get(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string, id: string) {
+  async get(auth: AuthContext, authz: Authz, key: string, id: string) {
     const perm = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
@@ -268,34 +347,60 @@ export class EntityRecordsService {
   private async checkNode(tx: Tx, p: Published, v: Visible, nodeId: string | null | undefined) {
     if (nodeId === undefined || nodeId === null) return;
     if (!p.def.nodeTreeKey) {
-      throw new AppError('VALIDATION_FAILED', 'This entity is not linked to a hierarchy', [
-        { path: 'nodeId', message: 'not allowed' },
-      ]);
+      throw invalid('This entity is not linked to a hierarchy', [{ path: 'nodeId', code: 'NOT_ALLOWED' }]);
     }
     const n = await tx.hierarchyNode.findFirst({ where: { id: nodeId, treeKey: p.def.nodeTreeKey, deletedAt: null } });
-    if (!n) throw new AppError('VALIDATION_FAILED', 'Unknown node', [{ path: 'nodeId', message: 'unknown node' }]);
+    if (!n) throw invalid('Unknown node', [{ path: 'nodeId', code: 'NOT_FOUND' }]);
     await this.scope.assertNodeVisible(tx, v, p.def.nodeTreeKey, nodeId);
   }
 
+  /**
+   * Owner of a new record (`current` undefined) or a changed owner (`current` = stored owner). CREATOR mode: the owner
+   * is always the creator — a create may name the caller, an update may not change it at all (L13). ASSIGNED: an
+   * ACTIVE user in the caller's scope. Errors on `ownerUserId` (NOT_ALLOWED / NOT_FOUND, never a 404).
+   */
   private async checkOwner(
     tx: Tx,
     p: Published,
     v: Visible,
     auth: AuthContext,
     ownerUserId: string | null | undefined,
+    current?: string | null,
   ) {
-    if (ownerUserId === undefined || ownerUserId === null || ownerUserId === auth.userId) return;
+    if (ownerUserId === undefined || ownerUserId === null) return;
+    if (current === undefined && ownerUserId === auth.userId) return;
     if (p.def.ownerMode !== 'ASSIGNED') {
-      throw new AppError('VALIDATION_FAILED', 'The owner is the creator for this entity', [
-        { path: 'ownerUserId', message: 'not allowed' },
-      ]);
+      throw invalid('The owner is the creator for this entity', [{ path: 'ownerUserId', code: 'NOT_ALLOWED' }]);
     }
     const u = await tx.user.findFirst({ where: { id: ownerUserId, status: 'ACTIVE' }, select: { id: true } });
-    if (!u)
-      throw new AppError('VALIDATION_FAILED', 'Unknown owner', [
-        { path: 'ownerUserId', message: 'unknown or inactive' },
-      ]);
-    await this.scope.assertVisible(tx, v, ownerUserId, 'Owner');
+    if (!u || !(await this.scope.isVisible(tx, v, ownerUserId))) {
+      throw invalid('Unknown owner', [{ path: 'ownerUserId', code: 'NOT_FOUND' }]);
+    }
+  }
+
+  /**
+   * Edit policy (H2, §11.8): a record whose state is in a locked category (definition editPolicy, default DONE +
+   * CANCELLED) cannot be edited — 409 CONFLICT reason RECORD_LOCKED.
+   */
+  private async assertEditable(tx: Tx, p: Published, r: EntityRecord) {
+    if (!r.workflowKey || !r.workflowVersion || !this.workflow) return;
+    const category = await this.workflow.stateCategory(tx, r.workflowKey, r.workflowVersion, r.stateKey);
+    if (category && lockedCategoriesOf(p.def).includes(category)) {
+      throw new AppError('CONFLICT', 'This record can no longer be edited in its current state', {
+        reason: 'RECORD_LOCKED',
+        state: r.stateKey,
+        category,
+      });
+    }
+  }
+
+  private assertNotPending(r: EntityRecord) {
+    if (r.pendingApprovalRequestId) {
+      throw new AppError('CONFLICT', 'The record is waiting for an approval', {
+        reason: 'PENDING_APPROVAL',
+        approvalRequestId: r.pendingApprovalRequestId,
+      });
+    }
   }
 
   /** Writes the unique keys of a record (replacing old ones); a taken value → 400 UNIQUE on that field. */
@@ -332,22 +437,31 @@ export class EntityRecordsService {
       WHERE id = ${id}::uuid`;
   }
 
-  /** Create inside an open tenant transaction (records API, import, forms). */
+  /**
+   * Create inside an open tenant transaction (records API, import, forms). Read-only fields must keep their defaults
+   * (READ_ONLY, H2); lookups must point at targets the caller sees (M1). `prepared` = values already cleaned and
+   * validated by the caller (CSV import, M16).
+   */
   async createIn(
     tx: Tx,
     auth: AuthContext,
+    authz: Authz,
     p: Published,
     v: Visible,
     input: In<typeof RecordCreateRequest>,
-    opts: { audit?: boolean } = {},
+    opts: { audit?: boolean; prepared?: Record<string, unknown> } = {},
   ) {
     await this.checkNode(tx, p, v, input.nodeId);
     await this.checkOwner(tx, p, v, auth, input.ownerUserId);
-    const data = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, input.data, {
-      data: { userId: auth.userId },
-    });
-    const title = recordTitle(p.def, data);
     const wf = p.def.workflowKey && this.workflow ? await this.workflow.initialState(tx, p.def.workflowKey) : null;
+    const data =
+      opts.prepared ??
+      (await this.runtime.prepare(tx, auth.tenantId, p.def.schema, input.data, {
+        data: exprContext({ userId: auth.userId, state: wf?.state ?? null, entityKey: p.key }),
+        lookups: this.lookupsFor(auth, authz),
+        readOnly: { changes: input.data },
+      }));
+    const title = recordTitle(p.def, data);
     const r = await tx.entityRecord.create({
       data: {
         tenantId: auth.tenantId,
@@ -386,41 +500,26 @@ export class EntityRecordsService {
     return r;
   }
 
-  async create(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    input: In<typeof RecordCreateRequest>,
-  ) {
+  async create(auth: AuthContext, authz: Authz, key: string, input: In<typeof RecordCreateRequest>) {
     const perm = await this.need(auth, authz, key, 'create');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      return this.view(await this.createIn(tx, auth, p, this.scope.visible(auth, perm), input));
+      return this.view(await this.createIn(tx, auth, authz, p, this.scope.visible(auth, perm), input));
     });
   }
 
-  async update(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    id: string,
-    input: In<typeof RecordUpdateRequest>,
-  ) {
+  async update(auth: AuthContext, authz: Authz, key: string, id: string, input: In<typeof RecordUpdateRequest>) {
     const perm = await this.need(auth, authz, key, 'update');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
       const v = this.scope.visible(auth, perm);
       const cur = await this.loadVisible(tx, p, v, id, true);
       if (cur.version !== input.version) throw conflict(cur.version);
-      if (cur.pendingApprovalRequestId) {
-        throw new AppError('CONFLICT', 'The record is waiting for an approval', {
-          reason: 'PENDING_APPROVAL',
-          approvalRequestId: cur.pendingApprovalRequestId,
-        });
-      }
+      this.assertNotPending(cur);
+      await this.assertEditable(tx, p, cur);
       if (input.nodeId !== undefined) await this.checkNode(tx, p, v, input.nodeId);
       if (input.ownerUserId !== undefined && input.ownerUserId !== cur.ownerUserId) {
-        await this.checkOwner(tx, p, v, auth, input.ownerUserId);
+        await this.checkOwner(tx, p, v, auth, input.ownerUserId, cur.ownerUserId);
       }
       const before = (cur.data && typeof cur.data === 'object' ? cur.data : {}) as Record<string, unknown>;
       const merged: Record<string, unknown> = { ...before };
@@ -428,8 +527,13 @@ export class EntityRecordsService {
         if (val === null) delete merged[k];
         else merged[k] = val;
       }
+      // Fields an approval / transition relied on (locked_fields) and read-only fields keep their stored values.
+      const locked = new Map(cur.lockedFields.map((k) => [k, 'APPROVED']));
       const data = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, merged, {
-        data: { userId: auth.userId, state: cur.stateKey },
+        data: exprContext({ userId: auth.userId, state: cur.stateKey, entityKey: key, recordId: cur.id }),
+        lookups: this.lookupsFor(auth, authz),
+        readOnly: { changes: input.data ?? {}, stored: before, locked },
+        previous: before,
       });
       const title = recordTitle(p.def, data);
       const saved = await tx.entityRecord.update({
@@ -470,24 +574,13 @@ export class EntityRecordsService {
     });
   }
 
-  async remove(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    id: string,
-    input: In<typeof RecordDeleteRequest>,
-  ) {
+  async remove(auth: AuthContext, authz: Authz, key: string, id: string, input: In<typeof RecordDeleteRequest>) {
     const perm = await this.need(auth, authz, key, 'delete');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
       const cur = await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
       if (cur.version !== input.version) throw conflict(cur.version);
-      if (cur.pendingApprovalRequestId) {
-        throw new AppError('CONFLICT', 'The record is waiting for approval', {
-          reason: 'PENDING_APPROVAL',
-          approvalRequestId: cur.pendingApprovalRequestId,
-        });
-      }
+      this.assertNotPending(cur);
       const now = new Date();
       await tx.entityRecord.update({
         where: { id },
@@ -520,7 +613,7 @@ export class EntityRecordsService {
 
   // ───────────────────────────── relations ─────────────────────────────
 
-  async relations(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string, id: string) {
+  async relations(auth: AuthContext, authz: Authz, key: string, id: string) {
     const perm = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
@@ -529,21 +622,25 @@ export class EntityRecordsService {
         where: { fromRecordId: id, deletedAt: null },
         orderBy: { createdAt: 'asc' },
       });
-      return Promise.all(
-        rows.map(async (r) => ({
+      const out = [];
+      for (const r of rows) {
+        out.push({
           id: r.id,
           relationKey: r.relationKey,
           target: r.target,
           fromRecordId: r.fromRecordId,
           toId: r.toId,
-          toTitle: await this.titleOf(tx, r.target, r.toId),
+          toTitle: await this.titleOf(tx, auth, authz, r.target, r.toId),
           createdAt: r.createdAt.toISOString(),
-        })),
-      );
+        });
+      }
+      return out;
     });
   }
 
-  private async titleOf(tx: Tx, target: string, id: string): Promise<string | null> {
+  /** Title of a relation target the caller may see; null when it is gone or outside their permission / scope (M12). */
+  private async titleOf(tx: Tx, auth: AuthContext, authz: Authz, target: string, id: string): Promise<string | null> {
+    if (!(await this.visibleTargets(tx, auth, authz, target, [id])).has(id)) return null;
     if (target === 'customer')
       return (await tx.customer.findFirst({ where: { id, deletedAt: null }, select: { name: true } }))?.name ?? null;
     if (target === 'user') return (await tx.user.findFirst({ where: { id }, select: { name: true } }))?.name ?? null;
@@ -553,22 +650,18 @@ export class EntityRecordsService {
     );
   }
 
-  async addRelation(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    id: string,
-    input: In<typeof RelationCreateRequest>,
-  ) {
+  async addRelation(auth: AuthContext, authz: Authz, key: string, id: string, input: In<typeof RelationCreateRequest>) {
     const perm = await this.need(auth, authz, key, 'update');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
+      const cur = await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
+      this.assertNotPending(cur);
+      await this.assertEditable(tx, p, cur);
       const def = p.def.relations.find((r) => r.key === input.relationKey);
-      if (!def)
-        throw new AppError('VALIDATION_FAILED', 'Unknown relation', [{ path: 'relationKey', message: 'unknown' }]);
-      if ((await this.titleOf(tx, def.target, input.toId)) === null) {
-        throw new AppError('VALIDATION_FAILED', 'Unknown target', [{ path: 'toId', message: 'unknown' }]);
+      if (!def) throw invalid('Unknown relation', [{ path: 'relationKey', code: 'NOT_FOUND' }]);
+      // Missing and invisible targets answer the same (no existence oracle, M1).
+      if ((await this.titleOf(tx, auth, authz, def.target, input.toId)) === null) {
+        throw invalid('Unknown target', [{ path: 'toId', code: 'NOT_FOUND' }]);
       }
       const live = await tx.entityRelation.findMany({
         where: { fromRecordId: id, relationKey: def.key, deletedAt: null },
@@ -603,23 +696,19 @@ export class EntityRecordsService {
         target: r.target,
         fromRecordId: id,
         toId: r.toId,
-        toTitle: await this.titleOf(tx, def.target, r.toId),
+        toTitle: await this.titleOf(tx, auth, authz, def.target, r.toId),
         createdAt: r.createdAt.toISOString(),
       };
     });
   }
 
-  async removeRelation(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    id: string,
-    relId: string,
-  ) {
+  async removeRelation(auth: AuthContext, authz: Authz, key: string, id: string, relId: string) {
     const perm = await this.need(auth, authz, key, 'update');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
+      const cur = await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
+      this.assertNotPending(cur);
+      await this.assertEditable(tx, p, cur);
       const r = await tx.entityRelation.findFirst({ where: { id: relId, fromRecordId: id, deletedAt: null } });
       if (!r) throw new AppError('NOT_FOUND', 'Relation not found');
       await tx.entityRelation.update({ where: { id: relId }, data: { deletedAt: new Date() } });
@@ -637,30 +726,36 @@ export class EntityRecordsService {
 
   // ───────────────────────────── CSV ─────────────────────────────
 
-  async exportCsv(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string) {
-    await this.need(auth, authz, key, 'export');
-    const perm = await this.need(auth, authz, key, 'view');
+  /**
+   * CSV export: records inside the scope of BOTH entity.<key>.view and entity.<key>.export (H3, intersection — one
+   * permission's wide scope never widens the other). One raw query streams the columns (no id IN list, M24).
+   */
+  async exportCsv(auth: AuthContext, authz: Authz, key: string) {
+    const exp = await this.need(auth, authz, key, 'export');
+    const view = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
         const p = await this.published(tx, key);
-        const v = this.scope.visible(auth, perm);
-        const vis = this.visibleSql(v, p.def);
+        const vis = this.visibleSql(this.scope.visible(auth, [view, exp], 'all'), p.def);
         const [cnt] = await tx.$queryRaw<{ n: bigint }[]>`
           SELECT count(*) AS n FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}`;
         assertExportSize(Number(cnt?.n ?? 0), this.config.EXPORT_MAX_ROWS);
-        const ids = await tx.$queryRaw<{ id: string }[]>`
-          SELECT r.id FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}
+        const rows = await tx.$queryRaw<
+          {
+            id: string;
+            title: string;
+            state_key: string | null;
+            node_id: string | null;
+            owner_user_id: string | null;
+            data: unknown;
+            updated_at: Date;
+          }[]
+        >`
+          SELECT r.id, r.title, r.state_key, r.node_id, r.owner_user_id, r.data, r.updated_at
+            FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}
            ORDER BY r.created_at, r.id`;
-        const rows = ids.length
-          ? await tx.entityRecord.findMany({
-              where: { id: { in: ids.map((i) => i.id) } },
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            })
-          : [];
-        const fields = [...fieldIndex(p.def.schema).values()].filter(
-          (f) => SCALAR_TYPES.has(f.type) || f.type !== 'section',
-        );
+        const fields = [...fieldIndex(p.def.schema).values()].filter((f) => f.type !== 'section');
         const headers = ['id', 'title', 'state', 'node_id', 'owner_user_id', ...fields.map((f) => f.key), 'updated_at'];
         const body = toCsv(
           headers,
@@ -669,11 +764,11 @@ export class EntityRecordsService {
             return [
               r.id,
               r.title,
-              r.stateKey,
-              r.nodeId,
-              r.ownerUserId,
+              r.state_key,
+              r.node_id,
+              r.owner_user_id,
               ...fields.map((f) => toCsvCell(d[f.key])),
-              r.updatedAt.toISOString(),
+              r.updated_at.toISOString(),
             ];
           }),
         );
@@ -694,18 +789,13 @@ export class EntityRecordsService {
    * CSV import as a data job: every row is validated first (engine + AJV + lookups + unique, also within the file);
    * with dryRun or any error nothing is written and the job keeps the error report. Synchronous for ≤ 2000 rows.
    */
-  async importCsv(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    input: In<typeof RecordImportRequest>,
-  ) {
+  async importCsv(auth: AuthContext, authz: Authz, key: string, input: In<typeof RecordImportRequest>) {
     const perm = await this.need(auth, authz, key, 'import');
     let table;
     try {
       table = parseCsv(input.csv, { maxRows: MAX_IMPORT_ROWS, maxCells: 320, lowercaseHeader: false });
     } catch (e) {
-      if (e instanceof CsvError) throw new AppError('VALIDATION_FAILED', e.message, { reason: e.code });
+      if (e instanceof CsvError) throw invalid(e.message, [{ path: 'csv', code: e.code }]);
       throw e;
     }
     const job = await this.prisma.withTenant(auth.tenantId, (tx) =>
@@ -731,15 +821,22 @@ export class EntityRecordsService {
           const idx = fieldIndex(p.def.schema);
           const unknown = table.header.filter((h) => !idx.has(h) && h !== 'node_id' && h !== 'owner_user_id');
           if (unknown.length) {
-            throw new AppError('VALIDATION_FAILED', 'Unknown columns', {
-              reason: 'CSV_HEADER',
-              unknown,
-              expected: [...idx.keys()],
-            });
+            throw invalid(
+              'Unknown columns',
+              unknown.map((column) => ({ path: `header.${column}`, code: 'UNKNOWN_COLUMN', params: { column } })),
+            );
           }
           const rows = csvObjects(table);
+          // One engine context for the whole file (masters, today, RE2 patterns) — M16.
+          const wf =
+            p.def.workflowKey && this.workflow ? await this.workflow.initialState(tx, p.def.workflowKey) : null;
+          const engine: EngineContext = await this.runtime.context(tx, auth.tenantId, p.def.schema, {
+            data: exprContext({ userId: auth.userId, state: wf?.state ?? null, entityKey: key }),
+          });
+          const lookups = this.lookupsFor(auth, authz);
           const seen = new Map<string, number>();
-          const prepared: { row: number; input: In<typeof RecordCreateRequest> }[] = [];
+          const wantUnique: { row: number; field: string; norm: string }[] = [];
+          const prepared: { row: number; input: In<typeof RecordCreateRequest>; data: Record<string, unknown> }[] = [];
           for (const [i, r] of rows.entries()) {
             const row = i + 2;
             const data: Record<string, unknown> = {};
@@ -755,37 +852,43 @@ export class EntityRecordsService {
               nodeId: r.node_id?.trim() || undefined,
               ownerUserId: r.owner_user_id?.trim() || undefined,
             };
-            try {
-              await this.checkNode(tx, p, v, one.nodeId);
-              await this.checkOwner(tx, p, v, auth, one.ownerUserId);
-              const cleaned = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, data);
-              for (const u of uniqueValues(p.def, cleaned)) {
-                const k = `${u.field}\u0000${u.norm}`;
-                if (seen.has(k)) errors.push({ row, path: u.field, code: 'UNIQUE' });
-                seen.set(k, row);
-                const taken = await tx.entityRecordUniqueKey.findFirst({
-                  where: { entityKey: key, fieldKey: u.field, valueNorm: u.norm },
-                });
-                if (taken) errors.push({ row, path: u.field, code: 'UNIQUE' });
-              }
-              prepared.push({ row, input: one });
-            } catch (e) {
-              if (e instanceof AppError && e.code === 'VALIDATION_FAILED') {
-                const d = e.details as (FieldError | { path: string; message?: string })[] | undefined;
-                for (const x of Array.isArray(d) ? d : [{ path: '', code: 'INVALID' }]) {
-                  errors.push({ row, path: x.path, code: 'code' in x && x.code ? x.code : 'INVALID' });
-                }
-              } else if (e instanceof AppError && e.code === 'NOT_FOUND') {
-                errors.push({ row, path: 'node_id', code: 'NOT_FOUND' });
-              } else throw e;
+            const before = errors.length;
+            await this.rowErrors(row, 'node_id', errors, () => this.checkNode(tx, p, v, one.nodeId));
+            await this.rowErrors(row, 'owner_user_id', errors, () => this.checkOwner(tx, p, v, auth, one.ownerUserId));
+            let cleaned: Record<string, unknown> | null = null;
+            await this.rowErrors(row, '', errors, async () => {
+              cleaned = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, data, {
+                engine,
+                lookups,
+                readOnly: { changes: data },
+              });
+            });
+            if (!cleaned) continue;
+            for (const u of uniqueValues(p.def, cleaned)) {
+              const k = `${u.field}\u0000${u.norm}`;
+              if (seen.has(k)) errors.push({ row, path: u.field, code: 'UNIQUE' });
+              seen.set(k, row);
+              wantUnique.push({ row, ...u });
             }
+            if (errors.length === before) prepared.push({ row, input: one, data: cleaned });
           }
+          // Values already taken by stored records: one query for the whole file.
+          if (wantUnique.length) {
+            const taken = await tx.entityRecordUniqueKey.findMany({
+              where: { entityKey: key, OR: wantUnique.map((u) => ({ fieldKey: u.field, valueNorm: u.norm })) },
+              select: { fieldKey: true, valueNorm: true },
+            });
+            const t = new Set(taken.map((x) => `${x.fieldKey}\u0000${x.valueNorm}`));
+            for (const u of wantUnique)
+              if (t.has(`${u.field}\u0000${u.norm}`)) errors.push({ row: u.row, path: u.field, code: 'UNIQUE' });
+          }
+          errors.sort((a, b) => a.row - b.row);
           if (input.dryRun || errors.length) {
             created = errors.length ? 0 : prepared.length;
             return;
           }
           for (const x of prepared) {
-            await this.createIn(tx, auth, p, v, x.input, { audit: false });
+            await this.createIn(tx, auth, authz, p, v, x.input, { audit: false, prepared: x.data });
             created++;
           }
           await this.audit.record(tx, {
@@ -831,6 +934,28 @@ export class EntityRecordsService {
     return this.jobView(done);
   }
 
+  /** Runs one row check; VALIDATION_FAILED details / NOT_FOUND become row errors (NOT_FOUND under `fallback`, L8). */
+  private async rowErrors(
+    row: number,
+    fallback: string,
+    errors: { row: number; path: string; code: string }[],
+    fn: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await fn();
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'VALIDATION_FAILED') {
+        const d = e.details as (FieldError | { path: string; code?: string })[] | undefined;
+        for (const x of Array.isArray(d) ? d : [{ path: fallback, code: 'INVALID' }]) {
+          const path = x.path === 'nodeId' ? 'node_id' : x.path === 'ownerUserId' ? 'owner_user_id' : x.path;
+          errors.push({ row, path, code: x.code ?? 'INVALID' });
+        }
+      } else if (e instanceof AppError && e.code === 'NOT_FOUND') {
+        errors.push({ row, path: fallback, code: 'NOT_FOUND' });
+      } else throw e;
+    }
+  }
+
   jobView(j: {
     id: string;
     kind: string;
@@ -860,11 +985,16 @@ export class EntityRecordsService {
     };
   }
 
-  async job(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string, id: string) {
-    await this.need(auth, authz, key, 'import');
+  /** A data job: its creator, or an import holder whose import scope covers the creator (L8); others 404. */
+  async job(auth: AuthContext, authz: Authz, key: string, id: string) {
+    const perm = await this.need(auth, authz, key, 'import');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const j = await tx.dataJob.findFirst({ where: { id, entityKey: key } });
-      if (!j || (j.createdBy !== auth.userId && !(await this.can(auth, authz, key, 'export')))) {
+      const mine = !!j && j.createdBy === auth.userId;
+      if (
+        !j ||
+        (!mine && (!j.createdBy || !(await this.scope.isVisible(tx, this.scope.visible(auth, perm), j.createdBy))))
+      ) {
         throw new AppError('NOT_FOUND', 'Job not found');
       }
       return this.jobView(j);
@@ -873,7 +1003,7 @@ export class EntityRecordsService {
 
   // ───────────────────────────── client definitions ─────────────────────────────
 
-  async publishedList(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>) {
+  async publishedList(auth: AuthContext, authz: Authz) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const entities = await tx.dynamicEntity.findMany({ where: { status: 'ACTIVE' }, orderBy: { key: 'asc' } });
       const out = [];
@@ -885,12 +1015,12 @@ export class EntityRecordsService {
     });
   }
 
-  async publishedOne(auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string) {
+  async publishedOne(auth: AuthContext, authz: Authz, key: string) {
     await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(auth.tenantId, (tx) => this.publishedView(tx, auth, authz, key));
   }
 
-  private async publishedView(tx: Tx, auth: AuthContext, authz: Pick<EffectiveAuthz, 'permissions'>, key: string) {
+  private async publishedView(tx: Tx, auth: AuthContext, authz: Authz, key: string) {
     const p = await this.published(tx, key);
     const actions = ['view', 'create', 'update', 'delete', 'export', 'import'] as const;
     const can = Object.fromEntries(
@@ -905,5 +1035,22 @@ export class EntityRecordsService {
       definition: p.def,
       can,
     };
+  }
+}
+
+/** f.<field>=<text> → the typed JSON value stored for that field type (undefined = not a valid value). */
+function filterValue(type: string | undefined, raw: string): unknown {
+  switch (type) {
+    case 'number':
+    case 'decimal':
+    case 'currency':
+    case 'rating': {
+      const n = Number(raw);
+      return raw.trim() !== '' && Number.isFinite(n) ? n : undefined;
+    }
+    case 'checkbox':
+      return raw === 'true' ? true : raw === 'false' ? false : undefined;
+    default:
+      return raw;
   }
 }

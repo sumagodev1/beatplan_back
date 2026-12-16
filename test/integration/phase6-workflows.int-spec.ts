@@ -160,8 +160,18 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
       operationId: opId,
       transition: 'assign',
       version: 1,
-      evidence: { signature: 'file:sig-1', gps: { lat: 19.99, lng: 73.78 } },
+      evidence: {
+        signature: randomUUID(),
+        gps: { lat: 19.99, lng: 73.78, accuracy: 12, capturedAt: new Date().toISOString() },
+      },
     }).expect(201);
+    // Evidence is file ids + a full GPS fix (review 2026-12-16): free text / a fix without accuracy is refused.
+    const badEv = await go(field, r.id, {
+      transition: 'assign',
+      version: 1,
+      evidence: { signature: 'file:sig-1', gps: { lat: 19.99, lng: 73.78 } },
+    }).expect(400);
+    expect(badEv.body.error.code).toBe('VALIDATION_FAILED');
     expect(ok.body.data).toMatchObject({
       outcome: 'APPLIED',
       replayed: false,
@@ -195,7 +205,7 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
     const fromTerminal = await go(admin, r.id, {
       transition: 'assign',
       version: 4,
-      evidence: { signature: 's' },
+      evidence: { signature: randomUUID() },
     }).expect(409);
     expect(fromTerminal.body.error.details).toMatchObject({
       reason: 'NOT_FROM_STATE',
@@ -247,7 +257,7 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
     }).expect(201);
     const fresh = (await req('post', '/entities/gadget/records', field, { data: { tag: 'G3' } }).expect(201)).body.data;
     expect(fresh.workflowVersion).toBe(3);
-    await go(field, old.id, { transition: 'assign', version: 1, evidence: { signature: 's' } }).expect(201);
+    await go(field, old.id, { transition: 'assign', version: 1, evidence: { signature: randomUUID() } }).expect(201);
     const lost = await go(field, old.id, { transition: 'report_lost', version: 2 }).expect(409); // v2 record: no such action
     expect(lost.body.error.details.reason).toBe('NOT_FROM_STATE');
     // bootstrap visit workflow of the phone is unchanged

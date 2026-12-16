@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { Injectable } from '@nestjs/common';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import { AppError } from '../common/errors/app-error.js';
 import {
   checkSchema,
   clean,
+  defaults,
   type EngineContext,
   type Field,
   type FieldError,
   type FormSchema,
   migrate,
+  readOnlyViolations,
   type SchemaIssue,
   toJsonSchema,
   validate,
@@ -19,13 +22,67 @@ import type { Tx } from '../prisma/prisma.service.js';
 /** Core objects a lookup may point at besides organization entities. */
 export const CORE_LOOKUP_TARGETS = new Set(['customer', 'user']);
 const MAX_AJV_CACHE = 500;
+const MAX_RE2_CACHE = 1000;
+
+type Re2Ctor = new (source: string) => { test(value: string): boolean };
+/** RE2 (linear-time, native): field patterns never backtrack on the server (H1). */
+const RE2 = createRequire(import.meta.url)('re2') as Re2Ctor;
+
+/**
+ * Who is filling the form (lookup targets must be visible to them, contract §11.8): returns the ids of `ids` that the
+ * caller may see. Absent = system context (existence in the tenant only).
+ */
+export type LookupVisibility = (tx: Tx, target: string, ids: string[]) => Promise<Set<string>>;
 
 export type PrepareOptions = {
-  /** Values of `$ctx` for expressions (user, record state, …) */
+  /** Values of `$ctx` for expressions — build them with exprContext() */
   data?: Record<string, unknown>;
   /** Organization calendar day (YYYY-MM-DD); default = today in the tenant timezone */
   today?: string;
+  /** Lookup targets the caller may see (records / customers / users in their scope) */
+  lookups?: LookupVisibility;
+  /**
+   * Server-side read-only check: `changes` = what the client sent (create: its values; update: its patch), `stored` =
+   * the values before (create: omit → the schema defaults), `locked` = keys the server locks (key → reason).
+   */
+  readOnly?: {
+    changes: Record<string, unknown>;
+    stored?: Record<string, unknown>;
+    locked?: ReadonlyMap<string, string>;
+  };
+  /** Stored values (update): a master code deactivated since stays valid for the field that already holds it */
+  previous?: Record<string, unknown>;
+  /** A context built once with context() (bulk: CSV import) — `data` / `today` / `previous` are then ignored */
+  engine?: EngineContext;
 };
+
+/**
+ * The ONE `$ctx` of every expression (form / entity conditions and calculations, workflow guards, approval rule
+ * conditions — contract §11.1): `{ user: { id }, userId, state, entityKey, recordId }` (unknown parts null).
+ */
+export function exprContext(input: {
+  userId: string;
+  state?: string | null;
+  entityKey?: string | null;
+  recordId?: string | null;
+}): Record<string, unknown> {
+  return {
+    user: { id: input.userId },
+    userId: input.userId,
+    state: input.state ?? null,
+    entityKey: input.entityKey ?? null,
+    recordId: input.recordId ?? null,
+  };
+}
+
+/** Organization day (tenant timezone; tenants.timezone is NOT NULL with a default). */
+export async function tenantToday(tx: Tx, tenantId?: string): Promise<string> {
+  const [t] = tenantId
+    ? await tx.$queryRaw<{ tz: string }[]>`SELECT timezone AS tz FROM tenants WHERE id = ${tenantId}::uuid`
+    : await tx.$queryRaw<{ tz: string }[]>`
+        SELECT timezone AS tz FROM tenants WHERE id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid`;
+  return dayIn(t?.tz ?? 'UTC');
+}
 
 /** Calendar day of `tz` (IANA) for `at`. */
 export function dayIn(tz: string, at = new Date()): string {
@@ -68,7 +125,51 @@ const validationFailed = (message: string, details: unknown) => new AppError('VA
 @Injectable()
 export class FormRuntimeService {
   private readonly ajv = new Ajv2020({ strict: false, allErrors: true });
-  private readonly compiled = new Map<string, ValidateFunction>();
+  private readonly compiled = new Map<string, { fn: ValidateFunction; schema: Record<string, unknown> }>();
+  private readonly patterns = new Map<string, { test(value: string): boolean } | null>();
+
+  /** Linear-time pattern engine handed to the shared engine (null = RE2 refuses the pattern → PATTERN). */
+  readonly regex = (anchored: string): { test(value: string): boolean } | null => {
+    let re = this.patterns.get(anchored);
+    if (re === undefined) {
+      try {
+        re = new RE2(anchored);
+      } catch {
+        re = null;
+      }
+      if (this.patterns.size >= MAX_RE2_CACHE) this.patterns.delete(this.patterns.keys().next().value as string);
+      this.patterns.set(anchored, re);
+    }
+    return re;
+  };
+
+  /**
+   * Pattern issues of a stored schema (startup re-check of published schemas): the engine's UNSAFE_PATTERN /
+   * INVALID_PATTERN checks plus RE2.
+   */
+  patternIssues(input: unknown): SchemaIssue[] {
+    let schema: FormSchema;
+    try {
+      schema = migrate(input);
+    } catch {
+      return [];
+    }
+    const engine = checkSchema(schema).filter((i) => i.code === 'UNSAFE_PATTERN' || i.code === 'INVALID_PATTERN');
+    return engine.length ? engine : this.re2Issues(schema);
+  }
+
+  /** Server-only pattern check at save time: every pattern must compile in RE2 (no back-references / look-arounds). */
+  private re2Issues(schema: FormSchema): SchemaIssue[] {
+    const issues: SchemaIssue[] = [];
+    const visit = (fields: readonly Field[], base: string) =>
+      fields.forEach((f, i) => {
+        if (typeof f.regex === 'string' && !this.regex(`^(?:${f.regex})$`))
+          issues.push({ path: `${base}.${i}.regex`, code: 'UNSAFE_PATTERN' });
+        if (f.fields) visit(f.fields, `${base}.${i}.fields`);
+      });
+    visit(schema.fields, 'fields');
+    return issues;
+  }
 
   /**
    * Normalizes (migrates older versions) and checks a schema at save time. Unknown master lists / entities are issues
@@ -84,6 +185,7 @@ export class FormRuntimeService {
       ]);
     }
     const issues: SchemaIssue[] = checkSchema(schema);
+    if (!issues.length) issues.push(...this.re2Issues(schema));
     if (!issues.length) {
       const refs = referencesOf(schema);
       if (refs.masters.size) {
@@ -112,27 +214,30 @@ export class FormRuntimeService {
     return schema;
   }
 
-  /** Engine context for the tenant: today (tenant timezone) + allowed master codes of every master source. */
+  /**
+   * Engine context for the tenant: today (tenant timezone), allowed master codes of every master source (active ones;
+   * with `previous`, also the inactive codes a field already holds — checked per field in prepare), RE2 patterns.
+   */
   async context(tx: Tx, tenantId: string, schema: FormSchema, opts: PrepareOptions = {}): Promise<EngineContext> {
     const refs = referencesOf(schema);
     const codes = new Map<string, string[]>();
     if (refs.masters.size) {
+      const kept = opts.previous ? previousMasterCodes(schema, opts.previous) : new Map<string, Set<string>>();
       const rows = await tx.masterValue.findMany({
-        where: { deletedAt: null, active: true, list: { key: { in: [...refs.masters] }, deletedAt: null } },
-        select: { code: true, list: { select: { key: true } } },
+        where: { deletedAt: null, list: { key: { in: [...refs.masters] }, deletedAt: null } },
+        select: { code: true, active: true, list: { select: { key: true } } },
       });
       for (const k of refs.masters) codes.set(k, []);
-      for (const r of rows) codes.get(r.list.key)?.push(r.code);
+      for (const r of rows) {
+        if (r.active || kept.get(r.list.key)?.has(r.code)) codes.get(r.list.key)?.push(r.code);
+      }
     }
-    let today = opts.today;
-    if (!today) {
-      const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } });
-      today = dayIn(t?.timezone ?? 'Asia/Kolkata');
-    }
+    const today = opts.today ?? (await tenantToday(tx, tenantId));
     return {
       today,
       data: opts.data ?? {},
       optionsFor: (source) => (source.startsWith('master:') ? codes.get(source.slice(7)) : undefined),
+      regex: this.regex,
     };
   }
 
@@ -147,9 +252,21 @@ export class FormRuntimeService {
     values: Record<string, unknown>,
     opts: PrepareOptions = {},
   ): Promise<Record<string, unknown>> {
-    const ctx = await this.context(tx, tenantId, schema, opts);
+    const ctx = opts.engine ?? (await this.context(tx, tenantId, schema, opts));
+    const readOnly = opts.readOnly
+      ? readOnlyViolations(
+          schema,
+          opts.readOnly.changes,
+          opts.readOnly.stored ?? defaults(schema),
+          ctx,
+          opts.readOnly.locked,
+        )
+      : [];
+    if (readOnly.length) throw validationFailed('Some values cannot be changed', readOnly);
     const cleaned = clean(schema, values, ctx);
     const errors: FieldError[] = validate(schema, cleaned, ctx);
+    if (!errors.length && opts.previous)
+      errors.push(...(await this.inactiveMasterErrors(tx, schema, cleaned, opts.previous)));
     if (!errors.length) {
       const check = this.compile(schema);
       if (!check(cleaned)) {
@@ -167,25 +284,72 @@ export class FormRuntimeService {
         }
       }
     }
-    if (!errors.length) errors.push(...(await this.checkLookups(tx, schema, cleaned)));
+    if (!errors.length) errors.push(...(await this.checkLookups(tx, schema, cleaned, opts.lookups)));
     if (errors.length) throw validationFailed('Some values are not valid', errors);
     return cleaned;
+  }
+
+  /**
+   * A deactivated master code stays valid only for the top-level field that already held it (M5): another field — or
+   * the same field changed to it — is OPTION.
+   */
+  private async inactiveMasterErrors(
+    tx: Tx,
+    schema: FormSchema,
+    values: Record<string, unknown>,
+    previous: Record<string, unknown>,
+  ): Promise<FieldError[]> {
+    const kept = previousMasterCodes(schema, previous);
+    if (!kept.size) return [];
+    const inactive = await tx.masterValue.findMany({
+      where: { deletedAt: null, active: false, list: { key: { in: [...kept.keys()] }, deletedAt: null } },
+      select: { code: true, list: { select: { key: true } } },
+    });
+    const off = new Set(inactive.map((r) => `${r.list.key}\u0000${r.code}`));
+    const errors: FieldError[] = [];
+    for (const f of schema.fields) {
+      const list = masterOf(f);
+      if (!list) continue;
+      const had = new Set(asCodes(previous[f.key]));
+      for (const code of asCodes(values[f.key]))
+        if (off.has(`${list}\u0000${code}`) && !had.has(code))
+          errors.push({ path: f.key, code: 'OPTION', params: { value: code } });
+    }
+    return errors;
   }
 
   private compile(schema: FormSchema): ValidateFunction {
     const js = toJsonSchema(schema);
     const key = createHash('sha256').update(JSON.stringify(js)).digest('hex');
-    let fn = this.compiled.get(key);
-    if (!fn) {
-      if (this.compiled.size >= MAX_AJV_CACHE) this.compiled.delete(this.compiled.keys().next().value as string);
-      fn = this.ajv.compile(js);
-      this.compiled.set(key, fn);
+    let hit = this.compiled.get(key);
+    if (!hit) {
+      if (this.compiled.size >= MAX_AJV_CACHE) {
+        // Evict the oldest compiled schema from AJV too (its internal cache otherwise grows forever, L7).
+        const oldest = this.compiled.keys().next().value as string;
+        this.ajv.removeSchema(this.compiled.get(oldest)!.schema);
+        this.compiled.delete(oldest);
+      }
+      hit = { fn: this.ajv.compile(js), schema: js };
+      this.compiled.set(key, hit);
     }
-    return fn;
+    return hit.fn;
   }
 
-  /** Lookup values (top level and repeat rows) must name live rows of the tenant (RLS already confines the query). */
-  private async checkLookups(tx: Tx, schema: FormSchema, values: Record<string, unknown>): Promise<FieldError[]> {
+  /** Size of the AJV cache (tests). */
+  get compiledCount(): number {
+    return this.compiled.size;
+  }
+
+  /**
+   * Lookup values (top level and repeat rows) must name live rows of the tenant (RLS already confines the query) that
+   * the caller may see (`visible`, M1): a missing and an invisible target answer the same OPTION (no existence oracle).
+   */
+  private async checkLookups(
+    tx: Tx,
+    schema: FormSchema,
+    values: Record<string, unknown>,
+    visible?: LookupVisibility,
+  ): Promise<FieldError[]> {
     const wanted = new Map<string, { ids: Set<string>; paths: Map<string, string[]> }>();
     const add = (target: string, id: string, path: string) => {
       const w = wanted.get(target) ?? { ids: new Set<string>(), paths: new Map<string, string[]>() };
@@ -225,7 +389,8 @@ export class FormRuntimeService {
           });
         }
       }
-      const have = new Set(found.map((f) => f.id));
+      let have = new Set(found.map((f) => f.id));
+      if (visible && have.size) have = await visible(tx, target, [...have]);
       for (const id of w.ids) {
         if (have.has(id)) continue;
         for (const path of w.paths.get(id) ?? []) errors.push({ path, code: 'OPTION', params: { lookup: target } });
@@ -233,4 +398,27 @@ export class FormRuntimeService {
     }
     return errors;
   }
+}
+
+/** Master list of a choice / lookup field (`master:<key>` options or lookup.master), else null. */
+function masterOf(f: Field): string | null {
+  if (typeof f.options === 'string' && f.options.startsWith('master:')) return f.options.slice(7);
+  return f.lookup?.master ?? null;
+}
+const asCodes = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : typeof v === 'string' ? [v] : [];
+
+/** list key → codes the stored (top-level) values hold. */
+function previousMasterCodes(schema: FormSchema, previous: Record<string, unknown>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const f of schema.fields) {
+    const list = masterOf(f);
+    if (!list) continue;
+    for (const c of asCodes(previous[f.key])) {
+      const s = out.get(list) ?? new Set<string>();
+      s.add(c);
+      out.set(list, s);
+    }
+  }
+  return out;
 }

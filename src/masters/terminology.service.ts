@@ -80,7 +80,7 @@ export class TerminologyService {
         throw new AppError(
           'VALIDATION_FAILED',
           'Unknown terminology keys',
-          unknown.map((k) => ({ path: `terms.${k}`, message: 'unknown term key' })),
+          unknown.map((k) => ({ path: `terms.${k}`, code: 'UNKNOWN_TERM' })),
         );
       }
       const rows = await tx.tenantTerminology.findMany();

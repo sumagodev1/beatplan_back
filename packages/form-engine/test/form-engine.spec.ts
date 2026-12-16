@@ -174,9 +174,24 @@ describe('schema helpers', () => {
 
 describe('pattern safety, budgets, read-only, steps, instants', () => {
   it('refuses catastrophic / non-linear patterns and keeps the common ones', () => {
-    for (const p of ['((a+))+', '(a|a)+', '(a|aa)+b', '\\d*\\d*\\d*\\d*x', '(a?){25}a{25}', '(?:(?:a)+)+', '(a)\\1', '(?=a)a'])
+    for (const p of [
+      '((a+))+',
+      '(a|a)+',
+      '(a|aa)+b',
+      '\\d*\\d*\\d*\\d*x',
+      '(a?){25}a{25}',
+      '(?:(?:a)+)+',
+      '(a)\\1',
+      '(?=a)a',
+    ])
       expect([p, patternIssue(p)]).toEqual([p, 'UNSAFE_PATTERN']);
-    for (const p of ['[0-9]{10}', '[^@\\s]+@[^@\\s]+\\.[^@\\s]+', '(\\d{3}-){2}\\d{4}', '\\d+(\\.\\d{1,2})?', 'AST-[0-9]{4,}'])
+    for (const p of [
+      '[0-9]{10}',
+      '[^@\\s]+@[^@\\s]+\\.[^@\\s]+',
+      '(\\d{3}-){2}\\d{4}',
+      '\\d+(\\.\\d{1,2})?',
+      'AST-[0-9]{4,}',
+    ])
       expect([p, patternIssue(p)]).toEqual([p, null]);
     expect(patternIssue('(')).toBe('INVALID_PATTERN');
     expect(patternIssue('a'.repeat(201))).toBe('UNSAFE_PATTERN');
@@ -201,7 +216,8 @@ describe('pattern safety, budgets, read-only, steps, instants', () => {
     const fields: Field[] = [
       { key: 'arr', type: 'multiselect', options: Array.from({ length: 500 }, (_, i) => ({ value: `v${i}` })) },
     ];
-    for (let i = 0; i < 290; i++) fields.push({ key: `f${i}`, type: 'text', visibleIf: cond, requiredIf: cond, readOnlyIf: cond });
+    for (let i = 0; i < 290; i++)
+      fields.push({ key: `f${i}`, type: 'text', visibleIf: cond, requiredIf: cond, readOnlyIf: cond });
     const schema: FormSchema = { schemaVersion: 1, fields };
     const values: Record<string, unknown> = { arr: Array.from({ length: 500 }, (_, i) => `v${i}`) };
     for (let i = 0; i < 290; i++) values[`f${i}`] = 'x';
@@ -221,7 +237,8 @@ describe('pattern safety, budgets, read-only, steps, instants', () => {
   });
   it('calculated chains in reverse field order settle in one pass (topological)', () => {
     const fields: Field[] = [];
-    for (let i = 5; i >= 1; i--) fields.push({ key: `c${i}`, type: 'calculated', expression: { '+': [{ var: `c${i - 1}` }, 1] } });
+    for (let i = 5; i >= 1; i--)
+      fields.push({ key: `c${i}`, type: 'calculated', expression: { '+': [{ var: `c${i - 1}` }, 1] } });
     fields.push({ key: 'c0', type: 'number' });
     const ev = evaluate({ schemaVersion: 1, fields }, { c0: 10 });
     expect(ev.calculated).toEqual({ c1: 11, c2: 12, c3: 13, c4: 14, c5: 15 });
@@ -282,7 +299,14 @@ describe('pattern safety, budgets, read-only, steps, instants', () => {
         { key: 'name', type: 'text' },
         { key: 'score', type: 'number', readOnly: true, default: 0 },
         { key: 'amount', type: 'currency', readOnlyIf: { '==': [{ var: '$ctx.state' }, 'ISSUED'] } },
-        { key: 'lines', type: 'repeat', fields: [{ key: 'sku', type: 'text', readOnly: true }, { key: 'qty', type: 'number' }] },
+        {
+          key: 'lines',
+          type: 'repeat',
+          fields: [
+            { key: 'sku', type: 'text', readOnly: true },
+            { key: 'qty', type: 'number' },
+          ],
+        },
       ],
     };
     // Create: stored = defaults.
@@ -292,12 +316,25 @@ describe('pattern safety, budgets, read-only, steps, instants', () => {
     expect(readOnlyViolations(schema, { name: 'a', score: 0 }, defaults(schema))).toEqual([]);
     const stored = { name: 'a', score: 0, amount: 9000, lines: [{ sku: 'X', qty: 1 }] };
     const issued = { data: { state: 'ISSUED' } };
-    expect(readOnlyViolations(schema, { amount: 9_000_000 }, stored, issued)).toEqual([{ path: 'amount', code: 'READ_ONLY' }]);
-    expect(readOnlyViolations(schema, { amount: null }, stored, issued)).toEqual([{ path: 'amount', code: 'READ_ONLY' }]);
+    expect(readOnlyViolations(schema, { amount: 9_000_000 }, stored, issued)).toEqual([
+      { path: 'amount', code: 'READ_ONLY' },
+    ]);
+    expect(readOnlyViolations(schema, { amount: null }, stored, issued)).toEqual([
+      { path: 'amount', code: 'READ_ONLY' },
+    ]);
     expect(readOnlyViolations(schema, { amount: 9000, name: 'b' }, stored, issued)).toEqual([]);
     expect(readOnlyViolations(schema, { amount: 1 }, stored, { data: { state: 'DRAFT' } })).toEqual([]);
     expect(
-      readOnlyViolations(schema, { lines: [{ sku: 'Y', qty: 1 }, { sku: 'Z', qty: 2 }] }, stored).map((e) => e.path),
+      readOnlyViolations(
+        schema,
+        {
+          lines: [
+            { sku: 'Y', qty: 1 },
+            { sku: 'Z', qty: 2 },
+          ],
+        },
+        stored,
+      ).map((e) => e.path),
     ).toEqual(['lines.0.sku', 'lines.1.sku']);
     expect(readOnlyViolations(schema, { lines: [{ sku: 'X', qty: 5 }, { qty: 2 }] }, stored)).toEqual([]);
     expect(readOnlyViolations(schema, { name: 'z' }, stored, {}, new Map([['name', 'APPROVED']]))).toEqual([
@@ -335,7 +372,16 @@ const KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g'] as const;
 const fieldArb: fc.Arbitrary<Field> = fc
   .record({
     key: fc.constantFrom(...KEYS),
-    type: fc.constantFrom<Field['type']>('text', 'number', 'decimal', 'checkbox', 'date', 'dropdown', 'calculated', 'multiselect'),
+    type: fc.constantFrom<Field['type']>(
+      'text',
+      'number',
+      'decimal',
+      'checkbox',
+      'date',
+      'dropdown',
+      'calculated',
+      'multiselect',
+    ),
     required: fc.boolean(),
     hidden: fc.boolean(),
     vis: fc.option(fc.constantFrom(...KEYS), { nil: undefined }),
@@ -356,20 +402,29 @@ const repeatArb: fc.Arbitrary<Field> = fc
   .map((fields) => ({ key: 'rows', type: 'repeat', fields, maxRows: 3 }));
 // Only schemas the studio would save (no calculation / visibility cycles): the invariants hold for those — always.
 const schemaArb = fc
-  .tuple(fc.uniqueArray(fieldArb, { selector: (f) => f.key, minLength: 1, maxLength: 7 }), fc.option(repeatArb, { nil: undefined }))
+  .tuple(
+    fc.uniqueArray(fieldArb, { selector: (f) => f.key, minLength: 1, maxLength: 7 }),
+    fc.option(repeatArb, { nil: undefined }),
+  )
   .map(([fields, rep]): FormSchema => ({ schemaVersion: 1, fields: rep ? [...fields, rep] : fields }))
   .filter((schema) => checkSchema(schema).length === 0);
 /** A chain of calculated fields in a random order (c_i = c_{i-1} + 1), the base input somewhere in between. */
 const chainArb = fc
   .tuple(fc.integer({ min: 2, max: 7 }), fc.integer({ min: 0, max: 1_000_000 }))
   .chain(([n, seed]) =>
-    fc.shuffledSubarray(
-      [
-        { key: 'x0', type: 'number' },
-        ...Array.from({ length: n }, (_, i) => ({ key: `x${i + 1}`, type: 'calculated', expression: { '+': [{ var: `x${i}` }, 1] } })),
-      ],
-      { minLength: n + 1, maxLength: n + 1 },
-    ).map((fields) => ({ fields, n, seed })),
+    fc
+      .shuffledSubarray<Field>(
+        [
+          { key: 'x0', type: 'number' },
+          ...Array.from({ length: n }, (_, i): Field => ({
+            key: `x${i + 1}`,
+            type: 'calculated',
+            expression: { '+': [{ var: `x${i}` }, 1] },
+          })),
+        ],
+        { minLength: n + 1, maxLength: n + 1 },
+      )
+      .map((fields) => ({ fields, n, seed })),
   );
 const valueArb = fc.oneof(
   fc.string({ maxLength: 8 }),
@@ -383,7 +438,10 @@ const valueArb = fc.oneof(
 );
 const rowArb = fc.dictionary(fc.constantFrom(...KEYS), valueArb);
 const valuesArb = fc
-  .tuple(fc.dictionary(fc.constantFrom(...KEYS, 'zz'), valueArb), fc.option(fc.array(rowArb, { maxLength: 4 }), { nil: undefined }))
+  .tuple(
+    fc.dictionary(fc.constantFrom(...KEYS, 'zz'), valueArb),
+    fc.option(fc.array(rowArb, { maxLength: 4 }), { nil: undefined }),
+  )
   .map(([v, rows]) => (rows ? { ...v, rows } : v));
 const codes = (errors: { path: string; code: string }[]) => errors.map((e) => `${e.path}:${e.code}`).sort();
 
@@ -392,7 +450,11 @@ describe('form engine invariants (property tests)', () => {
     fc.assert(
       fc.property(schemaArb, valuesArb, (schema, values) => {
         const ev = evaluate(schema, values);
-        for (const e of ev.errors) if (e.path && e.code !== 'TOO_COMPLEX') expect(ev.visible[e.path.split('.').length > 1 && !ev.visible[e.path] ? e.path.split('.')[0]! : e.path]).toBe(true);
+        for (const e of ev.errors)
+          if (e.path && e.code !== 'TOO_COMPLEX')
+            expect(
+              ev.visible[e.path.split('.').length > 1 && !ev.visible[e.path] ? e.path.split('.')[0]! : e.path],
+            ).toBe(true);
         for (const [p, req] of Object.entries(ev.required)) if (req) expect(ev.visible[p]).toBe(true);
       }),
       { numRuns: 500 },
@@ -407,7 +469,11 @@ describe('form engine invariants (property tests)', () => {
           expect(schema.fields.some((f) => f.key === k)).toBe(true);
           expect(ev.visible[k]).toBe(true);
         }
-        expect(evaluate(schema, once).visible).toEqual(Object.fromEntries(Object.entries(ev.visible).filter(([p]) => !/\.\d+\./.test(p) || p in evaluate(schema, once).visible)));
+        expect(evaluate(schema, once).visible).toEqual(
+          Object.fromEntries(
+            Object.entries(ev.visible).filter(([p]) => !/\.\d+\./.test(p) || p in evaluate(schema, once).visible),
+          ),
+        );
         expect(clean(schema, once)).toEqual(once);
       }),
       { numRuns: 500 },
@@ -452,7 +518,10 @@ describe('form engine invariants (property tests)', () => {
         expect(readOnlyViolations(schema, stored, stored)).toEqual([]);
         const ro = schema.fields.find((f) => f.type !== 'calculated' && f.type !== 'repeat');
         if (!ro) return;
-        const s2: FormSchema = { ...schema, fields: schema.fields.map((f) => (f === ro ? { ...f, readOnly: true } : f)) };
+        const s2: FormSchema = {
+          ...schema,
+          fields: schema.fields.map((f) => (f === ro ? { ...f, readOnly: true } : f)),
+        };
         const norm = (v: unknown) => JSON.stringify(v === null || v === '' ? undefined : v);
         const changed = norm(other) !== norm(stored[ro.key]);
         const got = readOnlyViolations(s2, { [ro.key]: other }, stored).map((e) => e.path);

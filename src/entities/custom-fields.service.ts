@@ -4,7 +4,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { CUSTOM_FIELD_TARGETS, type CustomFieldsPutRequest } from '../contracts/entities.js';
-import type { FormSchema } from '../form-engine/index.js';
+import { fieldIndex, type FormSchema } from '../form-engine/index.js';
 import { FormRuntimeService } from '../forms-runtime/form-runtime.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -96,8 +96,10 @@ export class CustomFieldsService {
 
   /**
    * Validation hook (inside the caller's tenant transaction): `values` merged over `existing` (null clears a key), then
-   * cleaned + validated against the current schema. No schema → {} (custom data ignored). Throws 400 VALIDATION_FAILED
-   * with paths prefixed `customData.`.
+   * cleaned + validated against the current schema (read-only fields keep their stored values; a deactivated master
+   * code stays valid where it is already stored). Stored values of fields REMOVED from the schema are kept as they are
+   * (M6: removing a field never deletes data; re-adding it brings the values back). No schema → `existing`. Throws 400
+   * VALIDATION_FAILED with paths prefixed `customData.`.
    */
   async prepare(
     tx: Tx,
@@ -113,8 +115,15 @@ export class CustomFieldsService {
       if (v === null) delete merged[k];
       else merged[k] = v;
     }
+    const schema = cur.schema as unknown as FormSchema;
+    const known = fieldIndex(schema);
     try {
-      return await this.runtime.prepare(tx, tenantId, cur.schema as unknown as FormSchema, merged);
+      const cleaned = await this.runtime.prepare(tx, tenantId, schema, merged, {
+        readOnly: { changes: values ?? {}, stored: existing },
+        previous: existing,
+      });
+      for (const [k, v] of Object.entries(existing)) if (!known.has(k) && !(k in cleaned)) cleaned[k] = v;
+      return cleaned;
     } catch (e) {
       if (e instanceof AppError && e.code === 'VALIDATION_FAILED' && Array.isArray(e.details)) {
         throw new AppError(

@@ -18,7 +18,7 @@ Catalogue version 1: 97 keys.
 | Field Employee (`FIELD_EMPLOYEE`) | template | OWN | Mobile | — | portal.mobile.access | 7 |
 | Dealer / Distributor (`DEALER`) | template | OWN | Web + Mobile | portal.employee.access | portal.mobile.access | 6 |
 | Auditor / Viewer (`AUDITOR`) | template | ORG | Web | portal.org.access | — | 9 |
-| Configurator (`CONFIGURATOR`) | template | ORG | Web | portal.org.access | — | 14 |
+| Configurator (`CONFIGURATOR`) | template | ORG | Web | portal.org.access | — | 13 |
 | Field Employee (`FIELD_EMPLOYEE`) | system role | OWN | Mobile | — | portal.mobile.access | 7 |
 | Manager (`MANAGER`) | system role | REPORTING_SUBTREE | Web + Mobile | portal.manager.access | portal.mobile.access | 34 |
 | Organization Admin (`ORG_ADMIN`) | system role | ORG | Web + Mobile | portal.org.access | none (logged exception) | 75 |
@@ -72,7 +72,7 @@ Columns: tenant templates (T), system roles (S), A2.4 demo roles (D). `x` = the 
 | `studio.form.manage` | WEB |  | x |  |  |  |  |  |  |  | x |  |  | x |  |  |  |  |  |  |  |  |
 | `studio.workflow.manage` | WEB | yes | x |  |  |  |  |  |  |  | x |  |  | x |  |  |  |  |  |  |  |  |
 | `approval.rule.manage` | WEB | yes | x |  |  |  |  |  |  |  | x |  |  | x |  |  |  |  |  |  |  |  |
-| `form.submission.view` | WEB |  | x |  |  |  |  |  |  |  | x |  |  | x |  |  |  |  |  |  |  |  |
+| `form.submission.view` | WEB |  | x |  |  |  |  |  |  |  |  |  |  | x |  |  |  |  |  |  |  |  |
 | `form.submission.create` | BOTH |  | x |  |  |  |  |  |  |  |  |  |  | x |  |  |  |  |  |  |  |  |
 | `territory.node.view` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `territory.node.manage` | WEB |  | x |  |  |  |  |  |  |  |  |  |  | x |  |  |  |  |  |  |  |  |

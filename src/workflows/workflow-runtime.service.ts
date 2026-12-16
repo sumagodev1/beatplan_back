@@ -5,11 +5,15 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { logger } from '../common/logging/logger.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
+import { WorkflowSideEffect } from '../contracts/bootstrap.js';
 import type { TransitionRequest } from '../contracts/workflows.js';
 import { EntityRecordsService } from '../entities/entity-records.service.js';
+import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { applyLogic } from '../form-engine/index.js';
-import { dayIn } from '../forms-runtime/form-runtime.service.js';
+import { exprContext, tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { FormsService } from '../forms/forms.service.js';
 import type { EntityRecord, Prisma, WorkflowTransitionLog } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -20,7 +24,7 @@ import { initialStateOf, parseWorkflow, transitionOf, transitionsFrom, type Work
 
 type In<T extends z.ZodType> = z.output<T>;
 type Transition = WorkflowSpec['transitions'][number];
-type Authz = Pick<EffectiveAuthz, 'permissions'>;
+type Authz = Pick<EffectiveAuthz, 'permissions'> & { authzVersion?: number };
 
 /** Context handed to the approval engine when a transition is attempted. */
 export type ApprovalContext = {
@@ -36,15 +40,22 @@ export type ApprovalContext = {
 export type WorkflowApprovalHook = {
   wouldApply(tx: Tx, ctx: Omit<ApprovalContext, 'comment'>): Promise<boolean>;
   request(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null>;
+  /**
+   * Record fields the conditions of the ACTIVE approval rules triggered by these transitions read ('*' = every field:
+   * a rule without a condition approves the whole record). Empty when the approvals module is off.
+   */
+  watchedFields(tx: Tx, entityKey: string, transitions: readonly Transition[]): Promise<Set<string>>;
 };
 
 const labels = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, string>) : {});
 
 /**
- * Workflow runtime (PHASE6_CONTRACT §4): transitions of entity records. Checks (in order): record visible
- * (entity.<key>.view + scope), operationId replay, version, pending approval, transition from the current state,
- * permission (transition any-of, else entity.<key>.update) with its channel, guard, evidence, form evidence; then
- * either an approval request (record waits) or the move + history + side effects to the outbox.
+ * Workflow runtime (PHASE6_CONTRACT §4, §11.8): transitions of entity records. Checks (in order): record visible
+ * (entity.<key>.view + scope) and locked FOR UPDATE, operationId replay (after the lock: a concurrent duplicate waits
+ * and replays), version, pending approval, transition from the current state, permission (transition any-of, else
+ * entity.<key>.update) with its channel AND the record inside the scope of view ∩ that permission, guard, evidence,
+ * form evidence; then either an approval request (record waits) or the move + history + side effects to the outbox.
+ * Moving also maintains the record's locked fields (fields approval rules relied on).
  */
 @Injectable()
 export class WorkflowRuntimeService implements OnModuleInit {
@@ -60,7 +71,11 @@ export class WorkflowRuntimeService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.records.setWorkflowHook({ initialState: (tx, key) => this.initialState(tx, key) });
+    this.records.setWorkflowHook({
+      initialState: (tx, key) => this.initialState(tx, key),
+      stateCategory: async (tx, key, version, state) =>
+        (await this.spec(tx, key, version)).states.find((x) => x.code === state)?.category ?? null,
+    });
   }
 
   setApprovalHook(hook: WorkflowApprovalHook): void {
@@ -81,24 +96,56 @@ export class WorkflowRuntimeService implements OnModuleInit {
     return spec;
   }
 
-  private async allowed(auth: AuthContext, authz: Authz, entityKey: string, t: Transition): Promise<boolean> {
-    if (!t.permissions?.length) return this.records.can(auth, authz, entityKey, 'update');
+  /** Permissions of the transition the caller holds on this channel (none = entity.<key>.update). */
+  private async passing(auth: AuthContext, authz: Authz, entityKey: string, t: Transition): Promise<string[]> {
+    if (!t.permissions?.length) {
+      return (await this.records.can(auth, authz, entityKey, 'update'))
+        ? [entityPermissionKey(entityKey, 'update')]
+        : [];
+    }
     const channel = RequestContext.get()?.channel ?? 'WEB';
-    const cat = await this.catalogue.load(auth.tenantId);
-    return t.permissions.some((p) => {
+    const cat = await this.catalogue.load(auth.tenantId, authz.authzVersion);
+    return t.permissions.filter((p) => {
       const e = cat.byKey.get(p);
       return authz.permissions.has(p) && !!e && permissionAllowsChannel(e.channel, channel);
     });
   }
 
-  private async guardPasses(tx: Tx, auth: AuthContext, r: EntityRecord, t: Transition): Promise<boolean> {
+  /**
+   * May the caller run `t` on `r`: a passing permission whose scope (intersected with the view scope) covers the
+   * record (H4 — scope per permission used, never the view scope alone). 'NO_PERMISSION' / 'OUT_OF_SCOPE' / null.
+   */
+  private async denial(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Authz,
+    entityKey: string,
+    r: EntityRecord,
+    t: Transition,
+  ): Promise<'NO_PERMISSION' | 'OUT_OF_SCOPE' | null> {
+    const perms = await this.passing(auth, authz, entityKey, t);
+    if (!perms.length) return 'NO_PERMISSION';
+    const view = entityPermissionKey(entityKey, 'view');
+    for (const p of perms) if (await this.records.inScopeOf(tx, auth, entityKey, r.id, [view, p])) return null;
+    return 'OUT_OF_SCOPE';
+  }
+
+  /**
+   * Guard data (§11.1): `{ record, state, actor: { id }, today, $ctx }` — $ctx from the one builder (exprContext).
+   * `today` = the organization's day, computed once per request by the caller.
+   */
+  private guardPasses(auth: AuthContext, r: EntityRecord, t: Transition, today: string): boolean {
     if (t.guard === undefined) return true;
-    const tz = (await tx.tenant.findUnique({ where: { id: auth.tenantId }, select: { timezone: true } }))?.timezone;
-    const today = dayIn(tz ?? 'Asia/Kolkata');
     try {
       const v = applyLogic(
         t.guard,
-        { record: r.data, state: r.stateKey, actor: { id: auth.userId }, today },
+        {
+          record: r.data,
+          state: r.stateKey,
+          actor: { id: auth.userId },
+          today,
+          $ctx: exprContext({ userId: auth.userId, state: r.stateKey, entityKey: r.entityKey, recordId: r.id }),
+        },
         { today },
       );
       return !!v && !(Array.isArray(v) && v.length === 0);
@@ -159,8 +206,9 @@ export class WorkflowRuntimeService implements OnModuleInit {
       const st = spec.states.find((s) => s.code === r.stateKey);
       const available = [];
       if (!r.pendingApprovalRequestId) {
+        const today = await tenantToday(tx, auth.tenantId);
         for (const t of transitionsFrom(spec, r.stateKey)) {
-          if (!(await this.allowed(auth, authz, entityKey, t)) || !(await this.guardPasses(tx, auth, r, t))) continue;
+          if (!this.guardPasses(auth, r, t, today) || (await this.denial(tx, auth, authz, entityKey, r, t))) continue;
           const needsApproval = this.approvals
             ? await this.approvals.wouldApply(tx, {
                 auth,
@@ -192,7 +240,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
     });
   }
 
-  /** POST …/records/:id/transitions — idempotent on operationId. */
+  /** POST …/records/:id/transitions — idempotent on operationId (a concurrent duplicate replays, L1 / M8). */
   async transition(
     auth: AuthContext,
     authz: Authz,
@@ -200,13 +248,35 @@ export class WorkflowRuntimeService implements OnModuleInit {
     id: string,
     input: In<typeof TransitionRequest>,
   ) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+    try {
+      return await this.prisma.withTenant(auth.tenantId, (tx) =>
+        this.transitionIn(tx, auth, authz, entityKey, id, input),
+      );
+    } catch (e) {
+      // Two deliveries of one operationId that both passed the lookup: the loser retries and answers as a replay.
+      if (isUniqueViolation(e)) {
+        return this.prisma.withTenant(auth.tenantId, (tx) => this.transitionIn(tx, auth, authz, entityKey, id, input));
+      }
+      throw e;
+    }
+  }
+
+  private async transitionIn(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Authz,
+    entityKey: string,
+    id: string,
+    input: In<typeof TransitionRequest>,
+  ) {
+    {
+      // Lock the record first, then look for the operation (a duplicate waits here and then replays).
+      const r = await this.records.assertRecordVisible(tx, auth, authz, entityKey, id, true);
       const prior = await tx.workflowTransitionLog.findFirst({ where: { operationId: input.operationId } });
       if (prior) {
         if (prior.recordId !== id || prior.actorUserId !== auth.userId) {
           throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
         }
-        const r = await this.records.assertRecordVisible(tx, auth, authz, entityKey, id);
         const names = await this.names(tx, [prior.actorUserId]);
         return {
           outcome: prior.outcome as 'APPLIED',
@@ -215,7 +285,6 @@ export class WorkflowRuntimeService implements OnModuleInit {
           record: this.records.view(r),
         };
       }
-      const r = await this.records.assertRecordVisible(tx, auth, authz, entityKey, id, true);
       if (!r.workflowKey || !r.workflowVersion) {
         throw new AppError('INVALID_TRANSITION', 'This record has no workflow', { reason: 'NO_WORKFLOW' });
       }
@@ -241,12 +310,14 @@ export class WorkflowRuntimeService implements OnModuleInit {
           available: transitionsFrom(spec, r.stateKey).map((x) => x.action),
         });
       }
-      if (!(await this.allowed(auth, authz, entityKey, t))) {
+      const denied = await this.denial(tx, auth, authz, entityKey, r, t);
+      if (denied) {
         throw new AppError('FORBIDDEN', 'You may not run this action', {
-          permission: t.permissions?.length ? t.permissions : `entity.${entityKey}.update`,
+          permission: t.permissions?.length ? t.permissions : entityPermissionKey(entityKey, 'update'),
+          ...(denied === 'OUT_OF_SCOPE' ? { reason: 'OUT_OF_SCOPE' } : {}),
         });
       }
-      if (!(await this.guardPasses(tx, auth, r, t))) {
+      if (!this.guardPasses(auth, r, t, await tenantToday(tx, auth.tenantId))) {
         throw new AppError('INVALID_TRANSITION', 'The conditions for this action are not met', {
           reason: 'GUARD_FAILED',
           action: t.action,
@@ -329,7 +400,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
           record: this.records.view(saved),
         };
       }
-      const saved = await this.move(tx, auth.tenantId, r, t, t.to, auth.userId);
+      const saved = await this.move(tx, auth.tenantId, r, t, t.to, auth.userId, true, spec);
       const log = await tx.workflowTransitionLog.create({ data: { ...base, toState: t.to, outcome: 'APPLIED' } });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -348,10 +419,15 @@ export class WorkflowRuntimeService implements OnModuleInit {
         log: this.logView(log, names),
         record: this.records.view(saved),
       };
-    });
+    }
   }
 
-  /** Moves the record and queues the transition's side effects (outbox; consumers: notifications Phase 9, tasks, webhooks Phase 12). */
+  /**
+   * Moves the record, maintains its locked fields and queues the transition's side effects (outbox; consumers:
+   * notifications Phase 9, tasks, webhooks Phase 12). Locked fields (§11.8): `applied` adds the fields the approval
+   * rules triggered by `t` read; entering `to` releases the fields read by rules on the transitions out of `to`
+   * (leaving that state re-checks them).
+   */
   private async move(
     tx: Tx,
     tenantId: string,
@@ -359,13 +435,21 @@ export class WorkflowRuntimeService implements OnModuleInit {
     t: Transition,
     to: string,
     actor: string | null,
-    applyEffects = true,
+    applied: boolean,
+    spec: WorkflowSpec,
   ) {
+    let locked = new Set(r.lockedFields);
+    if (this.approvals) {
+      if (applied) for (const f of await this.approvals.watchedFields(tx, r.entityKey, [t])) locked.add(f);
+      const release = await this.approvals.watchedFields(tx, r.entityKey, transitionsFrom(spec, to));
+      locked = release.has('*') ? new Set() : new Set([...locked].filter((f) => !release.has(f)));
+    }
     const saved = await tx.entityRecord.update({
       where: { id: r.id },
       data: {
         stateKey: to,
         pendingApprovalRequestId: null,
+        lockedFields: [...locked].sort(),
         version: { increment: 1 },
         updatedBy: actor,
         updatedAt: new Date(),
@@ -385,13 +469,22 @@ export class WorkflowRuntimeService implements OnModuleInit {
         ownerUserId: r.ownerUserId,
       },
     });
-    if (applyEffects) {
-      for (const e of t.sideEffects ?? []) {
+    if (applied) {
+      for (const raw of t.sideEffects ?? []) {
+        // Re-validated at the point of use (M3): a stored definition can never smuggle a free-form config.
+        const e = WorkflowSideEffect.safeParse(raw);
+        if (!e.success || e.data.type === 'webhook') {
+          logger.warn(
+            { tenantId, recordId: r.id, action: t.action },
+            'workflow side effect skipped (invalid / unavailable)',
+          );
+          continue;
+        }
         await this.outbox.enqueue(tx, {
           tenantId,
           aggregateType: 'entity_record',
           aggregateId: r.id,
-          eventType: `workflow.${e.type}`,
+          eventType: `workflow.${e.data.type}`,
           payload: {
             entityKey: r.entityKey,
             recordId: r.id,
@@ -400,7 +493,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
             to,
             actorUserId: actor,
             ownerUserId: r.ownerUserId,
-            config: e.config,
+            config: e.data.config,
           },
         });
       }
@@ -431,7 +524,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
     let to = r.stateKey;
     if (t && outcome === 'APPROVED') to = t.to;
     if (t && outcome === 'REJECTED' && t.rejectTo) to = t.rejectTo;
-    if (t && to !== r.stateKey) await this.move(tx, tenantId, r, t, to!, actorUserId, outcome === 'APPROVED');
+    if (t && (to !== r.stateKey || outcome === 'APPROVED'))
+      await this.move(tx, tenantId, r, t, to!, actorUserId, outcome === 'APPROVED', spec);
     else {
       await tx.entityRecord.update({
         where: { id: r.id },

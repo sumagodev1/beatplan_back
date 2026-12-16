@@ -1762,6 +1762,9 @@ model EntityRecord {
   workflowVersion          Int?      @map("workflow_version")
   stateKey                 String?   @map("state_key")
   pendingApprovalRequestId String?   @map("pending_approval_request_id") @db.Uuid
+  /// Fields a transition / approval relied on (conditions of the approval rules watching the last transition): a
+  /// change needs a new transition (READ_ONLY reason APPROVED, PHASE6_CONTRACT §11.8)
+  lockedFields             String[]  @default([]) @map("locked_fields")
   version                  Int       @default(1)
   createdBy                String?   @map("created_by") @db.Uuid
   updatedBy                String?   @map("updated_by") @db.Uuid
@@ -2039,6 +2042,8 @@ model ApprovalRequest {
   currentStep     Int                   @default(0) @map("current_step")
   stepCount       Int                   @map("step_count")
   comment         String?
+  /// { data, entityVersion, title } of the record at submit time (shown once the request is decided)
+  recordSnapshot  Json?                 @map("record_snapshot")
   version         Int                   @default(1)
   decidedAt       DateTime?             @map("decided_at") @db.Timestamptz(3)
   createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -2086,6 +2091,8 @@ model ApprovalStepApprover {
   /// ROUTE | DELEGATED | FALLBACK | ESCALATED | REROUTED
   via                 String
   delegatedFromUserId String?   @map("delegated_from_user_id") @db.Uuid
+  /// Standing delegation the row came from (null: route / fallback / escalation / one-request DELEGATE action)
+  delegationId        String?   @map("delegation_id") @db.Uuid
   /// Why this person (shown in the request and the rule tester)
   reason              String
   decidedAt           DateTime? @map("decided_at") @db.Timestamptz(3)
@@ -2115,6 +2122,18 @@ model ApprovalAction {
   @@unique([tenantId, operationId])
   @@index([tenantId, requestId, createdAt])
   @@map("approval_actions")
+}
+
+/// Approval settings of an organization (tenant data). No row = the column defaults.
+model ApprovalSetting {
+  tenantId         String   @id @map("tenant_id") @db.Uuid
+  /// Role keys whose holders are the fallback / escalation approvers (default ORG_ADMIN)
+  fallbackRoleKeys String[] @default(["ORG_ADMIN"]) @map("fallback_role_keys")
+  version          Int      @default(1)
+  updatedBy        String?  @map("updated_by") @db.Uuid
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("approval_settings")
 }
 
 model ApprovalDelegation {

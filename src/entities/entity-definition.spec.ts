@@ -65,14 +65,73 @@ describe('entity definition helpers', () => {
         { key: 'kind', changes: ['required', 'options'] },
       ],
     });
-    expect(breakingChanges(d, next, false)).toEqual([]);
-    expect(breakingChanges(d, next, true)).toEqual([
+    expect(breakingChanges(base, next, false)).toEqual([]);
+    expect(breakingChanges(base, next, true)).toEqual([
       { key: 'name', reason: 'REMOVED' },
-      { key: 'tag', reason: 'TYPE_CHANGED' },
+      { key: 'tag', reason: 'TYPE_CHANGED', params: { from: 'text', to: 'number' } },
       { key: 'kind', reason: 'NOW_REQUIRED' },
+      { key: 'kind', reason: 'OPTIONS_REMOVED', params: { values: ['B'] } },
       { key: 'serial', reason: 'NEW_REQUIRED' },
     ]);
     expect(diffDefinitions(null, base).added).toEqual(['tag', 'name', 'kind']);
+  });
+
+  it('breaking changes cover bounds, patterns, conditional required, unique and repeat rows', () => {
+    const from = def([
+      { key: 'amount', type: 'currency', min: 0, max: 1000 },
+      { key: 'code', type: 'text', regex: '[A-Z]+' },
+      { key: 'note', type: 'text' },
+      { key: 'serial', type: 'text' },
+      { key: 'when', type: 'date', min: '2026-01-01' },
+      {
+        key: 'lines',
+        type: 'repeat',
+        maxRows: 10,
+        fields: [
+          { key: 'sku', type: 'text' },
+          { key: 'qty', type: 'number', max: 100 },
+        ],
+      },
+    ]);
+    const to = def([
+      { key: 'amount', type: 'currency', min: 0, max: 500, step: 0.01 },
+      { key: 'code', type: 'text', regex: '[A-Z]{3}' },
+      { key: 'note', type: 'text', requiredIf: { '==': [{ var: 'code' }, 'X'] } },
+      { key: 'serial', type: 'text', unique: true },
+      { key: 'when', type: 'date', min: '2026-06-01' },
+      {
+        key: 'lines',
+        type: 'repeat',
+        maxRows: 5,
+        fields: [
+          { key: 'qty', type: 'number', max: 10 },
+          { key: 'batch', type: 'text', required: true },
+        ],
+      },
+    ]);
+    const reasons = breakingChanges(from, to, true).map((b) => `${b.key}:${b.reason}`);
+    expect(reasons).toEqual([
+      'amount:BOUNDS_TIGHTENED',
+      'code:PATTERN_CHANGED',
+      'note:NOW_CONDITIONALLY_REQUIRED',
+      'serial:NOW_UNIQUE',
+      'when:BOUNDS_TIGHTENED',
+      'lines:BOUNDS_TIGHTENED',
+      'lines.qty:BOUNDS_TIGHTENED',
+      'lines.batch:NEW_REQUIRED',
+      'lines.sku:REMOVED',
+    ]);
+    // Loosening is never breaking.
+    expect(
+      breakingChanges(
+        to,
+        { ...to, schema: { schemaVersion: 1, fields: [{ ...to.schema.fields[0]!, max: 9000 }] } },
+        true,
+      ),
+    ).toEqual(expect.not.arrayContaining([expect.objectContaining({ key: 'amount', reason: 'BOUNDS_TIGHTENED' })]));
+    expect(diffDefinitions(from, to).changed.find((c) => c.key === 'lines')?.changes).toEqual(
+      expect.arrayContaining(['bounds', 'fields.qty.bounds', 'fields.batch.added', 'fields.sku.removed']),
+    );
   });
 
   it('CSV cells round trip by field type', () => {

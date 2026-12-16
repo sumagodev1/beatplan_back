@@ -40,14 +40,44 @@ export const WorkflowEvidence = z
   })
   .strict()
   .meta({ id: 'WorkflowEvidence' });
+/**
+ * Who a side effect addresses: a role relative to the record (never a user id — ids would cross organizations and
+ * bypass scope, PHASE6_CONTRACT §11.8).
+ */
+const SideEffectAudience = z.enum(['OWNER', 'ACTOR', 'MANAGER']);
+const TemplateKey = z.string().regex(/^[a-z][a-z0-9_.]{1,79}$/, 'template key (lower case, dots)');
+/**
+ * Side effects (strict per type, §11.8). `webhook` names a registered endpoint of the organization by id (the
+ * endpoint registry + SSRF guard come with integrations, Phase 12: until then publishing one is refused with
+ * WEBHOOK_NOT_AVAILABLE). Raw URLs and user ids are never accepted.
+ */
 export const WorkflowSideEffect = z
-  .object({
-    type: z.enum(['notify', 'createTask', 'startSla', 'webhook']),
-    /** notify: { to: OWNER | ACTOR | MANAGER, template }; createTask: { title, … }; startSla: { hours }; webhook: { event } */
-    config: z.record(z.string(), z.unknown()).default({}),
-  })
-  .strict()
+  .discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('notify'),
+        config: z.object({ to: SideEffectAudience, template: TemplateKey }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('createTask'),
+        config: z
+          .object({
+            title: z.string().trim().min(1).max(200),
+            assignTo: SideEffectAudience,
+            dueInHours: z.number().int().min(1).max(8760).optional(),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({ type: z.literal('startSla'), config: z.object({ hours: z.number().int().min(1).max(8760) }).strict() })
+      .strict(),
+    z.object({ type: z.literal('webhook'), config: z.object({ endpointId: z.uuid() }).strict() }).strict(),
+  ])
   .meta({ id: 'WorkflowSideEffect' });
+export type WorkflowSideEffect = z.infer<typeof WorkflowSideEffect>;
 export const WorkflowTransition = z
   .object({
     from: WfCode,
@@ -56,7 +86,7 @@ export const WorkflowTransition = z
     labels: LanguageLabels.optional(),
     /** Any-of permission keys; none = entity.<key>.update */
     permissions: z.array(z.string().max(120)).max(20).optional(),
-    /** JSONLogic over { record, state, actor: { id }, today } */
+    /** JSONLogic over { record, state, actor: { id }, today, $ctx } ($ctx: §11.1) */
     guard: z.unknown().optional(),
     evidence: WorkflowEvidence.optional(),
     /** A comment is mandatory (e.g. reject / return) */

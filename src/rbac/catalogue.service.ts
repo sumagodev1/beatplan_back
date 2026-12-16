@@ -35,7 +35,7 @@ const asLabels = (v: unknown): LanguageLabels => (v && typeof v === 'object' ? v
 @Injectable()
 export class PermissionCatalogueService {
   private cached: { at: number; value: Promise<Catalogue> } | null = null;
-  private readonly tenantCache = new Map<string, { at: number; value: Promise<Catalogue> }>();
+  private readonly tenantCache = new Map<string, { at: number; version?: number; value: Promise<Catalogue> }>();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -44,8 +44,8 @@ export class PermissionCatalogueService {
    * (tenant_permissions: entity.<key>.<action>, Phase 6). The tenant part is cached CACHE_MS per tenant and dropped
    * at once in this process by invalidate(tenantId) when an entity is published / (de)activated.
    */
-  load(tenantId?: string): Promise<Catalogue> {
-    if (tenantId) return this.loadTenant(tenantId);
+  load(tenantId?: string, authzVersion?: number): Promise<Catalogue> {
+    if (tenantId) return this.loadTenant(tenantId, authzVersion);
     return this.loadPlatform();
   }
 
@@ -58,16 +58,22 @@ export class PermissionCatalogueService {
     return merge(base, rows);
   }
 
-  private loadTenant(tenantId: string): Promise<Catalogue> {
+  /**
+   * With the caller's tenant `authzVersion` (L5/L6): an entry is reused only for the same version — generating /
+   * (de)activating entity permissions bumps it in the same transaction, so every process sees the change from the
+   * first request after the commit (a reload that raced the commit is cached under the OLD version only).
+   */
+  private loadTenant(tenantId: string, authzVersion?: number): Promise<Catalogue> {
     const now = Date.now();
     const hit = this.tenantCache.get(tenantId);
-    if (hit && now - hit.at < CACHE_MS) return hit.value;
+    if (hit && now - hit.at < CACHE_MS && (authzVersion === undefined || hit.version === authzVersion))
+      return hit.value;
     const value = Promise.all([
       this.loadPlatform(),
       this.prisma.withTenant(tenantId, (tx) => tx.tenantPermission.findMany({ orderBy: { key: 'asc' } })),
     ]).then(([base, rows]) => merge(base, rows));
     if (this.tenantCache.size > 2000) this.tenantCache.clear();
-    this.tenantCache.set(tenantId, { at: now, value });
+    this.tenantCache.set(tenantId, { at: now, version: authzVersion, value });
     value.catch(() => {
       if (this.tenantCache.get(tenantId)?.value === value) this.tenantCache.delete(tenantId);
     });

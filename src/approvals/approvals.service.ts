@@ -5,15 +5,17 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
+import { logger } from '../common/logging/logger.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
-import { todayIn } from '../common/dates.js';
 import type {
   ApprovalActionRequest,
   ApprovalBulkRequest,
   ApprovalInboxQuery,
+  ApprovalSettingsUpdateRequest,
   DelegationCreateRequest,
   DelegationRevokeRequest,
 } from '../contracts/approvals.js';
+import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { asDefinition } from '../entities/entity-studio.service.js';
 import {
   type ApprovalAction,
@@ -25,9 +27,17 @@ import {
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { WorkflowRuntimeService, type ApprovalContext } from '../workflows/workflow-runtime.service.js';
-import { ApprovalRoutingService, type Resolved, type ScopeTarget } from './approval-routing.service.js';
+import {
+  ApprovalRoutingService,
+  DEFAULT_FALLBACK_ROLE_KEYS,
+  type Resolved,
+  type ScopeTarget,
+} from './approval-routing.service.js';
 import { ApprovalRulesService, parseRule, type RuleDef } from './approval-rules.service.js';
+import { APPROVALS_MODULE } from './approvals.constants.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type Authz = Pick<EffectiveAuthz, 'permissions'>;
@@ -41,7 +51,7 @@ function decodeCursor(c: string): { d: Date; id: string } {
     if (Number.isNaN(at.getTime()) || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('bad');
     return { d: at, id };
   } catch {
-    throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', message: 'invalid' }]);
+    throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
   }
 }
 const parseReason = (s: string) => {
@@ -54,6 +64,19 @@ const parseReason = (s: string) => {
 const forbidden = (reason: string, message: string, extra: Record<string, unknown> = {}) =>
   new AppError('FORBIDDEN', message, { reason, ...extra });
 const notFound = () => new AppError('NOT_FOUND', 'Request not found');
+/**
+ * Approver rows that make someone a participant of a request: REMOVED (re-routed away, revoked delegation) never does
+ * (M2); SKIPPED (still pending when the step / request was decided by others) does.
+ */
+const PARTICIPANT_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'RETURNED', 'SKIPPED'];
+type Totals = {
+  reminders: number;
+  escalated: number;
+  rerouted: number;
+  nodeEvents: number;
+  delegatesAdded: number;
+  cancelled: number;
+};
 const targetOf = (r: ApprovalRequest): ScopeTarget => ({
   ownerUserId: r.ownerUserId ?? r.requesterUserId,
   nodeId: r.nodeId,
@@ -76,6 +99,8 @@ export class ApprovalsService implements OnModuleInit {
     private readonly rules: ApprovalRulesService,
     private readonly routing: ApprovalRoutingService,
     private readonly workflow: WorkflowRuntimeService,
+    private readonly entitlements: EntitlementService,
+    private readonly config: TenantConfigService,
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {}
 
@@ -83,12 +108,22 @@ export class ApprovalsService implements OnModuleInit {
     this.workflow.setApprovalHook({
       wouldApply: async (tx, ctx) => !!(await this.match(tx, { ...ctx, comment: null })),
       request: (tx, ctx) => this.createRequest(tx, ctx),
+      watchedFields: async (tx, entityKey, transitions) =>
+        (await this.moduleOn(tx)) ? this.rules.watchedFields(tx, entityKey, transitions) : new Set<string>(),
     });
     // Deactivation / exit / transfer of a person: their pending steps are re-routed in the same transaction.
     this.lifecycle?.on((tx, e) => this.rerouteForUser(tx, e.userId, e.change));
   }
 
-  private match(tx: Tx, ctx: ApprovalContext) {
+  /** Is the approvals module enabled for the organization of `tx` (rules are inert when it is off, M6)? */
+  private async moduleOn(tx: Tx): Promise<boolean> {
+    const [t] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM tenants WHERE id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid`;
+    return !!t && (await this.entitlements.enabledModules(t.id)).includes(APPROVALS_MODULE);
+  }
+
+  private async match(tx: Tx, ctx: ApprovalContext) {
+    if (!(await this.moduleOn(tx))) return null;
     return this.rules
       .evaluate(tx, {
         entityKey: ctx.entityKey,
@@ -97,6 +132,7 @@ export class ApprovalsService implements OnModuleInit {
         data: (ctx.record.data ?? {}) as Record<string, unknown>,
         state: ctx.record.stateKey,
         requesterUserId: ctx.auth.userId,
+        recordId: ctx.record.id,
       })
       .then((r) => r.matched);
   }
@@ -113,14 +149,21 @@ export class ApprovalsService implements OnModuleInit {
       ctx.record.ownerUserId ?? ctx.auth.userId,
       ctx.record.nodeId,
     );
-    // Nobody may decide (no Org Admin with the approval permission in scope): refuse instead of a request stuck forever.
-    const first = await this.routing.resolveStep(tx, m.def, m.def.steps[0]!, ctx.auth.userId, node, target);
-    if (!first.length) {
-      throw new AppError('CONFLICT', 'Nobody can approve this request. Ask your administrator.', {
-        reason: 'NO_APPROVER',
-        ruleKey: m.rule.key,
-      });
+    // Every step must have someone who may decide NOW (route or fallback roles): refuse instead of a request that
+    // would get stuck at a later step (H6). Later changes are handled by re-routing / the stuck guard.
+    const resolved: Resolved[][] = [];
+    for (const [i, s] of m.def.steps.entries()) {
+      const people = await this.routing.resolveStep(tx, m.def, s, ctx.auth.userId, node, target);
+      if (!people.length) {
+        throw new AppError('CONFLICT', 'Nobody can approve this request. Ask your administrator.', {
+          reason: 'NO_APPROVER',
+          ruleKey: m.rule.key,
+          stepIndex: i,
+        });
+      }
+      resolved.push(people);
     }
+    const first = resolved[0]!;
     const req = await tx.approvalRequest.create({
       data: {
         tenantId: ctx.auth.tenantId,
@@ -142,6 +185,12 @@ export class ApprovalsService implements OnModuleInit {
         nodeTreeKey: target.nodeTreeKey,
         stepCount: m.def.steps.length,
         comment: ctx.comment,
+        // What the approvers are asked about (shown once the request moved on / was decided, §11.8).
+        recordSnapshot: {
+          data: ctx.record.data ?? {},
+          entityVersion: ctx.record.entityVersion,
+          title: ctx.record.title,
+        },
       },
     });
     for (const [i, s] of m.def.steps.entries()) {
@@ -204,6 +253,7 @@ export class ApprovalsService implements OnModuleInit {
           nodeId: p.nodeId,
           via: p.via,
           delegatedFromUserId: p.delegatedFromUserId ?? null,
+          delegationId: p.delegationId ?? null,
           reason: JSON.stringify(p.reason),
         },
       });
@@ -212,7 +262,18 @@ export class ApprovalsService implements OnModuleInit {
     return added;
   }
 
-  private async startStep(tx: Tx, req: ApprovalRequest, def: RuleDef, index: number, resolved?: Resolved[]) {
+  /**
+   * Starts step `index`. Nobody can decide it any more (people / scopes changed since submit): the request is
+   * CANCELLED with the system reason NO_APPROVER (record released, audit + approval.stuck) instead of waiting
+   * forever (H6). Returns false then.
+   */
+  private async startStep(
+    tx: Tx,
+    req: ApprovalRequest,
+    def: RuleDef,
+    index: number,
+    resolved?: Resolved[],
+  ): Promise<boolean> {
     const s = def.steps[index]!;
     const step = await tx.approvalStep.findFirstOrThrow({ where: { requestId: req.id, stepIndex: index } });
     const now = new Date();
@@ -235,6 +296,34 @@ export class ApprovalsService implements OnModuleInit {
         targetOf(req),
       ));
     await this.addApprovers(tx, req, def, started, people);
+    if (await this.pendingPrincipals(tx, started.id)) return true;
+    await this.stuck(tx, req, index);
+    return false;
+  }
+
+  private pendingPrincipals(tx: Tx, stepId: string) {
+    return tx.approvalStepApprover.count({ where: { stepId, status: 'PENDING', delegatedFromUserId: null } });
+  }
+
+  /** No one can decide the current step: cancel with reason NO_APPROVER (system), audit + outbox approval.stuck. */
+  private async stuck(tx: Tx, req: ApprovalRequest, stepIndex: number) {
+    await this.log(tx, req, 'CANCEL', null, 'NO_APPROVER', null, { reason: 'NO_APPROVER', stepIndex });
+    await this.finish(tx, req, 'CANCELLED', null, 'NO_APPROVER');
+    await this.audit.record(tx, {
+      tenantId: req.tenantId,
+      actorUserId: null,
+      action: 'approval.stuck',
+      entity: 'approval_request',
+      entityId: req.id,
+      after: { reason: 'NO_APPROVER', stepIndex, recordId: req.recordId },
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: req.tenantId,
+      aggregateType: 'approval_request',
+      aggregateId: req.id,
+      eventType: 'approval.stuck',
+      payload: { requestId: req.id, stepIndex, recordId: req.recordId, requesterUserId: req.requesterUserId },
+    });
   }
 
   // ───────────────────────────── decisions ─────────────────────────────
@@ -372,17 +461,22 @@ export class ApprovalsService implements OnModuleInit {
       await tx.approvalStep.update({ where: { id: step.id }, data: { status, decidedAt: now } });
       return this.result(await this.finish(tx, req, status, auth.userId, input.comment ?? null), input.action);
     }
-    // ANY → the step is done; ALL → every principal approver (or one of their delegates) approved.
+    // ANY → the step is done; ALL → every principal approver (or one of their delegates) approved. An approval by
+    // someone the step was ESCALATED to (SLA) acts for the overdue principals: escalated people are never extra
+    // required approvers (M9).
     let stepDone = step.mode === 'ANY';
     if (!stepDone) {
       const all = await tx.approvalStepApprover.findMany({
         where: { stepId: step.id, status: { notIn: ['REMOVED', 'SKIPPED'] } },
       });
-      const principals = new Set(all.filter((a) => !a.delegatedFromUserId).map((a) => a.userId));
+      const escalatedApproval = all.some((a) => a.via === 'ESCALATED' && a.status === 'APPROVED');
+      const principals = new Set(
+        all.filter((a) => !a.delegatedFromUserId && a.via !== 'ESCALATED').map((a) => a.userId),
+      );
       const satisfied = new Set(
         all.filter((a) => a.status === 'APPROVED').map((a) => a.delegatedFromUserId ?? a.userId),
       );
-      stepDone = [...principals].every((p) => satisfied.has(p));
+      stepDone = escalatedApproval || [...principals].every((p) => satisfied.has(p));
     }
     if (!stepDone) {
       await tx.approvalRequest.update({ where: { id: req.id }, data: { updatedAt: now } });
@@ -398,7 +492,9 @@ export class ApprovalsService implements OnModuleInit {
         where: { id: req.id },
         data: { currentStep: { increment: 1 }, version: { increment: 1 }, updatedAt: now },
       });
-      await this.startStep(tx, saved, def, saved.currentStep);
+      if (!(await this.startStep(tx, saved, def, saved.currentStep))) {
+        return this.result(await tx.approvalRequest.findUniqueOrThrow({ where: { id: req.id } }), input.action);
+      }
       await this.outbox.enqueue(tx, {
         tenantId: req.tenantId,
         aggregateType: 'approval_request',
@@ -478,8 +574,12 @@ export class ApprovalsService implements OnModuleInit {
     });
   }
 
+  /** An approver of the request who was not removed / skipped (revoked delegates and re-routed people are not). */
   private async isParticipant(tx: Tx, requestId: string, userId: string) {
-    return !!(await tx.approvalStepApprover.findFirst({ where: { requestId, userId }, select: { id: true } }));
+    return !!(await tx.approvalStepApprover.findFirst({
+      where: { requestId, userId, status: { in: PARTICIPANT_STATUSES } },
+      select: { id: true },
+    }));
   }
 
   /** Bulk decisions: one transaction per item, per-item results (never all-or-nothing). */
@@ -615,7 +715,11 @@ export class ApprovalsService implements OnModuleInit {
     });
   }
 
-  /** Request detail: participants (requester, any approver ever) or rule managers; others → 404. */
+  /**
+   * Request detail (M2 / M11, §11.8): the requester and approvers who were not removed / skipped are participants;
+   * rule managers (approval.rule.manage) see the request without the record data; others → 404. Record data: LIVE for
+   * the requester and the current pending approvers while pending, else the submit-time SNAPSHOT.
+   */
   async detail(auth: AuthContext, authz: Authz, id: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const r = await tx.approvalRequest.findFirst({ where: { id } });
@@ -628,9 +732,28 @@ export class ApprovalsService implements OnModuleInit {
         tx.approvalAction.findMany({ where: { requestId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
         tx.entityRecord.findFirst({ where: { id: r.recordId } }),
       ]);
-      const ev = record
-        ? await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: record.entityVersion } })
-        : null;
+      const snap = (r.recordSnapshot ?? null) as { data?: unknown; entityVersion?: number; title?: string } | null;
+      const curStep = steps.find((s) => s.stepIndex === r.currentStep);
+      const pendingApprover = approvers.some(
+        (a) => a.stepId === curStep?.id && a.userId === auth.userId && a.status === 'PENDING',
+      );
+      const dataSource: 'LIVE' | 'SNAPSHOT' | 'HIDDEN' = !participant
+        ? 'HIDDEN'
+        : r.status === 'PENDING' && (r.requesterUserId === auth.userId || pendingApprover)
+          ? 'LIVE'
+          : 'SNAPSHOT';
+      const shownVersion =
+        dataSource === 'LIVE' ? (record?.entityVersion ?? 0) : (snap?.entityVersion ?? record?.entityVersion ?? 0);
+      const shownData =
+        dataSource === 'LIVE'
+          ? ((record?.data ?? {}) as Record<string, unknown>)
+          : dataSource === 'SNAPSHOT'
+            ? ((snap?.data ?? {}) as Record<string, unknown>)
+            : {};
+      const ev =
+        dataSource === 'HIDDEN'
+          ? null
+          : await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: shownVersion } });
       const names = await this.names(tx, [
         r.requesterUserId,
         ...approvers.flatMap((a) => [a.userId, a.delegatedFromUserId]),
@@ -649,7 +772,7 @@ export class ApprovalsService implements OnModuleInit {
         !selfBlocked &&
         authz.permissions.has(PERM.approvalAct) &&
         (await this.routing.canDecide(tx, auth.userId, targetOf(r)));
-      const formVersion = record?.entityVersion ?? 0;
+      const formVersion = shownVersion;
       return {
         ...this.item(r, cur, mineNow, names, now),
         ruleVersion: r.ruleVersion,
@@ -658,8 +781,9 @@ export class ApprovalsService implements OnModuleInit {
         record: {
           id: r.recordId,
           entityKey: r.entityKey,
-          title: record?.title ?? r.title,
-          data: (record?.data ?? {}) as Record<string, unknown>,
+          title: dataSource === 'LIVE' ? (record?.title ?? r.title) : (snap?.title ?? r.title),
+          dataSource,
+          data: shownData,
           stateKey: record?.stateKey ?? null,
           version: record?.version ?? 0,
           formKey: r.entityKey,
@@ -741,9 +865,8 @@ export class ApprovalsService implements OnModuleInit {
     };
   }
 
-  private async tenantToday(tx: Tx, tenantId: string) {
-    const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } });
-    return todayIn(t?.timezone ?? 'Asia/Kolkata');
+  private tenantToday(tx: Tx, tenantId: string) {
+    return tenantToday(tx, tenantId);
   }
 
   async delegations(auth: AuthContext, authz: Authz, who: 'mine' | 'all') {
@@ -876,9 +999,10 @@ export class ApprovalsService implements OnModuleInit {
       }
       if (d.revokedAt) throw new AppError('CONFLICT', 'Already revoked', { reason: 'NO_CHANGE' });
       const saved = await tx.approvalDelegation.update({ where: { id }, data: { revokedAt: new Date() } });
-      // Pending delegate rows that came from this delegator go away (a decision already made stays).
+      // Pending delegate rows added BY THIS delegation go away (a decision already made stays; a one-request
+      // DELEGATE action of the approver is not touched, L4 / M10).
       await tx.approvalStepApprover.updateMany({
-        where: { userId: d.toUserId, delegatedFromUserId: d.fromUserId, status: 'PENDING', via: 'DELEGATED' },
+        where: { delegationId: d.id, status: 'PENDING' },
         data: { status: 'REMOVED' },
       });
       await this.audit.record(tx, {
@@ -896,71 +1020,190 @@ export class ApprovalsService implements OnModuleInit {
     });
   }
 
+  // ───────────────────────────── settings ─────────────────────────────
+
+  private settingsView(row: { fallbackRoleKeys: string[]; version: number; updatedAt: Date } | null) {
+    return {
+      fallbackRoleKeys: row?.fallbackRoleKeys ?? [...DEFAULT_FALLBACK_ROLE_KEYS],
+      version: row?.version ?? 1,
+      updatedAt: row?.updatedAt.toISOString() ?? null,
+    };
+  }
+
+  /** Approval settings of the organization (fallback / escalation approver roles, M13). */
+  async settings(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => this.settingsView(await tx.approvalSetting.findFirst()));
+  }
+
+  async updateSettings(auth: AuthContext, input: In<typeof ApprovalSettingsUpdateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`approval-settings:${auth.tenantId}`}))`;
+      const cur = await tx.approvalSetting.findFirst();
+      if ((cur?.version ?? 1) !== input.version) {
+        throw new AppError('CONFLICT', 'The settings were changed by someone else. Reload and try again.', {
+          reason: 'VERSION_CONFLICT',
+          currentVersion: cur?.version ?? 1,
+        });
+      }
+      const keys = [...new Set(input.fallbackRoleKeys)];
+      const roles = await tx.role.findMany({ where: { key: { in: keys }, deletedAt: null }, select: { key: true } });
+      const missing = keys.filter((k) => !roles.some((r) => r.key === k));
+      if (missing.length) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Unknown role',
+          missing.map((k) => ({ path: 'fallbackRoleKeys', code: 'ROLE_NOT_FOUND', params: { role: k } })),
+        );
+      }
+      const saved = await tx.approvalSetting.upsert({
+        where: { tenantId: auth.tenantId },
+        create: { tenantId: auth.tenantId, fallbackRoleKeys: keys, version: 2, updatedBy: auth.userId },
+        update: { fallbackRoleKeys: keys, version: { increment: 1 }, updatedBy: auth.userId, updatedAt: new Date() },
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'approval.settings_changed',
+        entity: 'approval_settings',
+        entityId: auth.tenantId,
+        before: { fallbackRoleKeys: cur?.fallbackRoleKeys ?? DEFAULT_FALLBACK_ROLE_KEYS },
+        after: { fallbackRoleKeys: keys },
+        reason: input.reason,
+      });
+      await this.config.bump(tx, auth.tenantId, {
+        changeType: 'approval.settings_changed',
+        reason: input.reason,
+        actor: { type: 'TENANT_USER', id: auth.userId },
+      });
+      return this.settingsView(saved);
+    });
+  }
+
   // ───────────────────────────── SLA / re-routing (jobs) ─────────────────────────────
 
   /**
-   * One pass over the organization in `tx` (its RLS context; hierarchy_today() = the organization's local day):
-   * consume `hierarchy.nodes_removed`, re-route approvers who can no longer decide, add delegates whose period has
-   * started, send due reminders and escalate steps past their SLA. Idempotent: reminder counter on the step, the SLA
-   * clock restarts after an escalation, one marker row per consumed outbox event.
+   * One maintenance pass over an organization (H7). The job holds the organization's advisory lock (two runs never
+   * overlap); every unit of work runs in its own short transaction with the request row locked FOR UPDATE and
+   * re-checked (a decision racing the job waits, then the job sees the new state); reminder / escalation counters are
+   * claimed with conditional UPDATEs, so a repeated or concurrent pass never sends a reminder twice nor escalates twice
+   * in one SLA period. Module off (M6): with an active subscription whose plan no longer has approvals, pending
+   * requests are cancelled (reason MODULE_DISABLED, audited); with an expired subscription nothing happens.
    */
-  async maintain(tx: Tx, tenantId: string, now = new Date()) {
-    const totals = { reminders: 0, escalated: 0, rerouted: 0, nodeEvents: 0, delegatesAdded: 0 };
-    await this.consumeNodesRemoved(tx, tenantId, totals);
-    const steps = await tx.approvalStep.findMany({ where: { status: 'PENDING' }, orderBy: { startedAt: 'asc' } });
-    for (const step of steps) {
-      const req = await tx.approvalRequest.findUniqueOrThrow({ where: { id: step.requestId } });
-      if (req.status !== 'PENDING' || req.currentStep !== step.stepIndex) continue;
-      const def = await this.ruleDef(tx, req);
-      const s = def.steps[step.stepIndex];
-      if (!s) continue;
-      totals.rerouted += await this.reroute(tx, req, def, step, null, 'AUTO');
-      if (def.delegationAllowed) {
-        const principals = await tx.approvalStepApprover.findMany({
-          where: { stepId: step.id, status: 'PENDING', delegatedFromUserId: null },
-        });
-        totals.delegatesAdded += (
-          await this.addApprovers(
-            tx,
-            req,
-            def,
-            step,
-            principals.map((p) => ({
-              userId: p.userId,
-              nodeId: p.nodeId,
-              via: p.via as Resolved['via'],
-              reason: parseReason(p.reason),
-            })),
-          )
-        ).length;
-      }
-      if (step.startedAt && s.reminderHours.length) {
-        const due = s.reminderHours.filter((h) => step.startedAt!.getTime() + h * HOUR <= now.getTime()).length;
-        if (due > step.remindersSent) {
-          const approvers = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
-          await tx.approvalStep.update({ where: { id: step.id }, data: { remindersSent: due } });
-          await this.log(tx, req, 'REMIND', null, null, null, { reminder: due });
-          await this.outbox.enqueue(tx, {
-            tenantId,
-            aggregateType: 'approval_request',
-            aggregateId: req.id,
-            eventType: 'approval.reminder',
-            payload: {
-              requestId: req.id,
-              stepIndex: step.stepIndex,
-              approverIds: approvers.map((a) => a.userId),
-              reminder: due,
-            },
-          });
-          totals.reminders++;
-        }
-      }
-      const fresh = await tx.approvalStep.findUniqueOrThrow({ where: { id: step.id } });
-      if (fresh.dueAt && fresh.dueAt <= now && s.escalation !== 'NONE') {
-        totals.escalated += await this.escalate(tx, req, def, fresh, s, now);
+  async maintainTenant(tenantId: string, now = new Date()): Promise<Totals> {
+    const totals: Totals = { reminders: 0, escalated: 0, rerouted: 0, nodeEvents: 0, delegatesAdded: 0, cancelled: 0 };
+    if (!(await this.prisma.withTenant(tenantId, (tx) => this.moduleOn(tx)))) {
+      totals.cancelled += await this.cancelForModuleOff(tenantId);
+      return totals;
+    }
+    await this.consumeNodesRemoved(tenantId, totals);
+    const steps = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.approvalStep.findMany({
+        where: { status: 'PENDING' },
+        orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, requestId: true },
+      }),
+    );
+    for (const st of steps) {
+      try {
+        const t = await this.prisma.withTenant(tenantId, (tx) => this.maintainStep(tx, st.requestId, st.id, now));
+        for (const k of Object.keys(t) as (keyof Totals)[]) totals[k] += t[k];
+      } catch (err) {
+        logger.error({ err, tenantId, requestId: st.requestId }, 'approvals maintenance failed for a request');
       }
     }
     return totals;
+  }
+
+  private async lockRequest(tx: Tx, id: string): Promise<ApprovalRequest | null> {
+    await tx.$queryRaw`SELECT id FROM approval_requests WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.approvalRequest.findFirst({ where: { id } });
+  }
+
+  private async cancelForModuleOff(tenantId: string): Promise<number> {
+    const snap = await this.entitlements.snapshot(tenantId);
+    if (!snap.subscriptionActive) return 0;
+    const ids = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.approvalRequest.findMany({ where: { status: 'PENDING' }, select: { id: true } }),
+    );
+    let n = 0;
+    for (const { id } of ids) {
+      n += await this.prisma.withTenant(tenantId, async (tx) => {
+        const req = await this.lockRequest(tx, id);
+        if (!req || req.status !== 'PENDING') return 0;
+        await this.log(tx, req, 'CANCEL', null, 'MODULE_DISABLED', null, { reason: 'MODULE_DISABLED' });
+        await this.finish(tx, req, 'CANCELLED', null, 'MODULE_DISABLED');
+        return 1;
+      });
+    }
+    return n;
+  }
+
+  /** One pending step: re-route, delegates whose period started, due reminder, SLA escalation (request locked). */
+  private async maintainStep(tx: Tx, requestId: string, stepId: string, now: Date): Promise<Totals> {
+    const out: Totals = { reminders: 0, escalated: 0, rerouted: 0, nodeEvents: 0, delegatesAdded: 0, cancelled: 0 };
+    const req = await this.lockRequest(tx, requestId);
+    const step = await tx.approvalStep.findFirst({ where: { id: stepId } });
+    if (!req || !step || req.status !== 'PENDING' || step.status !== 'PENDING' || req.currentStep !== step.stepIndex) {
+      return out;
+    }
+    const def = await this.ruleDef(tx, req);
+    const s = def.steps[step.stepIndex];
+    if (!s) return out;
+    out.rerouted += await this.reroute(tx, req, def, step, null, 'AUTO');
+    if ((await tx.approvalRequest.findUniqueOrThrow({ where: { id: req.id } })).status !== 'PENDING') {
+      out.cancelled++;
+      return out;
+    }
+    if (def.delegationAllowed) {
+      const principals = await tx.approvalStepApprover.findMany({
+        where: { stepId: step.id, status: 'PENDING', delegatedFromUserId: null },
+      });
+      out.delegatesAdded += (
+        await this.addApprovers(
+          tx,
+          req,
+          def,
+          step,
+          principals.map((p) => ({
+            userId: p.userId,
+            nodeId: p.nodeId,
+            via: p.via as Resolved['via'],
+            reason: parseReason(p.reason),
+          })),
+        )
+      ).length;
+    }
+    if (step.startedAt && s.reminderHours.length) {
+      const due = s.reminderHours.filter((h) => step.startedAt!.getTime() + h * HOUR <= now.getTime()).length;
+      // Claim: only the pass that moves the counter sends the reminder.
+      const claimed =
+        due > 0
+          ? await tx.$executeRaw`UPDATE approval_steps SET reminders_sent = ${due}
+               WHERE id = ${step.id}::uuid AND status = 'PENDING' AND reminders_sent < ${due}`
+          : 0;
+      if (claimed) {
+        const approvers = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
+        await this.log(tx, req, 'REMIND', null, null, null, { reminder: due });
+        await this.outbox.enqueue(tx, {
+          tenantId: req.tenantId,
+          aggregateType: 'approval_request',
+          aggregateId: req.id,
+          eventType: 'approval.reminder',
+          payload: {
+            requestId: req.id,
+            stepIndex: step.stepIndex,
+            approverIds: approvers.map((a) => a.userId),
+            reminder: due,
+          },
+        });
+        out.reminders++;
+      }
+    }
+    const fresh = await tx.approvalStep.findUniqueOrThrow({ where: { id: step.id } });
+    if (fresh.dueAt && fresh.dueAt <= now && s.escalation !== 'NONE') {
+      out.escalated += await this.escalate(tx, req, def, fresh, s, now);
+    }
+    return out;
   }
 
   private async escalate(
@@ -971,6 +1214,12 @@ export class ApprovalsService implements OnModuleInit {
     s: RuleDef['steps'][number],
     now: Date,
   ): Promise<number> {
+    // Claim the escalation of this SLA period (the clock restarts for the wider group: never one per job run).
+    const claimed = await tx.$executeRaw`UPDATE approval_steps
+         SET escalation_level = escalation_level + 1, due_at = ${new Date(now.getTime() + (s.slaHours ?? 24) * HOUR)}
+       WHERE id = ${step.id}::uuid AND status = 'PENDING' AND escalation_level = ${step.escalationLevel}
+         AND due_at <= ${now}`;
+    if (!claimed) return 0;
     const current = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
     const exclude = [
       ...(def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : []),
@@ -985,15 +1234,10 @@ export class ApprovalsService implements OnModuleInit {
       target = (await this.routing.orgAdmins(tx, exclude, targetOf(req))).map((r) => ({
         ...r,
         via: 'ESCALATED' as const,
-        reason: { code: 'ESCALATED', params: { to: 'ORG_ADMIN' } },
+        reason: { code: 'ESCALATED', params: { to: 'FALLBACK' } },
       }));
     }
     const added = await this.addApprovers(tx, req, def, step, target);
-    // The SLA clock restarts for the wider group (one escalation per SLA period, never one per job run).
-    await tx.approvalStep.update({
-      where: { id: step.id },
-      data: { escalationLevel: { increment: 1 }, dueAt: new Date(now.getTime() + (s.slaHours ?? 24) * HOUR) },
-    });
     await tx.approvalEscalation.create({
       data: {
         tenantId: req.tenantId,
@@ -1057,7 +1301,10 @@ export class ApprovalsService implements OnModuleInit {
       cause = causes.has('NOT_ELIGIBLE') ? 'DEACTIVATED' : causes.has('TRANSFERRED') ? 'TRANSFERRED' : 'NODE_REMOVED';
     }
     const requesterMoved = !!(removedNodes && req.requesterNodeId && removedNodes.has(req.requesterNodeId));
-    if (!gone.length && !requesterMoved) return 0;
+    // Nothing changed AND someone can still decide: nothing to do. A step left without a principal (e.g. an earlier
+    // pass found nobody) is re-resolved every time (H6).
+    if (!gone.length && !requesterMoved && (await this.pendingPrincipals(tx, step.id))) return 0;
+    if (!gone.length && cause === 'AUTO') cause = 'NO_APPROVER';
     if (gone.length) {
       await tx.approvalStepApprover.updateMany({
         where: { id: { in: gone.map((g) => g.id) } },
@@ -1087,6 +1334,7 @@ export class ApprovalsService implements OnModuleInit {
       }));
       added = await this.addApprovers(tx, req, def, step, people);
     }
+    const stuck = !(await this.pendingPrincipals(tx, step.id));
     await tx.approvalEscalation.create({
       data: {
         tenantId: req.tenantId,
@@ -1107,42 +1355,55 @@ export class ApprovalsService implements OnModuleInit {
       eventType: 'approval.rerouted',
       payload: { requestId: req.id, stepIndex: step.stepIndex, cause, removed: gone.map((g) => g.userId), added },
     });
+    // Still nobody who may decide (no fallback approver in scope either): cancel instead of waiting forever.
+    if (stuck) await this.stuck(tx, req, step.stepIndex);
     return 1;
   }
 
-  /** Phase 5 outbox `hierarchy.nodes_removed` (escalation PARENT_THEN_ORG_ADMIN): each event once (marker row). */
-  private async consumeNodesRemoved(tx: Tx, tenantId: string, totals: { nodeEvents: number; rerouted: number }) {
-    const events = await tx.$queryRaw<{ id: string; payload: { removedNodeIds?: string[] } }[]>`
-      SELECT e.id, e.payload FROM outbox_events e
-       WHERE e.event_type = 'hierarchy.nodes_removed'
-         AND NOT EXISTS (SELECT 1 FROM approval_escalations x WHERE x.source_event_id = e.id AND x.request_id IS NULL)
-       ORDER BY e.created_at, e.id LIMIT 100`;
+  /**
+   * Phase 5 outbox `hierarchy.nodes_removed` (escalation PARENT_THEN_ORG_ADMIN): each event once — its marker row is
+   * claimed first (partial unique index, ON CONFLICT DO NOTHING), then the touched steps are re-routed in the same
+   * short transaction. Reads only this organization's events (partial index, L7).
+   */
+  private async consumeNodesRemoved(tenantId: string, totals: Totals) {
+    const events = await this.prisma.withTenant(
+      tenantId,
+      (tx) =>
+        tx.$queryRaw<{ id: string; payload: { removedNodeIds?: string[] } }[]>`
+        SELECT e.id, e.payload FROM outbox_events e
+         WHERE e.tenant_id = ${tenantId}::uuid AND e.event_type = 'hierarchy.nodes_removed'
+           AND NOT EXISTS (SELECT 1 FROM approval_escalations x
+                            WHERE x.tenant_id = e.tenant_id AND x.source_event_id = e.id AND x.request_id IS NULL)
+         ORDER BY e.created_at, e.id LIMIT 100`,
+    );
     for (const e of events) {
-      const removed = new Set(e.payload.removedNodeIds ?? []);
-      if (removed.size) {
+      const rerouted = await this.prisma.withTenant(tenantId, async (tx) => {
+        const claimed = await tx.$executeRaw`
+          INSERT INTO approval_escalations (id, tenant_id, cause, source_event_id)
+          VALUES (gen_random_uuid(), ${tenantId}::uuid, 'NODE_REMOVED', ${e.id}::uuid)
+          ON CONFLICT (tenant_id, source_event_id) WHERE request_id IS NULL DO NOTHING`;
+        if (!claimed) return -1;
+        const removed = new Set(e.payload.removedNodeIds ?? []);
+        if (!removed.size) return 0;
         const ids = [...removed];
         // Only steps touching a removed node (an approver routed through it, or the requester's node).
-        const hit = await tx.$queryRaw<{ id: string }[]>`
-          SELECT DISTINCT s.id FROM approval_steps s JOIN approval_requests r ON r.id = s.request_id
+        const hit = await tx.$queryRaw<{ id: string; requestId: string }[]>`
+          SELECT DISTINCT s.id, s.request_id AS "requestId" FROM approval_steps s JOIN approval_requests r ON r.id = s.request_id
            WHERE s.status = 'PENDING' AND r.status = 'PENDING' AND s.step_index = r.current_step
              AND (r.requester_node_id = ANY(${ids}::uuid[])
                OR EXISTS (SELECT 1 FROM approval_step_approvers a WHERE a.step_id = s.id AND a.status = 'PENDING'
                             AND a.node_id = ANY(${ids}::uuid[])))`;
-        for (const { id } of hit) {
-          const step = await tx.approvalStep.findUniqueOrThrow({ where: { id } });
-          const req = await tx.approvalRequest.findUniqueOrThrow({ where: { id: step.requestId } });
-          totals.rerouted += await this.reroute(
-            tx,
-            req,
-            await this.ruleDef(tx, req),
-            step,
-            removed,
-            'NODE_REMOVED',
-            e.id,
-          );
+        let n = 0;
+        for (const h of hit) {
+          const req = await this.lockRequest(tx, h.requestId);
+          const step = await tx.approvalStep.findFirst({ where: { id: h.id } });
+          if (!req || !step || req.status !== 'PENDING' || step.status !== 'PENDING') continue;
+          n += await this.reroute(tx, req, await this.ruleDef(tx, req), step, removed, 'NODE_REMOVED', e.id);
         }
-      }
-      await tx.approvalEscalation.create({ data: { tenantId, cause: 'NODE_REMOVED', sourceEventId: e.id } });
+        return n;
+      });
+      if (rerouted < 0) continue;
+      totals.rerouted += rerouted;
       totals.nodeEvents++;
     }
   }
@@ -1154,8 +1415,8 @@ export class ApprovalsService implements OnModuleInit {
     for (const stepId of new Set(rows.map((r) => r.stepId))) {
       const step = await tx.approvalStep.findUniqueOrThrow({ where: { id: stepId } });
       if (step.status !== 'PENDING') continue;
-      const req = await tx.approvalRequest.findUniqueOrThrow({ where: { id: step.requestId } });
-      if (req.status !== 'PENDING') continue;
+      const req = await this.lockRequest(tx, step.requestId);
+      if (!req || req.status !== 'PENDING') continue;
       n += await this.reroute(tx, req, await this.ruleDef(tx, req), step, null, cause);
     }
     return n;

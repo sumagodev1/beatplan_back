@@ -882,7 +882,6 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'studio.form.manage',
       'studio.workflow.manage',
       'approval.rule.manage',
-      'form.submission.view',
       'masters.list.view',
       'masters.list.manage',
       'terminology.term.manage',

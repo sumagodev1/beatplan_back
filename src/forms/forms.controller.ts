@@ -115,16 +115,16 @@ export class FormsController {
   @ApiOperation({ summary: 'Active published forms (current versions), optionally of one purpose' })
   @ApiQuery({ name: 'purpose', required: false })
   @ApiEnvelope('PublishedFormList')
-  list(@Auth() auth: AuthContext, @Query() q: unknown) {
-    return this.forms.publishedList(auth, parseOrThrow(PublishedFormListQuery, q).purpose);
+  list(@Auth() auth: AuthContext, @Req() req: Request, @Query() q: unknown) {
+    return this.forms.publishedList(auth, authzOf(req), parseOrThrow(PublishedFormListQuery, q).purpose);
   }
 
   @Get('submissions/:id')
   @RequirePermissions(PERM.formSubmissionView)
   @ApiOperation({ summary: 'One submission in scope (form.submission.view; scope = submitter)' })
   @ApiEnvelope('FormSubmission')
-  submission(@Auth() auth: AuthContext, @Param('id') id: string) {
-    return this.forms.getSubmission(auth, uuidParam(id));
+  submission(@Auth() auth: AuthContext, @Req() req: Request, @Param('id') id: string) {
+    return this.forms.getSubmission(auth, authzOf(req), uuidParam(id));
   }
 
   @Get(':key/published')
@@ -132,8 +132,8 @@ export class FormsController {
   @ApiOperation({ summary: 'Published schema of a form (current, or ?version= an older published one)' })
   @ApiQuery({ name: 'version', required: false })
   @ApiEnvelope('PublishedForm')
-  published(@Auth() auth: AuthContext, @Param('key') k: string, @Query() q: unknown) {
-    return this.forms.published(auth, key(k), parseOrThrow(PublishedFormQuery, q).version);
+  published(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Query() q: unknown) {
+    return this.forms.published(auth, authzOf(req), key(k), parseOrThrow(PublishedFormQuery, q).version);
   }
 
   @Post(':key/submissions')
@@ -155,8 +155,8 @@ export class FormsController {
   @ApiQuery({ name: 'cursor', required: false })
   @ApiQuery({ name: 'limit', required: false })
   @ApiEnvelope('FormSubmissionList', { paginated: true })
-  async submissions(@Auth() auth: AuthContext, @Param('key') k: string, @Query() q: unknown) {
-    const r = await this.forms.listSubmissions(auth, key(k), parseOrThrow(FormSubmissionListQuery, q));
+  async submissions(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Query() q: unknown) {
+    const r = await this.forms.listSubmissions(auth, authzOf(req), key(k), parseOrThrow(FormSubmissionListQuery, q));
     return paginated(r.data, r.nextCursor, r.hasMore);
   }
 }

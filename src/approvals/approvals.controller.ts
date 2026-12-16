@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
@@ -14,6 +14,7 @@ import {
   ApprovalRulePublishRequest,
   ApprovalRuleStatusRequest,
   ApprovalRuleUpdateRequest,
+  ApprovalSettingsUpdateRequest,
   DelegationCreateRequest,
   DelegationListQuery,
   DelegationRevokeRequest,
@@ -26,10 +27,10 @@ import { AuthenticatedOnly, RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { ApprovalRulesService } from './approval-rules.service.js';
+import { APPROVALS_MODULE } from './approvals.constants.js';
 import { ApprovalsService } from './approvals.service.js';
 
-/** Plan module of the approval engine (plan catalogue key). */
-export const APPROVALS_MODULE = 'approvals';
+export { APPROVALS_MODULE };
 const ruleKey = (k: string) => {
   const r = RuleKey.safeParse(k);
   if (!r.success) throw new AppError('NOT_FOUND', 'Rule not found');
@@ -177,6 +178,25 @@ export class ApprovalsController {
   @ApiEnvelope('ApprovalBulkResult')
   bulk(@Auth() auth: AuthContext, @Req() req: Request, @Body() body: unknown) {
     return this.approvals.bulk(auth, authzOf(req), parseOrThrow(ApprovalBulkRequest, body));
+  }
+
+  @Get('settings')
+  @RequirePermissions(PERM.approvalRuleManage)
+  @ApiOperation({ summary: 'Approval settings: fallback / escalation approver roles (default ORG_ADMIN)' })
+  @ApiEnvelope('ApprovalSettings')
+  settings(@Auth() auth: AuthContext) {
+    return this.approvals.settings(auth);
+  }
+
+  @Put('settings')
+  @RequirePermissions(PERM.approvalRuleManage)
+  @ApiOperation({
+    summary: 'Change the fallback approver roles (existing role keys; version = settings version; audited, reason)',
+  })
+  @ApiZodBody('ApprovalSettingsUpdateRequest')
+  @ApiEnvelope('ApprovalSettings')
+  updateSettings(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.approvals.updateSettings(auth, parseOrThrow(ApprovalSettingsUpdateRequest, body));
   }
 
   @Get('delegations')

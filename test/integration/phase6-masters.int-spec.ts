@@ -240,7 +240,9 @@ describeDb('Phase 6 — masters and terminology (§1)', () => {
       isSystem: false,
     });
     const header = await send('post', '/masters/leave_type/values/import', { csv: 'name\nx', reason: 'r' }).expect(400);
-    expect(header.body.error.details.reason).toBe('CSV_HEADER');
+    expect(header.body.error.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: 'header.code', code: 'MISSING_COLUMN' })]),
+    );
 
     // dependent list: city → area
     await send('post', '/masters', { key: 'city', labels: { en: 'City' }, reason: 'r' }).expect(201);

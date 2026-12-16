@@ -18,12 +18,14 @@ import { AuthzService } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { uniqueFields } from '../form-engine/index.js';
 import {
   breakingChanges,
   definitionIssues,
   diffDefinitions,
   EMPTY_DEFINITION,
   type EntityDefinition,
+  uniqueNorm,
 } from './entity-definition.js';
 import { entityPermissionRows, ENTITY_MODULE } from './entity-permissions.js';
 
@@ -153,6 +155,7 @@ export class EntityStudioService {
       workflowKey: input.workflowKey ?? null,
       nodeTreeKey: input.nodeTreeKey ?? null,
       ownerMode: input.ownerMode,
+      ...(input.editPolicy ? { editPolicy: input.editPolicy } : {}),
     };
     const issues = definitionIssues(d).map((i) => ({ ...i, path: `definition.${i.path}` }));
     for (const [i, r] of d.relations.entries()) {
@@ -186,6 +189,8 @@ export class EntityStudioService {
       if (CORE_LOOKUP_TARGETS.has(input.key)) {
         throw new AppError('VALIDATION_FAILED', 'This key is reserved', [{ path: 'key', code: 'RESERVED_KEY' }]);
       }
+      // Serialize creates of the organization: the quota count cannot race (L8).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${ENTITY_LIMIT_KEY}:${auth.tenantId}`}))`;
       const used = await tx.dynamicEntity.count();
       await this.entitlements.assertWithinLimit(auth.tenantId, ENTITY_LIMIT_KEY, used, 1);
       const def = input.definition ? await this.checkDefinition(tx, input.key, input.definition) : EMPTY_DEFINITION;
@@ -261,18 +266,35 @@ export class EntityStudioService {
         ? await tx.dynamicEntityVersion.findFirst({ where: { entityKey: key, version: e.publishedVersion } })
         : null;
       const from = prev ? asDefinition(prev.definition) : null;
-      const records = await tx.entityRecord.count({ where: { entityKey: key, deletedAt: null } });
+      const byVersion = await tx.entityRecord.groupBy({
+        by: ['entityVersion'],
+        where: { entityKey: key, deletedAt: null },
+        _count: { _all: true },
+        orderBy: { entityVersion: 'asc' },
+      });
+      const records = byVersion.reduce((n, g) => n + g._count._all, 0);
       const diff = diffDefinitions(from, draft);
-      const breaking = breakingChanges(diff, draft, records > 0);
+      const breaking = breakingChanges(from, draft, records > 0);
       const last = await tx.dynamicEntityVersion.aggregate({ where: { entityKey: key }, _max: { version: true } });
       const toVersion = (last._max.version ?? 0) + 1;
+      // Newly unique fields: existing values must already be unique (M17) — the keys are written on publish.
+      const nowUnique = breaking.filter((b) => b.reason === 'NOW_UNIQUE').map((b) => b.key);
+      const duplicates = await this.duplicateValues(tx, key, nowUnique);
       const result = {
         dryRun: input.dryRun,
         fromVersion: e.publishedVersion,
         toVersion,
         diff,
         breaking,
-        impact: { records, recordsOnOlderVersions: records },
+        impact: {
+          records,
+          // Records still on a version older than the current published one (they are revalidated when edited).
+          recordsOnOlderVersions: byVersion
+            .filter((g) => e.publishedVersion !== null && g.entityVersion < e.publishedVersion)
+            .reduce((n, g) => n + g._count._all, 0),
+          byVersion: byVersion.map((g) => ({ version: g.entityVersion, records: g._count._all })),
+          duplicates,
+        },
       };
       if (input.dryRun) return result;
       if (breaking.length && !input.acceptBreaking) {
@@ -281,6 +303,13 @@ export class EntityStudioService {
           breaking,
         });
       }
+      if (duplicates.length) {
+        throw new AppError('CONFLICT', 'Existing records repeat values of a field that becomes unique', {
+          reason: 'UNIQUE_DUPLICATES',
+          duplicates,
+        });
+      }
+      await this.syncUniqueKeys(tx, auth.tenantId, key, from, draft);
       await tx.dynamicEntityVersion.create({
         data: {
           tenantId: auth.tenantId,
@@ -322,6 +351,57 @@ export class EntityStudioService {
       });
       return { ...result, entity: this.summary(saved, records) };
     });
+  }
+
+  /** Repeated (normalized) values of `fields` among live records: field + up to 20 values each. */
+  private async duplicateValues(tx: Tx, key: string, fields: string[]) {
+    const out: { field: string; values: string[] }[] = [];
+    for (const f of fields) {
+      const rows = await tx.$queryRaw<{ v: unknown }[]>`
+        SELECT r.data -> ${f} AS v FROM entity_records r
+         WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND r.data ? ${f}`;
+      const seen = new Set<string>();
+      const dup = new Set<string>();
+      for (const r of rows) {
+        const n = uniqueNorm(r.v);
+        if (!n) continue;
+        if (seen.has(n)) dup.add(n);
+        seen.add(n);
+      }
+      if (dup.size) out.push({ field: f, values: [...dup].slice(0, 20) });
+    }
+    return out;
+  }
+
+  /**
+   * Unique keys follow the published definition (M17): fields no longer unique lose their keys, newly unique fields
+   * get one per live record (checked for duplicates first).
+   */
+  private async syncUniqueKeys(
+    tx: Tx,
+    tenantId: string,
+    key: string,
+    from: EntityDefinition | null,
+    to: EntityDefinition,
+  ) {
+    const before = new Set(from ? uniqueFields(from.schema) : []);
+    const after = new Set(uniqueFields(to.schema));
+    const dropped = [...before].filter((f) => !after.has(f));
+    if (dropped.length) {
+      await tx.entityRecordUniqueKey.deleteMany({ where: { entityKey: key, fieldKey: { in: dropped } } });
+    }
+    for (const f of [...after].filter((x) => !before.has(x))) {
+      const rows = await tx.$queryRaw<{ id: string; v: unknown }[]>`
+        SELECT r.id, r.data -> ${f} AS v FROM entity_records r
+         WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND r.data ? ${f}`;
+      const data = rows
+        .map((r) => ({ recordId: r.id, valueNorm: uniqueNorm(r.v) }))
+        .filter((r) => r.valueNorm !== '')
+        .map((r) => ({ tenantId, entityKey: key, fieldKey: f, ...r }));
+      for (let i = 0; i < data.length; i += 1000) {
+        await tx.entityRecordUniqueKey.createMany({ data: data.slice(i, i + 1000), skipDuplicates: true });
+      }
+    }
   }
 
   private async generatePermissions(

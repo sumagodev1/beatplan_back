@@ -168,7 +168,9 @@ export class EntityRecordsController {
       if (qk.startsWith('f.') && typeof v === 'string') filters[qk.slice(2)] = v.slice(0, 200);
     }
     if (Object.keys(filters).length > 5) {
-      throw new AppError('VALIDATION_FAILED', 'At most 5 field filters', [{ path: 'f', message: 'too many' }]);
+      throw new AppError('VALIDATION_FAILED', 'At most 5 field filters', [
+        { path: 'f', code: 'TOO_MANY', params: { max: 5 } },
+      ]);
     }
     const r = await this.records.list(auth, authzOf(req), key(k), q, filters);
     return paginated(r.items, r.nextCursor, r.hasMore);

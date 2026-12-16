@@ -11,8 +11,8 @@ import {
   type ApprovalRuleUpdateRequest,
   type RuleTestRequest,
 } from '../contracts/approvals.js';
-import { applyLogic, checkLogic } from '../form-engine/index.js';
-import { dayIn } from '../forms-runtime/form-runtime.service.js';
+import { applyLogic, checkLogic, fieldIndex, type Logic } from '../form-engine/index.js';
+import { exprContext, tenantToday } from '../forms-runtime/form-runtime.service.js';
 import type { ApprovalRule, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
@@ -30,7 +30,38 @@ export type MatchInput = {
   data: Record<string, unknown>;
   state: string | null;
   requesterUserId: string;
+  recordId?: string | null;
 };
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+/** Names a rule condition reads that are not record fields (legacy aliases + $ctx). */
+const NON_FIELD_VARS = new Set(['$ctx', 'state', 'requester', 'today', 'record']);
+
+/**
+ * Record fields a condition reads: `x`, `x.y` → x; `record.x` → x (the documented alias). Variables inside some / all /
+ * none bodies refer to the array item, not the record.
+ */
+export function conditionFields(logic: Logic): Set<string> {
+  const out = new Set<string>();
+  const walk = (n: unknown) => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!isPlainObject(n)) return;
+    for (const [op, arg] of Object.entries(n)) {
+      if (op === 'var') {
+        const p: unknown = Array.isArray(arg) ? (arg as unknown[])[0] : arg;
+        if (typeof p === 'string' && p) {
+          const seg = p.split('.');
+          const key = seg[0] === 'record' ? seg[1] : seg[0];
+          if (key && !(seg[0] !== 'record' && NON_FIELD_VARS.has(key))) out.add(key);
+        } else walk(arg);
+      } else if (op === 'some' || op === 'all' || op === 'none') {
+        walk(Array.isArray(arg) ? (arg as unknown[])[0] : arg);
+      } else walk(arg);
+    }
+  };
+  walk(logic);
+  return out;
+}
 const labels = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, string>) : {});
 const conflict = (current: number) =>
   new AppError('CONFLICT', 'The rule was changed by someone else. Reload and try again.', {
@@ -132,9 +163,11 @@ export class ApprovalRulesService implements OnModuleInit {
       this.pendingCounts(tx),
     ]);
     const pub = versions.find((v) => v.version === r.publishedVersion);
+    const draft = parseRule(r.draft)!;
     return {
       ...this.summary(r, pending.get(key) ?? 0),
-      draft: parseRule(r.draft)!,
+      warnings: await this.warnings(tx, r.entityKey, draft),
+      draft,
       published: pub ? parseRule(pub.definition) : null,
       versions: versions.map((v) => ({
         version: v.version,
@@ -143,6 +176,35 @@ export class ApprovalRulesService implements OnModuleInit {
         reason: v.reason,
       })),
     };
+  }
+
+  /**
+   * Non-blocking checks (L12): trigger actions the entity's published workflow does not have (UNKNOWN_ACTION) and
+   * condition variables that are no field of the entity's published definition (UNKNOWN_FIELD).
+   */
+  private async warnings(tx: Tx, entityKey: string, d: RuleDef) {
+    const out: { path: string; code: string; params?: Record<string, unknown> }[] = [];
+    const e = await tx.dynamicEntity.findFirst({ where: { key: entityKey } });
+    const v = e?.publishedVersion
+      ? await tx.dynamicEntityVersion.findFirst({ where: { entityKey, version: e.publishedVersion } })
+      : null;
+    if (!v) return out;
+    const def = asDefinition(v.definition);
+    const wf = def.workflowKey
+      ? await tx.workflowDefinition.findFirst({ where: { key: def.workflowKey, isPublished: true } })
+      : null;
+    const spec = wf ? parseWorkflow(wf.definition) : null;
+    const actions = new Set(spec?.transitions.map((t) => t.action) ?? []);
+    d.triggerActions.forEach((a, i) => {
+      if (!actions.has(a))
+        out.push({ path: `definition.triggerActions.${i}`, code: 'UNKNOWN_ACTION', params: { action: a } });
+    });
+    if (d.condition !== undefined) {
+      const fields = fieldIndex(def.schema);
+      for (const k of conditionFields(d.condition))
+        if (!fields.has(k)) out.push({ path: 'definition.condition', code: 'UNKNOWN_FIELD', params: { key: k } });
+    }
+    return out;
   }
 
   /** Save-time checks: entity exists, condition is safe JSONLogic, named users / roles exist, tree exists. */
@@ -333,10 +395,33 @@ export class ApprovalRulesService implements OnModuleInit {
 
   // ───────────────────────────── matching ─────────────────────────────
 
-  private async today(tx: Tx): Promise<string> {
-    const [t] = await tx.$queryRaw<{ tz: string }[]>`
-      SELECT timezone AS tz FROM tenants WHERE id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid`;
-    return dayIn(t?.tz ?? 'Asia/Kolkata');
+  /**
+   * Fields of `entityKey` records that the ACTIVE published rules triggered by `transitions` read (by action or bound
+   * rule); '*' when such a rule has no condition (it approves the record as a whole). Used for locked fields (§11.8).
+   */
+  async watchedFields(
+    tx: Tx,
+    entityKey: string,
+    transitions: readonly { action: string; approvalRule?: string }[],
+  ): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!transitions.length) return out;
+    const rules = await tx.approvalRule.findMany({
+      where: { entityKey, status: 'ACTIVE', publishedVersion: { not: null } },
+    });
+    if (!rules.length) return out;
+    const versions = await tx.approvalRuleVersion.findMany({
+      where: { OR: rules.map((r) => ({ ruleKey: r.key, version: r.publishedVersion ?? 0 })) },
+    });
+    for (const r of rules) {
+      const def = parseRule(versions.find((v) => v.ruleKey === r.key)?.definition);
+      if (!def) continue;
+      const hit = transitions.some((t) => def.triggerActions.includes(t.action) || t.approvalRule === r.key);
+      if (!hit) continue;
+      if (def.condition === undefined) out.add('*');
+      else for (const k of conditionFields(def.condition)) out.add(k);
+    }
+    return out;
   }
 
   /** Evaluates candidates (published ACTIVE rules, or one rule's draft); first match = highest priority. */
@@ -357,8 +442,21 @@ export class ApprovalRulesService implements OnModuleInit {
       : await tx.approvalRuleVersion.findMany({
           where: { OR: rules.map((r) => ({ ruleKey: r.key, version: r.publishedVersion ?? 0 })) },
         });
-    const today = await this.today(tx);
-    const data = { ...m.data, record: m.data, state: m.state, requester: { id: m.requesterUserId }, today };
+    const today = await tenantToday(tx);
+    // §11.1: fields at the top level and under `record`, legacy aliases state / requester / today, and $ctx.
+    const data = {
+      ...m.data,
+      record: m.data,
+      state: m.state,
+      requester: { id: m.requesterUserId },
+      today,
+      $ctx: exprContext({
+        userId: m.requesterUserId,
+        state: m.state,
+        entityKey: m.entityKey,
+        recordId: m.recordId ?? null,
+      }),
+    };
     const list = rules
       .map((r) => {
         const v = versions.find((x) => x.ruleKey === r.key);

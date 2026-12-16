@@ -1,4 +1,7 @@
+import type { WORKFLOW_STATE_CATEGORIES } from '../contracts/bootstrap.js';
 import { type Field, fieldIndex, type FormSchema, uniqueFields } from '../form-engine/index.js';
+
+type StateCategory = (typeof WORKFLOW_STATE_CATEGORIES)[number];
 
 /** Stored entity definition (draft and published versions). `schema` is a checked form-engine v1 schema. */
 export type EntityDefinition = {
@@ -10,7 +13,14 @@ export type EntityDefinition = {
   workflowKey?: string | null;
   nodeTreeKey?: string | null;
   ownerMode: 'CREATOR' | 'ASSIGNED';
+  /** §11.8: records in these state categories cannot be edited (default DEFAULT_LOCKED_CATEGORIES) */
+  editPolicy?: { lockedCategories: StateCategory[] };
 };
+
+/** Default edit policy (a definition may override it): finished / cancelled records are read-only. */
+export const DEFAULT_LOCKED_CATEGORIES: readonly StateCategory[] = ['DONE', 'CANCELLED'];
+export const lockedCategoriesOf = (d: EntityDefinition): readonly string[] =>
+  d.editPolicy?.lockedCategories ?? DEFAULT_LOCKED_CATEGORIES;
 
 export const EMPTY_DEFINITION: EntityDefinition = {
   schema: { schemaVersion: 1, fields: [] },
@@ -106,10 +116,52 @@ export type DefinitionDiff = {
   removed: string[];
   changed: { key: string; changes: string[] }[];
 };
+export type BreakingChange = { key: string; reason: string; params?: Record<string, unknown> };
 
-const optionValues = (f: Field) => (Array.isArray(f.options) ? f.options.map((o) => o.value).sort() : f.options);
+const optionValues = (f: Field): string[] | string | null =>
+  Array.isArray(f.options) ? f.options.map((o) => o.value).sort() : (f.options ?? null);
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? v : null);
 
-/** Field-level diff of two definitions (top-level value fields). */
+/** Changes of one field (also used for repeat children, prefixed `fields.<child>.`). */
+function fieldChanges(old: Field, f: Field): string[] {
+  const c: string[] = [];
+  if (old.type !== f.type) c.push('type');
+  if (!!old.required !== !!f.required) c.push('required');
+  if (!same(old.requiredIf, f.requiredIf)) c.push('requiredIf');
+  if (!same(optionValues(old), optionValues(f))) c.push('options');
+  if (!!old.unique !== !!f.unique) c.push('unique');
+  if (!same(old.visibleIf, f.visibleIf)) c.push('visibleIf');
+  if (!same(old.readOnlyIf, f.readOnlyIf) || !!old.readOnly !== !!f.readOnly) c.push('readOnly');
+  if (!same(old.labels, f.labels)) c.push('labels');
+  if (
+    !same(old.min, f.min) ||
+    !same(old.max, f.max) ||
+    !same(old.minLength, f.minLength) ||
+    !same(old.maxLength, f.maxLength) ||
+    !same(old.step, f.step) ||
+    !same(old.maxFiles, f.maxFiles) ||
+    !same(old.minRows, f.minRows) ||
+    !same(old.maxRows, f.maxRows)
+  )
+    c.push('bounds');
+  if (old.regex !== f.regex) c.push('regex');
+  if (!same(old.expression, f.expression)) c.push('expression');
+  if (!same(old.lookup, f.lookup)) c.push('lookup');
+  if (old.type === 'repeat' || f.type === 'repeat') {
+    const a = new Map((old.fields ?? []).map((x) => [x.key, x]));
+    const b = new Map((f.fields ?? []).map((x) => [x.key, x]));
+    for (const [k, x] of b) {
+      const o = a.get(k);
+      if (!o) c.push(`fields.${k}.added`);
+      else for (const ch of fieldChanges(o, x)) c.push(`fields.${k}.${ch}`);
+    }
+    for (const k of a.keys()) if (!b.has(k)) c.push(`fields.${k}.removed`);
+  }
+  return c;
+}
+
+/** Field-level diff of two definitions (every value field, repeat children as `fields.<child>.<change>`). */
 export function diffDefinitions(from: EntityDefinition | null, to: EntityDefinition): DefinitionDiff {
   const a = from ? fieldIndex(from.schema) : new Map<string, Field>();
   const b = fieldIndex(to.schema);
@@ -117,14 +169,7 @@ export function diffDefinitions(from: EntityDefinition | null, to: EntityDefinit
   for (const [k, f] of b) {
     const old = a.get(k);
     if (!old) continue;
-    const c: string[] = [];
-    if (old.type !== f.type) c.push('type');
-    if (!!old.required !== !!f.required) c.push('required');
-    if (JSON.stringify(optionValues(old)) !== JSON.stringify(optionValues(f))) c.push('options');
-    if (!!old.unique !== !!f.unique) c.push('unique');
-    if (JSON.stringify(old.visibleIf ?? null) !== JSON.stringify(f.visibleIf ?? null)) c.push('visibleIf');
-    if (JSON.stringify(old.labels ?? {}) !== JSON.stringify(f.labels ?? {})) c.push('labels');
-    if (old.regex !== f.regex || old.min !== f.min || old.max !== f.max) c.push('bounds');
+    const c = fieldChanges(old, f);
     if (c.length) changed.push({ key: k, changes: c });
   }
   return {
@@ -134,17 +179,75 @@ export function diffDefinitions(from: EntityDefinition | null, to: EntityDefinit
   };
 }
 
-/** Changes that can make stored records invalid or lose data: removed fields, type changes, new required / unique. */
-export function breakingChanges(diff: DefinitionDiff, to: EntityDefinition, hasRecords: boolean) {
-  if (!hasRecords) return [];
-  const b = fieldIndex(to.schema);
-  const out: { key: string; reason: string }[] = diff.removed.map((key) => ({ key, reason: 'REMOVED' }));
-  for (const c of diff.changed) {
-    if (c.changes.includes('type')) out.push({ key: c.key, reason: 'TYPE_CHANGED' });
-    if (c.changes.includes('required') && b.get(c.key)?.required) out.push({ key: c.key, reason: 'NOW_REQUIRED' });
-    if (c.changes.includes('unique') && b.get(c.key)?.unique) out.push({ key: c.key, reason: 'NOW_UNIQUE' });
+/** Is `next` a narrower bound than `prev` (min raised / max lowered, numbers or ISO strings)? */
+function tightened(prev: unknown, next: unknown, dir: 'min' | 'max'): boolean {
+  const p = num(prev);
+  const n = num(next);
+  if (n === null) return false;
+  if (p === null) return true;
+  if (typeof p !== typeof n) return true;
+  return dir === 'min' ? n > p : n < p;
+}
+
+function fieldBreaking(key: string, old: Field, f: Field, out: BreakingChange[]) {
+  if (old.type !== f.type) {
+    out.push({ key, reason: 'TYPE_CHANGED', params: { from: old.type, to: f.type } });
+    return;
   }
-  for (const k of diff.added) if (b.get(k)?.required) out.push({ key: k, reason: 'NEW_REQUIRED' });
+  if (f.required && !old.required) out.push({ key, reason: 'NOW_REQUIRED' });
+  if (f.requiredIf !== undefined && !same(old.requiredIf, f.requiredIf) && !old.required)
+    out.push({ key, reason: 'NOW_CONDITIONALLY_REQUIRED' });
+  if (f.unique && !old.unique) out.push({ key, reason: 'NOW_UNIQUE' });
+  const ov = optionValues(old);
+  const nv = optionValues(f);
+  if (Array.isArray(ov) && Array.isArray(nv)) {
+    const removed = ov.filter((v) => !nv.includes(v));
+    if (removed.length) out.push({ key, reason: 'OPTIONS_REMOVED', params: { values: removed } });
+  } else if (!same(ov, nv) && ov !== null) out.push({ key, reason: 'OPTIONS_SOURCE_CHANGED' });
+  const bounds: string[] = [];
+  if (tightened(old.min, f.min, 'min')) bounds.push('min');
+  if (tightened(old.max, f.max, 'max')) bounds.push('max');
+  if (tightened(old.minLength, f.minLength, 'min')) bounds.push('minLength');
+  if (tightened(old.maxLength, f.maxLength, 'max')) bounds.push('maxLength');
+  if (tightened(old.maxFiles, f.maxFiles, 'max')) bounds.push('maxFiles');
+  if (tightened(old.minRows, f.minRows, 'min')) bounds.push('minRows');
+  if (tightened(old.maxRows, f.maxRows, 'max')) bounds.push('maxRows');
+  if (f.step !== undefined && !same(old.step, f.step)) bounds.push('step');
+  if (bounds.length) out.push({ key, reason: 'BOUNDS_TIGHTENED', params: { bounds } });
+  if (f.regex !== undefined && old.regex !== f.regex) out.push({ key, reason: 'PATTERN_CHANGED' });
+  if (!same(old.lookup, f.lookup) && old.lookup) out.push({ key, reason: 'LOOKUP_TARGET_CHANGED' });
+  if (old.type === 'repeat') {
+    const a = new Map((old.fields ?? []).map((x) => [x.key, x]));
+    for (const x of f.fields ?? []) {
+      const o = a.get(x.key);
+      if (!o) {
+        if (x.required) out.push({ key: `${key}.${x.key}`, reason: 'NEW_REQUIRED' });
+      } else fieldBreaking(`${key}.${x.key}`, o, x, out);
+    }
+    for (const k of a.keys())
+      if (!(f.fields ?? []).some((x) => x.key === k)) out.push({ key: `${key}.${k}`, reason: 'REMOVED' });
+  }
+}
+
+/**
+ * Changes that can make stored records invalid or lose data (§11.8): removed fields, type changes, new / newly
+ * (conditionally) required, newly unique, removed options, tightened bounds, changed patterns / lookup targets, the
+ * same inside repeat rows. Only when the entity has records.
+ */
+export function breakingChanges(from: EntityDefinition | null, to: EntityDefinition, hasRecords: boolean) {
+  if (!hasRecords || !from) return [];
+  const a = fieldIndex(from.schema);
+  const b = fieldIndex(to.schema);
+  const out: BreakingChange[] = [];
+  for (const k of a.keys()) if (!b.has(k)) out.push({ key: k, reason: 'REMOVED' });
+  for (const [k, f] of b) {
+    const old = a.get(k);
+    if (!old) {
+      if (f.required) out.push({ key: k, reason: 'NEW_REQUIRED' });
+      continue;
+    }
+    fieldBreaking(k, old, f, out);
+  }
   return out;
 }
 

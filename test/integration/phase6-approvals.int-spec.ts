@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { ApprovalsService } from '../../src/approvals/approvals.service.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { act, createRule, newAsset, req, setupAsset, transition } from '../support/approvals.js';
 import {
   createHarness,
@@ -27,8 +26,7 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
   let admin: WebSession;
   let manager: WebSession;
   let field: Session;
-  const maintain = (now: Date) =>
-    h.app.get(PrismaService).withTenant(A.tenantId, (tx) => h.app.get(ApprovalsService).maintain(tx, A.tenantId, now));
+  const maintain = (now: Date) => h.app.get(ApprovalsService).maintainTenant(A.tenantId, now);
   const detail = async (s: { headers: Record<string, string> }, id: string) => {
     const r = await req(h, 'get', `/approvals/requests/${id}`, s).expect(200);
     const data: Detail = r.body.data;

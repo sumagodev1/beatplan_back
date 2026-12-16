@@ -239,6 +239,11 @@ export class MastersService {
           dependentLists: children,
         });
       }
+      // Field options / lookups of entity, form and custom-field schemas (drafts and current versions) (M18).
+      const usedBy = await this.schemasUsing(tx, l.key);
+      if (usedBy.length) {
+        throw new AppError('CONFLICT', 'Forms or entities use this list', { reason: 'LIST_IN_USE', usedBy });
+      }
       const now = new Date();
       await tx.masterList.update({
         where: { id: l.id },
@@ -249,6 +254,31 @@ export class MastersService {
       await this.changed(tx, auth, 'masters.list_deleted', 'master_list', l.id, { key: l.key }, null, input.reason);
       return { id: l.id, key: l.key, deleted: true };
     });
+  }
+
+  /**
+   * Schemas whose fields use list `key` (`options: "master:<key>"` or `lookup.master`): entity drafts and published
+   * definitions, form drafts and current versions, the current custom-field schema of each target.
+   */
+  private async schemasUsing(tx: Tx, key: string): Promise<{ kind: string; key: string }[]> {
+    const opt = `%"master:${key}"%`;
+    const look = `%"master": "${key}"%`;
+    const rows = await tx.$queryRaw<{ kind: string; key: string }[]>`
+      SELECT DISTINCT 'entity' AS kind, e.key FROM dynamic_entities e
+        LEFT JOIN dynamic_entity_versions v ON v.entity_key = e.key AND v.version = e.published_version
+       WHERE e.draft::text LIKE ${opt} OR e.draft::text LIKE ${look}
+          OR v.definition::text LIKE ${opt} OR v.definition::text LIKE ${look}
+      UNION
+      SELECT DISTINCT 'form' AS kind, f.key FROM form_definitions f
+        LEFT JOIN form_versions v ON v.form_key = f.key AND v.version = f.published_version
+       WHERE f.draft::text LIKE ${opt} OR f.draft::text LIKE ${look}
+          OR v.schema::text LIKE ${opt} OR v.schema::text LIKE ${look}
+      UNION
+      SELECT DISTINCT 'customFields' AS kind, c.target AS key FROM custom_field_schemas c
+       WHERE c.version = (SELECT max(c2.version) FROM custom_field_schemas c2 WHERE c2.target = c.target)
+         AND (c.schema::text LIKE ${opt} OR c.schema::text LIKE ${look})
+      ORDER BY kind, key LIMIT 50`;
+    return rows;
   }
 
   // ───────────────────────────── values ─────────────────────────────
@@ -273,12 +303,12 @@ export class MastersService {
     if (parentValueId === undefined || parentValueId === null) return;
     if (!l.parentListId) {
       throw new AppError('VALIDATION_FAILED', 'This list has no parent list', [
-        { path: 'parentValueId', message: 'not a dependent list' },
+        { path: 'parentValueId', code: 'NOT_ALLOWED' },
       ]);
     }
     const p = await tx.masterValue.findFirst({ where: { id: parentValueId, listId: l.parentListId, deletedAt: null } });
     if (!p) {
-      throw new AppError('VALIDATION_FAILED', 'Unknown parent value', [{ path: 'parentValueId', message: 'unknown' }]);
+      throw new AppError('VALIDATION_FAILED', 'Unknown parent value', [{ path: 'parentValueId', code: 'NOT_FOUND' }]);
     }
   }
 
@@ -468,16 +498,20 @@ export class MastersService {
     try {
       table = parseCsv(input.csv, { maxRows: 2000, maxCells: MASTER_CSV_HEADER.length + 5 });
     } catch (e) {
-      if (e instanceof CsvError) throw new AppError('VALIDATION_FAILED', e.message, { reason: e.code });
+      if (e instanceof CsvError) throw new AppError('VALIDATION_FAILED', e.message, [{ path: 'csv', code: e.code }]);
       throw e;
     }
     const missing = ['code', 'label_en'].filter((h) => !table.header.includes(h));
     if (missing.length) {
-      throw new AppError('VALIDATION_FAILED', 'The header row is missing columns', {
-        reason: 'CSV_HEADER',
-        missing,
-        expected: MASTER_CSV_HEADER,
-      });
+      throw new AppError(
+        'VALIDATION_FAILED',
+        'The header row is missing columns',
+        missing.map((column) => ({
+          path: `header.${column}`,
+          code: 'MISSING_COLUMN',
+          params: { column, expected: MASTER_CSV_HEADER },
+        })),
+      );
     }
     const rows = csvObjects(table);
     return this.prisma.withTenant(
@@ -653,4 +687,3 @@ function sameValue(e: MasterValue, d: Record<string, unknown>): boolean {
   if ('parentValueId' in d && !eq(e.parentValueId, d.parentValueId)) return false;
   return true;
 }
-

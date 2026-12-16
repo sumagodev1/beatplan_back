@@ -8,9 +8,7 @@
           "key": "a",
           "type": "text",
           "visibleIf": {
-            "eval": [
-              "1+1"
-            ]
+            "eval": ["1+1"]
           }
         },
         {
@@ -98,10 +96,7 @@
     },
     "values": {},
     "expected": {
-      "schemaIssues": [
-        "fields.0.expression:CALCULATION_CYCLE",
-        "fields.1.expression:CALCULATION_CYCLE"
-      ]
+      "schemaIssues": ["fields.0.expression:CALCULATION_CYCLE", "fields.1.expression:CALCULATION_CYCLE"]
     }
   },
   {

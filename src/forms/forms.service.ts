@@ -4,6 +4,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
 import type {
   FormCreateRequest,
   FormPublishRequest,
@@ -15,7 +16,7 @@ import type {
 import { diffDefinitions, EMPTY_DEFINITION } from '../entities/entity-definition.js';
 import { EntityRecordsService } from '../entities/entity-records.service.js';
 import { type FormSchema, migrate } from '../form-engine/index.js';
-import { FormRuntimeService } from '../forms-runtime/form-runtime.service.js';
+import { exprContext, FormRuntimeService } from '../forms-runtime/form-runtime.service.js';
 import { type FormDefinition, type FormSubmission, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
@@ -25,6 +26,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
+type Authz = Pick<EffectiveAuthz, 'permissions'> & { authzVersion?: number };
 export const FORM_LIMIT_KEY = 'max_forms';
 const EMPTY_SCHEMA: FormSchema = { schemaVersion: 1, fields: [] };
 const labels = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, string>) : {});
@@ -45,7 +47,7 @@ function decodeCursor(c: string): { d: Date; id: string } {
     if (Number.isNaN(at.getTime()) || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('bad');
     return { d: at, id };
   } catch {
-    throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', message: 'invalid' }]);
+    throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
   }
 }
 
@@ -160,6 +162,8 @@ export class FormsService {
       if (await tx.formDefinition.findFirst({ where: { key: input.key }, select: { id: true } })) {
         throw new AppError('DUPLICATE', 'A form with this key already exists', { key: input.key });
       }
+      // Serialize creates of the organization: the quota count cannot race (L8).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${FORM_LIMIT_KEY}:${auth.tenantId}`}))`;
       const used = await tx.formDefinition.count();
       await this.entitlements.assertWithinLimit(auth.tenantId, FORM_LIMIT_KEY, used, 1);
       await this.checkEntity(tx, input.purpose, input.entityKey);
@@ -342,13 +346,20 @@ export class FormsService {
     };
   }
 
+  /** Entity-purpose forms are listed / opened only by holders of entity.<key>.view (L2). */
+  private async canSee(auth: AuthContext, authz: Authz, f: FormDefinition): Promise<boolean> {
+    return !f.entityKey || this.records.can(auth, authz, f.entityKey, 'view');
+  }
+
   /** ACTIVE published forms (current versions), optionally of one purpose. */
-  async publishedList(auth: AuthContext, purpose?: string) {
+  async publishedList(auth: AuthContext, authz: Authz, purpose?: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const forms = await tx.formDefinition.findMany({
+      const all = await tx.formDefinition.findMany({
         where: { status: 'ACTIVE', ...(purpose ? { purpose } : {}) },
         orderBy: { key: 'asc' },
       });
+      const forms = [];
+      for (const f of all) if (await this.canSee(auth, authz, f)) forms.push(f);
       if (!forms.length) return [];
       const versions = await tx.formVersion.findMany({
         where: { OR: forms.map((f) => ({ formKey: f.key, version: f.publishedVersion ?? 0 })) },
@@ -370,9 +381,10 @@ export class FormsService {
     return { form: f, v };
   }
 
-  async published(auth: AuthContext, key: string, version?: number) {
+  async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const { form, v } = await this.publishedIn(tx, key, version);
+      if (!(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
       return this.publishedView(form, v);
     });
   }
@@ -404,13 +416,17 @@ export class FormsService {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  async submit(
-    auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
-    key: string,
-    input: In<typeof FormSubmitRequest>,
-  ) {
-    return this.prisma.withTenant(auth.tenantId, (tx) => this.submitIn(tx, auth, authz, key, input));
+  async submit(auth: AuthContext, authz: Authz, key: string, input: In<typeof FormSubmitRequest>) {
+    try {
+      return await this.prisma.withTenant(auth.tenantId, (tx) => this.submitIn(tx, auth, authz, key, input));
+    } catch (e) {
+      // Two deliveries of one operationId at the same moment (M8): the loser retries and answers as a replay (or
+      // OPERATION_ID_REUSED when the id belongs to someone else / another form).
+      if (isUniqueViolation(e)) {
+        return this.prisma.withTenant(auth.tenantId, (tx) => this.submitIn(tx, auth, authz, key, input));
+      }
+      throw e;
+    }
   }
 
   /**
@@ -420,7 +436,7 @@ export class FormsService {
   async submitIn(
     tx: Tx,
     auth: AuthContext,
-    authz: Pick<EffectiveAuthz, 'permissions'>,
+    authz: Authz,
     key: string,
     input: In<typeof FormSubmitRequest>,
     bound?: { entityKey: string; recordId: string },
@@ -435,6 +451,7 @@ export class FormsService {
         return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
       }
       const { form, v } = await this.publishedIn(tx, key, input.formVersion);
+      if (!bound && !(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
       let entityKey: string | null = bound?.entityKey ?? null;
       if (bound) {
         input = { ...input, recordId: bound.recordId };
@@ -450,37 +467,34 @@ export class FormsService {
           { path: 'recordId', code: 'NOT_ALLOWED' },
         ]);
       }
+      // The customer must be one the submitter sees (permission + scope); missing and invisible answer alike (M1).
       if (
         input.customerId &&
-        !(await tx.customer.findFirst({ where: { id: input.customerId, deletedAt: null }, select: { id: true } }))
+        !(await this.records.visibleTargets(tx, auth, authz, 'customer', [input.customerId])).has(input.customerId)
       ) {
         throw new AppError('VALIDATION_FAILED', 'Customer not found', [{ path: 'customerId', code: 'NOT_FOUND' }]);
       }
       const data = await this.runtime.prepare(tx, auth.tenantId, asSchema(v.schema), input.values, {
-        data: { user: { id: auth.userId } },
+        data: exprContext({ userId: auth.userId, entityKey, recordId: input.recordId ?? null }),
+        lookups: this.records.lookupsFor(auth, authz),
+        readOnly: { changes: input.values },
       });
-      let s: FormSubmission;
-      try {
-        s = await tx.formSubmission.create({
-          data: {
-            tenantId: auth.tenantId,
-            formKey: key,
-            formVersion: v.version,
-            entityKey,
-            recordId: input.recordId ?? null,
-            customerId: input.customerId ?? null,
-            data: data as Prisma.InputJsonValue,
-            submittedBy: auth.userId,
-            operationId: input.operationId,
-            clientTime: input.clientTime ? new Date(input.clientTime) : null,
-          },
-        });
-      } catch (e) {
-        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-          throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
-        }
-        throw e;
-      }
+      // A concurrent delivery of the same operationId may win the race: its unique violation is rethrown as is, and
+      // submit() (or the transition) retries once and answers from the stored submission (replay).
+      const s = await tx.formSubmission.create({
+        data: {
+          tenantId: auth.tenantId,
+          formKey: key,
+          formVersion: v.version,
+          entityKey,
+          recordId: input.recordId ?? null,
+          customerId: input.customerId ?? null,
+          data: data as Prisma.InputJsonValue,
+          submittedBy: auth.userId,
+          operationId: input.operationId,
+          clientTime: input.clientTime ? new Date(input.clientTime) : null,
+        },
+      });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
@@ -500,12 +514,35 @@ export class FormsService {
     }
   }
 
-  /** Submissions of a form in the caller's scope (form.submission.view; scope = the submitter). */
-  async listSubmissions(auth: AuthContext, key: string, q: In<typeof FormSubmissionListQuery>) {
+  /**
+   * "Submission `s` is about no record, or about a record the caller sees" (entity.<key>.view + its scope, L3): one
+   * predicate per entity the form's submissions are about.
+   */
+  private async aboutVisibleRecord(tx: Tx, auth: AuthContext, authz: Authz, formKey: string): Promise<Prisma.Sql> {
+    const keys = await tx.$queryRaw<{ k: string }[]>`
+      SELECT DISTINCT s.entity_key AS k FROM form_submissions s
+       WHERE s.form_key = ${formKey} AND s.record_id IS NOT NULL AND s.entity_key IS NOT NULL`;
+    const parts: Prisma.Sql[] = [Prisma.sql`s.record_id IS NULL`];
+    for (const { k } of keys) {
+      const sql = await this.records.visibleRecordSql(tx, auth, authz, k, Prisma.raw('s.record_id'));
+      if (sql) parts.push(Prisma.sql`(s.entity_key = ${k} AND ${sql})`);
+    }
+    return Prisma.sql`(${Prisma.join(parts, ' OR ')})`;
+  }
+
+  /**
+   * Submissions of a form in the caller's scope (form.submission.view; scope = the submitter) — and, for submissions
+   * about a record, only when the caller sees that record (L3).
+   */
+  async listSubmissions(auth: AuthContext, authz: Authz, key: string, q: In<typeof FormSubmissionListQuery>) {
     const v = this.scope.visible(auth, PERM.formSubmissionView);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await this.require(tx, key);
-      const conds: Prisma.Sql[] = [Prisma.sql`s.form_key = ${key}`, this.scope.sql(v, Prisma.raw('s.submitted_by'))];
+      const conds: Prisma.Sql[] = [
+        Prisma.sql`s.form_key = ${key}`,
+        this.scope.sql(v, Prisma.raw('s.submitted_by')),
+        await this.aboutVisibleRecord(tx, auth, authz, key),
+      ];
       if (q.recordId) conds.push(Prisma.sql`s.record_id = ${q.recordId}::uuid`);
       if (q.customerId) conds.push(Prisma.sql`s.customer_id = ${q.customerId}::uuid`);
       if (q.submittedBy) conds.push(Prisma.sql`s.submitted_by = ${q.submittedBy}::uuid`);
@@ -535,13 +572,20 @@ export class FormsService {
     });
   }
 
-  async getSubmission(auth: AuthContext, id: string) {
+  async getSubmission(auth: AuthContext, authz: Authz, id: string) {
     const v = this.scope.visible(auth, PERM.formSubmissionView);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const rows = await tx.$queryRaw<{ id: string }[]>`
         SELECT s.id FROM form_submissions s WHERE s.id = ${id}::uuid AND ${this.scope.sql(v, Prisma.raw('s.submitted_by'))}`;
       if (!rows.length) throw new AppError('NOT_FOUND', 'Submission not found');
       const s = await tx.formSubmission.findUniqueOrThrow({ where: { id } });
+      if (
+        s.recordId &&
+        (!s.entityKey ||
+          !(await this.records.visibleTargets(tx, auth, authz, s.entityKey, [s.recordId])).has(s.recordId))
+      ) {
+        throw new AppError('NOT_FOUND', 'Submission not found');
+      }
       return this.submissionView(s, await this.names(tx, [s.submittedBy]));
     });
   }

@@ -80,19 +80,25 @@ export const WorkflowPublishResult = z
 
 // ───────────────────────────── runtime ─────────────────────────────
 
+/**
+ * Transition evidence (§11.8): photos and signature are uploaded file ids (UUID, upload service — ownership / EXIF
+ * checks Phase 9); gps is a fix with its accuracy and capture time.
+ */
 export const TransitionEvidence = z
   .object({
-    /** Uploaded file ids / URLs (upload service: Phase 9) */
-    photos: z.array(z.string().min(1).max(500)).max(10).optional(),
+    photos: z.array(z.uuid()).min(1).max(10).optional(),
     gps: z
       .object({
         lat: z.number().min(-90).max(90),
         lng: z.number().min(-180).max(180),
-        accuracy: z.number().min(0).max(100000).optional(),
+        /** metres */
+        accuracy: z.number().min(0).max(100000),
+        /** ISO date-time of the fix */
+        capturedAt: z.iso.datetime({ offset: true }),
       })
       .strict()
       .optional(),
-    signature: z.string().min(1).max(500).optional(),
+    signature: z.uuid().optional(),
   })
   .strict()
   .meta({ id: 'TransitionEvidence' });

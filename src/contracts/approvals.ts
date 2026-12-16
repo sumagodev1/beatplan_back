@@ -109,6 +109,13 @@ export const ApprovalRuleSummary = z
   .meta({ id: 'ApprovalRuleSummary' });
 export const ApprovalRuleSummaryList = z.array(ApprovalRuleSummary).meta({ id: 'ApprovalRuleSummaryList' });
 export const ApprovalRuleDetail = ApprovalRuleSummary.extend({
+  /**
+   * Non-blocking draft checks (L12): UNKNOWN_ACTION (a trigger action no transition of the entity's workflow has),
+   * UNKNOWN_FIELD (a condition variable that is no field of the entity).
+   */
+  warnings: z.array(
+    z.object({ path: z.string(), code: z.string(), params: z.record(z.string(), z.unknown()).optional() }),
+  ),
   draft: ApprovalRuleDefinition,
   published: ApprovalRuleDefinition.nullable(),
   versions: z.array(
@@ -267,11 +274,16 @@ export const ApprovalRequestDetail = ApprovalInboxItem.extend({
   ruleVersion: z.number().int(),
   comment: z.string().nullable(),
   decidedAt: z.string().nullable(),
-  /** The record as it is now (fields of its entity version) */
+  /**
+   * The record (§11.8): LIVE (as it is now) for the requester and the current pending approvers while the request is
+   * pending; SNAPSHOT (as submitted) for everyone else allowed to open the request once it moved on or was decided;
+   * HIDDEN (data = {}) for rule managers who are not participants (metadata only).
+   */
   record: z.object({
     id: z.uuid(),
     entityKey: z.string(),
     title: z.string(),
+    dataSource: z.enum(['LIVE', 'SNAPSHOT', 'HIDDEN']),
     data: z.record(z.string(), z.unknown()),
     stateKey: z.string().nullable(),
     version: z.number().int(),
@@ -391,3 +403,22 @@ export const DelegationListQuery = z
     who: z.enum(['mine', 'all']).default('mine'),
   })
   .strict();
+
+/** Approval settings of the organization (§11.8, tenant data): who the fallback / escalation approvers are. */
+export const ApprovalSettings = z
+  .object({
+    /** Role keys whose holders (with approval.request.act and the record in scope) are the fallback approvers */
+    fallbackRoleKeys: z.array(z.string().min(1).max(64)).min(1).max(10),
+    version: z.number().int(),
+    updatedAt: z.string().nullable(),
+  })
+  .meta({ id: 'ApprovalSettings' });
+export const ApprovalSettingsUpdateRequest = z
+  .object({
+    fallbackRoleKeys: z.array(z.string().min(1).max(64)).min(1).max(10),
+    /** Current settings version (optimistic lock) */
+    version: z.number().int().min(1),
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict()
+  .meta({ id: 'ApprovalSettingsUpdateRequest' });

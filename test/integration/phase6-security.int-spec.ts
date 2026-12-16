@@ -139,6 +139,8 @@ describeDb('Phase 6 security regression', () => {
       expect.arrayContaining(['approval.rule.manage', 'studio.entity.manage', 'studio.workflow.manage']),
     );
     expect(keys).not.toContain('approval.request.act');
+    // Submissions are business data: the configurator never reads them (review 2026-12-16, M2).
+    expect(keys).not.toContain('form.submission.view');
     expect(keys.some((k) => k.startsWith('entity.'))).toBe(false);
   });
 

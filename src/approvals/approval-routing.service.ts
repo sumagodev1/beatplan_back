@@ -15,14 +15,19 @@ export type Resolved = {
   nodeId: string | null;
   via: Via;
   delegatedFromUserId?: string | null;
+  /** Standing delegation the row comes from (revoking it removes only its rows, L4 / M10) */
+  delegationId?: string | null;
   reason: { code: string; params: Record<string, unknown> };
 };
 /** What an approver must have in scope: the record owner and (entities linked to a tree) the record node. */
 export type ScopeTarget = { ownerUserId: string; nodeId: string | null; nodeTreeKey: string | null };
 type Person = { userId: string; nodeId: string; nodeName: string; depth: number };
 
-/** Role key of the organization administrator (system role template) — the fallback approver (F.3.4). */
-export const ORG_ADMIN_ROLE = 'ORG_ADMIN';
+/**
+ * Fallback approver roles when an organization has no approval_settings row — the same value as the column default
+ * (migration 20261225100000). The organization changes it with PUT /approvals/settings (M13).
+ */
+export const DEFAULT_FALLBACK_ROLE_KEYS: readonly string[] = ['ORG_ADMIN'];
 const granting = Prisma.join(GRANTING_ROLE_STATUSES.map((s) => Prisma.sql`${s}::"RoleStatus"`));
 
 /**
@@ -30,7 +35,8 @@ const granting = Prisma.join(GRANTING_ROLE_STATUSES.map((s) => Prisma.sql`${s}::
  * through a granting role whose data scope (per permission, CR-006) covers the record: its owner, or its node for
  * entities linked to a tree. Hierarchy routes walk the requester's primary node up the closure table (back
  * traversal) and stop at the nearest level where at least one such person sits. With selfApproval FORBIDDEN the
- * requester is never an approver. Nobody found → the Org Admins (FALLBACK). Delegations (active today in the
+ * requester is never an approver. Nobody found → the holders of the organization's fallback roles (FALLBACK;
+ * approval_settings, default ORG_ADMIN). Delegations (active today in the
  * organization's timezone, entity covered) add the delegate next to the approver, under the same checks.
  */
 @Injectable()
@@ -59,33 +65,53 @@ export class ApprovalRoutingService {
    * the roles holding it covers the owner (or the node, for entities linked to a tree).
    */
   async canDecide(tx: Tx, userId: string, target: ScopeTarget): Promise<boolean> {
-    const roles = await tx.$queryRaw<{ scope: DataScope; depth: number | null }[]>`
-      SELECT r.data_scope AS scope, r.scope_max_depth AS depth
+    return (await this.decidable(tx, [userId], target)).has(userId);
+  }
+
+  /**
+   * Batch form of canDecide (M15): one query for the granting roles of all `userIds`; ORG scopes need nothing more,
+   * the others one EXISTS each.
+   */
+  async decidable(tx: Tx, userIds: readonly string[], target: ScopeTarget): Promise<Set<string>> {
+    const ids = [...new Set(userIds)];
+    const ok = new Set<string>();
+    if (!ids.length) return ok;
+    const roles = await tx.$queryRaw<{ userId: string; scope: DataScope; depth: number | null }[]>`
+      SELECT u.id AS "userId", r.data_scope AS scope, r.scope_max_depth AS depth
         FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
-       WHERE u.id = ${userId}::uuid AND u.status = 'ACTIVE' AND r.status IN (${granting}) AND r.deleted_at IS NULL
+       WHERE u.id = ANY(${ids}::uuid[]) AND u.status = 'ACTIVE' AND r.status IN (${granting}) AND r.deleted_at IS NULL
          AND ${PERM.approvalAct} = ANY(r.permission_keys)`;
-    const g = broadestGrant(roles.map((r) => grantOf(r.scope, r.depth)));
-    if (!g) return false;
-    const v = { scope: g.scope, actorId: userId, maxDepth: g.maxDepth };
-    if (await this.scope.isVisible(tx, v, target.ownerUserId)) return true;
-    if (!target.nodeId || !target.nodeTreeKey || g.scope === 'OWN') return false;
-    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT ${this.scope.nodeSql(v, target.nodeTreeKey, Prisma.sql`${target.nodeId}::uuid`)} AS ok`;
-    return row?.ok === true;
+    const byUser = new Map<string, typeof roles>();
+    for (const r of roles) byUser.set(r.userId, [...(byUser.get(r.userId) ?? []), r]);
+    for (const [userId, list] of byUser) {
+      const g = broadestGrant(list.map((r) => grantOf(r.scope, r.depth)));
+      if (!g) continue;
+      const v = { scope: g.scope, actorId: userId, maxDepth: g.maxDepth };
+      if (await this.scope.isVisible(tx, v, target.ownerUserId)) {
+        ok.add(userId);
+        continue;
+      }
+      if (!target.nodeId || !target.nodeTreeKey || g.scope === 'OWN') continue;
+      const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT ${this.scope.nodeSql(v, target.nodeTreeKey, Prisma.sql`${target.nodeId}::uuid`)} AS ok`;
+      if (row?.ok === true) ok.add(userId);
+    }
+    return ok;
   }
 
   private async filterDecide<T extends { userId: string }>(tx: Tx, people: T[], target: ScopeTarget): Promise<T[]> {
-    const out: T[] = [];
-    const memo = new Map<string, boolean>();
-    for (const p of people) {
-      let ok = memo.get(p.userId);
-      if (ok === undefined) {
-        ok = await this.canDecide(tx, p.userId, target);
-        memo.set(p.userId, ok);
-      }
-      if (ok) out.push(p);
-    }
-    return out;
+    const ok = await this.decidable(
+      tx,
+      people.map((p) => p.userId),
+      target,
+    );
+    return people.filter((p) => ok.has(p.userId));
+  }
+
+  /** Fallback approver role keys of the organization (approval_settings; tenant data, M13). */
+  async fallbackRoleKeys(tx: Tx): Promise<readonly string[]> {
+    const s = await tx.approvalSetting.findFirst({ select: { fallbackRoleKeys: true } });
+    return s?.fallbackRoleKeys.length ? s.fallbackRoleKeys : DEFAULT_FALLBACK_ROLE_KEYS;
   }
 
   /** Eligible people on the ancestors of `nodeId` (depth ≥ minDepth), nearest first; optional role filter. */
@@ -126,14 +152,15 @@ export class ApprovalRoutingService {
     return [];
   }
 
-  /** Org Admins who may decide (FALLBACK). */
+  /** Holders of the organization's fallback roles (approval_settings) who may decide (FALLBACK). */
   async orgAdmins(tx: Tx, exclude: string[], target: ScopeTarget): Promise<Resolved[]> {
     const ex = exclude.length
       ? Prisma.sql`AND u.id NOT IN (${Prisma.join(exclude.map((e) => Prisma.sql`${e}::uuid`))})`
       : Prisma.empty;
+    const keys = [...(await this.fallbackRoleKeys(tx))];
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT DISTINCT u.id FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
-       WHERE r.key = ${ORG_ADMIN_ROLE} AND r.status IN (${granting}) AND r.deleted_at IS NULL AND u.status = 'ACTIVE' ${ex}
+       WHERE r.key = ANY(${keys}::text[]) AND r.status IN (${granting}) AND r.deleted_at IS NULL AND u.status = 'ACTIVE' ${ex}
        ORDER BY u.id`;
     const ok = await this.filterDecide(
       tx,
@@ -236,22 +263,28 @@ export class ApprovalRoutingService {
     target: ScopeTarget,
   ): Promise<Resolved[]> {
     if (!approverIds.length) return [];
-    const rows = await tx.$queryRaw<{ fromUserId: string; toUserId: string }[]>`
-      SELECT d.from_user_id AS "fromUserId", d.to_user_id AS "toUserId" FROM approval_delegations d
+    const rows = await tx.$queryRaw<{ id: string; fromUserId: string; toUserId: string }[]>`
+      SELECT d.id, d.from_user_id AS "fromUserId", d.to_user_id AS "toUserId" FROM approval_delegations d
        WHERE d.from_user_id IN (${Prisma.join(approverIds.map((a) => Prisma.sql`${a}::uuid`))})
          AND d.revoked_at IS NULL AND d.starts_on <= hierarchy_today() AND d.ends_on >= hierarchy_today()
          AND (cardinality(d.entity_keys) = 0 OR ${entityKey} = ANY(d.entity_keys))
        ORDER BY d.created_at`;
     const out: Resolved[] = [];
+    const ok = await this.decidable(
+      tx,
+      rows.map((r) => r.toUserId),
+      target,
+    );
     for (const r of rows) {
       if (exclude.includes(r.toUserId) || approverIds.includes(r.toUserId)) continue;
       if (out.some((o) => o.userId === r.toUserId && o.delegatedFromUserId === r.fromUserId)) continue;
-      if (!(await this.canDecide(tx, r.toUserId, target))) continue;
+      if (!ok.has(r.toUserId)) continue;
       out.push({
         userId: r.toUserId,
         nodeId: null,
         via: 'DELEGATED',
         delegatedFromUserId: r.fromUserId,
+        delegationId: r.id,
         reason: { code: 'DELEGATED', params: { fromUserId: r.fromUserId } },
       });
     }

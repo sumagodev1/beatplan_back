@@ -344,7 +344,8 @@ export function applyLogic(logic: Logic, data: unknown, ctx: LogicContext = {}):
           const v = ev(i);
           if (Array.isArray(v)) {
             charge(v.length);
-            if (out.length + v.length > LOGIC_LIMITS.maxArray) throw new LogicError('LOGIC_TOO_LARGE', 'Array too long');
+            if (out.length + v.length > LOGIC_LIMITS.maxArray)
+              throw new LogicError('LOGIC_TOO_LARGE', 'Array too long');
             out.push(...(v as unknown[]));
           } else out.push(v);
           if (out.length > LOGIC_LIMITS.maxArray) throw new LogicError('LOGIC_TOO_LARGE', 'Array too long');
@@ -1004,7 +1005,9 @@ function calcOrder(fields: readonly Field[]): Field[] {
   const calcFields = fields.filter((f) => f.type === 'calculated');
   if (calcFields.length < 2) return calcFields;
   const keys = new Set(calcFields.map((f) => f.key));
-  const deps = new Map(calcFields.map((f) => [f.key, [...levelRefs(f.expression)].filter((k) => keys.has(k) && k !== f.key)]));
+  const deps = new Map(
+    calcFields.map((f) => [f.key, [...levelRefs(f.expression)].filter((k) => keys.has(k) && k !== f.key)]),
+  );
   const out: Field[] = [];
   const done = new Set<string>();
   let progress = true;
@@ -1143,7 +1146,8 @@ function visibilityOf(
 
 const exhausted = (ctx: EngineContext) => !!ctx.budget && ctx.budget.left < 0;
 /** The caller's context with a fresh step budget when it has none (one budget per engine call). */
-const withBudget = (ctx: EngineContext): EngineContext => (ctx.budget ? ctx : { ...ctx, budget: { left: EVAL_BUDGET } });
+const withBudget = (ctx: EngineContext): EngineContext =>
+  ctx.budget ? ctx : { ...ctx, budget: { left: EVAL_BUDGET } };
 
 /**
  * Size checks done BEFORE any expression runs (cheap, so an oversized payload never costs CPU): a multiselect /
@@ -1490,7 +1494,13 @@ export function clean(
 
 function stableJson(v: unknown): string {
   return JSON.stringify(v, (_k, x: unknown) =>
-    isPlainObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x,
+    isPlainObject(x)
+      ? Object.fromEntries(
+          Object.keys(x)
+            .sort()
+            .map((k) => [k, x[k]]),
+        )
+      : x,
   );
 }
 
@@ -1575,7 +1585,7 @@ export function readOnlyViolations(
       for (const child of valueFields(f.fields ?? [])) {
         if (child.type === 'calculated') continue;
         const path = `${k}.${i}.${child.key}`;
-        const prevRow = isPlainObject(before[i]) ? (before[i]) : null;
+        const prevRow = isPlainObject(before[i]) ? before[i] : null;
         const ro = prevRow ? ev.readOnly[path] : !!child.readOnly;
         const was = prevRow ? own(prevRow, child.key) : child.default;
         if (ro && !same(was, own(row, child.key))) errors.push({ path, code: 'READ_ONLY' });

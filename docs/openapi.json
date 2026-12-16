@@ -8062,6 +8062,126 @@
         ]
       }
     },
+    "/api/v1/approvals/settings": {
+      "get": {
+        "operationId": "ApprovalsController_settings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ApprovalSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Approval settings: fallback / escalation approver roles (default ORG_ADMIN)",
+        "tags": [
+          "approvals"
+        ]
+      },
+      "put": {
+        "operationId": "ApprovalsController_updateSettings",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalSettingsUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ApprovalSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change the fallback approver roles (existing role keys; version = settings version; audited, reason)",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
     "/api/v1/approvals/delegations": {
       "get": {
         "operationId": "ApprovalsController_delegations",
@@ -22354,27 +22474,150 @@
         "additionalProperties": false
       },
       "WorkflowSideEffect": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": [
-              "notify",
-              "createTask",
-              "startSla",
-              "webhook"
-            ]
-          },
-          "config": {
-            "default": {},
+        "oneOf": [
+          {
             "type": "object",
-            "additionalProperties": {}
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "notify"
+                ]
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "OWNER",
+                      "ACTOR",
+                      "MANAGER"
+                    ]
+                  },
+                  "template": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{1,79}$"
+                  }
+                },
+                "required": [
+                  "to",
+                  "template"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "config"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "createTask"
+                ]
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "assignTo": {
+                    "type": "string",
+                    "enum": [
+                      "OWNER",
+                      "ACTOR",
+                      "MANAGER"
+                    ]
+                  },
+                  "dueInHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8760
+                  }
+                },
+                "required": [
+                  "title",
+                  "assignTo"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "config"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "startSla"
+                ]
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8760
+                  }
+                },
+                "required": [
+                  "hours"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "config"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "webhook"
+                ]
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "endpointId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "endpointId"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "config"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "type"
-        ],
-        "additionalProperties": false
+        ]
       },
       "WorkflowTransition": {
         "type": "object",
@@ -28364,6 +28607,28 @@
         ],
         "additionalProperties": {}
       },
+      "EntityEditPolicy": {
+        "type": "object",
+        "properties": {
+          "lockedCategories": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "OPEN",
+                "IN_PROGRESS",
+                "DONE",
+                "CANCELLED"
+              ]
+            }
+          }
+        },
+        "required": [
+          "lockedCategories"
+        ],
+        "additionalProperties": false
+      },
       "EntityDefinition": {
         "type": "object",
         "properties": {
@@ -28444,6 +28709,13 @@
             "enum": [
               "CREATOR",
               "ASSIGNED"
+            ]
+          },
+          "editPolicy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EntityEditPolicy"
+              }
             ]
           }
         },
@@ -28849,6 +29121,10 @@
                 },
                 "reason": {
                   "type": "string"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {}
                 }
               },
               "required": [
@@ -28869,11 +29145,56 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "byVersion": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "records": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "records"
+                  ]
+                }
+              },
+              "duplicates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "values"
+                  ]
+                }
               }
             },
             "required": [
               "records",
-              "recordsOnOlderVersions"
+              "recordsOnOlderVersions",
+              "byVersion",
+              "duplicates"
             ]
           },
           "entity": {
@@ -29783,6 +30104,28 @@
           "updatedAt": {
             "type": "string"
           },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "path",
+                "code"
+              ]
+            }
+          },
           "draft": {
             "$ref": "#/components/schemas/ApprovalRuleDefinition"
           },
@@ -29839,6 +30182,7 @@
           "pendingRequests",
           "version",
           "updatedAt",
+          "warnings",
           "draft",
           "published",
           "versions"
@@ -30556,6 +30900,14 @@
               "title": {
                 "type": "string"
               },
+              "dataSource": {
+                "type": "string",
+                "enum": [
+                  "LIVE",
+                  "SNAPSHOT",
+                  "HIDDEN"
+                ]
+              },
               "data": {
                 "type": "object",
                 "additionalProperties": {}
@@ -30582,6 +30934,7 @@
               "id",
               "entityKey",
               "title",
+              "dataSource",
               "data",
               "stateKey",
               "version",
@@ -31050,6 +31403,66 @@
         "items": {
           "$ref": "#/components/schemas/ApprovalDelegation"
         }
+      },
+      "ApprovalSettings": {
+        "type": "object",
+        "properties": {
+          "fallbackRoleKeys": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "fallbackRoleKeys",
+          "version",
+          "updatedAt"
+        ]
+      },
+      "ApprovalSettingsUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "fallbackRoleKeys": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "fallbackRoleKeys",
+          "version",
+          "reason"
+        ],
+        "additionalProperties": false
       },
       "ContrastWarning": {
         "type": "object",
@@ -34841,12 +35254,13 @@
         "type": "object",
         "properties": {
           "photos": {
+            "minItems": 1,
             "maxItems": 10,
             "type": "array",
             "items": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 500
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             }
           },
           "gps": {
@@ -34866,18 +35280,25 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 100000
+              },
+              "capturedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
               }
             },
             "required": [
               "lat",
-              "lng"
+              "lng",
+              "accuracy",
+              "capturedAt"
             ],
             "additionalProperties": false
           },
           "signature": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 500
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "additionalProperties": false

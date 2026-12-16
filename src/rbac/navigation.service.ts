@@ -54,11 +54,12 @@ export class NavigationService {
 
   /**
    * Phase 6: one item per ACTIVE organization entity (PHASE6_CONTRACT §2 "a generic Records item per active entity"):
-   * WEB_ORG under the `org.records` group (/org/records/<key>), MOBILE_DRAWER at the top level (records/<key>). Visible
-   * with entity.<key>.view and module dynamic_entities, like any item.
+   * WEB_ORG under the `org.records` group (/org/records/<key>). Visible with entity.<key>.view and module
+   * dynamic_entities, like any item. The mobile app has no records screen before Phase 10, so the MOBILE_DRAWER gets
+   * no records items until then (L10, GAPS).
    */
   private async entityRows(tenantId: string, surface: string): Promise<Row[]> {
-    if (surface !== 'WEB_ORG' && surface !== 'MOBILE_DRAWER') return [];
+    if (surface !== 'WEB_ORG') return [];
     const entities = await this.prisma.withTenant(tenantId, (tx) =>
       tx.dynamicEntity.findMany({
         where: { status: 'ACTIVE' },
@@ -67,12 +68,12 @@ export class NavigationService {
       }),
     );
     return entities.map((e, i) => ({
-      key: surface === 'WEB_ORG' ? `org-records-${e.key}` : `records-${e.key}`,
+      key: `org-records-${e.key}`,
       surface,
-      parentKey: surface === 'WEB_ORG' ? 'org.records' : null,
+      parentKey: 'org.records',
       labels: e.pluralLabels,
       icon: e.icon ?? 'Database',
-      route: surface === 'WEB_ORG' ? `/org/records/${e.key}` : `records/${e.key}`,
+      route: `/org/records/${e.key}`,
       order: 1000 + (i + 1) * 10,
       permissionKeys: [`entity.${e.key}.view`],
       moduleKey: 'dynamic_entities',

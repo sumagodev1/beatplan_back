@@ -8,6 +8,7 @@ import type { WorkflowCreateRequest, WorkflowPublishRequest, WorkflowUpdateReque
 import type { Prisma, WorkflowDefinition, WorkflowDraft } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { parseWorkflow, type WorkflowIssue, workflowDiff, workflowIssues, type WorkflowSpec } from './workflow-spec.js';
 
@@ -18,6 +19,15 @@ const conflict = (current: number) =>
     reason: 'VERSION_CONFLICT',
     currentVersion: current,
   });
+
+export const WORKFLOW_LIMIT_KEY = 'max_workflows';
+/**
+ * The mobile visit workflow (Phase 1 sync) does not run through this engine until Phase 7: its definition may only use
+ * the Phase 1 shape (M19). Engine-only transition fields are refused on it with NOT_SUPPORTED_FOR_VISIT.
+ */
+export const VISIT_WORKFLOW_KEY = 'visit';
+const ENGINE_ONLY_FIELDS = ['permissions', 'guard', 'evidence', 'sideEffects', 'approvalRule', 'rejectTo'] as const;
+const lock = (tenantId: string, key: string) => `workflow:${tenantId}:${key}`;
 
 /** Extra publish-time reference checks registered by the approval engine (approval rule keys). */
 export type WorkflowReferenceCheck = (tx: Tx, spec: WorkflowSpec) => Promise<WorkflowIssue[]>;
@@ -36,6 +46,7 @@ export class WorkflowStudioService {
     private readonly outbox: OutboxService,
     private readonly config: TenantConfigService,
     private readonly catalogue: PermissionCatalogueService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   registerCheck(check: WorkflowReferenceCheck): void {
@@ -50,9 +61,12 @@ export class WorkflowStudioService {
     return { versions, draft, current: versions.find((v) => v.isPublished) ?? null };
   }
 
+  /** Entities whose PUBLISHED definition follows each workflow (L3; a draft reference is not a use yet). */
   private async usedBy(tx: Tx): Promise<Map<string, string[]>> {
     const rows = await tx.$queryRaw<{ key: string; wf: string }[]>`
-      SELECT key, draft->>'workflowKey' AS wf FROM dynamic_entities WHERE draft->>'workflowKey' IS NOT NULL`;
+      SELECT e.key, v.definition->>'workflowKey' AS wf
+        FROM dynamic_entities e JOIN dynamic_entity_versions v ON v.entity_key = e.key AND v.version = e.published_version
+       WHERE v.definition->>'workflowKey' IS NOT NULL`;
     const m = new Map<string, string[]>();
     for (const r of rows) m.set(r.wf, [...(m.get(r.wf) ?? []), r.key]);
     return m;
@@ -115,11 +129,28 @@ export class WorkflowStudioService {
     };
   }
 
-  /** Engine checks + references (permission keys of this organization, published forms, approval rules). */
-  async checkOrThrow(tx: Tx, tenantId: string, spec: WorkflowSpec, prefix = 'definition'): Promise<void> {
+  /**
+   * Engine checks + references (permission keys of this organization, published forms, approval rules); webhook side
+   * effects need the endpoint registry (Phase 12: refused until then); the visit workflow keeps the Phase 1 shape.
+   */
+  async checkOrThrow(tx: Tx, key: string, spec: WorkflowSpec, prefix = 'definition'): Promise<void> {
     const issues = workflowIssues(spec);
     const cat = await this.catalogue.loadTx(tx);
     for (const [i, t] of spec.transitions.entries()) {
+      if (key === VISIT_WORKFLOW_KEY) {
+        for (const f of ENGINE_ONLY_FIELDS) {
+          if (t[f] !== undefined)
+            issues.push({ path: `transitions.${i}.${f}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 7 } });
+        }
+      }
+      for (const [j, e] of (t.sideEffects ?? []).entries()) {
+        if (e.type === 'webhook')
+          issues.push({
+            path: `transitions.${i}.sideEffects.${j}`,
+            code: 'WEBHOOK_NOT_AVAILABLE',
+            params: { untilPhase: 12 },
+          });
+      }
       for (const [j, p] of (t.permissions ?? []).entries()) {
         if (!cat.byKey.has(p))
           issues.push({ path: `transitions.${i}.permissions.${j}`, code: 'UNKNOWN_PERMISSION', params: { key: p } });
@@ -130,7 +161,6 @@ export class WorkflowStudioService {
       }
     }
     for (const c of this.extraChecks) issues.push(...(await c(tx, spec)));
-    void tenantId;
     if (issues.length) {
       throw new AppError(
         'VALIDATION_FAILED',
@@ -142,10 +172,15 @@ export class WorkflowStudioService {
 
   async create(auth: AuthContext, input: In<typeof WorkflowCreateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${WORKFLOW_LIMIT_KEY}:${auth.tenantId}`}))`;
       const { versions, draft } = await this.state(tx, input.key);
       if (versions.length || draft)
         throw new AppError('DUPLICATE', 'A workflow with this key exists', { key: input.key });
-      await this.checkOrThrow(tx, auth.tenantId, input.definition);
+      // max_workflows (M20): distinct workflow keys (published or draft) of the organization.
+      const [count] = await tx.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM (SELECT key FROM workflow_definitions UNION SELECT key FROM workflow_drafts) k`;
+      await this.entitlements.assertWithinLimit(auth.tenantId, WORKFLOW_LIMIT_KEY, Number(count?.n ?? 0), 1);
+      await this.checkOrThrow(tx, input.key, input.definition);
       await tx.workflowDraft.create({
         data: {
           tenantId: auth.tenantId,
@@ -162,11 +197,11 @@ export class WorkflowStudioService {
 
   async update(auth: AuthContext, key: string, input: In<typeof WorkflowUpdateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`workflow:${key}`}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lock(auth.tenantId, key)}))`;
       const { versions, draft, current } = await this.state(tx, key);
       if (!versions.length && !draft) throw new AppError('NOT_FOUND', 'Workflow not found');
       if ((draft?.version ?? 0) !== input.version) throw conflict(draft?.version ?? 0);
-      if (input.definition) await this.checkOrThrow(tx, auth.tenantId, input.definition);
+      if (input.definition) await this.checkOrThrow(tx, key, input.definition);
       const definition = (input.definition ?? draft?.definition ?? current?.definition) as Prisma.InputJsonValue;
       const lbl = input.labels ?? labels(draft?.labels ?? current?.labels);
       if (draft) {
@@ -207,7 +242,7 @@ export class WorkflowStudioService {
 
   async publish(auth: AuthContext, key: string, input: In<typeof WorkflowPublishRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`workflow:${key}`}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lock(auth.tenantId, key)}))`;
       const { versions, draft, current } = await this.state(tx, key);
       if (!draft) {
         if (!versions.length) throw new AppError('NOT_FOUND', 'Workflow not found');
@@ -219,7 +254,7 @@ export class WorkflowStudioService {
         throw new AppError('VALIDATION_FAILED', 'The draft is not a valid workflow', [
           { path: 'definition', code: 'INVALID' },
         ]);
-      await this.checkOrThrow(tx, auth.tenantId, spec);
+      await this.checkOrThrow(tx, key, spec);
       const from = current ? parseWorkflow(current.definition) : null;
       const toVersion = (versions[0]?.version ?? 0) + 1;
       const groups = await tx.entityRecord.groupBy({

@@ -338,7 +338,9 @@ export class SyncPushService {
       const p = this.payload(CustomerCreatePayload, op.payload);
       if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
       await this.assertMaster(store, 'customer_category', p.category, 'category');
-      const customData = await this.customData(store, p.customData, {});
+      // An app that does not send customData at all (older build) creates the customer without custom data: required
+      // custom fields are enforced on the next edit that sends them (offline data is never lost — DECISIONS 2026-12-16).
+      const customData = p.customData === undefined ? undefined : await this.customData(store, p.customData, {});
       const row = await store.createCustomer(
         {
           id: op.entityId,

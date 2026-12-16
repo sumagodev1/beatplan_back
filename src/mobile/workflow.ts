@@ -14,7 +14,3 @@ export async function loadPublishedWorkflow(
   const parsed = WorkflowDefinition.safeParse(row.definition);
   return parsed.success ? { version: row.version, definition: parsed.data } : null;
 }
-
-export function findTransition(def: WorkflowDefinition, from: string, action: string) {
-  return def.transitions.find((t) => t.from === from && t.action === action) ?? null;
-}
