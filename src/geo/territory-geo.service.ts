@@ -26,14 +26,17 @@ import {
   bboxOf,
   circleBBox,
   distanceM,
+  geometriesOverlap,
   inBBox,
   normalizeArea,
-  parseKml,
   pointInGeometry,
+  vertexCount,
   type AreaGeometry,
   type BBox,
   type GeoIssue,
+  type KmlPlacemark,
 } from './geo.js';
+import { ParseWorkerError, runParse } from '../common/parse-worker/run-parse.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 export const GEOFENCE_RADIUS = { min: 50, max: 5000 } as const;
@@ -63,11 +66,14 @@ export class TerritoryGeoService {
   ) {}
 
   private view(b: TerritoryBoundary, n: Pick<HierarchyNode, 'code' | 'name'>) {
+    return { ...this.meta(b, n), geometry: b.geometry as AreaGeometry };
+  }
+
+  private meta(b: TerritoryBoundary, n: Pick<HierarchyNode, 'code' | 'name'>) {
     return {
       nodeId: b.nodeId,
       nodeCode: n.code,
       nodeName: n.name,
-      geometry: b.geometry as AreaGeometry,
       source: b.source as 'GEOJSON' | 'KML' | 'DRAWN',
       vertexCount: b.vertexCount,
       areaKm2: b.areaKm2,
@@ -96,29 +102,59 @@ export class TerritoryGeoService {
     });
   }
 
+  /**
+   * Boundaries in the caller's node scope, paged (review M18): geometry only when asked for or when `bbox` /
+   * `rootNodeId` narrows the query; otherwise metadata (bbox, vertex count, area) so a map overview stays small.
+   */
   listBoundaries(auth: AuthContext, q: In<typeof BoundariesQuery>) {
     return this.hierarchy.run(auth, async (ctx) => {
       const v = await this.hierarchy.treeVisible(auth, TERRITORY_TREE, 'view');
       const box = q.bbox ? q.bbox.split(',').map(Number) : null;
-      const rows = await ctx.tx.$queryRaw<{ id: string }[]>`
-        SELECT b.id::text FROM territory_boundaries b JOIN hierarchy_nodes n ON n.id = b.node_id
-         WHERE b.deleted_at IS NULL AND n.deleted_at IS NULL
+      const withGeometry = (q.geometry ?? (box || q.rootNodeId ? 'full' : 'none')) === 'full';
+      const where = Prisma.sql`b.deleted_at IS NULL AND n.deleted_at IS NULL
            AND ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`n.id`)}
            ${q.rootNodeId ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${q.rootNodeId}::uuid AND c.descendant_id = n.id)` : Prisma.empty}
            ${
              box
                ? Prisma.sql`AND b.min_lng <= ${box[2]} AND b.max_lng >= ${box[0]} AND b.min_lat <= ${box[3]} AND b.max_lat >= ${box[1]}`
                : Prisma.empty
-           }
-         ORDER BY n.code`;
-      if (!rows.length) return [];
-      const bs = await ctx.tx.territoryBoundary.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
+           }`;
+      const [rows, [count]] = await Promise.all([
+        ctx.tx.$queryRaw<{ id: string }[]>`
+          SELECT b.id::text FROM territory_boundaries b JOIN hierarchy_nodes n ON n.id = b.node_id
+           WHERE ${where} ORDER BY n.code, n.id LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`,
+        ctx.tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM territory_boundaries b JOIN hierarchy_nodes n ON n.id = b.node_id WHERE ${where}`,
+      ]);
+      const total = Number(count?.n ?? 0);
+      if (!rows.length) return { items: [], total };
+      const bs = await ctx.tx.territoryBoundary.findMany({
+        where: { id: { in: rows.map((r) => r.id) } },
+        ...(withGeometry ? {} : { omit: { geometry: true } }),
+      });
       const nodes = await ctx.tx.hierarchyNode.findMany({ where: { id: { in: bs.map((b) => b.nodeId) } } });
       const byId = new Map(nodes.map((n) => [n.id, n]));
-      return bs
-        .map((b) => this.view(b, byId.get(b.nodeId)!))
+      const items = bs
+        .map((b) => ({
+          ...this.meta(b, byId.get(b.nodeId)!),
+          geometry: withGeometry ? ((b).geometry as AreaGeometry) : null,
+        }))
         .sort((a, b) => (a.nodeCode < b.nodeCode ? -1 : a.nodeCode > b.nodeCode ? 1 : 0));
+      return { items, total };
     });
+  }
+
+  /** KML text → placemarks, parsed off the event loop (security H3); parser errors → 400 KML_INVALID. */
+  private async kml(text: string, path: string): Promise<KmlPlacemark[]> {
+    try {
+      return await runParse({ op: 'kml', text }, { timeoutMs: 10_000 });
+    } catch (e) {
+      if (e instanceof ParseWorkerError)
+        throw invalid('The KML could not be read', [
+          { path, code: e.code === 'PARSE_TIMEOUT' ? 'PARSE_TIMEOUT' : 'KML_INVALID', params: { reason: e.message } },
+        ]);
+      throw e;
+    }
   }
 
   private async maxVertices(tx: Tx, tenantId: string): Promise<number> {
@@ -126,11 +162,15 @@ export class TerritoryGeoService {
   }
 
   /** GeoJSON / KML / drawn input → one validated area (400 INVALID_GEOMETRY with the issues). */
-  private parseInput(input: { format: string; geometry?: unknown; kml?: string }, maxVertices: number) {
+  private parseInput(
+    input: { format: string; geometry?: unknown; kml?: string },
+    maxVertices: number,
+    placemarks: KmlPlacemark[] | null,
+  ) {
     let raw: unknown = input.geometry;
     if (input.format === 'KML') {
-      if (!input.kml) throw invalid('KML text is required', [{ path: 'kml', code: 'REQUIRED' }]);
-      const pms = parseKml(input.kml);
+      if (!input.kml || !placemarks) throw invalid('KML text is required', [{ path: 'kml', code: 'REQUIRED' }]);
+      const pms = placemarks.filter((p) => p.geometry !== null);
       if (pms.length !== 1)
         throw invalid('One placemark with a polygon expected', [
           { path: 'kml', code: 'ONE_FEATURE_EXPECTED', params: { features: pms.length } },
@@ -161,14 +201,18 @@ export class TerritoryGeoService {
         SELECT b.node_id::text, n.code FROM territory_boundaries b JOIN hierarchy_nodes n ON n.id = b.node_id
          WHERE n.parent_id = ${node.parentId}::uuid AND n.id <> ${node.id}::uuid AND b.deleted_at IS NULL AND n.deleted_at IS NULL
            AND b.min_lat <= ${box.maxLat} AND b.max_lat >= ${box.minLat} AND b.min_lng <= ${box.maxLng} AND b.max_lng >= ${box.minLng}`;
+      // one query for every candidate sibling (review L2: no N+1); edge crossings + containment (not vertices only)
+      const geoms = sibs.length
+        ? await tx.territoryBoundary.findMany({
+            where: { nodeId: { in: sibs.map((x) => x.node_id) }, deletedAt: null },
+            select: { nodeId: true, geometry: true },
+          })
+        : [];
+      const byNode = new Map(geoms.map((x) => [x.nodeId, x.geometry as unknown as AreaGeometry]));
       for (const s of sibs) {
-        const sb = await tx.territoryBoundary.findFirstOrThrow({ where: { nodeId: s.node_id, deletedAt: null } });
-        const sg = sb.geometry as AreaGeometry;
-        const spts = sg.type === 'Polygon' ? sg.coordinates[0]! : sg.coordinates.flatMap((p) => p[0]!);
-        const hit =
-          pts.some(([lng, lat]) => pointInGeometry(lat, lng, sg) && !onBoundaryOnly(lat, lng, sg)) ||
-          spts.some(([lng, lat]) => pointInGeometry(lat, lng, g) && !onBoundaryOnly(lat, lng, g));
-        if (hit) out.push({ code: 'OVERLAPS_SIBLING', params: { nodeId: s.node_id, code: s.code } });
+        const sg = byNode.get(s.node_id);
+        if (sg && geometriesOverlap(g, sg))
+          out.push({ code: 'OVERLAPS_SIBLING', params: { nodeId: s.node_id, code: s.code } });
       }
     }
     return out;
@@ -194,7 +238,7 @@ export class TerritoryGeoService {
     const data = {
       geometry: g as unknown as Prisma.InputJsonValue,
       source,
-      vertexCount: vertexCountOf(g),
+      vertexCount: vertexCount(g),
       areaKm2: areaKm2(g),
       ...b,
       updatedBy: auth.userId,
@@ -219,10 +263,11 @@ export class TerritoryGeoService {
     return { saved, before: cur };
   }
 
-  putBoundary(auth: AuthContext, nodeId: string, input: In<typeof BoundaryPutRequest>) {
+  async putBoundary(auth: AuthContext, nodeId: string, input: In<typeof BoundaryPutRequest>) {
+    const placemarks = input.format === 'KML' && input.kml ? await this.kml(input.kml, 'kml') : null;
     return this.hierarchy.run(auth, async (ctx) => {
       const node = await this.territoryNode(ctx, nodeId, true);
-      const g = this.parseInput(input, await this.maxVertices(ctx.tx, auth.tenantId));
+      const g = this.parseInput(input, await this.maxVertices(ctx.tx, auth.tenantId), placemarks);
       const { saved, before } = await this.saveIn(ctx, node, g, input.format, input.version, input.reason);
       const warnings = await this.warnings(ctx.tx, node, g);
       await this.changed(
@@ -301,16 +346,17 @@ export class TerritoryGeoService {
    * or name; invalid shapes, unknown or out-of-scope nodes are reported per item; valid ones are saved (dryRun = check
    * only). Synchronous (≤ 500 features).
    */
-  importBoundaries(auth: AuthContext, input: In<typeof BoundaryImportRequest>) {
+  async importBoundaries(auth: AuthContext, input: In<typeof BoundaryImportRequest>) {
+    if (input.format === 'KML' && typeof input.content !== 'string')
+      throw invalid('KML text expected', [{ path: 'content', code: 'INVALID' }]);
+    const placemarks = input.format === 'KML' ? await this.kml(input.content as string, 'content') : null;
     return this.hierarchy.run(
       auth,
       async (ctx) => {
         const features: { key: string | null; name: string | null; code: string | null; geometry: unknown }[] = [];
-        if (input.format === 'KML') {
-          if (typeof input.content !== 'string')
-            throw invalid('KML text expected', [{ path: 'content', code: 'INVALID' }]);
-          for (const p of parseKml(input.content))
-            features.push({ key: null, name: p.name, code: p.code, geometry: p.geometry });
+        if (placemarks) {
+          // Placemarks without a polygon are reported per item (NOT_A_POLYGON from normalizeArea), never dropped
+          for (const p of placemarks) features.push({ key: null, name: p.name, code: p.code, geometry: p.geometry });
         } else {
           let c = input.content;
           if (typeof c === 'string') {
@@ -342,8 +388,18 @@ export class TerritoryGeoService {
           ]);
         const max = await this.maxVertices(ctx.tx, auth.tenantId);
         const v = this.hierarchy.visible(auth, PERM.boundaryManage);
-        const nodes = await ctx.tx.hierarchyNode.findMany({ where: { treeKey: TERRITORY_TREE, deletedAt: null } });
-        const byKey = new Map(nodes.map((n) => [(input.matchBy === 'code' ? n.code : n.name).toLowerCase(), n]));
+        // Only nodes inside the caller's scope are candidates (security L2: out-of-scope = NODE_NOT_FOUND)
+        const visibleIds = await ctx.tx.$queryRaw<{ id: string }[]>`
+          SELECT n.id::text FROM hierarchy_nodes n
+           WHERE n.tree_key = ${TERRITORY_TREE} AND n.deleted_at IS NULL
+             AND ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`n.id`)}`;
+        const nodes = await ctx.tx.hierarchyNode.findMany({ where: { id: { in: visibleIds.map((r) => r.id) } } });
+        // Review L1: a key shared by several nodes (names repeat) is AMBIGUOUS_KEY, never an arbitrary pick
+        const byKey = new Map<string, HierarchyNode | null>();
+        for (const n of nodes) {
+          const k = (input.matchBy === 'code' ? n.code : n.name).toLowerCase();
+          byKey.set(k, byKey.has(k) ? null : n);
+        }
         const seen = new Set<string>();
         const items = [];
         let saved = 0;
@@ -352,9 +408,8 @@ export class TerritoryGeoService {
           const issues: { code: string; params: Record<string, unknown> }[] = [];
           const node = key ? byKey.get(key.toLowerCase()) : undefined;
           if (!key) issues.push({ code: 'KEY_MISSING', params: { matchBy: input.matchBy } });
+          else if (node === null) issues.push({ code: 'AMBIGUOUS_KEY', params: { key } });
           else if (!node) issues.push({ code: 'NODE_NOT_FOUND', params: { key } });
-          else if (!(await this.scope.isNodeVisible(ctx.tx, v, TERRITORY_TREE, node.id)))
-            issues.push({ code: 'OUT_OF_SCOPE', params: { key } });
           else if (seen.has(node.id)) issues.push({ code: 'DUPLICATE_IN_FILE', params: { key } });
           const { geometry, issues: gi } = normalizeArea(f.geometry, max);
           issues.push(...gi.map((i: GeoIssue) => ({ code: i.code, params: i.params ?? {} })));
@@ -705,19 +760,6 @@ export function geofenceContains(
   if (!inBBox(g, lat, lng)) return false;
   if (g.shape === 'CIRCLE') return distanceM(lat, lng, g.centerLat!, g.centerLng!) <= g.radiusM!;
   return pointInGeometry(lat, lng, g.geometry as AreaGeometry);
-}
-
-function vertexCountOf(g: AreaGeometry) {
-  return (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).reduce(
-    (n, p) => n + p.reduce((m, r) => m + Math.max(0, r.length - 1), 0),
-    0,
-  );
-}
-
-/** A vertex lying exactly on the other shape's edge is not an overlap (shared borders of neighbours). */
-function onBoundaryOnly(lat: number, lng: number, g: AreaGeometry): boolean {
-  const eps = 1e-9;
-  return [lat + eps, lat - eps].some((y) => [lng + eps, lng - eps].some((x) => !pointInGeometry(y, x, g)));
 }
 
 export { overlaps as bboxOverlaps };

@@ -61,8 +61,13 @@ export const SyncPushResult = z
           .object({
             permission: z.string().optional(),
             reason: z.string().optional(),
-            /** Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[] }) */
+            /**
+             * Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[], outOfScope }).
+             * Review fix H1 (§11.8): out-of-scope candidates have id / name / code / distanceM / score null.
+             */
             candidates: z.array(z.record(z.string(), z.unknown())).optional(),
+            /** Number of redacted (out-of-scope) candidates */
+            hiddenMatches: z.number().int().optional(),
             /** Phase 7: VALIDATION_FAILED field issues ({ path, code, params }) */
             issues: z.array(z.record(z.string(), z.unknown())).optional(),
             field: z.string().optional(),

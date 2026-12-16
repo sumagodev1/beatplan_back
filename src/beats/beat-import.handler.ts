@@ -1,3 +1,4 @@
+import { isUniqueViolation } from '../common/prisma-errors.js';
 import { Injectable } from '@nestjs/common';
 import { dayToDate } from '../common/dates.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -149,7 +150,7 @@ export class BeatImportHandler implements ImportHandler<State> {
 
   async prepare(ctx: ImportCtx): Promise<State> {
     const tx = ctx.tx;
-    const [beats, members, customers, nodes, users, frequency, priority] = await Promise.all([
+    const [beats, members, customers, nodes, users, frequency, priority, earlier] = await Promise.all([
       tx.beat.findMany({ where: { deletedAt: null }, select: { id: true, code: true } }),
       tx.beatCustomer.findMany({ select: { beatId: true, customerId: true, sequence: true } }),
       tx.$queryRaw<{ id: string; code: string }[]>`
@@ -164,6 +165,10 @@ export class BeatImportHandler implements ImportHandler<State> {
          WHERE u.status = 'ACTIVE' AND u.employee_code IS NOT NULL AND ${this.scope.sql(ctx.visible, Prisma.sql`u.id`)}`,
       this.masters.activeCodes(tx, 'visit_frequency'),
       this.masters.activeCodes(tx, 'priority'),
+      tx.$queryRaw<{ key: string; row_no: number }[]>`
+        SELECT row_key AS key, min(row_no)::int AS row_no FROM import_rows
+         WHERE job_id = ${ctx.jobId}::uuid AND row_key IS NOT NULL AND status <> 'PENDING'
+         GROUP BY row_key`,
     ]);
     const byBeat = new Map<string, BeatRef>();
     for (const b of beats) byBeat.set(upper(b.code), { id: b.id, code: b.code, nextSeq: 1, members: new Map() });
@@ -181,7 +186,8 @@ export class BeatImportHandler implements ImportHandler<State> {
       users: new Map(users.map((u) => [upper(u.code), u.id])),
       frequency: new Set(frequency ?? []),
       priority: new Set(priority ?? []),
-      seen: new Map(),
+      // review L7: rows processed by an earlier (crashed) run of this pass keep their in-file duplicate check
+      seen: new Map(earlier.map((x) => [x.key, x.row_no])),
       seqSeen: new Map(),
       named: new Set(),
     };
@@ -275,112 +281,50 @@ export class BeatImportHandler implements ImportHandler<State> {
       touched.set(b.id, t);
       return t;
     };
+    let sp = 0;
     for (const r of rows) {
       const { n } = this.normalize(s, r);
       if (!n) continue;
-      let b = s.beats.get(n.beat);
-      let status: AppliedRow['status'] = 'UNCHANGED';
-      if (!b) {
-        if (!n.beatName) {
-          out.push({
-            rowNo: r.rowNo,
-            status: 'FAILED',
-            errors: [err('beat_name', 'REQUIRED', 'A new beat needs a name')],
-          });
-          continue;
+      // Review H3: each row in its own savepoint — a unique conflict (a beat code or a sequence taken meanwhile through
+      // the API) fails THAT row; the in-memory state (beats, members, next sequence) changes only after RELEASE.
+      const name = `beat_row${sp++}`;
+      await tx.$executeRawUnsafe(`SAVEPOINT ${name}`);
+      try {
+        const res = await this.applyRow(ctx, s, r, n);
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`);
+        if (res.commit) {
+          const { beat, created, member, change } = res.commit;
+          if (created) s.beats.set(n.beat, beat);
+          if (member) {
+            beat.members.set(member.customerId, member.sequence);
+            beat.nextSeq = Math.max(beat.nextSeq, member.sequence + 1);
+          }
+          const t = touch(beat);
+          t.created ||= change.created;
+          t.added.push(...change.added);
+          t.moved.push(...change.moved);
+          t.fields.push(...change.fields);
+          t.assigned.push(...change.assigned);
         }
-        const created = await tx.beat.create({
-          data: {
-            tenantId: ctx.tenantId,
-            code: n.beat,
-            name: n.beatName,
-            territoryNodeId: n.territoryNodeId,
-            preferredDays: n.preferredDays ?? [],
-            frequency: n.frequency,
-            priority: n.priority,
-            createdBy: ctx.actor.userId,
-            updatedBy: ctx.actor.userId,
-          },
+        out.push(res.row);
+      } catch (e) {
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`);
+        if (!isUniqueViolation(e)) throw e;
+        const msg = (e as { message?: unknown }).message;
+        const text =
+          (typeof msg === 'string' ? msg : '') + JSON.stringify((e as { meta?: unknown }).meta ?? {});
+        out.push({
+          rowNo: r.rowNo,
+          status: 'FAILED',
+          errors: [
+            /sequence/i.test(text)
+              ? err('sequence', 'SEQUENCE_TAKEN', 'This sequence was taken on the beat meanwhile; import again')
+              : /beats_code/i.test(text)
+                ? err('beat_code', 'DUPLICATE', 'A beat with this code was created meanwhile; import again')
+                : err(null, 'DUPLICATE', 'Changed meanwhile; import again'),
+          ],
         });
-        b = { id: created.id, code: created.code, nextSeq: 1, members: new Map() };
-        s.beats.set(n.beat, b);
-        touch(b).created = true;
-        status = 'CREATED';
-      } else {
-        // beat cells: changed, non-empty ones only
-        const cur = await tx.beat.findUniqueOrThrow({ where: { id: b.id } });
-        const data: Prisma.BeatUpdateInput = {};
-        if (n.beatName && n.beatName !== cur.name) data.name = n.beatName;
-        if (n.territoryNodeId && n.territoryNodeId !== cur.territoryNodeId) data.territoryNodeId = n.territoryNodeId;
-        if (n.preferredDays && JSON.stringify(n.preferredDays) !== JSON.stringify(cur.preferredDays))
-          data.preferredDays = n.preferredDays;
-        if (n.frequency && n.frequency !== cur.frequency) data.frequency = n.frequency;
-        if (n.priority && n.priority !== cur.priority) data.priority = n.priority;
-        if (Object.keys(data).length) {
-          await tx.beat.update({ where: { id: b.id }, data: { ...data, updatedAt: new Date() } });
-          touch(b).fields.push(...Object.keys(data));
-          status = 'UPDATED';
-        }
       }
-      // membership
-      const had = b.members.get(n.customerId);
-      const wanted = n.sequence ?? had ?? b.nextSeq;
-      if (had === undefined || had !== wanted) {
-        const holder = [...b.members.entries()].find(([cid, seq]) => seq === wanted && cid !== n.customerId);
-        if (holder) {
-          out.push({
-            rowNo: r.rowNo,
-            status: 'FAILED',
-            entityId: b.id,
-            errors: [err('sequence', 'SEQUENCE_TAKEN', `Sequence ${wanted} is already used on this beat`)],
-          });
-          continue;
-        }
-        if (had === undefined) {
-          await tx.beatCustomer.create({
-            data: {
-              tenantId: ctx.tenantId,
-              beatId: b.id,
-              customerId: n.customerId,
-              sequence: wanted,
-              addedBy: ctx.actor.userId,
-            },
-          });
-          touch(b).added.push(n.customerId);
-        } else {
-          await tx.beatCustomer.updateMany({
-            where: { beatId: b.id, customerId: n.customerId },
-            data: { sequence: wanted },
-          });
-          touch(b).moved.push(n.customerId);
-        }
-        b.members.set(n.customerId, wanted);
-        b.nextSeq = Math.max(b.nextSeq, wanted + 1);
-        if (status === 'UNCHANGED') status = 'UPDATED';
-      }
-      // assignment
-      if (n.userId) {
-        const [running] = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id::text FROM beat_assignments WHERE beat_id = ${b.id}::uuid AND user_id = ${n.userId}::uuid
-             AND (effective_to IS NULL OR effective_to >= ${ctx.today}::date)
-             AND effective_to IS DISTINCT FROM effective_from - 1 LIMIT 1`;
-        if (!running) {
-          await tx.beatAssignment.create({
-            data: {
-              tenantId: ctx.tenantId,
-              beatId: b.id,
-              kind: 'USER',
-              userId: n.userId,
-              effectiveFrom: dayToDate(ctx.today),
-              reason: `Import ${ctx.jobId}`,
-              createdBy: ctx.actor.userId,
-            },
-          });
-          touch(b).assigned.push(n.userId);
-          if (status === 'UNCHANGED') status = 'UPDATED';
-        }
-      }
-      out.push({ rowNo: r.rowNo, status, entityId: b.id });
     }
     // one version bump + history row + audit row per touched beat
     for (const [beatId, t] of touched) {
@@ -414,5 +358,133 @@ export class BeatImportHandler implements ImportHandler<State> {
       });
     }
     return out;
+  }
+
+  /** One row's writes (inside the caller's savepoint); state changes are returned, applied by the caller. */
+  private async applyRow(
+    ctx: ImportCtx,
+    s: State,
+    r: RawRow,
+    n: Norm,
+  ): Promise<{
+    row: AppliedRow;
+    commit: {
+      beat: BeatRef;
+      created: boolean;
+      member: { customerId: string; sequence: number } | null;
+      change: { created: boolean; added: string[]; moved: string[]; fields: string[]; assigned: string[] };
+    } | null;
+  }> {
+    const tx = ctx.tx;
+    const change = {
+      created: false,
+      added: [] as string[],
+      moved: [] as string[],
+      fields: [] as string[],
+      assigned: [] as string[],
+    };
+    let b = s.beats.get(n.beat);
+    let created = false;
+    let status: AppliedRow['status'] = 'UNCHANGED';
+    if (!b) {
+      if (!n.beatName)
+        return {
+          row: { rowNo: r.rowNo, status: 'FAILED', errors: [err('beat_name', 'REQUIRED', 'A new beat needs a name')] },
+          commit: null,
+        };
+      const row = await tx.beat.create({
+        data: {
+          tenantId: ctx.tenantId,
+          code: n.beat,
+          name: n.beatName,
+          territoryNodeId: n.territoryNodeId,
+          preferredDays: n.preferredDays ?? [],
+          frequency: n.frequency,
+          priority: n.priority,
+          createdBy: ctx.actor.userId,
+          updatedBy: ctx.actor.userId,
+        },
+      });
+      b = { id: row.id, code: row.code, nextSeq: 1, members: new Map() };
+      created = true;
+      change.created = true;
+      status = 'CREATED';
+    } else {
+      // beat cells: changed, non-empty ones only
+      const cur = await tx.beat.findUniqueOrThrow({ where: { id: b.id } });
+      const data: Prisma.BeatUpdateInput = {};
+      if (n.beatName && n.beatName !== cur.name) data.name = n.beatName;
+      if (n.territoryNodeId && n.territoryNodeId !== cur.territoryNodeId) data.territoryNodeId = n.territoryNodeId;
+      if (n.preferredDays && JSON.stringify(n.preferredDays) !== JSON.stringify(cur.preferredDays))
+        data.preferredDays = n.preferredDays;
+      if (n.frequency && n.frequency !== cur.frequency) data.frequency = n.frequency;
+      if (n.priority && n.priority !== cur.priority) data.priority = n.priority;
+      if (Object.keys(data).length) {
+        await tx.beat.update({ where: { id: b.id }, data: { ...data, updatedAt: new Date() } });
+        change.fields.push(...Object.keys(data));
+        status = 'UPDATED';
+      }
+    }
+    // membership
+    let member: { customerId: string; sequence: number } | null = null;
+    const had = b.members.get(n.customerId);
+    const wanted = n.sequence ?? had ?? b.nextSeq;
+    if (had === undefined || had !== wanted) {
+      const holder = [...b.members.entries()].find(([cid, seq]) => seq === wanted && cid !== n.customerId);
+      if (holder)
+        return {
+          row: {
+            rowNo: r.rowNo,
+            status: 'FAILED',
+            entityId: b.id,
+            errors: [err('sequence', 'SEQUENCE_TAKEN', `Sequence ${wanted} is already used on this beat`)],
+          },
+          // a beat created by this row still exists (its first member failed): keep it in the state
+          commit: created ? { beat: b, created, member: null, change } : null,
+        };
+      if (had === undefined) {
+        await tx.beatCustomer.create({
+          data: {
+            tenantId: ctx.tenantId,
+            beatId: b.id,
+            customerId: n.customerId,
+            sequence: wanted,
+            addedBy: ctx.actor.userId,
+          },
+        });
+        change.added.push(n.customerId);
+      } else {
+        await tx.beatCustomer.updateMany({
+          where: { beatId: b.id, customerId: n.customerId },
+          data: { sequence: wanted },
+        });
+        change.moved.push(n.customerId);
+      }
+      member = { customerId: n.customerId, sequence: wanted };
+      if (status === 'UNCHANGED') status = 'UPDATED';
+    }
+    // assignment
+    if (n.userId) {
+      const [running] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id::text FROM beat_assignments WHERE beat_id = ${b.id}::uuid AND user_id = ${n.userId}::uuid
+           AND (effective_to IS NULL OR effective_to >= ${ctx.today}::date)
+           AND effective_to IS DISTINCT FROM effective_from - 1 LIMIT 1`;
+      if (!running) {
+        await tx.beatAssignment.create({
+          data: {
+            tenantId: ctx.tenantId,
+            beatId: b.id,
+            kind: 'USER',
+            userId: n.userId,
+            effectiveFrom: dayToDate(ctx.today),
+            reason: `Import ${ctx.jobId}`,
+            createdBy: ctx.actor.userId,
+          },
+        });
+        change.assigned.push(n.userId);
+        if (status === 'UNCHANGED') status = 'UPDATED';
+      }
+    }
+    return { row: { rowNo: r.rowNo, status, entityId: b.id }, commit: { beat: b, created, member, change } };
   }
 }

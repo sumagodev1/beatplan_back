@@ -1,10 +1,12 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { attrOf, scanXml, XmlScanError, xmlDecode } from '../common/parse-worker/xml-scan.js';
 
 /**
  * Minimal OOXML spreadsheet reader / writer (DECISIONS_LOG 2026-12-16 "XLSX parsing"): fflate (pure JS zip) plus a
  * small reader of the FIRST worksheet — shared strings, inline strings, numbers, booleans, formulas' cached values.
  * No styles: dates typed in Excel arrive as serial numbers and the import columns accept them (excelSerialToDay).
- * Limits protect the API: the uncompressed size of the parts read and the number of rows / columns.
+ * Limits protect the API: the uncompressed size of the parts read and the number of rows / columns. The XML is read
+ * with a linear tokenizer (common/parse-worker/xml-scan.ts); unbalanced or mismatched tags → XLSX_INVALID.
  */
 export class XlsxError extends Error {
   constructor(
@@ -16,14 +18,8 @@ export class XlsxError extends Error {
   }
 }
 
-const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-export function xmlDecode(s: string): string {
-  return s.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_m, e: string) => {
-    if (e.startsWith('#x')) return String.fromCodePoint(parseInt(e.slice(2), 16));
-    if (e.startsWith('#')) return String.fromCodePoint(Number(e.slice(1)));
-    return ENTITY[e] ?? '';
-  });
-}
+export { xmlDecode };
+
 const xmlEncode = (s: string) =>
   s
     .replace(/&/g, '&amp;')
@@ -33,15 +29,6 @@ const xmlEncode = (s: string) =>
     // XML 1.0 forbids most control characters
     // eslint-disable-next-line no-control-regex -- stripping the control characters is the point
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
-
-/** Text of every <t> inside a fragment (rich text runs are concatenated; phonetic runs are skipped). */
-function textOf(fragment: string): string {
-  const noPhonetic = fragment.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '');
-  let out = '';
-  for (const m of noPhonetic.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>|<t(?:\s[^>]*)?\/>/g))
-    out += xmlDecode(m[1] ?? '');
-  return out;
-}
 
 /** Column index (0-based) of a cell reference like "AB12". */
 export function columnIndex(ref: string): number {
@@ -59,25 +46,77 @@ export function columnName(i: number): string {
   return s;
 }
 
+const invalid = () => new XlsxError('XLSX_INVALID', 'The file is not a valid .xlsx workbook');
+
+/** Runs the linear scanner; malformed XML (unbalanced / mismatched tags, DTDs) → XLSX_INVALID. */
+function scan(xml: string, h: Parameters<typeof scanXml>[1]): void {
+  try {
+    scanXml(xml, h);
+  } catch (e) {
+    if (e instanceof XmlScanError) throw invalid();
+    throw e;
+  }
+}
+
+/** Worksheet part of the FIRST sheet: workbook.xml's first <sheet r:id> resolved through the relationships part. */
 function sheetPath(files: Record<string, Uint8Array>): string | null {
   const wb = files['xl/workbook.xml'];
   const rels = files['xl/_rels/workbook.xml.rels'];
   if (wb && rels) {
-    const first = /<sheet\b[^>]*\br:id="([^"]+)"/.exec(strFromU8(wb));
-    if (first) {
-      const rel = new RegExp(`<Relationship\\b[^>]*\\bId="${first[1]}"[^>]*>`).exec(strFromU8(rels));
-      const target = rel && /\bTarget="([^"]+)"/.exec(rel[0]);
-      if (target) {
-        const t = target[1]!.replace(/^\//, '');
-        const p = t.startsWith('xl/') ? t : `xl/${t}`;
-        if (files[p]) return p;
-      }
+    let rid: string | null = null;
+    scan(strFromU8(wb), {
+      open(name, attrs) {
+        if (rid === null && name === 'sheet') rid = attrOf(attrs, 'r:id') ?? '';
+      },
+    });
+    let target: string | null = null;
+    if (rid)
+      scan(strFromU8(rels), {
+        open(name, attrs) {
+          // plain string comparison: the id is data, never a pattern (review L4)
+          if (target === null && name === 'Relationship' && attrOf(attrs, 'Id') === rid)
+            target = attrOf(attrs, 'Target');
+        },
+      });
+    if (target) {
+      const t = (target as string).replace(/^\//, '');
+      const p = t.startsWith('xl/') ? t : `xl/${t}`;
+      if (files[p]) return p;
     }
   }
   const sheets = Object.keys(files)
     .filter((k) => /^xl\/worksheets\/[^/]+\.xml$/.test(k))
     .sort();
   return sheets[0] ?? null;
+}
+
+/** Shared strings: the text of every <t> of each <si> (rich-text runs concatenated, phonetic <rPh> runs skipped). */
+function sharedStrings(xml: string): string[] {
+  const out: string[] = [];
+  let cur: string[] | null = null;
+  let inT = false;
+  let rph = 0;
+  scan(xml, {
+    open(name, _a, self) {
+      if (name === 'si') {
+        if (cur) throw invalid();
+        if (self) out.push('');
+        else cur = [];
+      } else if (name === 'rPh' && !self) rph++;
+      else if (name === 't' && !self && cur && !rph) inT = true;
+    },
+    close(name) {
+      if (name === 'si' && cur) {
+        out.push(cur.join(''));
+        cur = null;
+      } else if (name === 'rPh') rph = Math.max(0, rph - 1);
+      else if (name === 't') inT = false;
+    },
+    text(raw, cdata) {
+      if (inT && cur) cur.push(cdata ? raw : xmlDecode(raw));
+    },
+  });
+  return out;
 }
 
 /** Rows of the first worksheet as strings (missing cells = ''), trailing empty rows dropped. */
@@ -87,7 +126,8 @@ export function readXlsx(
 ): string[][] {
   const maxRows = opts.maxRows ?? 100_000;
   const maxCols = opts.maxCols ?? 200;
-  const maxBytes = opts.maxBytes ?? 200 * 1024 * 1024;
+  // Uncompressed parts read: proportional to the row cap (≈ 2 KB per row + 1 MB of overhead), never above 64 MB.
+  const maxBytes = opts.maxBytes ?? Math.min(64 * 1024 * 1024, 2048 * (maxRows + 1) + 1024 * 1024);
   let files: Record<string, Uint8Array>;
   let total = 0;
   try {
@@ -107,45 +147,91 @@ export function readXlsx(
     });
   } catch (e) {
     if (e instanceof XlsxError) throw e;
-    throw new XlsxError('XLSX_INVALID', 'The file is not a valid .xlsx workbook');
+    throw invalid();
   }
   const path = sheetPath(files);
   if (!path) throw new XlsxError('XLSX_INVALID', 'The workbook has no worksheet');
-  const shared: string[] = [];
   const ss = files['xl/sharedStrings.xml'];
-  if (ss) for (const m of strFromU8(ss).matchAll(/<si>([\s\S]*?)<\/si>|<si\/>/g)) shared.push(textOf(m[1] ?? ''));
+  const shared = ss ? sharedStrings(strFromU8(ss)) : [];
 
-  const xml = strFromU8(files[path]!);
   const rows: string[][] = [];
-  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
-  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
   let rowNo = 0;
-  for (const rm of xml.matchAll(rowRe)) {
-    const r = /\br="(\d+)"/.exec(rm[1]!);
-    rowNo = r ? Number(r[1]) : rowNo + 1;
-    if (rowNo > maxRows + 1) throw new XlsxError('XLSX_TOO_MANY_ROWS', `More than ${maxRows} rows`);
-    const cells: string[] = [];
-    let col = -1;
-    for (const cm of (rm[2] ?? '').matchAll(cellRe)) {
-      const attrs = cm[1]!;
-      const ref = /\br="([A-Z]+)\d*"/.exec(attrs);
-      col = ref ? columnIndex(ref[1]!) : col + 1;
-      if (col >= maxCols) throw new XlsxError('XLSX_TOO_MANY_COLUMNS', `More than ${maxCols} columns`);
-      const type = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? 'n';
-      const body = cm[2] ?? '';
-      const v = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1];
-      let value = '';
-      if (type === 's') value = v !== undefined ? (shared[Number(v)] ?? '') : '';
-      else if (type === 'inlineStr') value = textOf(/<is>([\s\S]*?)<\/is>/.exec(body)?.[1] ?? '');
-      else if (type === 'b') value = v === '1' ? 'TRUE' : v === '0' ? 'FALSE' : '';
-      else if (type === 'e') value = '';
-      else value = v !== undefined ? xmlDecode(v) : '';
-      while (cells.length < col) cells.push('');
-      cells[col] = value;
-    }
+  let cells: string[] | null = null;
+  let col = -1;
+  // current cell
+  let inCell = false;
+  let type = 'n';
+  let v: string[] | null = null; // <v> text
+  let inV = false;
+  let isText: string[] | null = null; // <is><t> text
+  let inIs = false;
+  let inT = false;
+  let rph = 0;
+  const endCell = () => {
+    const vs = v?.join('');
+    let value = '';
+    if (type === 's') value = vs !== undefined ? (shared[Number(vs)] ?? '') : '';
+    else if (type === 'inlineStr') value = isText?.join('') ?? '';
+    else if (type === 'b') value = vs === '1' ? 'TRUE' : vs === '0' ? 'FALSE' : '';
+    else if (type === 'e') value = '';
+    else value = vs ?? '';
+    while (cells!.length < col) cells!.push('');
+    cells![col] = value;
+    inCell = false;
+  };
+  const endRow = () => {
     while (rows.length < rowNo - 1) rows.push([]);
-    rows.push(cells);
-  }
+    rows.push(cells!);
+    cells = null;
+  };
+  scan(strFromU8(files[path]!), {
+    open(name, attrs, self) {
+      if (name === 'row') {
+        if (cells) throw invalid();
+        const r = attrOf(attrs, 'r');
+        rowNo = r && /^\d{1,7}$/.test(r) ? Number(r) : rowNo + 1;
+        if (rowNo <= rows.length) throw invalid(); // rows must ascend
+        if (rowNo > maxRows + 1) throw new XlsxError('XLSX_TOO_MANY_ROWS', `More than ${maxRows} rows`);
+        cells = [];
+        col = -1;
+        if (self) endRow();
+      } else if (name === 'c') {
+        if (!cells || inCell) throw invalid();
+        const ref = attrOf(attrs, 'r');
+        const letters = ref ? /^([A-Z]{1,3})\d*$/.exec(ref)?.[1] : undefined;
+        col = letters ? columnIndex(letters) : col + 1;
+        if (col >= maxCols) throw new XlsxError('XLSX_TOO_MANY_COLUMNS', `More than ${maxCols} columns`);
+        type = attrOf(attrs, 't') ?? 'n';
+        v = null;
+        isText = null;
+        inCell = true;
+        if (self) endCell();
+      } else if (inCell && !self) {
+        if (name === 'v') {
+          inV = true;
+          v = [];
+        } else if (name === 'is') {
+          inIs = true;
+          isText = [];
+        } else if (name === 'rPh') rph++;
+        else if (name === 't' && inIs && !rph) inT = true;
+      }
+    },
+    close(name) {
+      if (name === 'row' && cells) endRow();
+      else if (name === 'c' && inCell) endCell();
+      else if (name === 'v') inV = false;
+      else if (name === 'is') inIs = false;
+      else if (name === 'rPh') rph = Math.max(0, rph - 1);
+      else if (name === 't') inT = false;
+    },
+    text(raw, cdata) {
+      if (!inCell) return;
+      const t = cdata ? raw : xmlDecode(raw);
+      if (inV) v!.push(t);
+      else if (inT) isText!.push(t);
+    },
+  });
   while (rows.length && rows[rows.length - 1]!.every((c) => c.trim() === '')) rows.pop();
   return rows;
 }

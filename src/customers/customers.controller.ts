@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, Res } 
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, SkipDevice } from '../common/decorators/route-flags.js';
+import { Idempotent, ProbeThrottle, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -19,7 +19,7 @@ import {
 } from '../contracts/customers.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { authzOf } from '../rbac/assert-permission.js';
-import { RequirePermissions } from '../rbac/decorators.js';
+import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
@@ -68,8 +68,14 @@ export class CustomersController {
 
   @Post('duplicates/check')
   @HttpCode(200)
-  @RequirePermissions(PERM.customerView)
-  @ApiOperation({ summary: 'Duplicate candidates for a draft customer (same rules as create; nothing is stored)' })
+  // Security H1: a create / edit aid, not a search — create or edit permission, rate-limited per session
+  @RequireAnyPermission(PERM.customerCreate, PERM.customerEdit)
+  @ProbeThrottle()
+  @ApiOperation({
+    summary:
+      'Duplicate candidates for a draft customer (same rules as create; nothing is stored). Candidates outside the ' +
+      'caller’s customer scope are redacted (outOfScope: true, only matchedOn). Rate-limited (PROBE_RATE_LIMIT_*).',
+  })
   @ApiZodBody('DuplicateCheckRequest')
   @ApiEnvelope('DuplicateCheckResult')
   check(@Auth() auth: AuthContext, @Body() body: unknown) {
@@ -156,7 +162,7 @@ export class CustomersController {
   @ApiOperation({ summary: 'Customer 360: profile, visits (recent / upcoming), linked records, assignments, timeline' })
   @ApiEnvelope('Customer360')
   view360(@Auth() auth: AuthContext, @Req() req: Request, @Param('id') id: string) {
-    return this.s.view360(auth, authzOf(req).permissions, uuidParam(id));
+    return this.s.view360(auth, authzOf(req), uuidParam(id));
   }
 
   @Get(':id/history')

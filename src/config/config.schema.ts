@@ -113,6 +113,9 @@ export const ConfigSchema = z
     /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
     REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
+    /** Per session + IP limit of scope-probing searches (duplicate check, security review H1). */
+    PROBE_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+    PROBE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
     /**
      * A refresh token presented again within this many seconds of its first use, while the token it produced was never
      * used, is treated as a retried lost response (new sibling pair) instead of token theft (contract C5).

@@ -28,7 +28,9 @@ export const TerritoryBoundary = z
     updatedAt: z.string(),
   })
   .meta({ id: 'TerritoryBoundary' });
-export const TerritoryBoundaryList = z.array(TerritoryBoundary).meta({ id: 'TerritoryBoundaryList' });
+export const TerritoryBoundaryList = z
+  .array(TerritoryBoundary.extend({ geometry: AreaGeometry.nullable() }))
+  .meta({ id: 'TerritoryBoundaryList' });
 
 export const GeoWarning = z
   .object({ code: z.string(), params: z.record(z.string(), z.unknown()) })
@@ -43,7 +45,7 @@ export const BoundaryPutRequest = z
     /** GEOJSON / DRAWN: `geometry` (Polygon, MultiPolygon, or a Feature / FeatureCollection with one); KML: `kml` */
     format: z.enum(['GEOJSON', 'KML', 'DRAWN']),
     geometry: z.unknown().optional(),
-    kml: z.string().max(5_000_000).optional(),
+    kml: z.string().max(1_000_000).optional(),
     /** Current boundary version (omit when the node has none) */
     version: z.number().int().min(1).optional(),
     reason: Reason,
@@ -64,6 +66,13 @@ export const BoundariesQuery = z.object({
     .string()
     .regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/)
     .optional(),
+  /**
+   * Review fix M18 (§11.8): `full` = GeoJSON per item; `none` = metadata only (geometry null). Default: `full` when
+   * `bbox` or `rootNodeId` narrows the query, `none` otherwise.
+   */
+  geometry: z.enum(['full', 'none']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
 });
 
 export const BoundaryImportRequest = z

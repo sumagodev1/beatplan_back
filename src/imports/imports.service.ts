@@ -3,7 +3,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
-import { CsvError, parseCsv } from '../common/export/csv-parse.js';
 import { toCsv } from '../common/export/csv.js';
 import type { ImportKind } from '../contracts/org-setup.js';
 import type { ImportJob as ImportJobRow } from '../generated/prisma/client.js';
@@ -11,32 +10,11 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { IMPORT_HANDLERS, type ImportHandler } from './import-handler.js';
 import { ImportRunner } from './import-runner.js';
-import { readXlsx, writeXlsx, XlsxError } from './xlsx.js';
+import { writeXlsx } from './xlsx.js';
+import { ParseWorkerError, runParse, transferableCopy } from '../common/parse-worker/run-parse.js';
+import type { ParsedUpload } from './parse-upload.js';
 
 const ROW_INSERT_CHUNK = 2000;
-
-export type ParsedUpload = { format: 'CSV' | 'XLSX'; header: string[]; rows: string[][] };
-
-/** Detects the format (zip signature = XLSX) and returns the header + data rows as strings. */
-export function parseUpload(buf: Buffer, fileName: string, maxRows: number): ParsedUpload {
-  const isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
-  const bad = (code: string, message: string) => new AppError('VALIDATION_FAILED', message, [{ path: 'file', code }]);
-  try {
-    if (isZip || /\.xlsx$/i.test(fileName)) {
-      if (!isZip) throw bad('XLSX_INVALID', 'The file is not a valid .xlsx workbook');
-      const all = readXlsx(buf, { maxRows });
-      if (!all.length) throw bad('FILE_EMPTY', 'The file is empty');
-      return { format: 'XLSX', header: all[0]!.map((h) => h.trim()), rows: all.slice(1) };
-    }
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
-    const t = parseCsv(text, { maxRows });
-    return { format: 'CSV', header: t.header.map((h) => h.trim()), rows: t.rows };
-  } catch (e) {
-    if (e instanceof CsvError) throw bad(e.code === 'CSV_EMPTY' ? 'FILE_EMPTY' : e.code, e.message);
-    if (e instanceof XlsxError) throw bad(e.code, e.message);
-    throw e;
-  }
-}
 
 /** Template column key of a header cell: the key itself, or any of its labels (case / space insensitive). */
 const norm = (s: string) => s.toLowerCase().replace(/[\s_*-]+/g, '');
@@ -133,7 +111,17 @@ export class ImportsService {
       throw new AppError('VALIDATION_FAILED', 'Send the file as the request body (text/csv or .xlsx)', [
         { path: 'file', code: 'FILE_EMPTY' },
       ]);
-    const parsed = parseUpload(body, q.fileName, h.maxRows);
+    // Parsed in a worker thread with a deadline (security H2): a hostile file never blocks the event loop
+    let parsed: ParsedUpload;
+    try {
+      parsed = await runParse({ op: 'upload', buf: transferableCopy(body), fileName: q.fileName, maxRows: h.maxRows });
+    } catch (e) {
+      if (e instanceof ParseWorkerError)
+        throw new AppError('VALIDATION_FAILED', e.message, [
+          { path: 'file', code: e.code === 'CSV_EMPTY' ? 'FILE_EMPTY' : e.code },
+        ]);
+      throw e;
+    }
     const keys = this.mapHeader(h, parsed.header);
     const rows = parsed.rows
       .map((cells, i) => {
@@ -209,17 +197,35 @@ export class ImportsService {
     return this.prisma.withTenant(auth.tenantId, (tx) => this.view(tx, job));
   }
 
+  /**
+   * Kinds whose jobs of OTHER people the caller may open (security M1): the kind's permission held with ORG scope —
+   * the raw rows may name anyone in the organization (customers, employees' mobiles and e-mails). Everyone else sees
+   * only the jobs they uploaded or committed.
+   */
+  private orgWideKinds(held: (k: string) => boolean): string[] {
+    return [...this.handlers.values()]
+      .filter((h) => held(h.permission) && this.scope.grantOf(h.permission).scope === 'ORG')
+      .map((h) => h.kind as string);
+  }
+
   private async visibleJob(tx: Tx, auth: AuthContext, id: string, held: (k: string) => boolean) {
     const j = await tx.importJob.findFirst({ where: { id } });
-    // Another person's job is visible to holders of the kind's permission (audit / support) — the rows carry the
-    // same data the permission imports anyway.
     if (!j || !held(this.handler(j.kind as ImportKind).permission)) throw new AppError('NOT_FOUND', 'Import not found');
+    const mine = j.createdBy === auth.userId || j.committedBy === auth.userId;
+    if (!mine && !this.orgWideKinds(held).includes(j.kind)) throw new AppError('NOT_FOUND', 'Import not found');
     return j;
   }
 
-  async view(tx: Tx, j: ImportJobRow) {
-    const [user, processed] = await Promise.all([
-      tx.user.findFirst({ where: { id: j.createdBy }, select: { id: true, name: true } }),
+  async view(tx: Tx, j: ImportJobRow, names?: Map<string, string>) {
+    const [user, committer, processed] = await Promise.all([
+      names
+        ? Promise.resolve({ id: j.createdBy, name: names.get(j.createdBy) ?? '' })
+        : tx.user.findFirst({ where: { id: j.createdBy }, select: { id: true, name: true } }),
+      !j.committedBy
+        ? Promise.resolve(null)
+        : names
+          ? Promise.resolve({ id: j.committedBy, name: names.get(j.committedBy) ?? '' })
+          : tx.user.findFirst({ where: { id: j.committedBy }, select: { id: true, name: true } }),
       j.status === 'VALIDATING'
         ? tx.importRow.count({ where: { jobId: j.id, status: { not: 'PENDING' } } })
         : j.status === 'IMPORTING'
@@ -248,6 +254,7 @@ export class ImportsService {
       processedRows: processed,
       error: j.error,
       createdBy: { id: j.createdBy, name: user?.name ?? '' },
+      committedBy: committer ? { id: committer.id, name: committer.name } : null,
       createdAt: j.createdAt.toISOString(),
       startedAt: j.startedAt?.toISOString() ?? null,
       validatedAt: j.validatedAt?.toISOString() ?? null,
@@ -261,8 +268,13 @@ export class ImportsService {
     q: { kind?: ImportKind; page: number; pageSize: number },
   ) {
     const kinds = [...this.handlers.values()].filter((h) => held(h.permission)).map((h) => h.kind as string);
+    const orgWide = this.orgWideKinds(held);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const where = { kind: { in: q.kind ? kinds.filter((k) => k === q.kind) : kinds } };
+      const where = {
+        kind: { in: q.kind ? kinds.filter((k) => k === q.kind) : kinds },
+        // security M1: other people's jobs only for kinds held with ORG scope
+        OR: [{ createdBy: auth.userId }, { committedBy: auth.userId }, { kind: { in: orgWide } }],
+      };
       const [rows, total] = await Promise.all([
         tx.importJob.findMany({
           where,
@@ -272,8 +284,16 @@ export class ImportsService {
         }),
         tx.importJob.count({ where }),
       ]);
+      // review L5: one names query for the page (counts of running jobs stay per job)
+      const uids = [...new Set(rows.flatMap((r) => [r.createdBy, r.committedBy]).filter((x): x is string => !!x))];
+      const names = new Map(
+        (await tx.user.findMany({ where: { id: { in: uids } }, select: { id: true, name: true } })).map((u) => [
+          u.id,
+          u.name,
+        ]),
+      );
       const items = [];
-      for (const r of rows) items.push(await this.view(tx, r));
+      for (const r of rows) items.push(await this.view(tx, r, names));
       return { items, total };
     });
   }
@@ -292,6 +312,15 @@ export class ImportsService {
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await this.visibleJob(tx, auth, id, held);
+      // security L7: raw rows hold personal data — every page read is audited
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'import.rows_viewed',
+        entity: 'import_job',
+        entityId: id,
+        metadata: { status: q.status ?? null, cursor: q.cursor ?? null, limit: q.limit },
+      });
       const rows = await tx.importRow.findMany({
         where: {
           jobId: id,
@@ -306,7 +335,7 @@ export class ImportsService {
         items: page.map((r) => ({
           rowNo: r.rowNo,
           status: r.status as 'PENDING',
-          data: r.data as Record<string, string>,
+          data: publicData(r.data),
           errors: r.errors as { column: string | null; code: string; message: string }[],
           rowKey: r.rowKey,
           entityId: r.entityId,
@@ -324,16 +353,30 @@ export class ImportsService {
         const j = await this.visibleJob(tx, auth, id, held);
         const h = this.handler(j.kind as ImportKind);
         const cols = h.columns.map((c) => c.key);
-        const rows = await tx.importRow.findMany({
-          where: { jobId: id, status: { in: ['INVALID', 'FAILED'] } },
-          orderBy: { rowNo: 'asc' },
-        });
+        // review L5: cursor pages, never every failed row at once
         const lines: (string | number)[][] = [];
-        for (const r of rows) {
-          const data = r.data as Record<string, string>;
-          const errs = r.errors as { column: string | null; code: string; message: string }[];
-          for (const e of errs.length ? errs : [{ column: null, code: r.status, message: '' }])
-            lines.push([r.rowNo, r.rowKey ?? '', e.column ?? '', e.code, e.message, ...cols.map((c) => data[c] ?? '')]);
+        for (let after = 0; ;) {
+          const rows = await tx.importRow.findMany({
+            where: { jobId: id, status: { in: ['INVALID', 'FAILED'] }, rowNo: { gt: after } },
+            orderBy: { rowNo: 'asc' },
+            take: 2000,
+            select: { rowNo: true, rowKey: true, status: true, data: true, errors: true },
+          });
+          for (const r of rows) {
+            const data = r.data as Record<string, string>;
+            const errs = r.errors as { column: string | null; code: string; message: string }[];
+            for (const e of errs.length ? errs : [{ column: null, code: r.status, message: '' }])
+              lines.push([
+                r.rowNo,
+                r.rowKey ?? '',
+                e.column ?? '',
+                e.code,
+                e.message,
+                ...cols.map((c) => data[c] ?? ''),
+              ]);
+          }
+          if (rows.length < 2000) break;
+          after = rows[rows.length - 1]!.rowNo;
         }
         await this.audit.record(tx, {
           tenantId: auth.tenantId,
@@ -356,15 +399,23 @@ export class ImportsService {
   async commit(auth: AuthContext, held: (k: string) => boolean, id: string, partial?: boolean) {
     const job = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const j = await this.visibleJob(tx, auth, id, held);
-      if (j.createdBy !== auth.userId && !held(this.handler(j.kind as ImportKind).permission))
-        throw new AppError('NOT_FOUND', 'Import not found');
+      const o = (j.options ?? {}) as Record<string, unknown>;
+      const grant = this.scope.grantOf(this.handler(j.kind as ImportKind).permission);
       const upd = await tx.importJob.updateMany({
         where: { id, status: 'PREVIEW_READY' },
         data: {
           mode: 'COMMIT',
           status: 'QUEUED',
           ...(partial !== undefined ? { partial } : {}),
-          createdBy: auth.userId,
+          // security L7: the uploader stays created_by; the committer acts for the import pass (its own session)
+          committedBy: auth.userId,
+          options: {
+            ...o,
+            scope: grant.scope,
+            maxDepth: grant.maxDepth,
+            actor: { sessionId: auth.sessionId, tenantCode: auth.tenantCode },
+          },
+          attempt: 0,
           updatedAt: new Date(),
         },
       });
@@ -409,4 +460,9 @@ export class ImportsService {
       return this.view(tx, await tx.importJob.findUniqueOrThrow({ where: { id } }));
     });
   }
+}
+
+/** Row cells as shown to people: enrichment keys (`_…`, e.g. geocoding results) are internal. */
+function publicData(d: unknown): Record<string, string> {
+  return Object.fromEntries(Object.entries((d ?? {}) as Record<string, string>).filter(([k]) => !k.startsWith('_')));
 }

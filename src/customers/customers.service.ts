@@ -17,10 +17,11 @@ import type {
   DuplicateResolveRequest,
   DuplicatesQuery,
 } from '../contracts/customers.js';
-import { entityPermissionKey } from '../entities/entity-permissions.js';
+import { EntityRecordsService } from '../entities/entity-records.service.js';
+import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { writeXlsx } from '../imports/xlsx.js';
+import { runParse } from '../common/parse-worker/run-parse.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -102,6 +103,7 @@ export class CustomersService implements OnModuleInit {
     private readonly writer: CustomerWriter,
     private readonly audit: AuditService,
     private readonly transfer: TransferService,
+    private readonly records: EntityRecordsService,
   ) {}
 
   onModuleInit(): void {
@@ -121,6 +123,8 @@ export class CustomersService implements OnModuleInit {
       actorId: auth.userId,
       source,
       visible: visible ?? this.scope.visible(auth, perm),
+      // What the caller may see by name (duplicate candidates, parent customer): customer.record.view scope
+      see: this.scope.visible(auth, PERM.customerView),
     });
   }
 
@@ -204,8 +208,10 @@ export class CustomersService implements OnModuleInit {
     const [names, contacts, parent, open, beats] = await Promise.all([
       this.names(tx, [c]),
       tx.customerContact.findMany({ where: { customerId: c.id, deletedAt: null }, orderBy: { sortOrder: 'asc' } }),
+      // Security L1: the parent's name only when the parent itself is visible to the caller
       c.parentCustomerId
-        ? tx.customer.findFirst({ where: { id: c.parentCustomerId }, select: { name: true } })
+        ? tx.$queryRaw<{ name: string }[]>`SELECT c.name FROM customers c WHERE c.id = ${c.parentCustomerId}::uuid
+            AND ${ctx.see ? this.scope.customerSql(ctx.see, 'c') : Prisma.sql`TRUE`}`.then((r) => r[0] ?? null)
         : Promise.resolve(null),
       tx.duplicateCandidate.count({
         where: { status: 'OPEN', OR: [{ customerId: c.id }, { candidateId: c.id }] },
@@ -462,7 +468,7 @@ export class CustomersService implements OnModuleInit {
     });
   }
 
-  async view360(auth: AuthContext, authzPermissions: ReadonlySet<string>, id: string) {
+  async view360(auth: AuthContext, authz: EffectiveAuthz, id: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.load(tx, auth, id, PERM.customerView);
       const ctx = await this.ctx(tx, auth, PERM.customerView);
@@ -501,6 +507,17 @@ export class CustomersService implements OnModuleInit {
             })
           : Promise.resolve([]),
       ]);
+      // Security L6: linked records need entity.<key>.view AND the record inside that permission's scope
+      const seen = new Set<string>();
+      for (const key of new Set(records.map((r) => r.entityKey)))
+        for (const x of await this.records.visibleTargets(
+          tx,
+          auth,
+          authz,
+          key,
+          records.filter((r) => r.entityKey === key).map((r) => r.id),
+        ))
+          seen.add(x);
       const uname = new Map(users.map((u) => [u.id, u.name]));
       const nname = new Map(nodes.map((n) => [n.id, n.name]));
       const lite = (v: (typeof recent)[number]) => ({
@@ -536,7 +553,7 @@ export class CustomersService implements OnModuleInit {
         visits: { recent: recent.map(lite), upcoming: upcoming.map(lite), total },
         // Linked records the caller may see (entity.<key>.view)
         records: records
-          .filter((r) => authzPermissions.has(entityPermissionKey(r.entityKey, 'view')))
+          .filter((r) => seen.has(r.id))
           .map((r) => ({ entityKey: r.entityKey, id: r.id, title: r.title, state: r.stateKey })),
         assignments: assignments.map((a) => ({
           id: a.id,
@@ -556,10 +573,14 @@ export class CustomersService implements OnModuleInit {
 
   // ───────────────────────────── duplicates ─────────────────────────────
 
+  /** Same match as create / edit; candidates outside the caller's view scope are redacted (security H1). */
   async checkDuplicates(auth: AuthContext, body: In<typeof DuplicateCheckRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const ctx = await this.ctx(tx, auth, PERM.customerView);
-      return { candidates: await this.writer.candidates(tx, ctx, body), rules: ctx.rules };
+      // An `id` names the customer being edited: it must be one the caller can see (no probing by id)
+      if (body.id && !(await this.scope.isCustomerVisible(tx, ctx.see!, body.id))) throw notFound();
+      const found = await this.writer.candidates(tx, ctx, body);
+      return { ...(await this.writer.redact(tx, ctx, found)), rules: ctx.rules };
     });
   }
 
@@ -586,15 +607,20 @@ export class CustomersService implements OnModuleInit {
         : [];
       const order = new Map(ids.map((i, n) => [i.id, n]));
       rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-      return { items: await this.reviewViews(tx, rows), total: Number(count?.n ?? 0) };
+      return { items: await this.reviewViews(tx, v, rows), total: Number(count?.n ?? 0) };
     });
   }
 
-  private async reviewViews(tx: Tx, rows: Awaited<ReturnType<Tx['duplicateCandidate']['findMany']>>) {
+  /** Review rows; the candidate side is redacted when it is outside the reviewer's scope (security L5). */
+  private async reviewViews(tx: Tx, v: Visible, rows: Awaited<ReturnType<Tx['duplicateCandidate']['findMany']>>) {
     const cids = [...new Set(rows.flatMap((r) => [r.customerId, r.candidateId]))];
     const uids = [...new Set(rows.map((r) => r.createdBy).filter((x): x is string => !!x))];
     const [cs, us] = await Promise.all([
-      tx.customer.findMany({ where: { id: { in: cids } }, select: { id: true, name: true, code: true } }),
+      cids.length
+        ? tx.$queryRaw<{ id: string; name: string; code: string | null }[]>`
+            SELECT c.id::text AS id, c.name, c.code FROM customers c
+             WHERE c.id = ANY(${cids}::uuid[]) AND ${this.scope.customerSql(v, 'c')}`
+        : Promise.resolve([]),
       tx.user.findMany({ where: { id: { in: uids } }, select: { id: true, name: true } }),
     ]);
     const c = new Map(cs.map((x) => [x.id, x]));
@@ -604,9 +630,10 @@ export class CustomersService implements OnModuleInit {
       customerId: r.customerId,
       customerName: c.get(r.customerId)?.name ?? '',
       customerCode: c.get(r.customerId)?.code ?? null,
-      candidateId: r.candidateId,
-      candidateName: c.get(r.candidateId)?.name ?? '',
+      candidateId: c.has(r.candidateId) ? r.candidateId : null,
+      candidateName: c.get(r.candidateId)?.name ?? null,
       candidateCode: c.get(r.candidateId)?.code ?? null,
+      candidateOutOfScope: !c.has(r.candidateId),
       matchedOn: r.matchedOn,
       score: r.score,
       distanceM: r.distanceM,
@@ -681,7 +708,7 @@ export class CustomersService implements OnModuleInit {
         after: { status: row.status, resolution: row.resolution, deactivatedId: deactivated },
         reason: body.reason,
       });
-      return (await this.reviewViews(tx, [row]))[0]!;
+      return (await this.reviewViews(tx, v, [row]))[0]!;
     });
   }
 
@@ -763,8 +790,9 @@ export class CustomersService implements OnModuleInit {
   // ───────────────────────────── export ─────────────────────────────
 
   async export(auth: AuthContext, q: In<typeof CustomerExportQuery>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, PERM.customerExport);
+    const out = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // Security M4: an export shows only what the caller may both VIEW and EXPORT (intersection of the scopes)
+      const v = this.scope.visible(auth, [PERM.customerView, PERM.customerExport], 'all');
       const where = this.where(v, q);
       const rows = await tx.$queryRaw<{ id: string }[]>`SELECT c.id::text AS id FROM customers c WHERE ${where}
         ORDER BY c.code NULLS LAST, c.id LIMIT ${EXPORT_MAX + 1}`;
@@ -855,14 +883,23 @@ export class CustomersService implements OnModuleInit {
         entityId: null,
         metadata: { rows: data.length, format: q.format, filters: { ...q, format: undefined } },
       });
-      const stamp = new Date().toISOString().slice(0, 10);
-      if (q.format === 'xlsx')
-        return {
-          filename: `customers-${stamp}.xlsx`,
-          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          body: writeXlsx(header, data, 'Customers'),
-        };
-      return { filename: `customers-${stamp}.csv`, contentType: 'text/csv; charset=utf-8', body: toCsv(header, data) };
+      return { header, data };
     });
+    const stamp = new Date().toISOString().slice(0, 10);
+    // Security M9: the workbook is zipped in a worker thread, never on the event loop (CSV is linear and cheap)
+    if (q.format === 'xlsx')
+      return {
+        filename: `customers-${stamp}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        body: await runParse(
+          { op: 'xlsxWrite', header: out.header, rows: out.data, sheetName: 'Customers' },
+          { timeoutMs: 60_000 },
+        ),
+      };
+    return {
+      filename: `customers-${stamp}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      body: toCsv(out.header, out.data),
+    };
   }
 }

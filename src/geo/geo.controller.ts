@@ -44,9 +44,14 @@ export class GeoController {
   })
   @ApiQuery({ name: 'rootNodeId', required: false })
   @ApiQuery({ name: 'bbox', required: false, description: 'minLng,minLat,maxLng,maxLat' })
-  @ApiEnvelope('TerritoryBoundaryList')
-  boundaries(@Auth() auth: AuthContext, @Query() q: unknown) {
-    return this.s.listBoundaries(auth, parseOrThrow(BoundariesQuery, q));
+  @ApiQuery({ name: 'geometry', required: false, enum: ['full', 'none'] })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  @ApiEnvelope('TerritoryBoundaryList', { paginated: true })
+  async boundaries(@Auth() auth: AuthContext, @Query() query: unknown) {
+    const q = parseOrThrow(BoundariesQuery, query);
+    const r = await this.s.listBoundaries(auth, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
   }
 
   @Post('territories/boundaries/import')

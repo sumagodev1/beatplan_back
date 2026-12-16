@@ -25,7 +25,20 @@ export type DuplicateProbe = {
   code?: string | null;
   lat?: number | null;
   lng?: number | null;
+  /** Accuracy of the point (m). A point less precise than the radius (geocoded PIN / city centroid) never feeds the
+   * name-within-radius test (review M3); null = unknown, treated as precise (GPS capture, typed coordinates). */
+  locationAccuracyM?: number | null;
 };
+/** Candidate as answered to a caller (review H1): out-of-scope candidates are redacted. */
+export type PublicCandidate = Omit<DuplicateCandidate, 'id' | 'name' | 'score'> & {
+  id: string | null;
+  name: string | null;
+  score: number | null;
+  outOfScope: boolean;
+};
+/** A point too coarse for the radius test. */
+export const coarsePoint = (p: { locationAccuracyM?: number | null }, radiusM: number) =>
+  typeof p.locationAccuracyM === 'number' && p.locationAccuracyM > radiusM;
 export type DuplicateRow = DuplicateProbe & { id: string; code: string | null };
 export type DuplicateRules = { radiusM: number; nameThreshold: number; fuzzyName: boolean };
 export const DEFAULT_DUPLICATE_RULES: DuplicateRules = { radiusM: 200, nameThreshold: 0.8, fuzzyName: true };
@@ -115,7 +128,8 @@ export function findDuplicates(
     if (code && normalizeCode(r.code) === code) matchedOn.push('code');
     const dist = hasPoint(probe) && hasPoint(r) ? distanceM(probe.lat, probe.lng, r.lat, r.lng) : null;
     let score = matchedOn.length ? 1 : 0;
-    if (rules.fuzzyName && dist !== null && dist <= rules.radiusM) {
+    const precise = !coarsePoint(probe, rules.radiusM) && !coarsePoint(r, rules.radiusM);
+    if (rules.fuzzyName && precise && dist !== null && dist <= rules.radiusM) {
       const sim = nameSimilarity(probe.name, r.name);
       if (sim >= rules.nameThreshold) {
         matchedOn.push('name');

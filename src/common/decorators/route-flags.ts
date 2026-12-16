@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { SetMetadata } from '@nestjs/common';
 
 export const IS_PUBLIC = 'beatplan:isPublic';
@@ -26,7 +27,7 @@ export const AllowArchivedWrite = () => SetMetadata(ALLOW_ARCHIVED_WRITE, true);
 export const PlatformRoles = (...roleKeys: string[]) => SetMetadata(PLATFORM_ROLES, roleKeys);
 
 export const THROTTLE_CLASS = 'beatplan:throttleClass';
-export type ThrottleClass = 'auth' | 'refresh';
+export type ThrottleClass = 'auth' | 'refresh' | 'probe';
 /**
  * Throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_* per IP + org + identifier, plus the
  * AUTH_IP_RATE_LIMIT_MAX per-IP ceiling) for unauthenticated login / OTP / password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
@@ -47,6 +48,18 @@ export function authAttemptTracker(req: Record<string, unknown>): string {
   return `${ip}|${org}|${who}`;
 }
 export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satisfies ThrottleClass);
+/**
+ * Search-like probes that answer about records outside the caller's scope (duplicate check, security review H1):
+ * PROBE_RATE_LIMIT_* per session token + IP, on top of the global default.
+ */
+export const ProbeThrottle = () => SetMetadata(THROTTLE_CLASS, 'probe' satisfies ThrottleClass);
+/** Tracker of the `probe` throttle: IP + a hash of the bearer token (one session's probes). */
+export function probeTracker(req: Record<string, unknown>): string {
+  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const h = (req.headers ?? {}) as Record<string, unknown>;
+  const auth = typeof h.authorization === 'string' ? h.authorization : '';
+  return `${ip}|${createHash('sha256').update(auth).digest('base64url').slice(0, 22)}`;
+}
 
 export const REQUIRE_CHANNEL = 'beatplan:requireChannel';
 /**

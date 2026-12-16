@@ -180,9 +180,9 @@ describeDb('E2E: Phase 7 exit — customers, beats, transfer history, authorizat
     const bd = (await get(`/admin/beats/${beat.id}`).expect(200)).body.data;
     expect(bd.assignees.map((x: { targetId: string }) => x.targetId)).toEqual([A.managerId]);
     expect(bd.history[0]).toMatchObject({ action: 'REASSIGNED' });
-    expect(
-      (bd.assignmentHistory as { targetId: string }[]).map((x) => x.targetId).sort(),
-    ).toEqual([A.userId, A.managerId].sort());
+    expect((bd.assignmentHistory as { targetId: string }[]).map((x) => x.targetId).sort()).toEqual(
+      [A.userId, A.managerId].sort(),
+    );
 
     // past-date read: yesterday is unchanged; today shows the new territory
     const yesterday = (await get(`/admin/employees/${A.userId}/as-of?date=${shift(today, -1)}`).expect(200)).body.data;

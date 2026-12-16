@@ -469,8 +469,9 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
     const csv = [
       header,
       'IMP-1,Ashirwad Medical,RETAILER,A,WEEKLY,9811100001,Canada Corner,Nashik,422005,,,NSK,EMP-1,',
-      'IMP-2,Ashirwad Medicals,RETAILER,A,WEEKLY,,Canada Corner,Nashik,422005,,,,,', // same address → same point, similar name
-      `IMP-3,Ashirwad Medicals,RETAILER,A,WEEKLY,,Canada Corner,Nashik,422005,,,,,${reason}`,
+      // same PIN centroid (2 km accuracy) + similar name is NOT a duplicate any more (review M3); the same phone is
+      'IMP-2,Ashirwad Medicals,RETAILER,A,WEEKLY,9811100001,Canada Corner,Nashik,422005,,,,,',
+      `IMP-3,Ashirwad Medicals,RETAILER,A,WEEKLY,9811100001,Canada Corner,Nashik,422005,,,,,${reason}`,
       'IMP-4,Bad Class,RETAILER,Q,WEEKLY,,,,,,,,,',
       'IMP-5,No Place,RETAILER,B,MONTHLY,,Somewhere,Atlantis,,,,,,',
       'IMP-6,Fixed Point,RETAILER,B,MONTHLY,,,,,19.5,74.5,,,',

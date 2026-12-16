@@ -61,9 +61,16 @@ function rejectFrom(e: AppError): OpOutcome {
       issues: issues,
     });
   }
-  const d = (e.details ?? {}) as { candidates?: Record<string, unknown>[]; field?: string; reason?: string };
+  const d = (e.details ?? {}) as {
+    candidates?: Record<string, unknown>[];
+    hiddenMatches?: number;
+    field?: string;
+    reason?: string;
+  };
   return reject(e.code, e.message, {
+    // already redacted by the writer (security H1): out-of-scope candidates carry only matchedOn + outOfScope
     ...(d.candidates ? { candidates: d.candidates } : {}),
+    ...(typeof d.hiddenMatches === 'number' ? { hiddenMatches: d.hiddenMatches } : {}),
     ...(d.field ? { field: d.field } : {}),
     ...(d.reason ? { reason: d.reason } : {}),
   });
@@ -528,7 +535,10 @@ export class SyncPushService {
       await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
       // Phase 7 engine rules on the visit workflow: transition permissions, guard, gps / comment evidence.
       if (t.permissions?.length && actor.authz && !t.permissions.some((k) => actor.authz!.permissions.has(k)))
-        throw reject('FORBIDDEN', 'You may not run this action', { permission: t.permissions[0], anyOf: t.permissions });
+        throw reject('FORBIDDEN', 'You may not run this action', {
+          permission: t.permissions[0],
+          anyOf: t.permissions,
+        });
       if (t.guard !== undefined) {
         const settings = await store.getSettings();
         const today = todayIn(settings.timezone, now);
@@ -541,7 +551,12 @@ export class SyncPushService {
               state: before.status,
               actor: { id: actor.userId },
               today,
-              $ctx: exprContext({ userId: actor.userId, state: before.status, entityKey: 'visit', recordId: before.id }),
+              $ctx: exprContext({
+                userId: actor.userId,
+                state: before.status,
+                entityKey: 'visit',
+                recordId: before.id,
+              }),
             },
             { today },
           );
@@ -549,7 +564,8 @@ export class SyncPushService {
         } catch {
           ok = false;
         }
-        if (!ok) throw reject('INVALID_TRANSITION', 'The conditions for this action are not met', { reason: 'GUARD_FAILED' });
+        if (!ok)
+          throw reject('INVALID_TRANSITION', 'The conditions for this action are not met', { reason: 'GUARD_FAILED' });
       }
       const missing: string[] = [];
       if (t.evidence?.gps && (p.checkInLat == null || p.checkInLng == null)) missing.push('gps');

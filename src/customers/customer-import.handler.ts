@@ -40,11 +40,24 @@ type State = {
   users: Map<string, string>;
   /** normalized code → id of every live customer */
   codes: Map<string, string>;
+  /** normalized codes of soft-deleted customers (taken: the code stays unique, review M4) */
+  deletedCodes: Set<string>;
+  /** ids of the live customers inside the uploader's scope (duplicate messages name only these, security H1) */
+  visibleIds: Set<string>;
   seen: Map<string, number>;
   /** New rows of this file validated so far (in-file duplicates) */
   file: DuplicateIndex;
   geo: Map<string, GeocodeResult | null>;
 };
+
+/** Address key of a row (geocoding cache). */
+const addressOf = (r: RawRow) => ({
+  address: cell(r, 'address') || null,
+  city: cell(r, 'city') || null,
+  district: cell(r, 'district') || null,
+  state: cell(r, 'state') || null,
+  pinCode: cell(r, 'pin_code') || null,
+});
 
 const L = (en: string, hi: string, mr: string) => ({ en, hi, mr });
 const CODE = /^[A-Za-z0-9][A-Za-z0-9_./-]{0,63}$/;
@@ -71,13 +84,36 @@ const TEXT: [string, keyof CustomerFields, number][] = [
 ];
 const MATCH_COLUMN: Record<string, string> = { phone: 'phone', taxId: 'tax_id', code: 'customer_code', name: 'name' };
 
-const dupError = (c: DuplicateCandidate, label?: string): RowError =>
+/**
+ * Error of a suspected duplicate. A candidate outside the uploader's scope is never named (security H1): "a customer
+ * you cannot see" + what matched only.
+ */
+const dupError = (c: DuplicateCandidate, visible: (id: string) => boolean): RowError =>
   err(
     MATCH_COLUMN[c.matchedOn[0] ?? 'name'] ?? null,
     'DUPLICATE_SUSPECTED',
-    `Possible duplicate of ${label ?? c.code ?? c.name} (${c.matchedOn.join(', ')}${
-      c.distanceM !== null ? `, ${c.distanceM} m` : ''
-    }) — fill duplicate_override_reason to import it anyway`,
+    visible(c.id)
+      ? `Possible duplicate of ${c.code ?? c.name} (${c.matchedOn.join(', ')}${
+          c.distanceM !== null ? `, ${c.distanceM} m` : ''
+        }) — fill duplicate_override_reason to import it anyway`
+      : `Possible duplicate of a customer outside your scope (${c.matchedOn.join(', ')}) — ask your manager, or ` +
+          'fill duplicate_override_reason to import it anyway',
+  );
+
+/** Error of a DUPLICATE_SUSPECTED thrown by the writer (candidates already redacted there). */
+const redactedDup = (c: {
+  id: string | null;
+  code: string | null;
+  name: string | null;
+  matchedOn: string[];
+  distanceM: number | null;
+}): RowError =>
+  err(
+    MATCH_COLUMN[c.matchedOn[0] ?? 'name'] ?? null,
+    'DUPLICATE_SUSPECTED',
+    c.id
+      ? `Possible duplicate of ${c.code ?? c.name} (${c.matchedOn.join(', ')}${c.distanceM !== null ? `, ${c.distanceM} m` : ''}) — fill duplicate_override_reason to import it anyway`
+      : `Possible duplicate of a customer outside your scope (${c.matchedOn.join(', ')}) — ask your manager, or fill duplicate_override_reason to import it anyway`,
   );
 
 /**
@@ -215,7 +251,7 @@ export class CustomerImportHandler implements ImportHandler<State> {
       visible: ctx.visible,
       quiet: true,
     });
-    const [nodes, users, all] = await Promise.all([
+    const [nodes, users, all, inScope, earlier] = await Promise.all([
       tx.$queryRaw<{ id: string; code: string }[]>`
         SELECT n.id::text AS id, n.code FROM hierarchy_nodes n
          WHERE n.tree_key = ${TERRITORY_TREE} AND n.deleted_at IS NULL
@@ -232,30 +268,72 @@ export class CustomerImportHandler implements ImportHandler<State> {
           tax_id: string | null;
           lat: number | null;
           lng: number | null;
+          acc: number | null;
           status: string;
+          deleted: boolean;
         }[]
-      >`SELECT id::text AS id, name, code, phone, tax_id, lat, lng, status FROM customers WHERE deleted_at IS NULL`,
+      >`SELECT id::text AS id, name, code, phone, tax_id, lat, lng, location_accuracy_m AS acc, status,
+               deleted_at IS NOT NULL AS deleted
+          FROM customers`,
+      tx.$queryRaw<{ id: string }[]>`SELECT c.id::text AS id FROM customers c
+        WHERE c.deleted_at IS NULL AND ${this.scope.customerSql(ctx.visible, 'c')}`,
+      // review L7: keys of rows already processed by an earlier (crashed) run of this pass stay "seen"
+      tx.$queryRaw<{ key: string; row_no: number }[]>`
+        SELECT row_key AS key, min(row_no)::int AS row_no FROM import_rows
+         WHERE job_id = ${ctx.jobId}::uuid AND row_key IS NOT NULL AND status <> 'PENDING'
+         GROUP BY row_key`,
     ]);
     const active = new Set(this.writer.activeStatuses(w));
     w.index = new DuplicateIndex(w.rules.radiusM);
     const codes = new Map<string, string>();
+    const deletedCodes = new Set<string>();
     for (const c of all) {
       const k = normalizeCode(c.code);
+      if (c.deleted) {
+        if (k) deletedCodes.add(k);
+        continue;
+      }
       if (k) codes.set(k, c.id);
-      if (active.has(c.status)) w.index.add({ ...c, taxId: c.tax_id });
+      if (active.has(c.status)) w.index.add({ ...c, taxId: c.tax_id, locationAccuracyM: c.acc });
     }
     return {
       w,
       nodes: new Map(nodes.map((n) => [n.code.toLowerCase(), n.id])),
       users: new Map(users.map((u) => [u.code.toLowerCase(), u.id])),
       codes,
-      seen: new Map(),
+      deletedCodes,
+      visibleIds: new Set(inScope.map((r) => r.id)),
+      seen: new Map(earlier.map((r) => [r.key.toUpperCase(), r.row_no])),
       file: new DuplicateIndex(w.rules.radiusM),
       geo: new Map(),
     };
   }
 
-  private async normalize(s: State, r: RawRow): Promise<{ errors: RowError[]; n: Norm | null }> {
+  /**
+   * Geocodes rows without coordinates but with an address — outside the chunk transaction, once per job (review
+   * M10): the result is stored in the row (`_geo` ok / none, `_lat`, `_lng`, `_acc`) and reused by every later pass.
+   */
+  async enrich(s: State, rows: RawRow[]): Promise<Map<number, Record<string, string>>> {
+    const out = new Map<number, Record<string, string>>();
+    for (const r of rows) {
+      if (r.data._geo !== undefined || cell(r, 'lat') || cell(r, 'lng')) continue;
+      const a = addressOf(r);
+      if (!a.address && !a.city && !a.pinCode) continue;
+      const key = [a.address, a.city, a.district, a.state, a.pinCode].join('|');
+      let g = s.geo.get(key);
+      if (g === undefined) {
+        g = await this.geocoder.geocode(a);
+        s.geo.set(key, g);
+      }
+      out.set(
+        r.rowNo,
+        g ? { _geo: 'ok', _lat: String(g.lat), _lng: String(g.lng), _acc: String(g.accuracyM) } : { _geo: 'none' },
+      );
+    }
+    return out;
+  }
+
+  private normalize(s: State, r: RawRow): { errors: RowError[]; n: Norm | null } {
     const errors: RowError[] = [];
     const code = cell(r, 'customer_code');
     if (!code) errors.push(err('customer_code', 'REQUIRED', 'Customer code is required'));
@@ -308,18 +386,11 @@ export class CustomerImportHandler implements ImportHandler<State> {
     if (lat !== null && lng !== null) {
       f.lat = lat;
       f.lng = lng;
-    } else if (!cell(r, 'lat') && !cell(r, 'lng') && (f.address || f.city || f.pinCode)) {
-      const key = [f.address, f.city, f.district, f.state, f.pinCode].join('|');
-      let g = s.geo.get(key);
-      if (g === undefined) {
-        g = await this.geocoder.geocode(f);
-        s.geo.set(key, g);
-      }
-      if (g) {
-        f.lat = g.lat;
-        f.lng = g.lng;
-        f.locationAccuracyM = g.accuracyM;
-      }
+    } else if (!cell(r, 'lat') && !cell(r, 'lng') && r.data._geo === 'ok') {
+      // geocoded by enrich() (outside the transaction); a coarse point never feeds the name-radius test (review M3)
+      f.lat = Number(r.data._lat);
+      f.lng = Number(r.data._lng);
+      f.locationAccuracyM = Number(r.data._acc);
     }
     const tc = cell(r, 'territory_code');
     if (tc) {
@@ -341,10 +412,10 @@ export class CustomerImportHandler implements ImportHandler<State> {
     return { errors, n: { code, fields: f, override: ov ? { reason: ov } : null } };
   }
 
-  async validate(_ctx: ImportCtx, s: State, rows: RawRow[]): Promise<ValidatedRow[]> {
+  validate(_ctx: ImportCtx, s: State, rows: RawRow[]): Promise<ValidatedRow[]> {
     const out: ValidatedRow[] = [];
     for (const r of rows) {
-      const { errors, n } = await this.normalize(s, r);
+      const { errors, n } = this.normalize(s, r);
       const key = normalizeCode(cell(r, 'customer_code'));
       if (n && key) {
         const first = s.seen.get(key);
@@ -352,20 +423,22 @@ export class CustomerImportHandler implements ImportHandler<State> {
           errors.push(err('customer_code', 'DUPLICATE_IN_FILE', `Same customer code as row ${first}`));
         else {
           s.seen.set(key, r.rowNo);
+          if (s.deletedCodes.has(key))
+            errors.push(err('customer_code', 'DUPLICATE', 'Customer code already exists (a deleted customer)'));
           // New customers only: existing ones are checked at apply time when an identity field changes.
-          if (!s.codes.has(key)) {
+          else if (!s.codes.has(key)) {
             const probe = { ...n.fields, code: n.code };
             const found = new Map<string, DuplicateCandidate>();
             for (const c of [...s.w.index!.find(probe, s.w.rules), ...s.file.find(probe, s.w.rules)])
               found.set(normalizeCode(c.code) ?? c.id, c);
-            if (found.size && !n.override) errors.push(dupError([...found.values()][0]!));
+            if (found.size && !n.override) errors.push(dupError([...found.values()][0]!, this.seenBy(s)));
             s.file.add({ ...probe, id: `row:${r.rowNo}`, code: n.code });
           }
         }
       }
       out.push({ rowNo: r.rowNo, errors, rowKey: key ? key.toLowerCase() : null });
     }
-    return out;
+    return Promise.resolve(out);
   }
 
   async apply(ctx: ImportCtx, s: State, rows: RawRow[]): Promise<AppliedRow[]> {
@@ -374,7 +447,7 @@ export class CustomerImportHandler implements ImportHandler<State> {
     const reason = `Customer import ${ctx.jobId}`;
     const norms: { r: RawRow; n: Norm }[] = [];
     for (const r of rows) {
-      const { n } = await this.normalize(s, r);
+      const { n } = this.normalize(s, r);
       if (n) norms.push({ r, n });
     }
     const existingIds = norms.map((x) => s.codes.get(normalizeCode(x.n.code)!)).filter((x): x is string => !!x);
@@ -394,9 +467,17 @@ export class CustomerImportHandler implements ImportHandler<State> {
     const fresh: { r: RawRow; n: Norm; id: string; found: DuplicateCandidate[] }[] = [];
     for (const { r, n } of norms) {
       if (s.codes.has(normalizeCode(n.code)!)) continue;
+      if (s.deletedCodes.has(normalizeCode(n.code)!)) {
+        result.set(r.rowNo, {
+          rowNo: r.rowNo,
+          status: 'FAILED',
+          errors: [err('customer_code', 'DUPLICATE', 'Customer code already exists (a deleted customer)')],
+        });
+        continue;
+      }
       const found = w.index!.find({ ...n.fields, code: n.code }, w.rules);
       if (found.length && !n.override) {
-        result.set(r.rowNo, { rowNo: r.rowNo, status: 'FAILED', errors: [dupError(found[0]!)] });
+        result.set(r.rowNo, { rowNo: r.rowNo, status: 'FAILED', errors: [dupError(found[0]!, this.seenBy(s))] });
         continue;
       }
       const id = randomUUID();
@@ -456,10 +537,11 @@ export class CustomerImportHandler implements ImportHandler<State> {
       const before = byId.get(id);
       if (!before) continue;
       if (!visible.has(id)) {
+        // security L2: the same answer as a code taken by anyone (no "exists but hidden" oracle)
         result.set(r.rowNo, {
           rowNo: r.rowNo,
           status: 'FAILED',
-          errors: [err('customer_code', 'OUT_OF_SCOPE', 'This customer is outside your data scope')],
+          errors: [err('customer_code', 'DUPLICATE', 'Customer code already exists')],
         });
         continue;
       }
@@ -485,20 +567,25 @@ export class CustomerImportHandler implements ImportHandler<State> {
       } catch (e) {
         await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp}`);
         if (!(e instanceof AppError)) throw e;
-        const cands = (e.details as { candidates?: DuplicateCandidate[] } | null)?.candidates;
+        const cands = (e.details as { candidates?: Parameters<typeof redactedDup>[0][] } | null)?.candidates;
         const first = Array.isArray(e.details) ? (e.details[0] as { path?: string; code?: string }) : null;
         result.set(r.rowNo, {
           rowNo: r.rowNo,
           status: 'FAILED',
           errors: [
             e.code === 'DUPLICATE_SUSPECTED' && cands?.length
-              ? dupError(cands[0]!)
+              ? redactedDup(cands[0]!)
               : err(first?.path ?? null, first?.code ?? e.code, e.message),
           ],
         });
       }
     }
     return norms.map(({ r }) => result.get(r.rowNo)).filter((x): x is AppliedRow => !!x);
+  }
+
+  /** Duplicate messages name a candidate only inside the uploader's scope; rows of this file are the uploader's. */
+  private seenBy(s: State) {
+    return (id: string) => id.startsWith('row:') || s.visibleIds.has(id);
   }
 
   /** Cells that differ from the stored customer (empty cells were dropped by normalize: they never clear). */

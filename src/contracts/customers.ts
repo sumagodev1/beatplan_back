@@ -19,16 +19,23 @@ const CustomerCode = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9_./-]*$/, 'letters, digits, _ . / -');
 
 export const MATCH_KINDS = ['phone', 'taxId', 'code', 'name'] as const;
+/**
+ * A suspected duplicate. Review fix H1 (§11.8): the match is organization-wide, but a candidate outside the caller's
+ * customer scope is REDACTED — `outOfScope: true` with id / name / code / distanceM / score null; only `matchedOn` is
+ * kept, so the UI can say "a similar customer exists that you can't see — ask your manager or create with a reason".
+ */
 export const DuplicateCandidateView = z
   .object({
-    id: z.uuid(),
-    name: z.string(),
+    id: z.uuid().nullable(),
+    name: z.string().nullable(),
     code: z.string().nullable(),
-    /** Metres (rounded); null when either point is unknown */
+    /** Metres (rounded); null when either point is unknown, or the candidate is out of scope */
     distanceM: z.number().nullable(),
-    /** 1 for exact matches, else the name similarity (0…1, 2 decimals) */
-    score: z.number(),
+    /** 1 for exact matches, else the name similarity (0…1, 2 decimals); null when out of scope */
+    score: z.number().nullable(),
     matchedOn: z.array(z.enum(MATCH_KINDS)),
+    /** True = a customer outside the caller's scope matched (details withheld) */
+    outOfScope: z.boolean(),
   })
   .meta({ id: 'DuplicateCandidate' });
 
@@ -339,9 +346,11 @@ export const DuplicateReview = z
     customerId: z.uuid(),
     customerName: z.string(),
     customerCode: z.string().nullable(),
-    candidateId: z.uuid(),
-    candidateName: z.string(),
+    /** Review fix L5 (§11.8): null (with candidateOutOfScope) when the candidate is outside the reviewer's scope */
+    candidateId: z.uuid().nullable(),
+    candidateName: z.string().nullable(),
     candidateCode: z.string().nullable(),
+    candidateOutOfScope: z.boolean(),
     matchedOn: z.array(z.string()),
     score: z.number().nullable(),
     distanceM: z.number().nullable(),
@@ -390,6 +399,8 @@ export const DuplicateCheckRequest = z
 export const DuplicateCheckResult = z
   .object({
     candidates: z.array(DuplicateCandidateView),
+    /** Number of candidates redacted because they are outside the caller's scope */
+    hiddenMatches: z.number().int(),
     rules: z.object({ radiusM: z.number(), nameThreshold: z.number(), fuzzyName: z.boolean() }),
   })
   .meta({ id: 'DuplicateCheckResult' });

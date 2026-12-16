@@ -4,16 +4,10 @@ import helmet from 'helmet';
 import { requestContextMiddleware } from './common/context/request-context.middleware.js';
 import { httpLogger } from './common/logging/http-logger.js';
 import { APP_CONFIG } from './config/config.module.js';
+import { importUploadBody } from './imports/upload-body.middleware.js';
 import type { AppConfig } from './config/config.schema.js';
 
 export const API_PREFIX = 'api/v1';
-export const IMPORT_UPLOAD_TYPES = [
-  'text/csv',
-  'application/csv',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/octet-stream',
-];
-export const IMPORT_UPLOAD_LIMIT = '30mb';
 
 /** `Cache-Control: no-store` + `Pragma: no-cache` (HTTP/1.0 caches) on every response, set before any handler runs. */
 export function noStore(_req: unknown, res: { setHeader(name: string, value: string): unknown }, next: () => void) {
@@ -31,10 +25,11 @@ export function configureApp(app: INestApplication): AppConfig {
   // spoofed. Behind a reverse proxy set TRUST_PROXY to the hop count or the proxy addresses (validated config).
   express.set('trust proxy', config.TRUST_PROXY);
   express.useBodyParser('json', { limit: '1mb' });
-  // Bulk import uploads (PHASE7_CONTRACT §2): the file is the raw request body (CSV / XLSX), parsed only for these
-  // content types; the import routes refuse anything else. Other routes never read a raw body.
-  express.useBodyParser('raw', { type: IMPORT_UPLOAD_TYPES, limit: IMPORT_UPLOAD_LIMIT });
   app.use(requestContextMiddleware);
+  // Bulk import uploads (PHASE7_CONTRACT §2): the file is the raw request body (CSV / XLSX), read ONLY on
+  // POST /admin/imports/:kind, after a bearer-token pre-check, ≤ 30 MB (security review M8). No other route buffers a
+  // raw body.
+  app.use(importUploadBody);
   app.use(httpLogger);
   app.use(helmet());
   // Every API response (data, errors, CSV exports) is private and must never be written to an HTTP cache: iOS's

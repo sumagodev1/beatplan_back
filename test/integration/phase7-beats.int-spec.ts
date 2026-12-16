@@ -306,11 +306,15 @@ describeDb('Phase 7 — beats: CRUD, ordered customers, assignments, impact, mob
     let p = await pullFrom();
     expect(p.changes.find((c) => c.id === b.id)).toBeUndefined();
     // joins the team today → the next delta brings the beat (no write on the beat itself)
-    await send('post', `/teams/${team.id}/members`, { add: [{ userId: A.userId, isPrimary: false }], reason: 'join' }).expect(
-      200,
-    );
+    await send('post', `/teams/${team.id}/members`, {
+      add: [{ userId: A.userId, isPrimary: false }],
+      reason: 'join',
+    }).expect(200);
     p = await pullFrom(p.cursor);
-    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({ deleted: false, record: { assignment: { via: 'TEAM' } } });
+    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({
+      deleted: false,
+      record: { assignment: { via: 'TEAM' } },
+    });
     // removed the same day (the membership row is deleted) → the next delta removes it
     await send('post', `/teams/${team.id}/members`, { remove: [A.userId], reason: 'oops' }).expect(200);
     p = await pullFrom(p.cursor);

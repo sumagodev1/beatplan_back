@@ -222,7 +222,7 @@ export class EntityRecordsService {
       const v = this.scope.visible(auth, keys, 'any');
       const rows = await tx.$queryRaw<{ id: string }[]>`
         SELECT c.id FROM customers c WHERE c.id = ${list} AND c.deleted_at IS NULL
-           AND ${this.scope.sql(v, Prisma.raw('c.assigned_user_id'))}`;
+           AND ${this.scope.customerSql(v, 'c')}`;
       return new Set(rows.map((r) => r.id));
     }
     if (target === 'user') {

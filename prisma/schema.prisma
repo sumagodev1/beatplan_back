@@ -2507,7 +2507,10 @@ model ImportJob {
   error           String?
   attempt         Int       @default(0)
   leaseUntil      DateTime? @map("lease_until") @db.Timestamptz(3)
+  /// Uploader (kept on commit; security L7)
   createdBy       String    @map("created_by") @db.Uuid
+  /// Who committed a previewed job (the actor of the import pass); null = the uploader's own COMMIT upload
+  committedBy     String?   @map("committed_by") @db.Uuid
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   startedAt       DateTime? @map("started_at") @db.Timestamptz(3)
   validatedAt     DateTime? @map("validated_at") @db.Timestamptz(3)

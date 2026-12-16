@@ -51,6 +51,12 @@ export interface ImportHandler<S = unknown> {
   readonly maxRows: number;
   readonly columns: ImportColumnDef[];
   prepare(ctx: ImportCtx): Promise<S>;
+  /**
+   * Optional slow per-row work done OUTSIDE any transaction, once per job (review M10: geocoding). Returns patches
+   * merged into the rows' data — keys start with `_` (never template columns; hidden from the rows API) — which the
+   * runner persists with the chunk, so later passes and resumed runs reuse them.
+   */
+  enrich?(state: S, rows: RawRow[]): Promise<Map<number, Record<string, string>>>;
   validate(ctx: ImportCtx, state: S, rows: RawRow[]): Promise<ValidatedRow[]>;
   apply(ctx: ImportCtx, state: S, rows: RawRow[]): Promise<AppliedRow[]>;
 }

@@ -39,7 +39,7 @@ export const EmployeeIdSettings = z
   })
   .meta({ id: 'EmployeeIdSettings' });
 
-export const GeoSettings = z.object({ maxVertices: z.number().int().min(4).max(20000) }).meta({ id: 'GeoSettings' });
+export const GeoSettings = z.object({ maxVertices: z.number().int().min(4).max(5000) }).meta({ id: 'GeoSettings' });
 
 export const OrgSettings = z
   .object({
@@ -440,7 +440,10 @@ export const ImportJob = z
     /** Rows processed in the current stage (validation or import) — progress bar */
     processedRows: z.number().int(),
     error: z.string().nullable(),
+    /** The uploader (unchanged by a commit) */
     createdBy: z.object({ id: z.uuid(), name: z.string() }),
+    /** Review fix L7 (§11.8): who committed a previewed job (acts for the import pass); null = the uploader */
+    committedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
     createdAt: z.string(),
     startedAt: z.string().nullable(),
     validatedAt: z.string().nullable(),
@@ -547,7 +550,12 @@ export const OrgProfileUpdateRequest = z
       .regex(/^[A-Z0-9/-]{4,30}$/)
       .nullable()
       .optional(),
-    website: z.url().max(300).nullable().optional(),
+    /** Security L4 (§11.8): http(s) only — javascript:, data:, file: … are refused */
+    website: z
+      .url({ protocol: /^https?$/, hostname: z.regexes.domain })
+      .max(300)
+      .nullable()
+      .optional(),
     version: z.number().int().min(1),
     reason: z.string().trim().min(1).max(500),
   })

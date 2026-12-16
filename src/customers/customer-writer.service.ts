@@ -4,6 +4,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
@@ -24,7 +25,19 @@ import {
   type DuplicateCandidate,
   type DuplicateIndex,
   type DuplicateRules,
+  type PublicCandidate,
 } from './duplicates.js';
+
+/** An out-of-scope candidate as shown to the caller: only what matched (security H1). */
+export const redacted = (c: Pick<DuplicateCandidate, 'matchedOn'>): PublicCandidate => ({
+  id: null,
+  name: null,
+  code: null,
+  distanceM: null,
+  score: null,
+  matchedOn: c.matchedOn,
+  outOfScope: true,
+});
 
 export const CUSTOMER_COUNTER = '__customer__';
 export const VERIFICATION_WORKFLOW = 'customer_verification';
@@ -92,6 +105,11 @@ export type WriterContext = {
   source: WriteSource;
   /** Data scope for node / employee checks (null = no scope check: system writes) */
   visible: Visible | null;
+  /**
+   * Customers the actor may SEE (review H1 / L1): duplicate candidates outside it are redacted and a parent customer
+   * must be inside it. Null = no redaction (system writes).
+   */
+  see: Visible | null;
   today: IsoDay;
   lists: Map<string, Map<string, ListValue>>;
   rules: DuplicateRules;
@@ -166,7 +184,14 @@ export class CustomerWriter {
 
   async context(
     tx: Tx,
-    a: { tenantId: string; actorId: string; source: WriteSource; visible: Visible | null; quiet?: boolean },
+    a: {
+      tenantId: string;
+      actorId: string;
+      source: WriteSource;
+      visible: Visible | null;
+      see?: Visible | null;
+      quiet?: boolean;
+    },
   ): Promise<WriterContext> {
     const t = await tx.tenant.findUniqueOrThrow({ where: { id: a.tenantId }, select: { timezone: true } });
     const { effective } = await this.policy.effectiveFor(tx, a.tenantId, a.actorId);
@@ -191,6 +216,7 @@ export class CustomerWriter {
     }
     return {
       ...a,
+      see: a.see === undefined ? a.visible : a.see,
       today: todayIn(t.timezone),
       lists,
       rules: duplicateRules(cp),
@@ -264,26 +290,23 @@ export class CustomerWriter {
 
     if (f.parentCustomerId && changed('parentCustomerId')) {
       const selfId = before?.id ?? null;
-      if (f.parentCustomerId === selfId) issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
+      const parent = f.parentCustomerId;
+      if (parent === selfId) issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
       else {
-        let cur: string | null = f.parentCustomerId;
-        let first = true;
-        for (let i = 0; cur && i < 50; i++) {
-          const p: { id: string; parentCustomerId: string | null } | null = await tx.customer.findFirst({
-            where: { id: cur, deletedAt: null },
-            select: { id: true, parentCustomerId: true },
-          });
-          if (!p) {
-            if (first) issues.push({ path: 'parentCustomerId', code: 'NOT_FOUND' });
-            break;
-          }
-          if (selfId && p.parentCustomerId === selfId) {
-            issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
-            break;
-          }
-          first = false;
-          cur = p.parentCustomerId;
-        }
+        // The parent must be a live customer the actor can see (security L1: no existence oracle), and the chain
+        // above it must not come back to this customer — one recursive query (review L14), at most 50 levels.
+        const see = ctx.see ?? ctx.visible;
+        const [row] = await tx.$queryRaw<{ ok: boolean; cycle: boolean }[]>`
+          WITH RECURSIVE up(id, parent, depth) AS (
+            SELECT c.id, c.parent_customer_id, 1 FROM customers c WHERE c.id = ${parent}::uuid
+            UNION ALL
+            SELECT c.id, c.parent_customer_id, up.depth + 1 FROM customers c JOIN up ON c.id = up.parent
+             WHERE up.depth < 50)
+          SELECT EXISTS (SELECT 1 FROM customers c WHERE c.id = ${parent}::uuid AND c.deleted_at IS NULL
+                           AND ${see ? this.scope.customerSql(see, 'c') : Prisma.sql`TRUE`}) AS ok,
+                 ${selfId ? Prisma.sql`EXISTS (SELECT 1 FROM up WHERE up.parent = ${selfId}::uuid)` : Prisma.sql`FALSE`} AS cycle`;
+        if (!row?.ok) issues.push({ path: 'parentCustomerId', code: 'NOT_FOUND' });
+        else if (row.cycle) issues.push({ path: 'parentCustomerId', code: 'CYCLE' });
       }
     }
     if (f.territoryNodeId && changed('territoryNodeId') && !(await this.nodeOk(tx, ctx, f.territoryNodeId)))
@@ -340,9 +363,63 @@ export class CustomerWriter {
       code?: string | null;
       lat?: number | null;
       lng?: number | null;
+      locationAccuracyM?: number | null;
     },
   ): Promise<DuplicateCandidate[]> {
-    if (ctx.index) return ctx.index.find(probe, ctx.rules);
+    const found = ctx.index ? ctx.index.find(probe, ctx.rules) : await this.scan(tx, ctx, probe);
+    return probe.id ? this.withoutReviewed(tx, probe.id, found) : found;
+  }
+
+  /**
+   * Review M2: pairs already decided are not raised again — a reviewer said NOT_DUPLICATE, or the customer was saved
+   * with an override against that candidate (an OPEN review exists). Either direction of the pair.
+   */
+  private async withoutReviewed(tx: Tx, id: string, found: DuplicateCandidate[]): Promise<DuplicateCandidate[]> {
+    if (!found.length) return found;
+    const ids = found.map((c) => c.id);
+    const pairs = await tx.$queryRaw<{ other: string }[]>`
+      SELECT CASE WHEN d.customer_id = ${id}::uuid THEN d.candidate_id ELSE d.customer_id END::text AS other
+        FROM duplicate_candidates d
+       WHERE d.status IN ('NOT_DUPLICATE', 'OPEN')
+         AND ((d.customer_id = ${id}::uuid AND d.candidate_id = ANY(${ids}::uuid[]))
+           OR (d.candidate_id = ${id}::uuid AND d.customer_id = ANY(${ids}::uuid[])))`;
+    if (!pairs.length) return found;
+    const skip = new Set(pairs.map((p) => p.other));
+    return found.filter((c) => !skip.has(c.id));
+  }
+
+  /**
+   * Candidates as answered to the caller (security H1): the match stays organization-wide (duplicates are still
+   * caught), but candidates outside `ctx.see` are redacted to `{ outOfScope: true, matchedOn }`.
+   */
+  async redact(
+    tx: Tx,
+    ctx: WriterContext,
+    found: DuplicateCandidate[],
+  ): Promise<{ candidates: PublicCandidate[]; hiddenMatches: number }> {
+    let visible: Set<string> | null = null;
+    if (ctx.see && ctx.see.scope !== 'ORG' && found.length) {
+      const ids = found.map((c) => c.id).filter((i) => !i.startsWith('row:'));
+      const rows = ids.length
+        ? await tx.$queryRaw<{ id: string }[]>`SELECT c.id::text AS id FROM customers c
+            WHERE c.id = ANY(${ids}::uuid[]) AND ${this.scope.customerSql(ctx.see, 'c')}`
+        : [];
+      visible = new Set(rows.map((r) => r.id));
+    }
+    let hiddenMatches = 0;
+    const candidates = found.map((c): PublicCandidate => {
+      if (!visible || visible.has(c.id) || c.id.startsWith('row:')) return { ...c, outOfScope: false };
+      hiddenMatches++;
+      return redacted(c);
+    });
+    return { candidates, hiddenMatches };
+  }
+
+  private async scan(
+    tx: Tx,
+    ctx: WriterContext,
+    probe: Parameters<CustomerWriter['candidates']>[2],
+  ): Promise<DuplicateCandidate[]> {
     const phone = normalizePhone(probe.phone);
     const tax = normalizeTaxId(probe.taxId);
     const code = normalizeCode(probe.code);
@@ -364,16 +441,18 @@ export class CustomerWriter {
         tax_id: string | null;
         lat: number | null;
         lng: number | null;
+        acc: number | null;
       }[]
     >`
-      SELECT c.id::text AS id, c.name, c.code, c.phone, c.tax_id, c.lat, c.lng FROM customers c
+      SELECT c.id::text AS id, c.name, c.code, c.phone, c.tax_id, c.lat, c.lng, c.location_accuracy_m AS acc
+        FROM customers c
        WHERE c.deleted_at IS NULL AND c.status IN (${Prisma.join(this.activeStatuses(ctx))})
          ${probe.id ? Prisma.sql`AND c.id <> ${probe.id}::uuid` : Prisma.empty}
          AND (${Prisma.join(ors, ' OR ')})
        LIMIT 1000`;
     return findDuplicates(
       probe,
-      rows.map((r) => ({ ...r, taxId: r.tax_id })),
+      rows.map((r) => ({ ...r, taxId: r.tax_id, locationAccuracyM: r.acc })),
       ctx.rules,
     );
   }
@@ -387,7 +466,12 @@ export class CustomerWriter {
     const found = await this.candidates(tx, ctx, probe);
     if (!found.length) return [];
     if (!override) {
-      throw new AppError('DUPLICATE_SUSPECTED', 'Possible duplicate customers found', { candidates: found });
+      // details: redacted candidates (H1) + hiddenMatches; the real ids stay server-side
+      throw new AppError(
+        'DUPLICATE_SUSPECTED',
+        'Possible duplicate customers found',
+        await this.redact(tx, ctx, found),
+      );
     }
     if (!this.listOk(ctx, 'duplicate_override_reason', override.reason))
       throw invalid('Invalid duplicate override', [
@@ -574,26 +658,36 @@ export class CustomerWriter {
     const custom = ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(f.visitFrequency ?? '')?.metadata.custom === true;
     const now = new Date();
     const verification = ctx.verificationRequired ? this.initialVerification(ctx) : null;
-    const c = await tx.customer.create({
-      data: {
-        id: opts.id ?? randomUUID(),
-        tenantId: ctx.tenantId,
-        ...(this.columns({
-          ...f,
-          code,
-          visitEveryDays: custom ? (f.visitEveryDays ?? null) : null,
-        }) as Omit<Prisma.CustomerUncheckedCreateInput, 'id' | 'tenantId'>),
-        name: f.name,
-        status: f.status,
-        verificationStatus: verification,
-        source: ctx.source,
-        version: 1,
-        createdBy: ctx.actorId,
-        updatedBy: ctx.actorId,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
+    // The unique index on (tenant, upper(btrim(code))) closes the check-then-insert race (review M4): a concurrent
+    // create of the same code (any case) answers DUPLICATE, inside a savepoint so the caller's transaction survives.
+    await tx.$executeRawUnsafe('SAVEPOINT cust_create');
+    const c = await tx.customer
+      .create({
+        data: {
+          id: opts.id ?? randomUUID(),
+          tenantId: ctx.tenantId,
+          ...(this.columns({
+            ...f,
+            code,
+            visitEveryDays: custom ? (f.visitEveryDays ?? null) : null,
+          }) as Omit<Prisma.CustomerUncheckedCreateInput, 'id' | 'tenantId'>),
+          name: f.name,
+          status: f.status,
+          verificationStatus: verification,
+          source: ctx.source,
+          version: 1,
+          createdBy: ctx.actorId,
+          updatedBy: ctx.actorId,
+          createdAt: now,
+          updatedAt: now,
+        },
+      })
+      .catch(async (e: unknown) => {
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT cust_create');
+        if (isUniqueViolation(e)) throw new AppError('DUPLICATE', 'Customer code already exists', { field: 'code' });
+        throw e;
+      });
+    await tx.$executeRawUnsafe('RELEASE SAVEPOINT cust_create');
     if (opts.contacts?.length) await this.setContacts(tx, ctx, c.id, opts.contacts);
     if (c.assignedUserId || c.territoryNodeId)
       await this.moveAssignment(
@@ -607,7 +701,16 @@ export class CustomerWriter {
     await this.recordCandidates(tx, ctx, c.id, found, opts.override);
     await this.history(tx, ctx, c, 'CREATED', diffCustomer(null, c), opts.reason ?? null);
     await this.trail(tx, ctx, 'customer.created', null, c, opts.reason ?? null, 'customer.created');
-    ctx.index?.add({ id: c.id, name: c.name, code: c.code, phone: c.phone, taxId: c.taxId, lat: c.lat, lng: c.lng });
+    ctx.index?.add({
+      id: c.id,
+      name: c.name,
+      code: c.code,
+      phone: c.phone,
+      taxId: c.taxId,
+      lat: c.lat,
+      lng: c.lng,
+      locationAccuracyM: c.locationAccuracyM,
+    });
     return c;
   }
 
@@ -659,6 +762,7 @@ export class CustomerWriter {
             code: merged.code,
             lat: merged.lat,
             lng: merged.lng,
+            locationAccuracyM: merged.locationAccuracyM,
           },
           opts.override,
         )
@@ -718,6 +822,31 @@ export class CustomerWriter {
     if (!items.length) return;
     const now = new Date();
     const status = this.defaultStatus(ctx, true) ?? 'ACTIVE';
+    // Review M17: same default as create() — an assignee without a territory gives the assignee's primary territory
+    const needTerritory = [
+      ...new Set(
+        items
+          .filter((it) => it.fields.assignedUserId && it.fields.territoryNodeId === undefined)
+          .map((it) => it.fields.assignedUserId!),
+      ),
+    ];
+    const primary = new Map(
+      needTerritory.length
+        ? (
+            await tx.$queryRaw<{ user_id: string; node_id: string }[]>`
+              SELECT DISTINCT ON (a.user_id) a.user_id::text AS user_id, a.node_id::text AS node_id
+                FROM node_user_assignments a
+               WHERE a.user_id = ANY(${needTerritory}::uuid[]) AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
+                 AND ${validOn('a', ctx.today)}
+               ORDER BY a.user_id, a.effective_from DESC`
+          ).map((r) => [r.user_id, r.node_id])
+        : [],
+    );
+    items = items.map((it) =>
+      it.fields.assignedUserId && it.fields.territoryNodeId === undefined
+        ? { ...it, fields: { ...it.fields, territoryNodeId: primary.get(it.fields.assignedUserId) ?? null } }
+        : it,
+    );
     const rows = items.map((it) => {
       const custom =
         ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(it.fields.visitFrequency ?? '')?.metadata.custom === true;
@@ -788,6 +917,7 @@ export class CustomerWriter {
         taxId: r.taxId ?? null,
         lat: r.lat ?? null,
         lng: r.lng ?? null,
+        locationAccuracyM: r.locationAccuracyM ?? null,
       });
   }
 

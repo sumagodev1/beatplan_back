@@ -8,6 +8,10 @@ import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { AttendanceDay, Customer, CustomerContact, Prisma, Visit } from '../generated/prisma/client.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import { grantFor } from '../rbac/scope.js';
+import type { Visible } from '../rbac/scope.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { CustomerWriter, type CustomerFields, type WriterContext } from '../customers/customer-writer.service.js';
 import { fieldsOf } from '../customers/customers.service.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
@@ -134,6 +138,12 @@ export class PrismaSyncStore implements SyncStore {
 
   customerRules?: SyncStore['customerRules'];
   private view?: CustomerViewCtx;
+
+  /** The caller's customer scope on the phone (customer.record.view or customer.field.create; OWN otherwise). */
+  private seeScope(): Visible {
+    const g = grantFor(RequestContext.get()?.scopes, [PERM.customerView, PERM.customerFieldCreate], 'any');
+    return { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+  }
   private writerCtx?: WriterContext;
 
   private async viewCtx(): Promise<CustomerViewCtx> {
@@ -150,6 +160,8 @@ export class PrismaSyncStore implements SyncStore {
         source: 'MOBILE',
         // Owner and territory are server-derived (the caller, the caller's primary territory): no scope lookup.
         visible: null,
+        // Security H1: duplicate candidates (and a parent customer) only by name inside what the phone may see
+        see: this.seeScope(),
         quiet: true,
       }));
     const row = async (c: Customer | null) => (c ? this.getCustomer(c.id) : null);

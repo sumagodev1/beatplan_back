@@ -28,7 +28,12 @@ describeDb('Phase 7 — carried-in gaps (§11.7)', () => {
   let adminB: WebSession;
   let field: Session;
 
-  const req = (method: 'get' | 'post' | 'put' | 'patch', path: string, s: { headers: Record<string, string> }, body?: object) => {
+  const req = (
+    method: 'get' | 'post' | 'put' | 'patch',
+    path: string,
+    s: { headers: Record<string, string> },
+    body?: object,
+  ) => {
     const r = h
       .http()
       [method](`${api}${path}`)
@@ -85,12 +90,20 @@ describeDb('Phase 7 — carried-in gaps (§11.7)', () => {
     const near = await mk('Near', { lat: 19.9975, lng: 73.7898, accuracy: 12, capturedAt: '2026-12-16T05:00:00.000Z' });
     const far = await mk('Far', { lat: 19.9975, lng: 73.8098 }); // ≈ 2.1 km east
     const none = await mk('Nowhere');
-    expect(near.location).toEqual({ lat: 19.9975, lng: 73.7898, accuracyM: 12, capturedAt: '2026-12-16T05:00:00.000Z' });
+    expect(near.location).toEqual({
+      lat: 19.9975,
+      lng: 73.7898,
+      accuracyM: 12,
+      capturedAt: '2026-12-16T05:00:00.000Z',
+    });
     expect(none.location).toBeNull();
     const within = async (radiusM: number) =>
       (
-        (await req('get', `/entities/site/records?nearLat=19.9975&nearLng=73.7900&radiusM=${radiusM}`, admin).expect(200))
-          .body.data as { title: string }[]
+        (
+          await req('get', `/entities/site/records?nearLat=19.9975&nearLng=73.7900&radiusM=${radiusM}`, admin).expect(
+            200,
+          )
+        ).body.data as { title: string }[]
       )
         .map((r) => r.title)
         .sort();
