@@ -8003,6 +8003,62 @@
         ]
       }
     },
+    "/api/v1/approvals/inbox/count": {
+      "get": {
+        "operationId": "ApprovalsController_inboxCount",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ApprovalInboxCount"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Badge counts { mine, delegated, overdue } — the rows of box=mine, box=delegated and box=mine&overdue=true (approval.inbox.view; approvals module)",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
     "/api/v1/approvals/requests/{id}": {
       "get": {
         "operationId": "ApprovalsController_detail",
@@ -21782,13 +21838,17 @@
               },
               "status": {
                 "type": "string"
+              },
+              "timezone": {
+                "type": "string"
               }
             },
             "required": [
               "id",
               "name",
               "orgCode",
-              "status"
+              "status",
+              "timezone"
             ]
           },
           "channels": {
@@ -22927,6 +22987,9 @@
               "code": {
                 "type": "string"
               },
+              "timezone": {
+                "type": "string"
+              },
               "branding": {
                 "type": "object",
                 "properties": {
@@ -22966,6 +23029,7 @@
               "id",
               "name",
               "code",
+              "timezone",
               "branding",
               "configVersion",
               "subscriptionActive"
@@ -29778,6 +29842,93 @@
           "finishedAt"
         ]
       },
+      "PublishedWorkflowState": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "category": {
+            "type": "string"
+          },
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "initial": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "retired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "labels",
+          "category",
+          "color",
+          "initial",
+          "terminal",
+          "retired"
+        ]
+      },
+      "PublishedWorkflow": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublishedWorkflowState"
+            }
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                }
+              },
+              "required": [
+                "action",
+                "from",
+                "to",
+                "labels"
+              ]
+            }
+          }
+        },
+        "required": [
+          "key",
+          "version",
+          "states",
+          "transitions"
+        ]
+      },
       "PublishedEntity": {
         "type": "object",
         "properties": {
@@ -29830,6 +29981,14 @@
               "export",
               "import"
             ]
+          },
+          "workflow": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublishedWorkflow"
+              }
+            ]
           }
         },
         "required": [
@@ -29839,7 +29998,8 @@
           "icon",
           "version",
           "definition",
-          "can"
+          "can",
+          "workflow"
         ]
       },
       "PublishedEntityList": {
@@ -30768,6 +30928,31 @@
         "items": {
           "$ref": "#/components/schemas/ApprovalInboxItem"
         }
+      },
+      "ApprovalInboxCount": {
+        "type": "object",
+        "properties": {
+          "mine": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "delegated": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "overdue": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "mine",
+          "delegated",
+          "overdue"
+        ]
       },
       "ApprovalStepView": {
         "type": "object",
