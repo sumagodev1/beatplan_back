@@ -18,7 +18,12 @@ import type {
   RelationCreateRequest,
 } from '../contracts/entities.js';
 import { type EngineContext, fieldIndex, type FieldError } from '../form-engine/index.js';
-import { exprContext, FormRuntimeService, type LookupVisibility } from '../forms-runtime/form-runtime.service.js';
+import {
+  exprContext,
+  FormRuntimeService,
+  type LookupVisibility,
+  tenantToday,
+} from '../forms-runtime/form-runtime.service.js';
 import { type EntityRecord, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
@@ -39,6 +44,13 @@ import {
 } from './entity-definition.js';
 import { type EntityAction, entityPermissionKey } from './entity-permissions.js';
 import { asDefinition } from './entity-studio.service.js';
+import { formatNumber, periodKey } from './auto-number.js';
+
+/** READ_ONLY params.reason of an auto-numbered field (§11.9). */
+const AUTO_NUMBER_REASON = 'AUTO_NUMBER';
+/** Server-locked keys of a create: the auto-numbered field (client values → 400 READ_ONLY reason AUTO_NUMBER). */
+const autoLocked = (d: EntityDefinition): ReadonlyMap<string, string> | undefined =>
+  d.autoNumber ? new Map([[d.autoNumber.field, AUTO_NUMBER_REASON]]) : undefined;
 
 type In<T extends z.ZodType> = z.output<T>;
 /** The caller's effective permissions (+ authz version: catalogue cache key, L5). */
@@ -405,6 +417,41 @@ export class EntityRecordsService {
     }
   }
 
+  /**
+   * Next auto-number (§11.9): the counter row of (organization, entity, period) is created if missing, then locked
+   * FOR UPDATE and advanced in the caller's transaction — parallel creates queue on the row, a rolled-back create
+   * gives its number back. A number already held by a live record (definition changed, data imported earlier) is
+   * skipped, so two records never share one.
+   */
+  private async nextNumber(tx: Tx, tenantId: string, p: Published): Promise<string> {
+    const a = p.def.autoNumber!;
+    const day = await tenantToday(tx, tenantId);
+    const period = periodKey(a.reset, day);
+    await tx.$executeRaw`
+      INSERT INTO entity_number_counters (id, tenant_id, entity_key, period_key, last_value, updated_at)
+      VALUES (gen_random_uuid(), ${tenantId}::uuid, ${p.key}, ${period}, 0, now())
+      ON CONFLICT (tenant_id, entity_key, period_key) DO NOTHING`;
+    const [row] = await tx.$queryRaw<{ id: string; last_value: bigint }[]>`
+      SELECT id, last_value FROM entity_number_counters
+       WHERE tenant_id = ${tenantId}::uuid AND entity_key = ${p.key} AND period_key = ${period}
+       FOR UPDATE`;
+    let seq = BigInt(row!.last_value);
+    let value = '';
+    for (let tries = 0; tries < 1000; tries++) {
+      seq += 1n;
+      value = formatNumber(a, day, seq);
+      const [taken] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT 1 AS n FROM entity_records
+         WHERE entity_key = ${p.key} AND deleted_at IS NULL
+           AND data @> ${JSON.stringify({ [a.field]: value })}::jsonb
+         LIMIT 1`;
+      if (!taken) break;
+    }
+    await tx.$executeRaw`UPDATE entity_number_counters SET last_value = ${seq}, updated_at = now()
+      WHERE id = ${row!.id}::uuid`;
+    return value;
+  }
+
   /** Writes the unique keys of a record (replacing old ones); a taken value → 400 UNIQUE on that field. */
   private async writeUnique(tx: Tx, tenantId: string, p: Published, recordId: string, data: Record<string, unknown>) {
     const want = uniqueValues(p.def, data);
@@ -456,13 +503,17 @@ export class EntityRecordsService {
     await this.checkNode(tx, p, v, input.nodeId);
     await this.checkOwner(tx, p, v, auth, input.ownerUserId);
     const wf = p.def.workflowKey && this.workflow ? await this.workflow.initialState(tx, p.def.workflowKey) : null;
-    const data =
+    const prepared =
       opts.prepared ??
       (await this.runtime.prepare(tx, auth.tenantId, p.def.schema, input.data, {
         data: exprContext({ userId: auth.userId, state: wf?.state ?? null, entityKey: p.key }),
         lookups: this.lookupsFor(auth, authz),
-        readOnly: { changes: input.data },
+        readOnly: { changes: input.data, locked: autoLocked(p.def) },
       }));
+    // §11.9: the server numbers the record (after validation; the counter row is locked until commit).
+    const data = p.def.autoNumber
+      ? { ...prepared, [p.def.autoNumber.field]: await this.nextNumber(tx, auth.tenantId, p) }
+      : prepared;
     const title = recordTitle(p.def, data);
     const r = await tx.entityRecord.create({
       data: {
@@ -533,6 +584,7 @@ export class EntityRecordsService {
       // A locked calculated field locks its inputs too (M.2 #24), and the cleaned result is re-checked so no path
       // (defaults, migrations of the definition) can move a locked value.
       const locked = new Map(lockClosure(p.def.schema, cur.lockedFields).map((k) => [k, 'APPROVED']));
+      if (p.def.autoNumber && !locked.has('*')) locked.set(p.def.autoNumber.field, AUTO_NUMBER_REASON);
       const data = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, merged, {
         data: exprContext({ userId: auth.userId, state: cur.stateKey, entityKey: key, recordId: cur.id }),
         lookups: this.lookupsFor(auth, authz),
@@ -873,7 +925,7 @@ export class EntityRecordsService {
               cleaned = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, data, {
                 engine,
                 lookups,
-                readOnly: { changes: data },
+                readOnly: { changes: data, locked: autoLocked(p.def) },
               });
             });
             if (!cleaned) continue;

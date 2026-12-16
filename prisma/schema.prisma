@@ -1851,6 +1851,21 @@ enum DataJobStatus {
   FAILED
 }
 
+/// Auto-number counters of entity records (§11.9, S01-542): one row per organization + entity + period
+/// (`ALL`, `Y2026`, `M2026-12`), locked FOR UPDATE by the create transaction. FORCE RLS; no DELETE for the API role.
+model EntityNumberCounter {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  entityKey String   @map("entity_key")
+  periodKey String   @map("period_key")
+  lastValue BigInt   @default(0) @map("last_value")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, entityKey, periodKey])
+  @@map("entity_number_counters")
+}
+
 /// Import / export jobs of entity records (report kept for the error download).
 model DataJob {
   id         String        @id @default(uuid()) @db.Uuid

@@ -1,4 +1,5 @@
 import type { WORKFLOW_STATE_CATEGORIES } from '../contracts/bootstrap.js';
+import { type AutoNumber, autoNumberIssues } from './auto-number.js';
 import { type Field, fieldIndex, type FormSchema, referencedKeys, uniqueFields } from '../form-engine/index.js';
 
 type StateCategory = (typeof WORKFLOW_STATE_CATEGORIES)[number];
@@ -15,6 +16,8 @@ export type EntityDefinition = {
   ownerMode: 'CREATOR' | 'ASSIGNED';
   /** §11.8: records in these state categories cannot be edited (default DEFAULT_LOCKED_CATEGORIES) */
   editPolicy?: { lockedCategories: StateCategory[] };
+  /** §11.9: the server numbers records (field read-only for clients) */
+  autoNumber?: AutoNumber | null;
 };
 
 /** Default edit policy (a definition may override it): finished / cancelled records are read-only. */
@@ -76,6 +79,7 @@ export function definitionIssues(d: EntityDefinition): DefinitionIssue[] {
   for (const m of (d.titleTemplate ?? '').matchAll(/\{([^}]+)\}/g)) {
     if (!idx.has(m[1]!)) issues.push({ path: 'titleTemplate', code: 'UNKNOWN_FIELD', params: { key: m[1] } });
   }
+  if (d.autoNumber) issues.push(...autoNumberIssues(d.schema, d.autoNumber));
   return issues;
 }
 

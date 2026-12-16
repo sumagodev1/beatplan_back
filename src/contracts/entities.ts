@@ -17,6 +17,24 @@ export const EntityEditPolicy = z
   .strict()
   .meta({ id: 'EntityEditPolicy' });
 
+/**
+ * Auto-numbering (§11.9, S01-542): the server writes `field` on create (API + import) from `pattern` — tokens
+ * {PREFIX} {YYYY} {YY} {MM} {DD} {SEQ} / {SEQ:n} — with a counter that restarts per `reset` period. The field is
+ * read-only for clients (sending it → 400 READ_ONLY params.reason AUTO_NUMBER).
+ */
+export const EntityAutoNumber = z
+  .object({
+    field: FieldKey,
+    pattern: z.string().min(1).max(60),
+    prefix: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9\-_/.]{0,11}$/)
+      .optional(),
+    reset: z.enum(['NEVER', 'YEARLY', 'MONTHLY']).default('NEVER'),
+  })
+  .strict()
+  .meta({ id: 'EntityAutoNumber' });
+
 export const EntityRelationDef = z
   .object({
     key: FieldKey,
@@ -47,6 +65,8 @@ export const EntityDefinitionInput = z
      * RECORD_LOCKED). Default = DONE + CANCELLED. Fields an approval relied on are locked separately (READ_ONLY).
      */
     editPolicy: EntityEditPolicy.optional(),
+    /** Auto-numbering of a text field (§11.9); null / absent = none */
+    autoNumber: EntityAutoNumber.nullish(),
   })
   .strict()
   .meta({ id: 'EntityDefinition' });
