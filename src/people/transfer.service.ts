@@ -21,7 +21,7 @@ import { EmployeesService } from './employees.service.js';
 import { TeamsService } from './teams.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
-type Mode = 'KEEP' | 'REASSIGN' | 'UNASSIGN';
+export type Mode = 'KEEP' | 'REASSIGN' | 'UNASSIGN';
 type Move = { kind: 'TRANSFER' | 'DEACTIVATE' | 'EXIT'; from: IsoDay };
 
 /**

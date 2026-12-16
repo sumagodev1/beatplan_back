@@ -23,6 +23,7 @@ export const PULL_DATASET_MODULE: Record<PullDataset, string | null> = {
   attendance: 'attendance',
   masters: null,
   terminology: null,
+  beats: 'beat_planning',
 };
 
 /**

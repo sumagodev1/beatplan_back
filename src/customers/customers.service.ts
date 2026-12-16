@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -24,6 +24,8 @@ import { writeXlsx } from '../imports/xlsx.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { TransferService } from '../people/transfer.service.js';
+import { customersTransferGroup } from './customers-transfer.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import {
@@ -90,7 +92,7 @@ export function fieldsOf(body: Record<string, unknown>): {
 
 /** Customers (PHASE7_CONTRACT §4 / §11.5): admin reads and writes through the shared CustomerWriter. */
 @Injectable()
-export class CustomersService {
+export class CustomersService implements OnModuleInit {
   private readonly impactProviders: CustomerImpactProvider[] = [];
   private beatsProvider: CustomerBeatsProvider | null = null;
 
@@ -99,7 +101,12 @@ export class CustomersService {
     private readonly scope: ScopeService,
     private readonly writer: CustomerWriter,
     private readonly audit: AuditService,
+    private readonly transfer: TransferService,
   ) {}
+
+  onModuleInit(): void {
+    this.transfer.register(customersTransferGroup);
+  }
 
   registerImpact(p: CustomerImpactProvider) {
     this.impactProviders.push(p);

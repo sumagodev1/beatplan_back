@@ -367,6 +367,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   }
   if (input.hierarchy === 'demo') await seedDemoCustomers(prisma, tenantId, k, userId, nodeIds.TERRITORY ?? {});
   await seedOpenAssignments(prisma, tenantId);
+  if (input.hierarchy === 'demo') await seedDemoBeats(prisma, tenantId, k, userId, nodeIds.TERRITORY?.nsk ?? null);
 
   const today = todayInTz(tz);
   const visitIds: string[] = [];
@@ -618,6 +619,63 @@ async function seedDemoCustomers(
           });
       }
     }
+  }
+}
+
+/**
+ * DEMO beats (PHASE7_CONTRACT §5): Rahul's 30 Nashik customers split over three beats (Mon/Thu, Tue/Fri, Wed/Sat) in a
+ * west-to-east order, assigned to him from 2026-01-01. Idempotent (skips existing codes).
+ */
+const DEMO_BEATS = [
+  { code: 'NSK-B1', name: 'Nashik Road – College Road', days: [1, 4], priority: 'HIGH' },
+  { code: 'NSK-B2', name: 'Gangapur – Satpur', days: [2, 5], priority: 'MEDIUM' },
+  { code: 'NSK-B3', name: 'Panchavati – Indira Nagar', days: [3, 6], priority: 'MEDIUM' },
+];
+
+async function seedDemoBeats(
+  prisma: PrismaClient,
+  tenantId: string,
+  k: (s: string) => string,
+  rahul: string,
+  nskNode: string | null,
+) {
+  const customers = await prisma.customer.findMany({
+    where: { tenantId, assignedUserId: rahul, deletedAt: null },
+    orderBy: [{ lng: 'asc' }, { code: 'asc' }],
+    select: { id: true },
+  });
+  for (const [i, b] of DEMO_BEATS.entries()) {
+    const id = k(`beat:${b.code}`);
+    if (await prisma.beat.findUnique({ where: { id } })) continue;
+    await prisma.beat.create({
+      data: {
+        id,
+        tenantId,
+        code: b.code,
+        name: b.name,
+        territoryNodeId: nskNode,
+        preferredDays: b.days,
+        frequency: 'WEEKLY',
+        priority: b.priority,
+      },
+    });
+    const mine = customers.filter((_, j) => j % DEMO_BEATS.length === i);
+    await prisma.beatCustomer.createMany({
+      data: mine.map((c, j) => ({ tenantId, beatId: id, customerId: c.id, sequence: j + 1 })),
+    });
+    await prisma.beatAssignment.create({
+      data: {
+        tenantId,
+        beatId: id,
+        kind: 'USER',
+        userId: rahul,
+        effectiveFrom: new Date('2026-01-01T00:00:00Z'),
+        reason: 'Seed',
+      },
+    });
+    await prisma.beatHistory.create({
+      data: { tenantId, beatId: id, version: 1, action: 'CREATED', changes: { seed: true }, reason: 'Seed' },
+    });
   }
 }
 

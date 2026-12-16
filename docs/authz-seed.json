@@ -1600,7 +1600,8 @@
   "syncPullGates": {
     "customers": "mobile.customers",
     "visits": "mobile.visits",
-    "attendance": "mobile.attendance"
+    "attendance": "mobile.attendance",
+    "beats": "mobile.beats"
   },
   "surfaces": [
     {

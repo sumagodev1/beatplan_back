@@ -11,7 +11,7 @@ export const SYNC_RESULT_STATUSES = [
   'BLOCKED_BY_POLICY',
   'DUPLICATE_ALREADY_PROCESSED',
 ] as const;
-export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology'] as const;
+export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology', 'beats'] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
 export type SyncEntity = z.infer<typeof SyncEntity>;

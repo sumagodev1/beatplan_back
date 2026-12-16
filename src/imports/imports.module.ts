@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { HolidayImportHandler } from '../org-setup/holiday-import.handler.js';
 import { EmployeeImportHandler } from '../people/employee-import.handler.js';
 import { CustomerImportHandler } from '../customers/customer-import.handler.js';
+import { BeatImportHandler } from '../beats/beat-import.handler.js';
 import { IMPORT_HANDLERS, type ImportHandler } from './import-handler.js';
 import { ImportRunner } from './import-runner.js';
 import { ImportsController } from './imports.controller.js';
@@ -19,7 +20,7 @@ import { ImportsService } from './imports.service.js';
     {
       provide: IMPORT_HANDLERS,
       useFactory: (...handlers: ImportHandler[]) => handlers,
-      inject: [HolidayImportHandler, EmployeeImportHandler, CustomerImportHandler],
+      inject: [HolidayImportHandler, EmployeeImportHandler, CustomerImportHandler, BeatImportHandler],
     },
   ],
   exports: [ImportsService, ImportRunner],

@@ -60,7 +60,7 @@ export const customerRow = (c: Customer, contacts?: CustomerContact[], v?: Custo
     territoryName: c.territoryNodeId ? (v?.territory?.get(c.territoryNodeId) ?? null) : null,
     status: c.status,
     verificationStatus: c.verificationStatus,
-    verificationLabels: (state?.labels) ?? null,
+    verificationLabels: state?.labels ?? null,
     verificationCategory: state?.category ?? null,
     taxId: c.taxId,
     email: c.email,

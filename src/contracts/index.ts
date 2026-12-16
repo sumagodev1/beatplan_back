@@ -22,3 +22,4 @@ export * from './org-setup.js';
 export * from './people.js';
 export * from './geo.js';
 export * from './customers.js';
+export * from './beats.js';

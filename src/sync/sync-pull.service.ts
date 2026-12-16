@@ -11,6 +11,8 @@ import { type CursorCheck, type CursorPosition, decodeCursor, encodeCursor } fro
 import { attendanceRow, customerRow, visitRow } from './prisma-sync.store.js';
 import { toClientRecord } from './sync-push.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { beatsOfUser } from '../beats/beat-records.js';
+import { todayIn } from '../common/dates.js';
 
 type Page = { changes: (PullChange & { _ts: Date })[] };
 
@@ -70,7 +72,7 @@ export class SyncPullService {
     const limit = this.config.SYNC_PULL_PAGE_SIZE;
     const upTo = new Date(now - this.config.SYNC_PULL_SAFETY_LAG_MS);
     const page = await this.prisma.withTenant(auth.tenantId, (tx) =>
-      this.fetch(tx, dataset, visible, position, upTo, limit + 1),
+      this.fetch(tx, dataset, visible, position, upTo, limit + 1, auth),
     );
     const hasMore = page.changes.length > limit;
     const changes = page.changes.slice(0, limit);
@@ -144,6 +146,7 @@ export class SyncPullService {
     pos: CursorPosition,
     upTo: Date,
     take: number,
+    auth: Pick<AuthContext, 'tenantId' | 'userId'>,
   ): Promise<Page> {
     const orderBy = [{ updatedAt: 'asc' as const }, { id: 'asc' as const }];
     const where = this.after(pos, upTo);
@@ -249,6 +252,25 @@ export class SyncPullService {
               ...(deleted ? {} : { record }),
             };
           }),
+        };
+      }
+      case 'beats': {
+        // The caller's own beats (PHASE7_CONTRACT §11.6): records while an assignment runs today or later, else tombstones.
+        const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+        const rows = await beatsOfUser(tx, auth.userId, todayIn(t.timezone), {
+          after: pos ? { ts: new Date(pos.ts), id: pos.id } : null,
+          upTo,
+          take,
+        });
+        return {
+          changes: rows.map((r) => ({
+            entity: 'beat',
+            id: r.id,
+            version: r.version,
+            deleted: r.deleted,
+            _ts: r.updatedAt,
+            ...(r.record ? { record: r.record } : {}),
+          })),
         };
       }
       case 'terminology': {

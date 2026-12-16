@@ -131,6 +131,7 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   customers: GATE.customers,
   visits: GATE.visits,
   attendance: GATE.attendance,
+  beats: GATE.beats,
 };
 
 /**

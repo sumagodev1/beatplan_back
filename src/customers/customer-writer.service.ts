@@ -663,7 +663,7 @@ export class CustomerWriter {
           opts.override,
         )
       : [];
-    const freq = (merged.visitFrequency) ?? '';
+    const freq = merged.visitFrequency ?? '';
     const custom = ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(freq)?.metadata.custom === true;
     const data = this.columns(f);
     if (f.visitFrequency !== undefined && !custom) data.visitEveryDays = null;

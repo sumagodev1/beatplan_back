@@ -2722,3 +2722,88 @@ model Geofence {
   @@index([tenantId, updatedAt, id])
   @@map("geofences")
 }
+
+// ───────────────────────────── Phase 7: beats (RLS) ─────────────────────────────
+
+/// A beat (PHASE7_CONTRACT §5): a named, ordered list of customers visited together, optionally on preferred weekdays.
+/// preferredDays = ISO weekdays 1 (Mon) … 7 (Sun); frequency / priority = master codes (visit_frequency, priority).
+model Beat {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  code            String
+  name            String
+  labels          Json      @default("{}")
+  description     String?
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  preferredDays   Int[]     @default([]) @map("preferred_days")
+  frequency       String?
+  priority        String?
+  active          Boolean   @default(true)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  updatedBy       String?   @map("updated_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, territoryNodeId])
+  @@index([tenantId, updatedAt, id])
+  @@map("beats")
+}
+
+/// Current customers of a beat with their visiting order (sequence unique per beat). Changes are kept in beat_history.
+model BeatCustomer {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  beatId     String   @map("beat_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  sequence   Int
+  addedBy    String?  @map("added_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, beatId, customerId])
+  @@index([tenantId, customerId])
+  @@map("beat_customers")
+}
+
+/// Who covers a beat, effective-dated (inclusive days): an employee (USER) or a team (TEAM). Ended, never deleted.
+model BeatAssignment {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  beatId        String    @map("beat_id") @db.Uuid
+  kind          String
+  userId        String?   @map("user_id") @db.Uuid
+  teamId        String?   @map("team_id") @db.Uuid
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  reason        String?
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  endedBy       String?   @map("ended_by") @db.Uuid
+  endedAt       DateTime? @map("ended_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, beatId])
+  @@index([tenantId, userId])
+  @@index([tenantId, teamId])
+  @@map("beat_assignments")
+}
+
+/// Append-only change history of a beat (fields, customer list, assignments).
+model BeatHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  beatId      String   @map("beat_id") @db.Uuid
+  version     Int
+  action      String
+  changes     Json     @default("{}")
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, beatId, createdAt])
+  @@map("beat_history")
+}
