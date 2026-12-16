@@ -370,3 +370,21 @@ export const AdminUserQuery = PageQuery.extend({
   /** Holders of this role only (role editor "assigned users", S04-243) */
   roleId: z.uuid().optional(),
 });
+/** GET /admin/users/names?ids=a,b (Phase 7, batched lookup): at most 100 ids */
+export const UserNamesQuery = z.object({
+  ids: z
+    .string()
+    .max(3800)
+    .transform((s) => [...new Set(s.split(',').map((x) => x.trim()).filter(Boolean))])
+    .pipe(z.array(z.uuid()).max(100)),
+});
+export const UserNameList = z
+  .array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      employeeCode: z.string().nullable(),
+      status: z.string(),
+    }),
+  )
+  .meta({ id: 'UserNameList' });

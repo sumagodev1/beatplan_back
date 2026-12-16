@@ -12439,6 +12439,69 @@
         ]
       }
     },
+    "/api/v1/admin/users/names": {
+      "get": {
+        "operationId": "AdminController_userNames",
+        "parameters": [
+          {
+            "name": "ids",
+            "required": true,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/UserNameList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Batched user names by id (`ids` = comma-separated, ≤ 100): {id, name, employeeCode, status} of the users in scope; others are left out",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/users/{id}/roles": {
       "put": {
         "operationId": "AdminController_setRoles",
@@ -37761,6 +37824,35 @@
           "revokedSessions"
         ]
       },
+      "UserNameList": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "name": {
+              "type": "string"
+            },
+            "employeeCode": {
+              "nullable": true,
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "employeeCode",
+            "status"
+          ]
+        }
+      },
       "PlatformRoleRow": {
         "type": "object",
         "properties": {
@@ -38890,6 +38982,11 @@
                 "$ref": "#/components/schemas/EntityAutoNumber"
               }
             ]
+          },
+          "locationField": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^[a-z][a-zA-Z0-9_]{0,63}$"
           }
         },
         "required": [
@@ -39152,9 +39249,16 @@
           "updatedAt": {
             "type": "string"
           },
-          "draft": {},
+          "draft": {
+            "$ref": "#/components/schemas/EntityDefinition"
+          },
           "published": {
-            "nullable": true
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EntityDefinition"
+              }
+            ]
           },
           "versions": {
             "type": "array",
@@ -39522,6 +39626,32 @@
               "type": "string"
             }
           },
+          "location": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "lat": {
+                "type": "number"
+              },
+              "lng": {
+                "type": "number"
+              },
+              "accuracyM": {
+                "nullable": true,
+                "type": "number"
+              },
+              "capturedAt": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "lat",
+              "lng",
+              "accuracyM",
+              "capturedAt"
+            ]
+          },
           "version": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -39553,6 +39683,7 @@
           "stateKey",
           "pendingApprovalRequestId",
           "lockedFields",
+          "location",
           "version",
           "createdBy",
           "createdAt",
@@ -39858,7 +39989,9 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "definition": {},
+          "definition": {
+            "$ref": "#/components/schemas/EntityDefinition"
+          },
           "can": {
             "type": "object",
             "properties": {
@@ -40811,6 +40944,21 @@
           },
           "updatedAt": {
             "type": "string"
+          },
+          "entityLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "actionLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "fromStateLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "toStateLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "ruleLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
           }
         },
         "required": [
@@ -40828,7 +40976,12 @@
           "mine",
           "version",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "entityLabels",
+          "actionLabels",
+          "fromStateLabels",
+          "toStateLabels",
+          "ruleLabels"
         ]
       },
       "ApprovalInboxList": {
@@ -41174,6 +41327,21 @@
           "updatedAt": {
             "type": "string"
           },
+          "entityLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "actionLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "fromStateLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "toStateLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "ruleLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
           "ruleVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -41341,6 +41509,11 @@
           "version",
           "createdAt",
           "updatedAt",
+          "entityLabels",
+          "actionLabels",
+          "fromStateLabels",
+          "toStateLabels",
+          "ruleLabels",
           "ruleVersion",
           "comment",
           "decidedAt",
@@ -42959,6 +43132,18 @@
                   },
                   "field": {
                     "type": "string"
+                  },
+                  "missing": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "anyOf": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -46286,9 +46471,16 @@
           "updatedAt": {
             "type": "string"
           },
-          "draft": {},
+          "draft": {
+            "$ref": "#/components/schemas/FormSchema"
+          },
           "published": {
-            "nullable": true
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FormSchema"
+              }
+            ]
           },
           "versions": {
             "type": "array",
@@ -46460,7 +46652,9 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "schema": {},
+          "schema": {
+            "$ref": "#/components/schemas/FormSchema"
+          },
           "publishedAt": {
             "type": "string"
           }
@@ -47244,7 +47438,9 @@
           "log": {
             "$ref": "#/components/schemas/TransitionLogEntry"
           },
-          "record": {}
+          "record": {
+            "$ref": "#/components/schemas/EntityRecord"
+          }
         },
         "required": [
           "outcome",

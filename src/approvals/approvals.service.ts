@@ -1,6 +1,7 @@
 import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
+import { WorkflowDefinition } from '../contracts/bootstrap.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
@@ -90,6 +91,21 @@ const targetOf = (r: ApprovalRequest): ScopeTarget => ({
  * decided). The outcome drives the workflow: APPROVED → transition target; REJECTED → the transition's rejectTo
  * (default: stays); RETURNED / CANCELLED → stays (the requester may edit and resubmit).
  */
+type ReqLabels = {
+  entityLabels: Record<string, string>;
+  actionLabels: Record<string, string>;
+  fromStateLabels: Record<string, string>;
+  toStateLabels: Record<string, string>;
+  ruleLabels: Record<string, string>;
+};
+const EMPTY_LABELS: ReqLabels = {
+  entityLabels: {},
+  actionLabels: {},
+  fromStateLabels: {},
+  toStateLabels: {},
+  ruleLabels: {},
+};
+
 @Injectable()
 export class ApprovalsService implements OnModuleInit {
   constructor(
@@ -624,12 +640,64 @@ export class ApprovalsService implements OnModuleInit {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
+  /**
+   * Display labels of requests (Phase 7, carried-in GAPS): entity labels, the transition / states of the workflow
+   * version the request was raised on (latest published when unknown), the rule labels. Missing → {}.
+   */
+  private async labels(tx: Tx, reqs: ApprovalRequest[]): Promise<Map<string, ReqLabels>> {
+    const out = new Map<string, ReqLabels>();
+    if (!reqs.length) return out;
+    const lab = (j: unknown): Record<string, string> =>
+      j && typeof j === 'object'
+        ? Object.fromEntries(Object.entries(j).filter((e): e is [string, string] => typeof e[1] === 'string'))
+        : {};
+    const entityKeys = [...new Set(reqs.map((r) => r.entityKey))];
+    const ruleKeys = [...new Set(reqs.map((r) => r.ruleKey))];
+    const wfKeys = [...new Set(reqs.map((r) => r.workflowKey).filter((x): x is string => !!x))];
+    const [entities, rules, wfs] = await Promise.all([
+      tx.dynamicEntity.findMany({ where: { key: { in: entityKeys } }, select: { key: true, labels: true } }),
+      tx.approvalRule.findMany({ where: { key: { in: ruleKeys } }, select: { key: true, labels: true } }),
+      wfKeys.length
+        ? tx.workflowDefinition.findMany({
+            where: { key: { in: wfKeys } },
+            select: { key: true, version: true, isPublished: true, definition: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const entityOf = new Map(entities.map((e) => [e.key, lab(e.labels)]));
+    const ruleOf = new Map(rules.map((e) => [e.key, lab(e.labels)]));
+    const defOf = (key: string | null, version: number | null) => {
+      if (!key) return null;
+      const all = wfs.filter((w) => w.key === key);
+      const hit =
+        (version != null ? all.find((w) => w.version === version) : undefined) ??
+        all.filter((w) => w.isPublished).sort((a, b) => b.version - a.version)[0];
+      const parsed = hit ? WorkflowDefinition.safeParse(hit.definition) : null;
+      return parsed?.success ? parsed.data : null;
+    };
+    for (const r of reqs) {
+      const def = defOf(r.workflowKey, r.workflowVersion);
+      const state = (code: string | null) => lab(code ? def?.states.find((x) => x.code === code)?.labels : null);
+      const tr =
+        def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ?? null;
+      out.set(r.id, {
+        entityLabels: entityOf.get(r.entityKey) ?? {},
+        actionLabels: lab(tr?.labels),
+        fromStateLabels: state(r.fromState),
+        toStateLabels: state(r.toState),
+        ruleLabels: ruleOf.get(r.ruleKey) ?? {},
+      });
+    }
+    return out;
+  }
+
   private item(
     r: ApprovalRequest,
     step: ApprovalStep | undefined,
     mine: ApprovalStepApprover | undefined,
     names: Map<string, string>,
     now: Date,
+    labels: ReqLabels = EMPTY_LABELS,
   ) {
     const ref = (id: string | null | undefined) => (id ? { id, name: names.get(id) ?? '' } : null);
     return {
@@ -654,6 +722,7 @@ export class ApprovalsService implements OnModuleInit {
       version: r.version,
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),
+      ...labels,
     };
   }
 
@@ -721,10 +790,11 @@ export class ApprovalsService implements OnModuleInit {
         ...mine.map((m) => m.delegatedFromUserId),
       ]);
       const now = new Date();
+      const labels = await this.labels(tx, reqs);
       const data = reqs.map((r) => {
         const step = steps.find((s) => s.requestId === r.id && s.stepIndex === r.currentStep);
         const m = mine.find((x) => x.requestId === r.id && x.stepId === step?.id);
-        return this.item(r, step, m, names, now);
+        return this.item(r, step, m, names, now, labels.get(r.id));
       });
       const last = reqs.at(-1);
       return {
@@ -794,7 +864,7 @@ export class ApprovalsService implements OnModuleInit {
         (await this.routing.canDecide(tx, auth.userId, targetOf(r)));
       const formVersion = shownVersion;
       return {
-        ...this.item(r, cur, mineNow, names, now),
+        ...this.item(r, cur, mineNow, names, now, (await this.labels(tx, [r])).get(r.id)),
         ruleVersion: r.ruleVersion,
         comment: r.comment,
         decidedAt: r.decidedAt?.toISOString() ?? null,

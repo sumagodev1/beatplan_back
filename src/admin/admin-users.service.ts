@@ -352,6 +352,21 @@ export class AdminUsersService {
   }
 
   /** GET /admin/users/:id — out of the caller's scope or another tenant → 404. */
+  /**
+   * Batched names (Phase 7, lookup by id): `{id, name, employeeCode, status}` of the ids the caller may see
+   * (employee.record.view scope); unknown / out-of-scope ids are left out.
+   */
+  async names(auth: AuthContext, ids: string[]) {
+    if (!ids.length) return [];
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const visible = this.scope.visible(auth, PERM.employeeView);
+      return tx.$queryRaw<{ id: string; name: string; employeeCode: string | null; status: string }[]>`
+        SELECT u.id::text AS id, u.full_name AS name, u.employee_code AS "employeeCode", u.status::text AS status FROM users u
+         WHERE u.id = ANY(${ids}::uuid[]) AND ${this.scope.sql(visible, Prisma.sql`u.id`)}
+         ORDER BY u.full_name`;
+    });
+  }
+
   async get(auth: AuthContext, id: string): Promise<AdminUserDetail> {
     const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
