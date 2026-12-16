@@ -48,12 +48,12 @@ describe('form engine conformance fixtures (shared with web + mobile)', () => {
 });
 
 describe('engine version and $ctx (1.2.0)', () => {
-  it('ENGINE_VERSION equals package.json version; 15 fixture files', () => {
+  it('ENGINE_VERSION equals package.json version; 16 fixture files', () => {
     const pkg = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(ENGINE_VERSION).toBe(pkg.version);
-    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(15);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(16);
   });
   it('buildContextData gives the documented shape (roles sorted + unique, channel WEB | MOBILE | null)', () => {
     const c = buildContextData({ userId: 'u1', roles: ['MANAGER', 'AUDITOR', 'MANAGER'], channel: 'MOBILE' });
@@ -194,6 +194,58 @@ describe('schema helpers', () => {
     expect(checkSchema(schema)).toEqual([]);
     expect(checkSchema({ schemaVersion: 2, fields: [] }).map((i) => i.code)).toContain('UNSUPPORTED_VERSION');
     expect(checkSchema(null)).toEqual([{ path: '', code: 'INVALID_SCHEMA' }]);
+  });
+  it('more than 300 fields is TOO_MANY_FIELDS; exactly 300 is fine', () => {
+    const many = (n: number): FormSchema => ({
+      schemaVersion: 1,
+      fields: Array.from({ length: n }, (_, i) => ({ key: `f${i}`, type: 'text' as const })),
+    });
+    expect(checkSchema(many(300))).toEqual([]);
+    expect(checkSchema(many(301)).map((i) => `${i.path}:${i.code}`)).toEqual(['fields:TOO_MANY_FIELDS']);
+  });
+  it('every save-time issue code documented in §11.1 has a shared fixture or a unit case here', () => {
+    const fixtureCodes = new Set(
+      fixtures.flatMap((f) => (f.expected.schemaIssues ?? []).map((s) => s.split(':').pop())),
+    );
+    const unitOnly = new Set(['INVALID_SCHEMA', 'TOO_MANY_FIELDS']);
+    for (const code of [
+      'INVALID_SCHEMA',
+      'UNSUPPORTED_VERSION',
+      'INVALID_FIELD',
+      'INVALID_KEY',
+      'DUPLICATE_KEY',
+      'UNKNOWN_TYPE',
+      'UNKNOWN_SECTION',
+      'UNSAFE_PATTERN',
+      'INVALID_PATTERN',
+      'INVALID_OPTIONS',
+      'DUPLICATE_OPTION',
+      'INVALID_LOOKUP',
+      'EXPRESSION_REQUIRED',
+      'CALCULATION_CYCLE',
+      'VISIBILITY_CYCLE',
+      'MIN_GREATER_THAN_MAX',
+      'REPEAT_TOO_DEEP',
+      'TOO_MANY_FIELDS',
+      'UNSUPPORTED_OPERATOR',
+      'LOGIC_TOO_DEEP',
+      'LOGIC_TOO_LARGE',
+      'INVALID_LOGIC',
+    ])
+      expect(fixtureCodes.has(code) || unitOnly.has(code), code).toBe(true);
+  });
+  it('every documented JSONLogic operator appears in at least one shared fixture', () => {
+    const used = new Set<string>();
+    const walk = (n: unknown): void => {
+      if (Array.isArray(n)) n.forEach(walk);
+      else if (n && typeof n === 'object')
+        for (const [k, v] of Object.entries(n)) {
+          used.add(k);
+          walk(v);
+        }
+    };
+    fixtures.forEach((f) => walk(f.schema));
+    expect(LOGIC_OPERATORS.filter((op) => !used.has(op))).toEqual([]);
   });
   it('migrate returns v1 unchanged and refuses unknown versions', () => {
     expect(migrate(schema)).toBe(schema);
@@ -440,23 +492,21 @@ const schemaArb = fc
   .map(([fields, rep]): FormSchema => ({ schemaVersion: 1, fields: rep ? [...fields, rep] : fields }))
   .filter((schema) => checkSchema(schema).length === 0);
 /** A chain of calculated fields in a random order (c_i = c_{i-1} + 1), the base input somewhere in between. */
-const chainArb = fc
-  .tuple(fc.integer({ min: 2, max: 7 }), fc.integer({ min: 0, max: 1_000_000 }))
-  .chain(([n, seed]) =>
-    fc
-      .shuffledSubarray<Field>(
-        [
-          { key: 'x0', type: 'number' },
-          ...Array.from({ length: n }, (_, i): Field => ({
-            key: `x${i + 1}`,
-            type: 'calculated',
-            expression: { '+': [{ var: `x${i}` }, 1] },
-          })),
-        ],
-        { minLength: n + 1, maxLength: n + 1 },
-      )
-      .map((fields) => ({ fields, n, seed })),
-  );
+const chainArb = fc.tuple(fc.integer({ min: 2, max: 7 }), fc.integer({ min: 0, max: 1_000_000 })).chain(([n, seed]) =>
+  fc
+    .shuffledSubarray<Field>(
+      [
+        { key: 'x0', type: 'number' },
+        ...Array.from({ length: n }, (_, i): Field => ({
+          key: `x${i + 1}`,
+          type: 'calculated',
+          expression: { '+': [{ var: `x${i}` }, 1] },
+        })),
+      ],
+      { minLength: n + 1, maxLength: n + 1 },
+    )
+    .map((fields) => ({ fields, n, seed })),
+);
 const valueArb = fc.oneof(
   fc.string({ maxLength: 8 }),
   fc.integer(),
