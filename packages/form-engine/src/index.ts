@@ -21,7 +21,7 @@
  */
 
 /** Version of this engine (PHASE6_CONTRACT §11.9). Equals packages/form-engine/package.json `version`. */
-export const ENGINE_VERSION = '1.2.0';
+export const ENGINE_VERSION = '1.2.1';
 
 // ───────────────────────────── JSONLogic subset ─────────────────────────────
 
@@ -803,6 +803,27 @@ export function patternIssue(pattern: unknown): 'UNSAFE_PATTERN' | 'INVALID_PATT
 }
 
 /**
+ * min > max (1.2.1): numbers (number / decimal / currency / rating, multiselect counts) as numbers; date bounds as
+ * calendar days, time bounds as seconds of the day, datetime bounds as instants. Unparseable bounds are not compared.
+ */
+function boundsInverted(f: Field): boolean {
+  if (typeof f.min === 'number' && typeof f.max === 'number') return f.min > f.max;
+  if (typeof f.min !== 'string' || typeof f.max !== 'string') return false;
+  let lo = NaN;
+  let hi = NaN;
+  if (f.type === 'date') {
+    if (validDate(f.min) && validDate(f.max)) return f.min > f.max;
+  } else if (f.type === 'time') {
+    lo = timeSeconds(f.min);
+    hi = timeSeconds(f.max);
+  } else if (f.type === 'datetime') {
+    lo = Date.parse(f.min);
+    hi = Date.parse(f.max);
+  }
+  return !Number.isNaN(lo) && !Number.isNaN(hi) && lo > hi;
+}
+
+/**
  * Structural save-time check of a schema: field types, unique keys (per level), option lists, regex safety, bounds,
  * and every expression through checkLogic. Returns [] when the schema is valid.
  */
@@ -883,8 +904,11 @@ export function checkSchema(input: unknown): SchemaIssue[] {
         if (f.expression === undefined) issues.push({ path: `${p}.expression`, code: 'EXPRESSION_REQUIRED' });
         else issues.push(...checkLogic(f.expression, `${p}.expression`));
       }
-      if (typeof f.min === 'number' && typeof f.max === 'number' && f.min > f.max)
-        issues.push({ path: `${p}.min`, code: 'MIN_GREATER_THAN_MAX' });
+      if (boundsInverted(f)) issues.push({ path: `${p}.min`, code: 'MIN_GREATER_THAN_MAX' });
+      if (typeof f.minLength === 'number' && typeof f.maxLength === 'number' && f.minLength > f.maxLength)
+        issues.push({ path: `${p}.minLength`, code: 'MIN_GREATER_THAN_MAX' });
+      if (typeof f.minRows === 'number' && typeof f.maxRows === 'number' && f.minRows > f.maxRows)
+        issues.push({ path: `${p}.minRows`, code: 'MIN_GREATER_THAN_MAX' });
       if (f.type === 'repeat') {
         if (
           f.maxRows !== undefined &&
