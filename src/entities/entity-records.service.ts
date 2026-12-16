@@ -482,6 +482,12 @@ export class EntityRecordsService {
       const p = await this.published(tx, key);
       const cur = await this.loadVisible(tx, p, this.scope.visible(auth, perm), id, true);
       if (cur.version !== input.version) throw conflict(cur.version);
+      if (cur.pendingApprovalRequestId) {
+        throw new AppError('CONFLICT', 'The record is waiting for approval', {
+          reason: 'PENDING_APPROVAL',
+          approvalRequestId: cur.pendingApprovalRequestId,
+        });
+      }
       const now = new Date();
       await tx.entityRecord.update({
         where: { id },

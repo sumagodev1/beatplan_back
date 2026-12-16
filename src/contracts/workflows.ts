@@ -130,7 +130,7 @@ export const TransitionLogEntry = z
     action: z.string(),
     fromState: z.string().nullable(),
     toState: z.string().nullable(),
-    outcome: z.enum(['APPLIED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'CANCELLED']),
+    outcome: z.enum(['APPLIED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'RETURNED', 'CANCELLED']),
     actorUserId: z.uuid().nullable(),
     actorName: z.string().nullable(),
     comment: z.string().nullable(),

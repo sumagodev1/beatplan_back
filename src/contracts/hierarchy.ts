@@ -422,6 +422,8 @@ export const DiffChange = z
     name: z.string(),
     from: z.string().nullable(),
     to: z.string().nullable(),
+    /** ASSIGNMENT_CLOSED / ASSIGNMENT_OPENED: the person (Phase 6, GAPS "restructure diff without user ids") */
+    userId: z.uuid().nullable().optional(),
   })
   .meta({ id: 'HierarchyDiffChange' });
 export type DiffChange = z.infer<typeof DiffChange>;

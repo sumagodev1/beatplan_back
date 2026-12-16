@@ -260,6 +260,25 @@ describeDb('Phase 6 — masters and terminology (§1)', () => {
     const pune = (await values('city'))[0]!;
     const areas = (await get(`/masters/area/values?parentValueId=${pune.id}`).expect(200)).body.data as Value[];
     expect(areas.map((a) => a.code)).toEqual(['KOTHRUD']);
+    // Mobile masters pull: dependent values carry the parent id AND code (2026-12-16).
+    const phone = await login(h, A.code);
+    const pulled: { record?: { listKey: string; code: string; parentValueId?: string; parentCode?: string } }[] = [];
+    let cur: string | undefined;
+    for (let i = 0; i < 30; i++) {
+      const p = await h
+        .http()
+        .get(`${api}/mobile/sync/pull`)
+        .query({ dataset: 'masters', ...(cur ? { cursor: cur } : {}) })
+        .set(phone.headers)
+        .expect(200);
+      pulled.push(...p.body.data.changes);
+      cur = p.body.data.nextCursor;
+      if (!p.body.data.hasMore) break;
+    }
+    expect(pulled.find((c) => c.record?.listKey === 'area' && c.record.code === 'KOTHRUD')?.record).toMatchObject({
+      parentValueId: pune.id,
+      parentCode: 'PUNE',
+    });
     const inUse = await send('delete', `/masters/city/values/${pune.id}`, {
       version: pune.version,
       reason: 'r',

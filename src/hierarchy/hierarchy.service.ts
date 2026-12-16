@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -193,6 +194,7 @@ export class HierarchyService {
     private readonly config: TenantConfigService,
     private readonly gates: GatesService,
     private readonly catalogue: PermissionCatalogueService,
+    @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {}
 
   // ───────────────────────────── plumbing ─────────────────────────────
@@ -1589,6 +1591,9 @@ export class HierarchyService {
 
   /** Scope-version bookkeeping after `userId` left `fromNode` and / or joined `toNode`. */
   private async scopeMoved(ctx: Ctx, treeKey: string, userId: string, nodes: (string | null)[]) {
+    // Phase 6: pending approvals routed through this person's old position are re-routed in the same transaction
+    // (dated moves take effect through the hourly approvals job).
+    await this.lifecycle?.emit(ctx.tx, { tenantId: ctx.auth.tenantId, userId, change: 'TRANSFERRED' });
     await bumpUsers(ctx.tx, Prisma.sql`SELECT ${userId}::uuid`);
     const ids = nodes.filter((x): x is string => !!x);
     if (ids.length && (await ownScopedRecords(ctx.tx, Prisma.sql`SELECT ${userId}::uuid`))) {

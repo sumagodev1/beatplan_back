@@ -65,6 +65,8 @@ export const MasterValueRecord = z
     color: z.string().nullable().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
     parentValueId: z.uuid().nullable().optional(),
+    /** Code of the parent value (dependent lists filter by code without a second lookup) */
+    parentCode: z.string().nullable().optional(),
   })
   .meta({ id: 'MasterValueRecord' });
 export type MasterValueRecord = z.infer<typeof MasterValueRecord>;

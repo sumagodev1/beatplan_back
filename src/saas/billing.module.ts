@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ApprovalsMaintenanceJob } from '../approvals/approvals-job.js';
 import { HierarchyMaintenanceJob } from '../hierarchy/hierarchy-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
 import { JobScheduler, SCHEDULED_JOBS, type ScheduledJob } from '../jobs/scheduled-job.js';
@@ -39,6 +40,7 @@ import { SubscriptionsService } from './subscriptions.service.js';
         RenewalReminderJob,
         IdempotencyPurgeJob,
         HierarchyMaintenanceJob,
+        ApprovalsMaintenanceJob,
       ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },

@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -66,6 +67,7 @@ export class AdminUsersService {
     private readonly hierarchy: HierarchyService,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'EXPORT_MAX_ROWS'>,
     @Optional() private readonly customFields?: CustomFieldsService,
+    @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {}
 
   /** Phase 6 custom fields of employees (custom_field_schemas target `user`). */
@@ -285,6 +287,8 @@ export class AdminUsersService {
       const ref = statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
       let revokedSessions = 0;
       if (statusChanged && input.status === 'INACTIVE') {
+        // Phase 6: pending approvals of this person are re-routed in the same transaction.
+        await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId: user.id, change: 'DEACTIVATED' });
         const now = new Date();
         const sessions = await tx.session.findMany({
           where: { userId: user.id, revokedAt: null },

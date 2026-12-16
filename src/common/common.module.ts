@@ -4,6 +4,7 @@ import { ConsoleEmailAdapter } from './email/console-email.adapter.js';
 import { EmailAdapter } from './email/email.adapter.js';
 import { ConsoleNotificationAdapter } from './notify/console-notification.adapter.js';
 import { NotificationAdapter } from './notify/notification.adapter.js';
+import { UserLifecycleHooks } from './lifecycle/user-lifecycle.js';
 import { OutboxService } from './outbox/outbox.service.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PlatformExportService } from '../platform/platform-export.service.js';
@@ -19,6 +20,7 @@ import { PlatformExportService } from '../platform/platform-export.service.js';
     { provide: NotificationAdapter, useClass: ConsoleNotificationAdapter },
     PlatformAuditService,
     PlatformExportService,
+    UserLifecycleHooks,
   ],
   exports: [
     AuditService,
@@ -27,6 +29,7 @@ import { PlatformExportService } from '../platform/platform-export.service.js';
     NotificationAdapter,
     PlatformAuditService,
     PlatformExportService,
+    UserLifecycleHooks,
   ],
 })
 export class CommonModule {}

@@ -191,6 +191,14 @@ export class SyncPullService {
       }
       case 'masters': {
         const rows = await tx.masterValue.findMany({ where, orderBy, take, include: { list: true } });
+        const parentIds = [...new Set(rows.map((r) => r.parentValueId).filter((x): x is string => !!x))];
+        const parents = parentIds.length
+          ? new Map(
+              (
+                await tx.masterValue.findMany({ where: { id: { in: parentIds } }, select: { id: true, code: true } })
+              ).map((p) => [p.id, p.code]),
+            )
+          : new Map<string, string>();
         return {
           changes: rows.map((r) => {
             const deleted = !!r.deletedAt || !!r.list.deletedAt;
@@ -204,6 +212,7 @@ export class SyncPullService {
               color: r.color,
               metadata: (r.metadata && typeof r.metadata === 'object' ? r.metadata : {}) as Record<string, unknown>,
               parentValueId: r.parentValueId,
+              parentCode: r.parentValueId ? (parents.get(r.parentValueId) ?? null) : null,
             };
             return {
               entity: 'master',

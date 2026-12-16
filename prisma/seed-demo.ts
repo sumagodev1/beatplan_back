@@ -97,6 +97,15 @@ export type SeedTenantInput = {
 };
 
 /** Creates/updates one tenant with its field employee, masters, terminology, visit workflow, customers, today's visits. */
+/**
+ * Id of the LIVE role with this key (role keys are unique among live roles only — a partial index Prisma cannot upsert
+ * on): an organization may hold it under another id (created by a migration or the API), else the seed id.
+ */
+async function liveRoleId(prisma: PrismaClient, tenantId: string, key: string, seedId: string): Promise<string> {
+  const live = await prisma.role.findFirst({ where: { tenantId, key, deletedAt: null }, select: { id: true } });
+  return live?.id ?? seedId;
+}
+
 export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   const k = (s: string) => seedUuid(`${input.code}:${s}`);
   const tenantId = k('tenant');
@@ -162,7 +171,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
 
   const roleIds: Record<string, string> = {};
   for (const r of SYSTEM_ROLES) {
-    const id = k(`role:${r.key.toLowerCase()}`);
+    const id = await liveRoleId(prisma, tenantId, r.key, k(`role:${r.key.toLowerCase()}`));
     roleIds[r.key] = id;
     // System roles: ACTIVE with confirmed = calculated channel (Org Admin web, Manager both, Field Employee mobile).
     const data = {
@@ -257,17 +266,26 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   }
 
   for (const m of MASTERS) {
-    const listId = k(`master:${m.key}`);
-    await prisma.masterList.upsert({
-      where: { id: listId },
-      create: { id: listId, tenantId, key: m.key, labels: m.labels, isSystem: true, allowCustom: !!m.allowCustom },
+    // Upserts go by the NATURAL keys (tenant + key / code): migrations back-fill lists, values, terms and workflows
+    // of existing organizations with random ids, so an id-keyed upsert would collide on re-seed (unique violation).
+    const { id: listId } = await prisma.masterList.upsert({
+      where: { tenantId_key: { tenantId, key: m.key } },
+      create: {
+        id: k(`master:${m.key}`),
+        tenantId,
+        key: m.key,
+        labels: m.labels,
+        isSystem: true,
+        allowCustom: !!m.allowCustom,
+      },
       update: { labels: m.labels },
+      select: { id: true },
     });
     for (const v of m.values) {
       const id = k(`master:${m.key}:${v.code}`);
       const extra = { color: v.color ?? null, metadata: (v.metadata ?? {}) as never, isSystem: true };
       await prisma.masterValue.upsert({
-        where: { id },
+        where: { tenantId_listId_code: { tenantId, listId, code: v.code } },
         create: { id, tenantId, listId, code: v.code, sortOrder: v.sort, labels: v.labels, ...extra },
         update: { sortOrder: v.sort, labels: v.labels, ...extra },
       });
@@ -276,21 +294,22 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   for (const t of TERMINOLOGY) {
     const id = k(`term:${t.key}`);
     await prisma.tenantTerminology.upsert({
-      where: { id },
+      where: { tenantId_key: { tenantId, key: t.key } },
       create: { id, tenantId, key: t.key, labels: t.labels },
       update: { labels: t.labels },
     });
   }
   const wfId = k('workflow:visit:1');
   await prisma.workflowDefinition.upsert({
-    where: { id: wfId },
+    where: { tenantId_key_version: { tenantId, key: 'visit', version: 1 } },
     create: { id: wfId, tenantId, key: 'visit', version: 1, isPublished: true, definition: VISIT_WORKFLOW },
-    update: { definition: VISIT_WORKFLOW, isPublished: true },
+    // Never re-publish v1 over a newer published version (one current version per key).
+    update: { definition: VISIT_WORKFLOW },
   });
   for (const w of DEFAULT_WORKFLOWS) {
     const id = k(`workflow:${w.key}:1`);
     await prisma.workflowDefinition.upsert({
-      where: { id },
+      where: { tenantId_key_version: { tenantId, key: w.key, version: 1 } },
       create: {
         id,
         tenantId,
@@ -309,7 +328,6 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   for (let i = 0; i < n; i++) {
     const [name, area] = CUSTOMERS[i % CUSTOMERS.length]!;
     const id = k(`customer:${i + 1}`);
-    customerIds.push(id);
     const data = {
       tenantId,
       code: `OUT-${String(i + 1).padStart(4, '0')}`,
@@ -321,7 +339,13 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       lng: 73.7898 + i * 0.003,
       assignedUserId: userId,
     };
-    await prisma.customer.upsert({ where: { id }, create: { id, ...data }, update: {} });
+    const c = await prisma.customer.upsert({
+      where: { tenantId_code: { tenantId, code: data.code } },
+      create: { id, ...data },
+      update: {},
+      select: { id: true },
+    });
+    customerIds.push(c.id);
   }
 
   const today = todayInTz(tz);
@@ -429,7 +453,7 @@ export async function seedPlatformUser(
 export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   for (const r of DEMO_ROLES) {
-    const id = seedUuid(`${tenantId}:demo-role:${r.key}`);
+    const id = await liveRoleId(prisma, tenantId, r.key, seedUuid(`${tenantId}:demo-role:${r.key}`));
     ids[r.key] = id;
     const channel = demoRoleChannel(r);
     if (channel === 'NONE') throw new Error(`[seed] demo role ${r.key} has no permission`);

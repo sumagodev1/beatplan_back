@@ -1,0 +1,49 @@
+import { Injectable } from '@nestjs/common';
+import { logger } from '../common/logging/logger.js';
+import type { JobContext, ScheduledJob } from '../jobs/scheduled-job.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { ApprovalsService } from './approvals.service.js';
+
+/**
+ * Approvals maintenance (PHASE6_CONTRACT §5, in-process scheduler until BullMQ — GAPS), every 15 minutes, per
+ * organization in its own transaction (RLS; hierarchy_today() = the organization's local day): consumes
+ * `hierarchy.nodes_removed`, re-routes approvers who were deactivated / exited / transferred or lost the permission or
+ * scope, adds delegates whose period started, sends due reminders and escalates steps past their SLA. Idempotent: a
+ * repeated or missed run never sends a reminder twice or escalates twice in one SLA period.
+ */
+@Injectable()
+export class ApprovalsMaintenanceJob implements ScheduledJob {
+  readonly key = 'approvals.maintenance';
+  readonly description = 'Approval reminders, SLA escalation, re-routing (people changes, removed nodes), delegations';
+  readonly runAt = '00:00';
+  readonly repeatEveryMinutes = 15;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly approvals: ApprovalsService,
+  ) {}
+
+  async run(ctx: JobContext) {
+    const tenants = await this.prisma.client.tenant.findMany({
+      where: { status: { not: 'ARCHIVED' }, ...(ctx.tenantId ? { id: ctx.tenantId } : {}) },
+      select: { id: true },
+    });
+    const totals = { failed: 0, reminders: 0, escalated: 0, rerouted: 0, nodeEvents: 0, delegatesAdded: 0 };
+    let attempted = 0;
+    for (const t of tenants) {
+      attempted++;
+      try {
+        const r = await this.prisma.withTenant(t.id, (tx) => this.approvals.maintain(tx, t.id), { timeoutMs: 300_000 });
+        totals.reminders += r.reminders;
+        totals.escalated += r.escalated;
+        totals.rerouted += r.rerouted;
+        totals.nodeEvents += r.nodeEvents;
+        totals.delegatesAdded += r.delegatesAdded;
+      } catch (err) {
+        totals.failed++;
+        logger.error({ err, tenantId: t.id }, 'approvals maintenance failed for organization');
+      }
+    }
+    return { organizations: tenants.length, attempted, ...totals };
+  }
+}

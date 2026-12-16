@@ -410,13 +410,14 @@ export class WorkflowRuntimeService implements OnModuleInit {
 
   /**
    * Outcome of an approval request (called by the approval engine in its transaction): APPROVED → the transition's
-   * target; REJECTED → rejectTo (default: stays); CANCELLED → stays. Clears the pending flag and writes history.
+   * target (+ its side effects); REJECTED → rejectTo (default: stays); RETURNED / CANCELLED → stays (the requester
+   * may edit and resubmit). Clears the pending flag and writes history.
    */
   async resolveApproval(
     tx: Tx,
     tenantId: string,
     requestId: string,
-    outcome: 'APPROVED' | 'REJECTED' | 'CANCELLED',
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
     actorUserId: string | null,
     comment: string | null,
   ): Promise<void> {
@@ -434,7 +435,12 @@ export class WorkflowRuntimeService implements OnModuleInit {
     else {
       await tx.entityRecord.update({
         where: { id: r.id },
-        data: { pendingApprovalRequestId: null, version: { increment: 1 }, updatedAt: new Date() },
+        data: {
+          pendingApprovalRequestId: null,
+          version: { increment: 1 },
+          updatedBy: actorUserId,
+          updatedAt: new Date(),
+        },
       });
     }
     await tx.workflowTransitionLog.create({

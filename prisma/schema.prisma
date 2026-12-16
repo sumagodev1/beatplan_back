@@ -1968,3 +1968,188 @@ model WorkflowTransitionLog {
   @@index([tenantId, recordId, createdAt])
   @@map("workflow_transitions_log")
 }
+
+/// Phase 6 approval & rule engine (PHASE6_CONTRACT §5, §11.6). Rule head (draft) + append-only published versions.
+model ApprovalRule {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  entityKey        String              @map("entity_key")
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  /// Draft definition (ApprovalRuleDefinition)
+  draft            Json                @default("{}")
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("approval_rules")
+}
+
+model ApprovalRuleVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  ruleId      String   @map("rule_id") @db.Uuid
+  ruleKey     String   @map("rule_key")
+  version     Int
+  definition  Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, ruleKey, version])
+  @@map("approval_rule_versions")
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RETURNED
+  CANCELLED
+}
+
+model ApprovalRequest {
+  id              String                @id @default(uuid()) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  ruleKey         String                @map("rule_key")
+  ruleVersion     Int                   @map("rule_version")
+  entityKey       String                @map("entity_key")
+  recordId        String                @map("record_id") @db.Uuid
+  recordVersion   Int                   @map("record_version")
+  title           String                @default("")
+  workflowKey     String?               @map("workflow_key")
+  workflowVersion Int?                  @map("workflow_version")
+  action          String
+  fromState       String?               @map("from_state")
+  toState         String?               @map("to_state")
+  requesterUserId String                @map("requester_user_id") @db.Uuid
+  requesterNodeId String?               @map("requester_node_id") @db.Uuid
+  /// Record owner / node / node tree when the request was made: the scope target every approver must cover
+  /// (the record cannot be edited while the request is pending)
+  ownerUserId     String?               @map("owner_user_id") @db.Uuid
+  nodeId          String?               @map("node_id") @db.Uuid
+  nodeTreeKey     String?               @map("node_tree_key")
+  status          ApprovalRequestStatus @default(PENDING)
+  currentStep     Int                   @default(0) @map("current_step")
+  stepCount       Int                   @map("step_count")
+  comment         String?
+  version         Int                   @default(1)
+  decidedAt       DateTime?             @map("decided_at") @db.Timestamptz(3)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, requesterUserId, createdAt])
+  @@index([tenantId, recordId])
+  @@map("approval_requests")
+}
+
+model ApprovalStep {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  requestId       String    @map("request_id") @db.Uuid
+  stepIndex       Int       @map("step_index")
+  /// ANY | ALL
+  mode            String
+  /// WAITING (later step) | PENDING | APPROVED | REJECTED | RETURNED | CANCELLED
+  status          String    @default("WAITING")
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(3)
+  dueAt           DateTime? @map("due_at") @db.Timestamptz(3)
+  remindersSent   Int       @default(0) @map("reminders_sent")
+  escalationLevel Int       @default(0) @map("escalation_level")
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, requestId, stepIndex])
+  @@index([tenantId, status, dueAt])
+  @@map("approval_steps")
+}
+
+/// Who may decide a step: one row per approver (delegates get their own row with delegated_from_user_id).
+model ApprovalStepApprover {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  requestId           String    @map("request_id") @db.Uuid
+  stepId              String    @map("step_id") @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  /// Node through which the approver was found (route by hierarchy), for re-routing
+  nodeId              String?   @map("node_id") @db.Uuid
+  /// PENDING | APPROVED | REJECTED | RETURNED | REMOVED | SKIPPED
+  status              String    @default("PENDING")
+  /// ROUTE | DELEGATED | FALLBACK | ESCALATED | REROUTED
+  via                 String
+  delegatedFromUserId String?   @map("delegated_from_user_id") @db.Uuid
+  /// Why this person (shown in the request and the rule tester)
+  reason              String
+  decidedAt           DateTime? @map("decided_at") @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId, status])
+  @@index([tenantId, stepId])
+  @@index([tenantId, requestId])
+  @@map("approval_step_approvers")
+}
+
+/// Decisions and events of a request (append-only; idempotent on operation_id).
+model ApprovalAction {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  requestId        String   @map("request_id") @db.Uuid
+  stepIndex        Int?     @map("step_index")
+  /// SUBMIT | APPROVE | REJECT | RETURN | DELEGATE | COMMENT | REMIND | ESCALATE | REROUTE | CANCEL
+  action           String
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  onBehalfOfUserId String?  @map("on_behalf_of_user_id") @db.Uuid
+  comment          String?
+  details          Json     @default("{}")
+  operationId      String?  @map("operation_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, requestId, createdAt])
+  @@map("approval_actions")
+}
+
+model ApprovalDelegation {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  fromUserId String    @map("from_user_id") @db.Uuid
+  toUserId   String    @map("to_user_id") @db.Uuid
+  startsOn   DateTime  @map("starts_on") @db.Date
+  endsOn     DateTime  @map("ends_on") @db.Date
+  /// Empty = every entity
+  entityKeys String[]  @default([]) @map("entity_keys")
+  reason     String
+  createdBy  String?   @map("created_by") @db.Uuid
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, fromUserId])
+  @@index([tenantId, toUserId])
+  @@map("approval_delegations")
+}
+
+/// Escalations / re-routes (SLA, deactivation, transfer, removed nodes); source_event_id makes event consumption idempotent.
+model ApprovalEscalation {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  requestId     String?  @map("request_id") @db.Uuid
+  stepId        String?  @map("step_id") @db.Uuid
+  /// SLA | DEACTIVATED | TRANSFERRED | NODE_REMOVED
+  cause         String
+  sourceEventId String?  @map("source_event_id") @db.Uuid
+  fromUserIds   String[] @default([]) @map("from_user_ids")
+  toUserIds     String[] @default([]) @map("to_user_ids")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, requestId])
+  @@index([tenantId, sourceEventId])
+  @@map("approval_escalations")
+}
