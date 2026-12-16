@@ -7,7 +7,9 @@
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
+import { MASTER_DEFAULTS, TERM_CATALOGUE } from './seed-masters.js';
 import { seedPolicyFields } from './seed-policy.js';
+import { DEFAULT_WORKFLOWS, VISIT_WORKFLOW_LABELS } from './seed-workflows.js';
 import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
 
 /** Deterministic UUID (v5-like) so re-running the seed updates instead of duplicating. */
@@ -18,41 +20,8 @@ export function seedUuid(name: string): string {
 
 export const L = (en: string, hi: string, mr: string) => ({ en, hi, mr });
 
-export const MASTERS: {
-  key: string;
-  labels: ReturnType<typeof L>;
-  values: { code: string; sort: number; labels: ReturnType<typeof L> }[];
-}[] = [
-  {
-    key: 'customer_category',
-    labels: L('Customer category', 'ग्राहक श्रेणी', 'ग्राहक श्रेणी'),
-    values: [
-      { code: 'A', sort: 1, labels: L('Category A (key)', 'श्रेणी A (मुख्य)', 'श्रेणी A (मुख्य)') },
-      { code: 'B', sort: 2, labels: L('Category B', 'श्रेणी B', 'श्रेणी B') },
-      { code: 'C', sort: 3, labels: L('Category C', 'श्रेणी C', 'श्रेणी C') },
-    ],
-  },
-  {
-    key: 'visit_outcome',
-    labels: L('Visit outcome', 'विज़िट परिणाम', 'भेटीचा परिणाम'),
-    values: [
-      { code: 'ORDER', sort: 1, labels: L('Order taken', 'ऑर्डर मिला', 'ऑर्डर मिळाली') },
-      { code: 'COLLECTION', sort: 2, labels: L('Payment collected', 'भुगतान प्राप्त', 'पेमेंट मिळाले') },
-      { code: 'NO_ORDER', sort: 3, labels: L('No order', 'कोई ऑर्डर नहीं', 'ऑर्डर नाही') },
-      { code: 'OTHER', sort: 9, labels: L('Other', 'अन्य', 'इतर') },
-    ],
-  },
-  {
-    key: 'missed_reason',
-    labels: L('Missed-visit reason', 'छूटी विज़िट का कारण', 'चुकलेल्या भेटीचे कारण'),
-    values: [
-      { code: 'SHOP_CLOSED', sort: 1, labels: L('Shop closed', 'दुकान बंद', 'दुकान बंद') },
-      { code: 'OWNER_ABSENT', sort: 2, labels: L('Owner not available', 'मालिक उपलब्ध नहीं', 'मालक उपलब्ध नाहीत') },
-      { code: 'TIME_SHORTAGE', sort: 3, labels: L('Not enough time', 'समय कम', 'वेळ अपुरी') },
-      { code: 'OTHER', sort: 9, labels: L('Other', 'अन्य', 'इतर') },
-    ],
-  },
-];
+/** Default masters of every new organization (BUILD_GUIDE D.2): prisma/seed-masters.ts. */
+export const MASTERS = MASTER_DEFAULTS;
 
 export const TERMINOLOGY = [
   { key: 'customer', labels: L('Outlet', 'आउटलेट', 'आउटलेट') },
@@ -136,6 +105,10 @@ export const FEATURE_CATALOGUE: {
   { key: 'storage_gb', kind: 'LIMIT', category: 'LIMIT', en: 'Storage', unit: 'GB' },
   { key: 'max_devices_per_user', kind: 'LIMIT', category: 'LIMIT', en: 'Devices per user', unit: 'devices' },
   { key: 'api_calls_per_day', kind: 'LIMIT', category: 'LIMIT', en: 'API / webhook calls per day', unit: 'calls' },
+  { key: 'max_custom_entities', kind: 'LIMIT', category: 'LIMIT', en: 'Custom entities', unit: 'entities' },
+  { key: 'max_forms', kind: 'LIMIT', category: 'LIMIT', en: 'Custom forms', unit: 'forms' },
+  { key: 'max_workflows', kind: 'LIMIT', category: 'LIMIT', en: 'Workflows', unit: 'workflows' },
+  { key: 'max_approval_levels', kind: 'LIMIT', category: 'LIMIT', en: 'Approval levels per rule', unit: 'levels' },
   { key: 'custom_domain', kind: 'FEATURE', category: 'FEATURE', en: 'Custom domains' },
   { key: 'white_label', kind: 'FEATURE', category: 'FEATURE', en: 'White-label branding' },
   { key: 'advanced_security', kind: 'FEATURE', category: 'FEATURE', en: 'Advanced security' },
@@ -157,7 +130,17 @@ export const PLANS = [
     description: 'Core users, beat plans, visits, attendance, basic hierarchy quotas',
     modules: STARTER_MODULES,
     features: ['data_export'],
-    limits: { max_users: 25, max_hierarchy_levels: 3, storage_gb: 5, max_devices_per_user: 1, api_calls_per_day: 0 },
+    limits: {
+      max_users: 25,
+      max_hierarchy_levels: 3,
+      storage_gb: 5,
+      max_devices_per_user: 1,
+      api_calls_per_day: 0,
+      max_custom_entities: 0,
+      max_forms: 0,
+      max_workflows: 0,
+      max_approval_levels: 5,
+    },
     monthly: 2999,
   },
   {
@@ -173,6 +156,10 @@ export const PLANS = [
       storage_gb: 25,
       max_devices_per_user: 2,
       api_calls_per_day: 10000,
+      max_custom_entities: 0,
+      max_forms: 0,
+      max_workflows: 0,
+      max_approval_levels: 5,
     },
     monthly: 7999,
   },
@@ -189,6 +176,10 @@ export const PLANS = [
       storage_gb: 100,
       max_devices_per_user: 2,
       api_calls_per_day: 100000,
+      max_custom_entities: 20,
+      max_forms: 50,
+      max_workflows: 30,
+      max_approval_levels: 5,
     },
     monthly: 19999,
   },
@@ -205,6 +196,10 @@ export const PLANS = [
       storage_gb: null,
       max_devices_per_user: 3,
       api_calls_per_day: null,
+      max_custom_entities: null,
+      max_forms: null,
+      max_workflows: null,
+      max_approval_levels: 5,
     },
     monthly: 49999,
   },
@@ -264,9 +259,19 @@ export const STANDARD_TEMPLATE_BUNDLE = {
   masters: MASTERS.map((m) => ({
     key: m.key,
     labels: m.labels,
-    values: m.values.map((v) => ({ code: v.code, sortOrder: v.sort, labels: v.labels })),
+    ...(m.allowCustom ? { allowCustom: true } : {}),
+    values: m.values.map((v) => ({
+      code: v.code,
+      sortOrder: v.sort,
+      labels: v.labels,
+      ...(v.color ? { color: v.color } : {}),
+      ...(v.metadata ? { metadata: v.metadata } : {}),
+    })),
   })),
-  workflows: [{ key: 'visit', definition: VISIT_WORKFLOW }],
+  workflows: [
+    { key: 'visit', labels: VISIT_WORKFLOW_LABELS, definition: VISIT_WORKFLOW },
+    ...DEFAULT_WORKFLOWS.map((w) => ({ key: w.key, labels: w.labels, definition: w.definition })),
+  ],
   roles: SYSTEM_ROLES.map((r) => ({
     key: r.key,
     name: r.name,
@@ -302,6 +307,14 @@ export const STANDARD_TEMPLATE_BUNDLE = {
 /** Upserts the whole platform catalogue. Existing rows keep Super Admin edits except the seeded definitions. */
 export async function seedPlatformCatalogue(prisma: PrismaClient) {
   await seedRbacCatalogue(prisma);
+  for (const [i, t] of TERM_CATALOGUE.entries()) {
+    // Super Admin edits of default labels are kept; new keys are added.
+    await prisma.terminologyTerm.upsert({
+      where: { key: t.key },
+      create: { key: t.key, labels: t.labels, groupKey: t.group, sortOrder: (i + 1) * 10 },
+      update: {},
+    });
+  }
   await seedPolicyFields(prisma);
   for (const [i, f] of FEATURE_CATALOGUE.entries()) {
     const data = {
@@ -378,8 +391,41 @@ export async function seedPlatformCatalogue(prisma: PrismaClient) {
       name: 'Standard field sales',
       description: 'Default masters, terminology, visit workflow, system roles and policies',
       industry: 'FMCG',
-      bundle: STANDARD_TEMPLATE_BUNDLE,
+      bundle: STANDARD_TEMPLATE_BUNDLE as never,
     },
     update: {},
+  });
+  await mergeStandardTemplate(prisma);
+}
+
+/**
+ * Phase 6: an existing STANDARD template keeps every Super Admin edit; only master lists (and terminology keys) it does
+ * not have yet are appended, so organizations created afterwards start with all D.2 lists.
+ */
+async function mergeStandardTemplate(prisma: PrismaClient) {
+  const t = await prisma.tenantTemplate.findUnique({ where: { key: 'STANDARD' } });
+  if (!t || !t.bundle || typeof t.bundle !== 'object') return;
+  const bundle = t.bundle as {
+    masters?: { key: string }[];
+    terminology?: { key: string }[];
+    workflows?: { key: string }[];
+  };
+  const masters = bundle.masters ?? [];
+  const terminology = bundle.terminology ?? [];
+  const workflows = bundle.workflows ?? [];
+  const addM = STANDARD_TEMPLATE_BUNDLE.masters.filter((m) => !masters.some((x) => x.key === m.key));
+  const addT = STANDARD_TEMPLATE_BUNDLE.terminology.filter((m) => !terminology.some((x) => x.key === m.key));
+  const addW = STANDARD_TEMPLATE_BUNDLE.workflows.filter((m) => !workflows.some((x) => x.key === m.key));
+  if (!addM.length && !addT.length && !addW.length) return;
+  await prisma.tenantTemplate.update({
+    where: { key: 'STANDARD' },
+    data: {
+      bundle: {
+        ...bundle,
+        masters: [...masters, ...addM],
+        terminology: [...terminology, ...addT],
+        workflows: [...workflows, ...addW],
+      } as never,
+    },
   });
 }

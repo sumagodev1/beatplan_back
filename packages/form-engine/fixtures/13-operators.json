@@ -1,0 +1,109 @@
+[
+  {
+    "name": "operator semantics that differ from json-logic-js (contract §11.1 table)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "x",
+          "type": "text"
+        },
+        {
+          "key": "emptyEqZero",
+          "type": "calculated",
+          "expression": {
+            "==": ["", 0]
+          }
+        },
+        {
+          "key": "emptyLtOne",
+          "type": "calculated",
+          "expression": {
+            "<": ["", 1]
+          }
+        },
+        {
+          "key": "nullEqZero",
+          "type": "calculated",
+          "expression": {
+            "==": [null, 0]
+          }
+        },
+        {
+          "key": "catArray",
+          "type": "calculated",
+          "expression": {
+            "cat": [[1, 2], "x"]
+          }
+        },
+        {
+          "key": "plusText",
+          "type": "calculated",
+          "expression": {
+            "+": ["1abc", 1]
+          }
+        },
+        {
+          "key": "plusNumeric",
+          "type": "calculated",
+          "expression": {
+            "+": ["1.5", 1]
+          }
+        },
+        {
+          "key": "varDefault",
+          "type": "calculated",
+          "expression": {
+            "var": ["x", 5]
+          }
+        },
+        {
+          "key": "strEq",
+          "type": "calculated",
+          "expression": {
+            "==": ["10", "10.0"]
+          }
+        },
+        {
+          "key": "divZero",
+          "type": "calculated",
+          "expression": {
+            "/": [1, 0]
+          }
+        },
+        {
+          "key": "allEmpty",
+          "type": "calculated",
+          "expression": {
+            "all": [[], true]
+          }
+        },
+        {
+          "key": "inNull",
+          "type": "calculated",
+          "expression": {
+            "in": ["a", null]
+          }
+        }
+      ]
+    },
+    "values": {
+      "x": null
+    },
+    "expected": {
+      "calculated": {
+        "emptyEqZero": false,
+        "emptyLtOne": false,
+        "nullEqZero": false,
+        "catArray": "x",
+        "plusText": null,
+        "plusNumeric": 2.5,
+        "varDefault": 5,
+        "strEq": false,
+        "divZero": null,
+        "allEmpty": false,
+        "inNull": false
+      }
+    }
+  }
+]

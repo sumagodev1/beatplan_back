@@ -131,7 +131,8 @@ describe('seeded catalogue consistency', () => {
       FIELD_EMPLOYEE: 'MOBILE',
       DEALER: 'BOTH',
       AUDITOR: 'WEB',
+      CONFIGURATOR: 'WEB',
     });
-    expect(ROLE_TEMPLATES).toHaveLength(10);
+    expect(ROLE_TEMPLATES).toHaveLength(11);
   });
 });

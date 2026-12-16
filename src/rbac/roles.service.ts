@@ -117,7 +117,7 @@ export class RolesService {
   ) {}
 
   private async ctx(tenantId: string): Promise<Ctx> {
-    const [cat, modules] = await Promise.all([this.catalogue.load(), this.permissions.modules(tenantId)]);
+    const [cat, modules] = await Promise.all([this.catalogue.load(tenantId), this.permissions.modules(tenantId)]);
     return { cat, modules };
   }
 
@@ -207,7 +207,7 @@ export class RolesService {
   }
 
   async matrix(auth: AuthContext) {
-    const cat = await this.catalogue.load();
+    const cat = await this.catalogue.load(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const roles = await tx.role.findMany({ where: { deletedAt: null }, orderBy: [{ name: 'asc' }, { key: 'asc' }] });
       return {

@@ -26,3 +26,11 @@ export class AppError extends Error {
 export function unauthenticated(reason: UnauthenticatedReason, message: string): AppError {
   return new AppError('UNAUTHENTICATED', message, { reason });
 }
+
+/** One VALIDATION_FAILED detail (PHASE6_CONTRACT §11.8): a stable `code` per `path`, optional `params`. */
+export type FieldIssue = { path: string; code: string; params?: Record<string, unknown> };
+
+/** 400 VALIDATION_FAILED with details = FieldIssue[] (the one details shape of Phase 6 endpoints). */
+export function invalid(message: string, issues: FieldIssue[]): AppError {
+  return new AppError('VALIDATION_FAILED', message, issues);
+}

@@ -3,12 +3,38 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–4 done (tag `phase-04`, 2026-12-15). Phase 5 (dynamic hierarchy tree) is done on branch
-`phase-05-hierarchy`, merge to `main` and tag `phase-05` pending (2026-12-15). Next: Phase 6 (metadata engines and
-configurable masters). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index `../docs/generated/README.md`, the
-plain-language engine description `../docs/generated/HIERARCHY_ENGINE.md` and the contracts
-`../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`, `PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`,
-`PHASE5_CONTRACT.md`.
+Status: Phases 0–5 done (tag `phase-05`, 2026-12-15). Phase 6 (metadata engines and configurable masters) is done on
+branch `phase-06-forms` (2026-12-16), merge to `main` and tag `phase-06` pending. Next: Phase 7 (organization setup,
+people, territory, customers, beats). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
+`../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md` and
+`../docs/generated/FORM_ENGINE.md`, and the contracts `../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`,
+`PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`, `PHASE5_CONTRACT.md`, `PHASE6_CONTRACT.md`.
+
+## What Phase 6 added (in plain words)
+
+* **Shared form engine** (`packages/form-engine`, version 1.2.1): one dependency-free TypeScript file used by the
+  server, the web and the phone — 22 field types, a safe JSONLogic subset for conditions and formulas, `$ctx` (user,
+  state, record, role keys, channel), stable error codes, save-time checks, 17 shared fixture files. `npm run gen:engine`
+  copies it into `src/form-engine/`; the clients copy it with their `npm run gen:api`. Field patterns run in **RE2**
+  (native `re2`) on the server. Plain-language description: `../docs/generated/FORM_ENGINE.md`.
+* **Masters and terminology**: configurable lists (`master_lists`, `master_values`; every D.2 list seeded) with import /
+  export / reorder (`/admin/masters/*`), readable by any signed-in user for form filling (`GET /masters/:key/values`);
+  terminology overrides (`/admin/terminology`) and effective terms for everyone (`GET /me/terminology?lang=`).
+* **Entity Engine (Studio)**: tenants define entities (`/admin/studio/entities`, draft → publish with breaking-change
+  checks, versions) and use their records (`/entities/:key/records`: JSONB + GIN, search, filters, keyset pages, unique
+  fields, relations, CSV import ≤ 2,000 rows and export, auto-numbering). Publishing generates `entity.<key>.*`
+  permissions. Custom fields on customers and people (`/admin/custom-fields`, `custom_data`).
+* **Forms**: `/admin/studio/forms` (versions, publish), `GET /forms/:key/published`, submissions keep their form version.
+* **Workflow engine**: `/admin/studio/workflows` (states, transitions, permissions per move, guards, evidence, side
+  effects, state entry / exit actions, versions); `POST /entities/:key/records/:id/transitions`. Six default workflows
+  seeded.
+* **Approval & rule engine**: rules (`/admin/studio/approval-rules` + tester) routed through the reporting tree
+  (LEVELS_UP, ROLE_AT_ANCESTOR, USERS), steps up to the plan limit `max_approval_levels`, ANY / ALL, SLA reminders and
+  escalation (job `approvals.maintenance`), delegation, re-routing on deactivation / transfer / removed nodes, fallback
+  roles (`/approvals/settings`); inbox, count, detail, actions and bulk under `/approvals/*`.
+* `tenant.timezone` on `/auth/me` and mobile bootstrap; a switched-off module answers `MODULE_NOT_ENABLED`.
+* Migrations: `20261220100000_phase6_masters` … `20261226110000_phase6_max_approval_levels` (8). The seed can be run
+  again safely (natural-key upserts).
 
 ## What Phase 5 added (in plain words)
 
@@ -85,7 +111,10 @@ plain-language engine description `../docs/generated/HIERARCHY_ENGINE.md` and th
 
 ## Requirements
 
-* Node.js 22 (minimum 20.19, see `engines` in `package.json`) and npm (the repo uses `package-lock.json`).
+* Node.js 22 (minimum 20.19, see `engines` in `package.json`) and npm (the repo uses `package-lock.json`). The repo pins
+  **22.23.3** in `.nvmrc` — run `nvm use` in this folder. The native `re2` module (RE2 patterns of the form engine) is
+  built for the Node version that ran `npm install`: after switching Node versions (e.g. a Node 20 default shell)
+  `re2.node … NODE_MODULE_VERSION` errors are fixed with **`npm rebuild re2`** (or `npm ci`).
 * PostgreSQL 16: Docker (`docker compose up -d`) **or** the embedded PostgreSQL started by `npm run db:embedded`
   (no Docker needed; used on the build Mac and for the integration tests).
 
@@ -145,19 +174,20 @@ npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
 npm run test:e2e                # mobile HTTP journey against real PostgreSQL
-npm run test:perf               # 50,000-node hierarchy stress test (not in the default suites; needs PostgreSQL, a few minutes)
+npm run test:perf               # 50,000-node hierarchy + 100,000-record / approval routing stress tests (needs PostgreSQL, a few minutes)
+npm run gen:engine              # copy packages/form-engine/src/index.ts into src/form-engine/ (also run by `npm run openapi`)
 npm run build                   # compile to dist/
 npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.json and docs/ROLE_PERMISSION_CHANNEL_MATRIX.md,
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 5 (2026-12-15): lint and typecheck clean; 340 unit, 365 integration (run twice) and 2 e2e
-tests pass; build passes; `npm run test:perf` (two organizations × 50,111 nodes) keeps every restructure under 30 s
-(INSERT_MIDDLE_LEVEL about 6 s, REMOVE_LEVEL over 49,000 nodes about 4 s). `docs/openapi.json` has 154 paths. The
-mandatory authorization tests M.2 #1–#12 are in `test/integration/authz-m2.int-spec.ts`; Phase 5 suites are
-`test/integration/phase5-*.int-spec.ts` (structure, closure property tests, review regressions, security attack suite,
-territory access). (End of Phase 4: 344 unit, 319 integration, 132 paths. End of Phase 3: 186 unit, 218 integration,
-111 paths.)
+Status at the end of Phase 6 (2026-12-16): lint and typecheck clean; **457 unit**, **455 integration**, **4 e2e**
+(incl. the Asset exit criterion `test/e2e/asset-approval.e2e-spec.ts`) and **2 perf** suites pass; build passes.
+`docs/openapi.json` has 209 paths. Phase 6 suites are `test/integration/phase6-*.int-spec.ts` (entities, forms,
+workflows, approvals, routing property test, security and attack regressions, review fixes); perf:
+`test/perf/phase6-records-approvals.perf-spec.ts` (100,000-record list pages 5–21 ms, approval routing on a 50,111-node
+tree 15–21 ms). (End of Phase 5: 340 unit, 365 integration, 2 e2e, 154 paths. End of Phase 4: 344 unit, 319
+integration, 132 paths.)
 
 ## Scripts
 
@@ -168,9 +198,10 @@ territory access). (End of Phase 4: 344 unit, 319 integration, 132 paths. End of
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | full mobile HTTP journey against real PostgreSQL |
-| `test:perf` | hierarchy stress test with 50,000-node organizations (`test/perf/hierarchy-50k.perf-spec.ts`); prints timings, fails above 30 s per restructure |
+| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s) and Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`) |
+| `gen:engine` | copies the shared form engine (`packages/form-engine/src/index.ts`) into `src/form-engine/index.ts`; a unit test fails when the copy is stale |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
-| `openapi` | writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
+| `openapi` | runs `gen:engine`, then writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
 | `db:embedded` | local PostgreSQL 16 without Docker |
 
 ## Architecture (what exists now)
@@ -196,6 +227,13 @@ src/
                  PermissionGuard (default deny), navigation (`/me/navigation`)
   hierarchy/     trees, levels, nodes, closure table, dated assignments, scope SQL, quotas, restructure preview / apply,
                  history and "as of", integrity check, hourly maintenance job (see ../docs/generated/HIERARCHY_ENGINE.md)
+  form-engine/   vendored copy of packages/form-engine (do not edit here; `npm run gen:engine`)
+  forms-runtime/ engine host: `$ctx` from the verified session, RE2 patterns, master option resolution
+  masters/       master lists / values, terminology (admin + read for every signed-in user)
+  entities/      Studio entities, records, relations, import / export, auto-numbering, custom fields, generated permissions
+  forms/         Studio forms, published forms, submissions
+  workflows/     Studio workflows, transitions runtime, side effects / state actions to the outbox
+  approvals/     rules + tester, routing through the closure table, inbox / actions / bulk, delegation, SLA job
   policy/        policy engine Organization → Role → Employee, policy fields as data, effective policy
   platform/      Super Admin boundary: platform auth (separate tables / audience / secret), app-version catalogue,
                  maintenance windows, platform users + roles, system settings, CSV exports, platform audit, PlatformGuard
@@ -209,6 +247,7 @@ src/
   mobile/        GET /mobile/bootstrap
   sync/          POST /mobile/sync/push, GET /mobile/sync/pull, opaque HMAC cursor
   openapi/       document builder (component schemas generated from Zod) + generator
+packages/form-engine/  shared form / condition engine (one file) + fixtures 01–17, copied by both clients
 prisma/          schema.prisma, migrations (init + raw SQL RLS/roles/composite FKs), seed
 test/            support (harness, global setup, in-memory sync store), integration/, e2e/
 ```
@@ -269,6 +308,12 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   `GET /quotas/usage`, `POST /trees/:tree/restructure/preview | apply`, `GET /restructure-operations/:id`,
   `POST /trees/:tree/integrity-check`; devices `GET /admin/devices`, `POST /admin/devices/:id/revoke | reactivate`;
   `GET /admin/sessions`, `POST /admin/sessions/:id/revoke`; `GET /admin/entitlements`; `GET /admin/support-access` + revoke
+* Phase 6 (metadata engines): Studio `/admin/studio/entities | forms | workflows | approval-rules` (+ `publish`,
+  `activate`, `deactivate`, rule `test`), `/admin/masters/*`, `/admin/terminology`, `/admin/custom-fields[/:target]`;
+  runtime `GET /masters/:key/values`, `GET /me/terminology`, `GET /entities[/:key]`, `/entities/:key/records[/:id]`
+  (+ `export.csv`, `imports`, `relations`, `workflow`, `transitions`), `GET /forms`, `GET /forms/:key/published`,
+  `/forms/:key/submissions`, `GET /custom-fields/:target`, `/approvals/inbox` (+ `count`), `/approvals/requests/:id`
+  (+ `actions`), `POST /approvals/bulk`, `/approvals/delegations`, `GET|PUT /approvals/settings`
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /

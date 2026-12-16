@@ -12,6 +12,8 @@ export const CustomerRecord = z
     address: z.string().nullable(),
     lat: z.number().nullable(),
     lng: z.number().nullable(),
+    /** Organization custom fields (Phase 6, optional): values of the published `customer` custom-field schema */
+    customData: z.record(z.string(), z.unknown()).optional(),
     version: z.number().int(),
   })
   .meta({ id: 'CustomerRecord' });
@@ -59,6 +61,12 @@ export const MasterValueRecord = z
     sort: z.number().int(),
     active: z.boolean(),
     labels: z.record(z.string(), z.string()),
+    /** Phase 6 (optional): display colour #RRGGBB, free attributes, parent value of a dependent list */
+    color: z.string().nullable().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    parentValueId: z.uuid().nullable().optional(),
+    /** Code of the parent value (dependent lists filter by code without a second lookup) */
+    parentCode: z.string().nullable().optional(),
   })
   .meta({ id: 'MasterValueRecord' });
 export type MasterValueRecord = z.infer<typeof MasterValueRecord>;
@@ -81,6 +89,8 @@ export const CustomerCreatePayload = z.object({
   address: z.string().trim().max(500).nullish(),
   lat: Lat.nullish(),
   lng: Lng.nullish(),
+  /** Phase 6: custom-field values (UPDATE merges; null clears a key); validated against the published schema */
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 export const CustomerUpdatePayload = CustomerCreatePayload.partial();
 

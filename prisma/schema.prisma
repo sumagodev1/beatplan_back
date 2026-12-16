@@ -50,6 +50,8 @@ model Tenant {
   authzVersion       Int          @default(1) @map("authz_version")
   /// Optimistic version of the organization policy (PUT /admin/policies) — its own counter, not config_version (M16)
   policyVersion      Int          @default(1) @map("policy_version")
+  /// Optimistic version of the terminology overrides (PUT /admin/terminology, Phase 6)
+  terminologyVersion Int          @default(1) @map("terminology_version")
   contactName        String?      @map("contact_name")
   contactEmail       String?      @map("contact_email")
   contactPhone       String?      @map("contact_phone")
@@ -608,6 +610,8 @@ model User {
   /// Sync-cursor binding of scoped datasets: +1 when a user with scoped records moves into / out of this user's
   /// reporting subtree (Phase 4 review M4)
   scopeVersion                 Int        @default(1) @map("scope_version")
+  /// Organization custom fields of employees (custom_field_schemas target `user`, Phase 6)
+  customData                   Json       @default("{}") @map("custom_data")
   createdAt                    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -951,16 +955,23 @@ model ProcessedSyncOperation {
 // ───────────────────────────── Configuration data (RLS) ─────────────────────────────
 
 model MasterList {
-  id        String    @id @default(uuid()) @db.Uuid
-  tenantId  String    @map("tenant_id") @db.Uuid
-  key       String
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  key          String
   /// { en, hi, mr }
-  labels    Json
-  isSystem  Boolean   @default(false) @map("is_system")
-  version   Int       @default(1)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  labels       Json
+  /// { en, hi, mr } help text of the list
+  description  Json      @default("{}")
+  isSystem     Boolean   @default(false) @map("is_system")
+  /// Forms may accept a value outside the list ("Other: …") when true (Phase 6)
+  allowCustom  Boolean   @default(false) @map("allow_custom")
+  /// Dependent list: every value names a parent value of this list (Phase 6)
+  parentListId String?   @map("parent_list_id") @db.Uuid
+  sortOrder    Int       @default(0) @map("sort_order")
+  version      Int       @default(1)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   values MasterValue[]
 
@@ -970,21 +981,30 @@ model MasterList {
 }
 
 model MasterValue {
-  id        String    @id @default(uuid()) @db.Uuid
-  tenantId  String    @map("tenant_id") @db.Uuid
-  listId    String    @map("list_id") @db.Uuid
-  code      String
-  labels    Json
-  sortOrder Int       @default(0) @map("sort_order")
-  active    Boolean   @default(true)
-  version   Int       @default(1)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  listId        String    @map("list_id") @db.Uuid
+  code          String
+  labels        Json
+  sortOrder     Int       @default(0) @map("sort_order")
+  active        Boolean   @default(true)
+  /// Display colour (#RRGGBB), Phase 6
+  color         String?
+  /// Free attributes per value (e.g. remarkRequired, visitFrequency, evidence rules), Phase 6
+  metadata      Json      @default("{}")
+  /// Value of the parent list (dependent lists), Phase 6
+  parentValueId String?   @map("parent_value_id") @db.Uuid
+  /// Seeded value: cannot be deleted, only deactivated (Phase 6)
+  isSystem      Boolean   @default(false) @map("is_system")
+  version       Int       @default(1)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   list MasterList @relation(fields: [tenantId, listId], references: [tenantId, id])
 
   @@unique([tenantId, listId, code])
+  @@unique([tenantId, id])
   @@index([tenantId, updatedAt, id])
   @@map("master_values")
 }
@@ -1005,7 +1025,23 @@ model TenantTerminology {
   @@map("tenant_terminology")
 }
 
-/// Minimal workflow store until the Workflow Engine (Phase 6). definition = { states:[...], transitions:[...] }.
+/// Terminology catalogue (platform data, Phase 6 §1): the term keys every client knows and their Sumago default
+/// labels. Organizations override labels only (tenant_terminology).
+model TerminologyTerm {
+  key               String   @id
+  labels            Json     @default("{}")
+  /// Grouping for the editor (e.g. field, planning, people)
+  groupKey          String   @default("general") @map("group_key")
+  descriptionLabels Json     @default("{}") @map("description_labels")
+  sortOrder         Int      @default(0) @map("sort_order")
+  isActive          Boolean  @default(true) @map("is_active")
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("terminology_terms")
+}
+
+/// Published workflow versions (PHASE6 §4 / §11.5; A2.8 workflow_versions): one row per (key, version), the current
+/// one has is_published. definition = { states:[...], transitions:[...] } (contracts/bootstrap WorkflowDefinition).
 model WorkflowDefinition {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
@@ -1013,6 +1049,9 @@ model WorkflowDefinition {
   version     Int
   isPublished Boolean  @default(false) @map("is_published")
   definition  Json
+  labels      Json     @default("{}")
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String?
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, key, version])
@@ -1033,6 +1072,8 @@ model Customer {
   lat            Float?
   lng            Float?
   assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
+  customData     Json      @default("{}") @map("custom_data")
   version        Int       @default(1)
   createdBy      String?   @map("created_by") @db.Uuid
   updatedBy      String?   @map("updated_by") @db.Uuid
@@ -1478,19 +1519,19 @@ model PermissionGate {
 /// Hierarchy trees of an organization (PHASE5_CONTRACT §1): ORG_REPORTING, TERRITORY, more as data. `version` is
 /// bumped by every structural write (restructure previews are bound to it).
 model HierarchyTree {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  key       String
-  labels    Json     @default("{}")
-  isSystem  Boolean  @default(false) @map("is_system")
-  sortOrder Int      @default(0) @map("sort_order")
-  version   Int      @default(1)
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json      @default("{}")
+  isSystem         Boolean   @default(false) @map("is_system")
+  sortOrder        Int       @default(0) @map("sort_order")
+  version          Int       @default(1)
   /// Tree rules (data): removedNodeEscalation, openItems (restructure outbox; Phase 6 consumer)
-  settings  Json     @default("{}")
+  settings         Json      @default("{}")
   /// Last organization-local day whose dated assignment changes the nightly job has processed (catch-up marker)
   processedThrough DateTime? @map("processed_through") @db.Date
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, key])
   @@unique([tenantId, id])
@@ -1658,4 +1699,491 @@ model RestructurePreview {
 
   @@index([tenantId, createdAt])
   @@map("restructure_previews")
+}
+
+// ───────────────────────────── Phase 6: Entity Engine (RLS) ─────────────────────────────
+
+enum DynamicEntityStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+}
+
+/// Organization-defined business object (PHASE6_CONTRACT §2). `draft` is the editable definition; published
+/// definitions are immutable rows of dynamic_entity_versions.
+model DynamicEntity {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  pluralLabels     Json                @default("{}") @map("plural_labels")
+  icon             String?
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  draft            Json                @default("{}")
+  /// Draft differs from the published definition
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("dynamic_entities")
+}
+
+/// Published entity definitions (append-only: no UPDATE / DELETE grant).
+model DynamicEntityVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  entityId    String   @map("entity_id") @db.Uuid
+  entityKey   String   @map("entity_key")
+  version     Int
+  definition  Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, entityKey, version])
+  @@map("dynamic_entity_versions")
+}
+
+model EntityRecord {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @map("tenant_id") @db.Uuid
+  entityKey                String    @map("entity_key")
+  entityVersion            Int       @map("entity_version")
+  title                    String    @default("")
+  data                     Json      @default("{}")
+  nodeId                   String?   @map("node_id") @db.Uuid
+  ownerUserId              String?   @map("owner_user_id") @db.Uuid
+  workflowKey              String?   @map("workflow_key")
+  workflowVersion          Int?      @map("workflow_version")
+  stateKey                 String?   @map("state_key")
+  pendingApprovalRequestId String?   @map("pending_approval_request_id") @db.Uuid
+  /// Fields a transition / approval relied on (conditions of the approval rules watching the last transition): a
+  /// change needs a new transition (READ_ONLY reason APPROVED, PHASE6_CONTRACT §11.8)
+  lockedFields             String[]  @default([]) @map("locked_fields")
+  version                  Int       @default(1)
+  createdBy                String?   @map("created_by") @db.Uuid
+  updatedBy                String?   @map("updated_by") @db.Uuid
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
+  @@unique([tenantId, id])
+  @@map("entity_records")
+}
+
+/// DB-enforced uniqueness of `unique` fields (one row per live record and unique field).
+model EntityRecordUniqueKey {
+  tenantId  String @map("tenant_id") @db.Uuid
+  entityKey String @map("entity_key")
+  fieldKey  String @map("field_key")
+  valueNorm String @map("value_norm")
+  recordId  String @map("record_id") @db.Uuid
+
+  @@id([tenantId, entityKey, fieldKey, valueNorm])
+  @@index([tenantId, recordId])
+  @@map("entity_record_unique_keys")
+}
+
+model EntityRelation {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  entityKey    String    @map("entity_key")
+  relationKey  String    @map("relation_key")
+  fromRecordId String    @map("from_record_id") @db.Uuid
+  /// entity record, customer or user id (target of the relation definition)
+  toId         String    @map("to_id") @db.Uuid
+  target       String
+  createdBy    String?   @map("created_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@index([tenantId, fromRecordId])
+  @@index([tenantId, toId])
+  @@map("entity_relations")
+}
+
+/// Custom fields of core objects (customer, user, visit, task, claim, plan): versions, append-only.
+model CustomFieldSchema {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  target      String
+  version     Int
+  schema      Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, target, version])
+  @@map("custom_field_schemas")
+}
+
+/// Tenant extension of the permission catalogue: generated entity.<key>.<action> keys (Phase 6).
+model TenantPermission {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String
+  entityKey String   @map("entity_key")
+  action    String
+  groupKey  String   @default("records") @map("group_key")
+  moduleKey String?  @default("dynamic_entities") @map("module_key")
+  labels    Json     @default("{}")
+  channel   String
+  sensitive Boolean  @default(false)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@map("tenant_permissions")
+}
+
+enum DataJobStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+/// Auto-number counters of entity records (§11.9, S01-542): one row per organization + entity + period
+/// (`ALL`, `Y2026`, `M2026-12`), locked FOR UPDATE by the create transaction. FORCE RLS; no DELETE for the API role.
+model EntityNumberCounter {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  entityKey String   @map("entity_key")
+  periodKey String   @map("period_key")
+  lastValue BigInt   @default(0) @map("last_value")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, entityKey, periodKey])
+  @@map("entity_number_counters")
+}
+
+/// Import / export jobs of entity records (report kept for the error download).
+model DataJob {
+  id         String        @id @default(uuid()) @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  kind       String
+  entityKey  String        @map("entity_key")
+  status     DataJobStatus @default(QUEUED)
+  dryRun     Boolean       @default(true) @map("dry_run")
+  result     Json          @default("{}")
+  createdBy  String?       @map("created_by") @db.Uuid
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt DateTime?     @map("finished_at") @db.Timestamptz(3)
+
+  @@index([tenantId, entityKey, createdAt])
+  @@map("data_jobs")
+}
+
+/// Phase 6 forms (PHASE6_CONTRACT §3, §11.4): head row (draft) + append-only published versions.
+model FormDefinition {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  description      Json                @default("{}")
+  /// Consumer of the form: custom | visit | task | claim | entity (data: which screen uses it)
+  purpose          String              @default("custom")
+  /// Forms filled about a record of this entity (purpose entity)
+  entityKey        String?             @map("entity_key")
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  draft            Json                @default("{}")
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("form_definitions")
+}
+
+model FormVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  formId      String   @map("form_id") @db.Uuid
+  formKey     String   @map("form_key")
+  version     Int
+  schema      Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, formKey, version])
+  @@map("form_versions")
+}
+
+/// Submissions keep the form key + version they were filled against; immutable (append-only).
+model FormSubmission {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  formKey     String    @map("form_key")
+  formVersion Int       @map("form_version")
+  entityKey   String?   @map("entity_key")
+  recordId    String?   @map("record_id") @db.Uuid
+  customerId  String?   @map("customer_id") @db.Uuid
+  data        Json      @default("{}")
+  submittedBy String    @map("submitted_by") @db.Uuid
+  operationId String    @map("operation_id") @db.Uuid
+  clientTime  DateTime? @map("client_time") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, formKey, createdAt])
+  @@index([tenantId, recordId])
+  @@map("form_submissions")
+}
+
+/// Studio draft of a workflow (created on first edit; absent = the published version is the draft).
+model WorkflowDraft {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  key        String
+  labels     Json     @default("{}")
+  definition Json
+  dirty      Boolean  @default(true)
+  version    Int      @default(1)
+  createdBy  String?  @map("created_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@map("workflow_drafts")
+}
+
+/// Transition history (append-only); idempotent on operation_id.
+model WorkflowTransitionLog {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  entityKey         String   @map("entity_key")
+  recordId          String   @map("record_id") @db.Uuid
+  workflowKey       String   @map("workflow_key")
+  workflowVersion   Int      @map("workflow_version")
+  action            String
+  fromState         String?  @map("from_state")
+  toState           String?  @map("to_state")
+  /// APPLIED | PENDING_APPROVAL | APPROVED | REJECTED
+  outcome           String
+  actorUserId       String?  @map("actor_user_id") @db.Uuid
+  comment           String?
+  evidence          Json     @default("{}")
+  submissionId      String?  @map("submission_id") @db.Uuid
+  approvalRequestId String?  @map("approval_request_id") @db.Uuid
+  operationId       String?  @map("operation_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, recordId, createdAt])
+  @@map("workflow_transitions_log")
+}
+
+/// Phase 6 approval & rule engine (PHASE6_CONTRACT §5, §11.6). Rule head (draft) + append-only published versions.
+model ApprovalRule {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  key              String
+  labels           Json                @default("{}")
+  entityKey        String              @map("entity_key")
+  status           DynamicEntityStatus @default(DRAFT)
+  publishedVersion Int?                @map("published_version")
+  /// Draft definition (ApprovalRuleDefinition)
+  draft            Json                @default("{}")
+  draftDirty       Boolean             @default(true) @map("draft_dirty")
+  version          Int                 @default(1)
+  createdBy        String?             @map("created_by") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime            @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("approval_rules")
+}
+
+model ApprovalRuleVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  ruleId      String   @map("rule_id") @db.Uuid
+  ruleKey     String   @map("rule_key")
+  version     Int
+  definition  Json
+  publishedBy String?  @map("published_by") @db.Uuid
+  reason      String
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, ruleKey, version])
+  @@map("approval_rule_versions")
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RETURNED
+  CANCELLED
+}
+
+model ApprovalRequest {
+  id              String                @id @default(uuid()) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  ruleKey         String                @map("rule_key")
+  ruleVersion     Int                   @map("rule_version")
+  entityKey       String                @map("entity_key")
+  recordId        String                @map("record_id") @db.Uuid
+  recordVersion   Int                   @map("record_version")
+  title           String                @default("")
+  workflowKey     String?               @map("workflow_key")
+  workflowVersion Int?                  @map("workflow_version")
+  action          String
+  fromState       String?               @map("from_state")
+  toState         String?               @map("to_state")
+  requesterUserId String                @map("requester_user_id") @db.Uuid
+  requesterNodeId String?               @map("requester_node_id") @db.Uuid
+  /// Record owner / node / node tree when the request was made: the scope target every approver must cover
+  /// (the record cannot be edited while the request is pending)
+  ownerUserId     String?               @map("owner_user_id") @db.Uuid
+  nodeId          String?               @map("node_id") @db.Uuid
+  nodeTreeKey     String?               @map("node_tree_key")
+  status          ApprovalRequestStatus @default(PENDING)
+  currentStep     Int                   @default(0) @map("current_step")
+  stepCount       Int                   @map("step_count")
+  comment         String?
+  /// { data, entityVersion, title } of the record at submit time (shown once the request is decided)
+  recordSnapshot  Json?                 @map("record_snapshot")
+  version         Int                   @default(1)
+  decidedAt       DateTime?             @map("decided_at") @db.Timestamptz(3)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, requesterUserId, createdAt])
+  @@index([tenantId, recordId])
+  @@map("approval_requests")
+}
+
+model ApprovalStep {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  requestId       String    @map("request_id") @db.Uuid
+  stepIndex       Int       @map("step_index")
+  /// ANY | ALL
+  mode            String
+  /// WAITING (later step) | PENDING | APPROVED | REJECTED | RETURNED | CANCELLED
+  status          String    @default("WAITING")
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(3)
+  dueAt           DateTime? @map("due_at") @db.Timestamptz(3)
+  remindersSent   Int       @default(0) @map("reminders_sent")
+  escalationLevel Int       @default(0) @map("escalation_level")
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, requestId, stepIndex])
+  @@index([tenantId, status, dueAt])
+  @@map("approval_steps")
+}
+
+/// Who may decide a step: one row per approver (delegates get their own row with delegated_from_user_id).
+model ApprovalStepApprover {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  requestId           String    @map("request_id") @db.Uuid
+  stepId              String    @map("step_id") @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  /// Node through which the approver was found (route by hierarchy), for re-routing
+  nodeId              String?   @map("node_id") @db.Uuid
+  /// PENDING | APPROVED | REJECTED | RETURNED | REMOVED | SKIPPED
+  status              String    @default("PENDING")
+  /// ROUTE | DELEGATED | FALLBACK | ESCALATED | REROUTED
+  via                 String
+  delegatedFromUserId String?   @map("delegated_from_user_id") @db.Uuid
+  /// Standing delegation the row came from (null: route / fallback / escalation / one-request DELEGATE action)
+  delegationId        String?   @map("delegation_id") @db.Uuid
+  /// Why this person (shown in the request and the rule tester)
+  reason              String
+  decidedAt           DateTime? @map("decided_at") @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId, status])
+  @@index([tenantId, stepId])
+  @@index([tenantId, requestId])
+  @@map("approval_step_approvers")
+}
+
+/// Decisions and events of a request (append-only; idempotent on operation_id).
+model ApprovalAction {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  requestId        String   @map("request_id") @db.Uuid
+  stepIndex        Int?     @map("step_index")
+  /// SUBMIT | APPROVE | REJECT | RETURN | DELEGATE | COMMENT | REMIND | ESCALATE | REROUTE | CANCEL
+  action           String
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  onBehalfOfUserId String?  @map("on_behalf_of_user_id") @db.Uuid
+  comment          String?
+  details          Json     @default("{}")
+  operationId      String?  @map("operation_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, requestId, createdAt])
+  @@map("approval_actions")
+}
+
+/// Approval settings of an organization (tenant data). No row = the column defaults.
+model ApprovalSetting {
+  tenantId         String   @id @map("tenant_id") @db.Uuid
+  /// Role keys whose holders are the fallback / escalation approvers (default ORG_ADMIN)
+  fallbackRoleKeys String[] @default(["ORG_ADMIN"]) @map("fallback_role_keys")
+  version          Int      @default(1)
+  updatedBy        String?  @map("updated_by") @db.Uuid
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("approval_settings")
+}
+
+model ApprovalDelegation {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  fromUserId String    @map("from_user_id") @db.Uuid
+  toUserId   String    @map("to_user_id") @db.Uuid
+  startsOn   DateTime  @map("starts_on") @db.Date
+  endsOn     DateTime  @map("ends_on") @db.Date
+  /// Empty = every entity
+  entityKeys String[]  @default([]) @map("entity_keys")
+  reason     String
+  createdBy  String?   @map("created_by") @db.Uuid
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, fromUserId])
+  @@index([tenantId, toUserId])
+  @@map("approval_delegations")
+}
+
+/// Escalations / re-routes (SLA, deactivation, transfer, removed nodes); source_event_id makes event consumption idempotent.
+model ApprovalEscalation {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  requestId     String?  @map("request_id") @db.Uuid
+  stepId        String?  @map("step_id") @db.Uuid
+  /// SLA | DEACTIVATED | TRANSFERRED | NODE_REMOVED
+  cause         String
+  sourceEventId String?  @map("source_event_id") @db.Uuid
+  fromUserIds   String[] @default([]) @map("from_user_ids")
+  toUserIds     String[] @default([]) @map("to_user_ids")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, requestId])
+  @@index([tenantId, sourceEventId])
+  @@map("approval_escalations")
 }

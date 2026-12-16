@@ -1,0 +1,76 @@
+[
+  {
+    "name": "static options and master options (source resolved by the context)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "kind",
+          "type": "radio",
+          "options": [
+            {
+              "value": "NEW"
+            },
+            {
+              "value": "OLD"
+            }
+          ]
+        },
+        {
+          "key": "category",
+          "type": "dropdown",
+          "options": "master:customer_category"
+        },
+        {
+          "key": "reason",
+          "type": "lookup",
+          "lookup": {
+            "master": "missed_reason"
+          }
+        }
+      ]
+    },
+    "values": {
+      "kind": "BROKEN",
+      "category": "Z",
+      "reason": "SHOP_CLOSED"
+    },
+    "ctx": {
+      "options": {
+        "master:customer_category": ["A", "B", "C"],
+        "master:missed_reason": ["SHOP_CLOSED"]
+      }
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "kind",
+          "code": "OPTION"
+        },
+        {
+          "path": "category",
+          "code": "OPTION"
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown option source is not checked by the engine",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "category",
+          "type": "dropdown",
+          "options": "master:unknown_list"
+        }
+      ]
+    },
+    "values": {
+      "category": "anything"
+    },
+    "expected": {
+      "errors": []
+    }
+  }
+]

@@ -1,0 +1,165 @@
+[
+  {
+    "name": "calculated amount, discount and dates; calculated fields are read-only and never validated",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "qty",
+          "type": "number"
+        },
+        {
+          "key": "rate",
+          "type": "currency"
+        },
+        {
+          "key": "gross",
+          "type": "calculated",
+          "expression": {
+            "*": [
+              {
+                "var": "qty"
+              },
+              {
+                "var": "rate"
+              }
+            ]
+          }
+        },
+        {
+          "key": "net",
+          "type": "calculated",
+          "step": 0.01,
+          "expression": {
+            "-": [
+              {
+                "var": "gross"
+              },
+              {
+                "*": [
+                  {
+                    "var": "gross"
+                  },
+                  0.075
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "key": "due",
+          "type": "date"
+        },
+        {
+          "key": "ageDays",
+          "type": "calculated",
+          "expression": {
+            "daysBetween": [
+              {
+                "var": "due"
+              },
+              {
+                "today": []
+              }
+            ]
+          }
+        },
+        {
+          "key": "label",
+          "type": "calculated",
+          "expression": {
+            "cat": [
+              "Q",
+              {
+                "var": "qty"
+              },
+              "-",
+              {
+                "substr": ["ABCDEF", 0, 3]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "qty": 3,
+      "rate": 250,
+      "due": "2026-12-01"
+    },
+    "ctx": {
+      "today": "2026-12-15"
+    },
+    "expected": {
+      "calculated": {
+        "gross": 750,
+        "net": 693.75,
+        "ageDays": 14,
+        "label": "Q3-ABC"
+      },
+      "readOnly": {
+        "gross": true
+      },
+      "required": {
+        "gross": false
+      },
+      "errors": [],
+      "cleaned": {
+        "qty": 3,
+        "rate": 250,
+        "due": "2026-12-01",
+        "gross": 750,
+        "net": 693.75,
+        "ageDays": 14,
+        "label": "Q3-ABC"
+      }
+    }
+  },
+  {
+    "name": "division by zero and missing values give null",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "number"
+        },
+        {
+          "key": "ratio",
+          "type": "calculated",
+          "expression": {
+            "/": [
+              {
+                "var": "a"
+              },
+              {
+                "var": ["b", 0]
+              }
+            ]
+          }
+        },
+        {
+          "key": "avg",
+          "type": "calculated",
+          "expression": {
+            "/": [
+              {
+                "var": "a"
+              },
+              0
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "a": 4
+    },
+    "expected": {
+      "calculated": {
+        "avg": null
+      },
+      "errors": []
+    }
+  }
+]

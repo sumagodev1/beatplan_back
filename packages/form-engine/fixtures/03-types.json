@@ -1,0 +1,267 @@
+[
+  {
+    "name": "type errors for every value type",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "t",
+          "type": "text"
+        },
+        {
+          "key": "n",
+          "type": "number"
+        },
+        {
+          "key": "d",
+          "type": "decimal"
+        },
+        {
+          "key": "c",
+          "type": "currency"
+        },
+        {
+          "key": "dt",
+          "type": "date"
+        },
+        {
+          "key": "tm",
+          "type": "time"
+        },
+        {
+          "key": "dtm",
+          "type": "datetime"
+        },
+        {
+          "key": "cb",
+          "type": "checkbox"
+        },
+        {
+          "key": "ph",
+          "type": "photo"
+        },
+        {
+          "key": "sg",
+          "type": "signature"
+        },
+        {
+          "key": "fl",
+          "type": "file"
+        },
+        {
+          "key": "qr",
+          "type": "qr"
+        },
+        {
+          "key": "geo",
+          "type": "geo"
+        },
+        {
+          "key": "rt",
+          "type": "rating"
+        },
+        {
+          "key": "lk",
+          "type": "lookup",
+          "lookup": {
+            "entity": "asset"
+          }
+        },
+        {
+          "key": "ms",
+          "type": "multiselect",
+          "options": [
+            {
+              "value": "a"
+            }
+          ]
+        }
+      ]
+    },
+    "values": {
+      "t": 5,
+      "n": 1.5,
+      "d": "x",
+      "c": "100",
+      "dt": "2026-02-30",
+      "tm": "25:00",
+      "dtm": "2026-01-01",
+      "cb": "yes",
+      "ph": "one.jpg",
+      "sg": 1,
+      "fl": 3,
+      "qr": {},
+      "geo": {
+        "lat": 100,
+        "lng": 0
+      },
+      "rt": 2.5,
+      "lk": 7,
+      "ms": "a"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "t",
+          "code": "TYPE"
+        },
+        {
+          "path": "n",
+          "code": "TYPE"
+        },
+        {
+          "path": "d",
+          "code": "TYPE"
+        },
+        {
+          "path": "c",
+          "code": "TYPE"
+        },
+        {
+          "path": "dt",
+          "code": "TYPE"
+        },
+        {
+          "path": "tm",
+          "code": "TYPE"
+        },
+        {
+          "path": "dtm",
+          "code": "TYPE"
+        },
+        {
+          "path": "cb",
+          "code": "TYPE"
+        },
+        {
+          "path": "ph",
+          "code": "TYPE"
+        },
+        {
+          "path": "sg",
+          "code": "TYPE"
+        },
+        {
+          "path": "fl",
+          "code": "TYPE"
+        },
+        {
+          "path": "qr",
+          "code": "TYPE"
+        },
+        {
+          "path": "geo",
+          "code": "TYPE"
+        },
+        {
+          "path": "rt",
+          "code": "TYPE"
+        },
+        {
+          "path": "lk",
+          "code": "TYPE"
+        },
+        {
+          "path": "ms",
+          "code": "TYPE"
+        }
+      ]
+    }
+  },
+  {
+    "name": "valid values of every type pass",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "t",
+          "type": "text"
+        },
+        {
+          "key": "n",
+          "type": "number"
+        },
+        {
+          "key": "d",
+          "type": "decimal"
+        },
+        {
+          "key": "c",
+          "type": "currency"
+        },
+        {
+          "key": "dt",
+          "type": "date"
+        },
+        {
+          "key": "tm",
+          "type": "time"
+        },
+        {
+          "key": "dtm",
+          "type": "datetime"
+        },
+        {
+          "key": "cb",
+          "type": "checkbox"
+        },
+        {
+          "key": "ph",
+          "type": "photo"
+        },
+        {
+          "key": "sg",
+          "type": "signature"
+        },
+        {
+          "key": "fl",
+          "type": "file"
+        },
+        {
+          "key": "qr",
+          "type": "qr"
+        },
+        {
+          "key": "geo",
+          "type": "geo"
+        },
+        {
+          "key": "rt",
+          "type": "rating"
+        },
+        {
+          "key": "lk",
+          "type": "lookup",
+          "lookup": {
+            "entity": "asset",
+            "multiple": true
+          }
+        }
+      ]
+    },
+    "values": {
+      "t": "x",
+      "n": 3,
+      "d": 2.75,
+      "c": 1999.5,
+      "dt": "2026-02-28",
+      "tm": "09:30",
+      "dtm": "2026-01-01T10:00:00Z",
+      "cb": true,
+      "ph": ["p1.jpg", "p2.jpg"],
+      "sg": "data:image/png;base64,AAAA",
+      "fl": "doc.pdf",
+      "qr": "QR-1",
+      "geo": {
+        "lat": 19.99,
+        "lng": 73.78,
+        "accuracy": 12
+      },
+      "rt": 4,
+      "lk": ["r1", "r2"]
+    },
+    "expected": {
+      "errors": []
+    }
+  }
+]

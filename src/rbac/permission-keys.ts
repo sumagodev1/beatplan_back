@@ -37,6 +37,20 @@ export const PERM = {
   hierarchyBackdate: 'org.hierarchy.backdate',
   territoryView: 'territory.node.view',
   territoryManage: 'territory.node.manage',
+  mastersView: 'masters.list.view',
+  mastersManage: 'masters.list.manage',
+  terminologyManage: 'terminology.term.manage',
+  customFieldManage: 'org.custom_field.manage',
+  studioEntity: 'studio.entity.manage',
+  studioForm: 'studio.form.manage',
+  studioWorkflow: 'studio.workflow.manage',
+  approvalRuleManage: 'approval.rule.manage',
+  approvalInbox: 'approval.inbox.view',
+  approvalAct: 'approval.request.act',
+  approvalBulkAct: 'approval.request.bulk_act',
+  approvalDelegate: 'approval.delegation.manage',
+  formSubmissionView: 'form.submission.view',
+  formSubmissionCreate: 'form.submission.create',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 

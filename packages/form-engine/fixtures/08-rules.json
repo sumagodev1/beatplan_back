@@ -1,0 +1,92 @@
+[
+  {
+    "name": "cross-field rule fails at its first visible field",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "from",
+          "type": "date"
+        },
+        {
+          "key": "to",
+          "type": "date"
+        }
+      ],
+      "rules": [
+        {
+          "key": "toAfterFrom",
+          "condition": {
+            ">=": [
+              {
+                "var": "to"
+              },
+              {
+                "var": "from"
+              }
+            ]
+          },
+          "fields": ["to", "from"],
+          "message": {
+            "en": "End before start"
+          }
+        }
+      ]
+    },
+    "values": {
+      "from": "2026-12-10",
+      "to": "2026-12-01"
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "to",
+          "code": "RULE"
+        }
+      ]
+    }
+  },
+  {
+    "name": "rule passes",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "number"
+        },
+        {
+          "key": "b",
+          "type": "number"
+        }
+      ],
+      "rules": [
+        {
+          "key": "sum",
+          "condition": {
+            "<=": [
+              {
+                "+": [
+                  {
+                    "var": "a"
+                  },
+                  {
+                    "var": "b"
+                  }
+                ]
+              },
+              10
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "a": 4,
+      "b": 5
+    },
+    "expected": {
+      "errors": []
+    }
+  }
+]

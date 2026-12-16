@@ -170,7 +170,7 @@ function setup(opts: { modules?: string[]; managers?: { total: number; actor: bo
   const modules = new Set(opts.modules ?? ALL_MODULES);
   const svc = new RolesService(
     prisma,
-    { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
+    { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
     { modules: () => Promise.resolve(modules) } as unknown as PermissionsService,
     authz as unknown as AuthzService,
     audit,
@@ -299,10 +299,10 @@ describe('RolesService — create / templates / clone', () => {
     }
   });
 
-  it('templates(): the 8 tenant templates with the channel calculated on the plan', async () => {
+  it('templates(): the 9 tenant templates with the channel calculated on the plan', async () => {
     const s = setup({ modules: [] });
     const t = await s.svc.templates(auth);
-    expect(t).toHaveLength(8);
+    expect(t).toHaveLength(9);
     // without any module, the Field Employee keeps only its core key (portal.mobile.access) → MOBILE
     expect(t.find((x) => x.key === 'FIELD_EMPLOYEE')!.calculatedChannel).toBe('MOBILE');
   });

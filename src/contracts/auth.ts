@@ -143,7 +143,14 @@ export const MeResponse = z
       employeeCode: z.string(),
       profileConfirmedAt: z.string().nullable(),
     }),
-    tenant: z.object({ id: z.uuid(), name: z.string(), orgCode: z.string(), status: z.string() }),
+    tenant: z.object({
+      id: z.uuid(),
+      name: z.string(),
+      orgCode: z.string(),
+      status: z.string(),
+      /** IANA time zone of the organization (tenants.timezone) — clients compute the organization day from it (§11.10) */
+      timezone: z.string(),
+    }),
     /** Union of the confirmed channels of the user's ACTIVE / RECONFIRMATION_REQUIRED roles (F.6) */
     channels: z.array(LoginChannel),
     /** Granting roles only (DRAFT / PENDING / INACTIVE roles grant nothing) */

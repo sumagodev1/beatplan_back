@@ -31,6 +31,12 @@ export interface SyncStore {
   ): Promise<void>;
 
   getCustomer(id: string): Promise<CustomerRow | null>;
+  /** Custom-field hook (Phase 6): cleaned + validated values to store; absent = custom fields not supported here. */
+  prepareCustomData?(
+    target: 'customer',
+    values: Record<string, unknown> | undefined,
+    existing: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
   createCustomer(row: Omit<CustomerRow, 'version' | 'deletedAt'>, actorId: string): Promise<CustomerRow>;
   /** Returns null when the row's version is no longer `expectedVersion` (lost the race). */
   updateCustomer(

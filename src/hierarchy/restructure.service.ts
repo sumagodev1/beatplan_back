@@ -491,7 +491,14 @@ export class RestructureService {
       closeIds.push(r.id);
       closeTo.push(addDays(start, -1));
       impact.assignmentsClosed++;
-      changes.push({ type: 'ASSIGNMENT_CLOSED', id: r.id, name: r.user_name, from: r.node_id, to: null });
+      changes.push({
+        type: 'ASSIGNMENT_CLOSED',
+        id: r.id,
+        name: r.user_name,
+        from: r.node_id,
+        to: null,
+        userId: r.user_id,
+      });
       moved.add(r.user_id);
       const key = `${r.user_id}|${target}`;
       const already = (opened.get(key) ?? []).some((o) => overlaps(o.from, o.to, start, end));
@@ -504,7 +511,14 @@ export class RestructureService {
         closeIds.push(e.id);
         closeTo.push(addDays(e.from >= start ? e.from : start, -1));
         impact.assignmentsClosed++;
-        changes.push({ type: 'ASSIGNMENT_CLOSED', id: e.id, name: r.user_name, from: e.node, to: null });
+        changes.push({
+          type: 'ASSIGNMENT_CLOSED',
+          id: e.id,
+          name: r.user_name,
+          from: e.node,
+          to: null,
+          userId: r.user_id,
+        });
         existing.splice(existing.indexOf(e), 1);
       }
       opened.set(key, [...(opened.get(key) ?? []), { from: start, to: end }]);
@@ -515,7 +529,14 @@ export class RestructureService {
       open.from.push(start);
       open.to.push(end ?? '');
       impact.assignmentsOpened++;
-      changes.push({ type: 'ASSIGNMENT_OPENED', id: null, name: r.user_name, from: null, to: target });
+      changes.push({
+        type: 'ASSIGNMENT_OPENED',
+        id: null,
+        name: r.user_name,
+        from: null,
+        to: target,
+        userId: r.user_id,
+      });
     }
     await tx.$executeRaw`
       UPDATE node_user_assignments a

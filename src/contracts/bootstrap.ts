@@ -6,14 +6,107 @@ import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
 
+const WfCode = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/, 'UPPER_SNAKE_CASE');
+const WfAction = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, 'lower_snake_case');
+/**
+ * Workflow definition (PHASE6_CONTRACT §4 / §11.5). The Phase 1 shape (code / category / labels; from / to / action)
+ * plus optional engine fields — older clients ignore them. A transition = one `from` state + `action`; the same action
+ * from several states is several transitions.
+ */
+export const WorkflowEvidence = z
+  .object({
+    photo: z.boolean().optional(),
+    gps: z.boolean().optional(),
+    signature: z.boolean().optional(),
+    comment: z.boolean().optional(),
+    /** Published form key whose values must be sent (formValues) */
+    form: z.string().max(64).optional(),
+  })
+  .strict()
+  .meta({ id: 'WorkflowEvidence' });
+/**
+ * Who a side effect addresses: a role relative to the record (never a user id — ids would cross organizations and
+ * bypass scope, PHASE6_CONTRACT §11.8).
+ */
+const SideEffectAudience = z.enum(['OWNER', 'ACTOR', 'MANAGER']);
+const TemplateKey = z.string().regex(/^[a-z][a-z0-9_.]{1,79}$/, 'template key (lower case, dots)');
+/**
+ * Side effects (strict per type, §11.8). `webhook` names a registered endpoint of the organization by id (the
+ * endpoint registry + SSRF guard come with integrations, Phase 12: until then publishing one is refused with
+ * WEBHOOK_NOT_AVAILABLE). Raw URLs and user ids are never accepted.
+ */
+export const WorkflowSideEffect = z
+  .discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('notify'),
+        config: z.object({ to: SideEffectAudience, template: TemplateKey }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('createTask'),
+        config: z
+          .object({
+            title: z.string().trim().min(1).max(200),
+            assignTo: SideEffectAudience,
+            dueInHours: z.number().int().min(1).max(8760).optional(),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({ type: z.literal('startSla'), config: z.object({ hours: z.number().int().min(1).max(8760) }).strict() })
+      .strict(),
+    z.object({ type: z.literal('webhook'), config: z.object({ endpointId: z.uuid() }).strict() }).strict(),
+  ])
+  .meta({ id: 'WorkflowSideEffect' });
+export type WorkflowSideEffect = z.infer<typeof WorkflowSideEffect>;
 export const WorkflowState = z
-  .object({ code: z.string(), category: z.enum(WORKFLOW_STATE_CATEGORIES), labels: LanguageLabels })
+  .object({
+    code: WfCode,
+    category: z.enum(WORKFLOW_STATE_CATEGORIES),
+    labels: LanguageLabels,
+    /** #RRGGBB */
+    color: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional(),
+    /** Exactly one initial state (none = the first state, Phase 1 definitions) */
+    initial: z.boolean().optional(),
+    /** Terminal states have no outgoing transitions */
+    terminal: z.boolean().optional(),
+    /**
+     * Entry / exit actions (S01-528, §11.9): side effects queued whenever a record ENTERS / LEAVES this state through
+     * any transition (applied, approved, or rejected to `rejectTo`) — order: from.onExit → transition.sideEffects →
+     * to.onEnter. Not run when a record is created in the initial state. Same strict per-type configs as transitions.
+     */
+    onEnter: z.array(WorkflowSideEffect).max(10).optional(),
+    onExit: z.array(WorkflowSideEffect).max(10).optional(),
+  })
   .meta({ id: 'WorkflowState' });
 export const WorkflowTransition = z
-  .object({ from: z.string(), to: z.string(), action: z.string() })
+  .object({
+    from: WfCode,
+    to: WfCode,
+    action: WfAction,
+    labels: LanguageLabels.optional(),
+    /** Any-of permission keys; none = entity.<key>.update */
+    permissions: z.array(z.string().max(120)).max(20).optional(),
+    /** JSONLogic over { record, state, actor: { id }, today, $ctx } ($ctx: §11.1) */
+    guard: z.unknown().optional(),
+    evidence: WorkflowEvidence.optional(),
+    /** A comment is mandatory (e.g. reject / return) */
+    reasonRequired: z.boolean().optional(),
+    sideEffects: z.array(WorkflowSideEffect).max(10).optional(),
+    /** Approval rule key bound to this transition (§11.6); rules may also match by entity + action */
+    approvalRule: z.string().max(64).optional(),
+    /** Where the record goes when the approval is rejected (default: stays in `from`) */
+    rejectTo: WfCode.optional(),
+  })
   .meta({ id: 'WorkflowTransition' });
 export const WorkflowDefinition = z
-  .object({ states: z.array(WorkflowState).min(1), transitions: z.array(WorkflowTransition) })
+  .object({ states: z.array(WorkflowState).min(1).max(50), transitions: z.array(WorkflowTransition).max(200) })
   .meta({ id: 'WorkflowDefinition' });
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinition>;
 
@@ -29,6 +122,8 @@ export const BootstrapResponse = z
       id: z.uuid(),
       name: z.string(),
       code: z.string(),
+      /** IANA time zone of the organization (tenants.timezone) — the phone computes the organization day from it (§11.10) */
+      timezone: z.string(),
       /** Phase 3: full tenant branding (primaryColor always set; platform default when the tenant has none) */
       branding: z.object({
         primaryColor: z.string(),

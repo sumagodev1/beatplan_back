@@ -1,3 +1,4 @@
+import { AppError } from '../common/errors/app-error.js';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -301,6 +302,24 @@ export class SyncPushService {
       throw reject('VALIDATION_FAILED', `${field}: unknown value "${code}"`);
   }
 
+  /** Custom fields (Phase 6): validated through the store hook; a field error rejects the operation with its paths. */
+  private async customData(
+    store: SyncStore,
+    values: Record<string, unknown> | undefined,
+    existing: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!store.prepareCustomData) return undefined;
+    try {
+      return await store.prepareCustomData('customer', values, existing);
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'VALIDATION_FAILED') {
+        const d = Array.isArray(e.details) ? (e.details as { path: string; code?: string }[]) : [];
+        throw reject('VALIDATION_FAILED', d.map((x) => `${x.path}: ${x.code ?? 'invalid'}`).join('; ') || e.message);
+      }
+      throw e;
+    }
+  }
+
   private async apply(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<Row> {
     switch (op.entity) {
       case 'customer':
@@ -319,6 +338,9 @@ export class SyncPushService {
       const p = this.payload(CustomerCreatePayload, op.payload);
       if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
       await this.assertMaster(store, 'customer_category', p.category, 'category');
+      // An app that does not send customData at all (older build) creates the customer without custom data: required
+      // custom fields are enforced on the next edit that sends them (offline data is never lost — DECISIONS 2026-12-16).
+      const customData = p.customData === undefined ? undefined : await this.customData(store, p.customData, {});
       const row = await store.createCustomer(
         {
           id: op.entityId,
@@ -329,6 +351,7 @@ export class SyncPushService {
           address: p.address ?? null,
           lat: p.lat ?? null,
           lng: p.lng ?? null,
+          ...(customData ? { customData } : {}),
           assignedUserId: actor.userId,
         },
         actor.userId,
@@ -340,8 +363,11 @@ export class SyncPushService {
       const p = this.payload(CustomerUpdatePayload, op.payload);
       const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
       await this.assertMaster(store, 'customer_category', p.category, 'category');
+      const { customData: cd, ...rest } = p;
+      const customData = cd === undefined ? undefined : await this.customData(store, cd, before.customData ?? {});
+      const patch = { ...rest, ...(customData ? { customData } : {}) };
       const after =
-        (await store.updateCustomer(op.entityId, before.version, p, actor.userId)) ??
+        (await store.updateCustomer(op.entityId, before.version, patch, actor.userId)) ??
         (await this.lostRace(() => store.getCustomer(op.entityId)));
       await this.record(store, op, 'customer.updated', before, after);
       return after;

@@ -89,17 +89,32 @@ export const TemplateBundle = z
         z.object({
           key: z.string().min(1).max(64),
           labels: LanguageLabels,
+          /** Phase 6 */
+          allowCustom: z.boolean().optional(),
           values: z.array(
             z.object({
               code: z.string().min(1).max(64),
               sortOrder: z.number().int().default(0),
               labels: LanguageLabels,
+              color: z
+                .string()
+                .regex(/^#[0-9A-Fa-f]{6}$/)
+                .nullish(),
+              metadata: z.record(z.string(), z.unknown()).optional(),
             }),
           ),
         }),
       )
       .default([]),
-    workflows: z.array(z.object({ key: z.string().min(1).max(64), definition: WorkflowDefinition })).default([]),
+    workflows: z
+      .array(
+        z.object({
+          key: z.string().min(1).max(64),
+          labels: LanguageLabels.optional(),
+          definition: WorkflowDefinition,
+        }),
+      )
+      .default([]),
     roles: z
       .array(
         z.object({

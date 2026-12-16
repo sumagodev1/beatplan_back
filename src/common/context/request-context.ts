@@ -24,6 +24,8 @@ export type RequestContextStore = {
     string,
     { scope: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG'; maxDepth: number | null }
   >;
+  /** Keys of the granting roles the caller holds (TenantGuard, from the database) — `$ctx.roles` of expressions */
+  roleKeys?: readonly string[];
   /** X-Device-Id as sent by the client (mobile) */
   deviceKey?: string;
 };

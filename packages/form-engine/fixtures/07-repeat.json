@@ -1,0 +1,140 @@
+[
+  {
+    "name": "repeating group: row bounds, child errors with row paths, per-row calculated, totals over rows",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "lines",
+          "type": "repeat",
+          "minRows": 1,
+          "maxRows": 3,
+          "fields": [
+            {
+              "key": "sku",
+              "type": "text",
+              "required": true
+            },
+            {
+              "key": "qty",
+              "type": "number",
+              "min": 1
+            },
+            {
+              "key": "amount",
+              "type": "calculated",
+              "expression": {
+                "*": [
+                  {
+                    "var": "qty"
+                  },
+                  10
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "key": "anyBig",
+          "type": "calculated",
+          "expression": {
+            "some": [
+              {
+                "var": "lines"
+              },
+              {
+                ">": [
+                  {
+                    "var": "qty"
+                  },
+                  5
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "values": {
+      "lines": [
+        {
+          "sku": "A",
+          "qty": 2
+        },
+        {
+          "qty": 0
+        }
+      ]
+    },
+    "expected": {
+      "calculated": {
+        "lines.0.amount": 20,
+        "lines.1.amount": 0,
+        "anyBig": false
+      },
+      "errors": [
+        {
+          "path": "lines.1.sku",
+          "code": "REQUIRED"
+        },
+        {
+          "path": "lines.1.qty",
+          "code": "MIN"
+        }
+      ]
+    }
+  },
+  {
+    "name": "too many rows and optional empty group below minRows",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "repeat",
+          "maxRows": 1,
+          "fields": [
+            {
+              "key": "x",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "b",
+          "type": "repeat",
+          "minRows": 1,
+          "fields": [
+            {
+              "key": "x",
+              "type": "text"
+            }
+          ]
+        }
+      ]
+    },
+    "values": {
+      "a": [
+        {
+          "x": "1"
+        },
+        {
+          "x": "2"
+        }
+      ],
+      "b": []
+    },
+    "expected": {
+      "errors": [
+        {
+          "path": "a",
+          "code": "MAX"
+        },
+        {
+          "path": "b",
+          "code": "MIN"
+        }
+      ]
+    }
+  }
+]

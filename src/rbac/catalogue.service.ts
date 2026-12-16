@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { LanguageLabels } from '../contracts/common.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { type ChannelEntry, channelOf, type PermissionChannel, type RoleChannel } from './channel.js';
 
 export type CatalogueEntry = {
@@ -35,10 +35,52 @@ const asLabels = (v: unknown): LanguageLabels => (v && typeof v === 'object' ? v
 @Injectable()
 export class PermissionCatalogueService {
   private cached: { at: number; value: Promise<Catalogue> } | null = null;
+  private readonly tenantCache = new Map<string, { at: number; version?: number; value: Promise<Catalogue> }>();
 
   constructor(private readonly prisma: PrismaService) {}
 
-  load(): Promise<Catalogue> {
+  /**
+   * The platform catalogue, or — with `tenantId` — the platform catalogue plus the organization's generated permissions
+   * (tenant_permissions: entity.<key>.<action>, Phase 6). The tenant part is cached CACHE_MS per tenant and dropped
+   * at once in this process by invalidate(tenantId) when an entity is published / (de)activated.
+   */
+  load(tenantId?: string, authzVersion?: number): Promise<Catalogue> {
+    if (tenantId) return this.loadTenant(tenantId, authzVersion);
+    return this.loadPlatform();
+  }
+
+  /** Uncached merge inside the caller's tenant transaction (authorization resolution sees new keys at once). */
+  async loadTx(tx: Tx): Promise<Catalogue> {
+    const [base, rows] = await Promise.all([
+      this.loadPlatform(),
+      tx.tenantPermission.findMany({ orderBy: { key: 'asc' } }),
+    ]);
+    return merge(base, rows);
+  }
+
+  /**
+   * With the caller's tenant `authzVersion` (L5/L6): an entry is reused only for the same version — generating /
+   * (de)activating entity permissions bumps it in the same transaction, so every process sees the change from the
+   * first request after the commit (a reload that raced the commit is cached under the OLD version only).
+   */
+  private loadTenant(tenantId: string, authzVersion?: number): Promise<Catalogue> {
+    const now = Date.now();
+    const hit = this.tenantCache.get(tenantId);
+    if (hit && now - hit.at < CACHE_MS && (authzVersion === undefined || hit.version === authzVersion))
+      return hit.value;
+    const value = Promise.all([
+      this.loadPlatform(),
+      this.prisma.withTenant(tenantId, (tx) => tx.tenantPermission.findMany({ orderBy: { key: 'asc' } })),
+    ]).then(([base, rows]) => merge(base, rows));
+    if (this.tenantCache.size > 2000) this.tenantCache.clear();
+    this.tenantCache.set(tenantId, { at: now, version: authzVersion, value });
+    value.catch(() => {
+      if (this.tenantCache.get(tenantId)?.value === value) this.tenantCache.delete(tenantId);
+    });
+    return value;
+  }
+
+  private loadPlatform(): Promise<Catalogue> {
     const now = Date.now();
     if (this.cached && now - this.cached.at < CACHE_MS) return this.cached.value;
     const value = this.read();
@@ -49,9 +91,14 @@ export class PermissionCatalogueService {
     return value;
   }
 
-  /** Drops the in-memory copy (tests / catalogue release). */
-  invalidate(): void {
+  /** Drops the in-memory copy (tests / catalogue release); with a tenant id only that organization's merge. */
+  invalidate(tenantId?: string): void {
+    if (tenantId) {
+      this.tenantCache.delete(tenantId);
+      return;
+    }
     this.cached = null;
+    this.tenantCache.clear();
   }
 
   private async read(): Promise<Catalogue> {
@@ -77,6 +124,37 @@ export class PermissionCatalogueService {
       byKey: new Map(entries.map((e) => [e.key, e])),
     };
   }
+}
+
+type TenantPermissionRow = {
+  key: string;
+  groupKey: string;
+  moduleKey: string | null;
+  labels: unknown;
+  channel: string;
+  sensitive: boolean;
+  isActive: boolean;
+  sortOrder: number;
+};
+
+/** Platform catalogue + an organization's generated rows (a platform key always wins). */
+function merge(base: Catalogue, rows: TenantPermissionRow[]): Catalogue {
+  if (!rows.length) return base;
+  const extra: CatalogueEntry[] = rows
+    .filter((r) => !base.byKey.has(r.key))
+    .map((r) => ({
+      key: r.key,
+      groupKey: r.groupKey,
+      moduleKey: r.moduleKey,
+      labels: asLabels(r.labels),
+      descriptionLabels: {},
+      channel: r.channel as PermissionChannel,
+      sensitive: r.sensitive,
+      isActive: r.isActive,
+      sortOrder: 100_000 + r.sortOrder,
+    }));
+  const entries = [...base.entries, ...extra];
+  return { ...base, entries, byKey: new Map(entries.map((e) => [e.key, e])) };
 }
 
 /** Selectability of a catalogue row for an organization with these enabled modules (F.6). */

@@ -26,7 +26,7 @@ export class RoleChannelsService {
     planModules: ReadonlySet<string>,
     reason: string,
   ): Promise<{ roles: number; revokedSessions: number }> {
-    const cat = await this.catalogue.load();
+    const cat = await this.catalogue.loadTx(tx);
     const roles = await tx.role.findMany({ where: { deletedAt: null }, orderBy: { key: 'asc' } });
     let changed = 0;
     for (const r of roles) {

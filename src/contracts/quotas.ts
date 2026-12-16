@@ -286,6 +286,8 @@ export const AdminUserCreateRequest = z
       })
       .strict()
       .optional(),
+    /** Phase 6: values of the organization's `user` custom fields (validated against the published schema) */
+    customData: z.record(z.string(), z.unknown()).optional(),
   })
   .strict()
   .meta({ id: 'AdminUserCreateRequest' });
@@ -328,6 +330,8 @@ export const AdminUserDetail = AdminUserRow.extend({
   /** Derived from the ORG_REPORTING tree (Phase 5): primary assignee of the nearest ancestor node; read-only */
   reportsToUserId: z.uuid().nullable(),
   reportsTo: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /** Phase 6: custom-field values (`user` target) */
+  customData: z.record(z.string(), z.unknown()),
   version: z.number().int(),
 }).meta({ id: 'AdminUserDetail' });
 
@@ -339,6 +343,8 @@ export const AdminUserUpdateRequest = z
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
     /** Read-only since Phase 5 (derived from the tree): sending it → 400 with a pointer to the hierarchy endpoints */
     reportsToUserId: z.uuid().nullable().optional(),
+    /** Phase 6: custom-field values, merged over the stored ones (null clears a key) */
+    customData: z.record(z.string(), z.unknown()).optional(),
     reason: z.string().trim().min(1).max(500),
     /** Optimistic lock (required since Phase 5): a different current version → 409 VERSION_CONFLICT */
     version: z.number().int().min(1),

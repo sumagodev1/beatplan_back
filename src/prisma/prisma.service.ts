@@ -7,8 +7,13 @@ import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 export type Tx = Prisma.TransactionClient;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Sessions run in UTC: the pg adapter reads `timestamptz` values of raw queries in the session time zone as if they
+ * were UTC, so a server whose PostgreSQL TimeZone is e.g. Asia/Kolkata shifted every raw timestamp by +5:30 (organization
+ * "today" checks failed after 18:30 IST). Organization-local days are always computed with an explicit time zone.
+ */
 export function createPrismaClient(databaseUrl: string): PrismaClient {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl, options: '-c TimeZone=UTC' }) });
 }
 
 /**

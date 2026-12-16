@@ -1,0 +1,176 @@
+[
+  {
+    "name": "save-time issues: unsupported operator, duplicate key, unsafe pattern, unknown type, missing expression",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "text",
+          "visibleIf": {
+            "eval": ["1+1"]
+          }
+        },
+        {
+          "key": "a",
+          "type": "text"
+        },
+        {
+          "key": "b",
+          "type": "text",
+          "regex": "(a+)+$"
+        },
+        {
+          "key": "c",
+          "type": "magic"
+        },
+        {
+          "key": "d",
+          "type": "calculated"
+        },
+        {
+          "key": "e",
+          "type": "dropdown",
+          "options": []
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.0.visibleIf.eval:UNSUPPORTED_OPERATOR",
+        "fields.1.key:DUPLICATE_KEY",
+        "fields.2.regex:UNSAFE_PATTERN",
+        "fields.3.type:UNKNOWN_TYPE",
+        "fields.4.expression:EXPRESSION_REQUIRED",
+        "fields.5.options:INVALID_OPTIONS"
+      ]
+    }
+  },
+  {
+    "name": "calculated fields may not depend on themselves",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "a",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "b"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "b",
+          "type": "calculated",
+          "expression": {
+            "*": [
+              {
+                "var": "a"
+              },
+              2
+            ]
+          }
+        },
+        {
+          "key": "c",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "x"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "x",
+          "type": "number"
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": ["fields.0.expression:CALCULATION_CYCLE", "fields.1.expression:CALCULATION_CYCLE"]
+    }
+  },
+  {
+    "name": "visibility may not depend on itself, directly or through other fields",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "b",
+          "type": "calculated",
+          "expression": {
+            "+": [
+              {
+                "var": "a"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "key": "a",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "b"
+            }
+          }
+        },
+        {
+          "key": "c",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "d"
+            }
+          }
+        },
+        {
+          "key": "d",
+          "type": "text",
+          "visibleIf": {
+            "!": {
+              "var": "c"
+            }
+          }
+        },
+        {
+          "key": "e",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "e"
+            }
+          }
+        },
+        {
+          "key": "f",
+          "type": "text",
+          "visibleIf": {
+            "!!": {
+              "var": "a"
+            }
+          }
+        }
+      ]
+    },
+    "values": {},
+    "expected": {
+      "schemaIssues": [
+        "fields.1.visibleIf:VISIBILITY_CYCLE",
+        "fields.2.visibleIf:VISIBILITY_CYCLE",
+        "fields.3.visibleIf:VISIBILITY_CYCLE",
+        "fields.4.visibleIf:VISIBILITY_CYCLE"
+      ]
+    }
+  }
+]

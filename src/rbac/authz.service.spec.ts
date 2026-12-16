@@ -81,7 +81,10 @@ function setup(roles: RoleRow[], opts: { modules?: string[]; subscriptionActive?
       return Promise.resolve(fn(tx));
     }),
   } as unknown as PrismaService;
-  const catalogue = { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService;
+  const catalogue = {
+    load: () => Promise.resolve(CAT),
+    loadTx: () => Promise.resolve(CAT),
+  } as unknown as PermissionCatalogueService;
   const entitlements = {
     snapshot: () =>
       Promise.resolve({

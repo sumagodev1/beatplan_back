@@ -20,8 +20,18 @@ const api = '/api/v1';
 type Item = { key: string; children: Item[] };
 const keys = (items: Item[]): string[] => items.flatMap((i) => [i.key, ...keys(i.children)]);
 // The keys migration 20261215170000 adds (audit.log.export came later, migration 20261216100000;
-// org.hierarchy.backdate in Phase 5, migration 20261217100000).
-const LATER_KEYS = new Set(['audit.log.export', 'org.hierarchy.backdate']);
+// org.hierarchy.backdate in Phase 5, migration 20261217100000; Phase 6 keys, migration 20261220100000).
+const LATER_KEYS = new Set([
+  'audit.log.export',
+  'org.hierarchy.backdate',
+  'masters.list.view',
+  'masters.list.manage',
+  'terminology.term.manage',
+  'org.custom_field.manage',
+  'form.submission.view',
+  'form.submission.create',
+  'approval.request.bulk_act',
+]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),
 );

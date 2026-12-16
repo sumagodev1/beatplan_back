@@ -36,6 +36,11 @@ export const ConfigSnapshotDataSchema = z
         sortOrder: z.number().int(),
         active: z.boolean(),
         deletedAt: Stamp,
+        /** Phase 6 attributes (absent in older snapshots → kept as they are on rollback) */
+        color: z.string().nullish(),
+        metadata: z.unknown().optional(),
+        parentValueId: z.uuid().nullish(),
+        isSystem: z.boolean().optional(),
       }),
     ),
     workflows: z.array(
@@ -98,6 +103,10 @@ export type ConfigSnapshotData = {
     sortOrder: number;
     active: boolean;
     deletedAt: string | null;
+    color?: string | null;
+    metadata?: unknown;
+    parentValueId?: string | null;
+    isSystem?: boolean;
   }[];
   workflows: { id: string; key: string; version: number; isPublished: boolean; definition: unknown }[];
   roles: {
@@ -166,6 +175,10 @@ export class TenantConfigService {
         sortOrder: v.sortOrder,
         active: v.active,
         deletedAt: iso(v.deletedAt),
+        color: v.color,
+        metadata: v.metadata,
+        parentValueId: v.parentValueId,
+        isSystem: v.isSystem,
       })),
       workflows: workflows.map((w) => ({
         id: w.id,

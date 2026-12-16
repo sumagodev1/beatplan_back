@@ -115,7 +115,7 @@ describe('PermissionCatalogueService.load (cache)', () => {
 describe('PermissionsService.list (GET /admin/permissions)', () => {
   it('groups in catalogue order; PLATFORM / inactive never listed; empty groups dropped; module keys unselectable', async () => {
     const svc = new PermissionsService(
-      { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
+      { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
       { enabledModules: () => Promise.resolve(['visits']) } as unknown as EntitlementService,
     );
     const r = await svc.list('t');
@@ -138,7 +138,7 @@ describe('PermissionsService.list (GET /admin/permissions)', () => {
   });
   it('inactive subscription (no enabled module): every module permission is unselectable', async () => {
     const svc = new PermissionsService(
-      { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
+      { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
       { enabledModules: () => Promise.resolve([]) } as unknown as EntitlementService,
     );
     const all = (await svc.list('t')).groups.flatMap((g) => g.permissions);
@@ -180,7 +180,7 @@ function recalcSetup(roles: R[]) {
     revokeLostChannelSessions: vi.fn(() => Promise.resolve(4)),
   };
   const svc = new RoleChannelsService(
-    { load: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
+    { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
     authz as unknown as AuthzService,
     audit,
   );
@@ -384,6 +384,8 @@ describe('NavigationService', () => {
     const gates = new GatesService(gp);
     const prisma = {
       client: { navigationItem: { findMany: () => Promise.resolve(rows) } },
+      withTenant: (_t: string, fn: (tx: unknown) => unknown) =>
+        fn({ dynamicEntity: { findMany: () => Promise.resolve([]) } }),
     } as unknown as PrismaService;
     return new NavigationService(
       prisma,

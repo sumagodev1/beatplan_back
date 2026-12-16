@@ -4,6 +4,7 @@
  * never a hand copy. Written by `npm run openapi` (scripts/gen-authz-seed.ts); a unit test fails when the committed
  * file is stale (src/contracts/authz-seed.spec.ts).
  */
+import { ENTITY_ACTION_CHANNEL, ENTITY_MODULE, ENTITY_PERMISSION_GROUP } from '../src/entities/entity-permissions.js';
 import { SYNC_PULL_GATES, SYNC_PUSH_GATES } from '../src/rbac/permission-keys.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../src/rbac/disclosure-version.js';
 import { SYSTEM_ROLES } from './seed-catalogue.js';
@@ -36,6 +37,16 @@ export function buildAuthzSeed() {
       labels: p.labels,
     })),
     groups: permissionGroupRows(),
+    /**
+     * Phase 6: per-organization generated permissions (tenant_permissions) — not in the platform catalogue above;
+     * GET /admin/permissions returns them for the caller's organization (group `records`).
+     */
+    generatedPermissions: {
+      pattern: 'entity.<entityKey>.<action>',
+      groupKey: ENTITY_PERMISSION_GROUP,
+      moduleKey: ENTITY_MODULE,
+      actions: Object.entries(ENTITY_ACTION_CHANNEL).map(([action, channel]) => ({ action, channel })),
+    },
     gates: Object.fromEntries(PERMISSION_GATES.map((g) => [g.key, [...g.anyOf]])),
     syncPushGates: Object.fromEntries(
       Object.entries(SYNC_PUSH_GATES).flatMap(([entity, ops]) =>

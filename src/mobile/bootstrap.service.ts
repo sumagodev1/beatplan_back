@@ -55,6 +55,7 @@ export class BootstrapService {
           id: tenant.id,
           name: tenant.name,
           code: tenant.code,
+          timezone: tenant.timezone,
           branding: readBranding(tenant.branding),
           configVersion: tenant.configVersion,
           subscriptionActive,

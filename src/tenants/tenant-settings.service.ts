@@ -60,7 +60,7 @@ export class TenantSettingsService {
 
   /** F.6 channel of a permission set in this organization (rollback restores roles through the role state machine). */
   private async channelFor(tenantId: string): Promise<ChannelFor> {
-    const [cat, modules] = await Promise.all([this.catalogue.load(), this.permissions.modules(tenantId)]);
+    const [cat, modules] = await Promise.all([this.catalogue.load(tenantId), this.permissions.modules(tenantId)]);
     return (keys) => calculateChannel(cat, keys, modules);
   }
 

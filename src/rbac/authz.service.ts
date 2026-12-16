@@ -97,7 +97,7 @@ export class AuthzService {
   /** Uncached resolution inside the caller's tenant transaction (login, refresh, role changes). */
   async resolve(tx: Tx, tenant: TenantRef, userId: string): Promise<EffectiveAuthz> {
     const [cat, modules, links] = await Promise.all([
-      this.catalogue.load(),
+      this.catalogue.loadTx(tx),
       this.modules(tenant),
       tx.userRole.findMany({ where: { userId }, select: { roleId: true } }),
     ]);
@@ -167,7 +167,7 @@ export class AuthzService {
     now: Date,
     planModules?: ReadonlySet<string>,
   ): Promise<number> {
-    const cat = await this.catalogue.load();
+    const cat = await this.catalogue.loadTx(tx);
     const plan = planModules ?? (await this.modules(tenant)).plan;
     return revokeLostChannels(tx, cat, plan, target, now);
   }
