@@ -352,6 +352,9 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
     const del = await req(h, 'get', '/approvals/inbox?box=delegated', admin).expect(200);
     const item = del.body.data.find((i: { id: string }) => i.id === requestId);
     expect(item.mine).toMatchObject({ via: 'DELEGATED', delegatedFrom: { id: A.managerId } });
+    const badge = (await req(h, 'get', '/approvals/inbox/count', admin).expect(200)).body.data;
+    expect(badge.delegated).toBe(del.body.data.length);
+    expect(badge.mine).toBeGreaterThanOrEqual(badge.delegated);
     await act(h, admin, requestId, 'APPROVE', 1).expect(201);
     const d = await detail(manager, requestId);
     expect(d.history[0]).toMatchObject({

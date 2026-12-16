@@ -148,6 +148,18 @@ export class ApprovalsController {
     return paginated(r.data, r.nextCursor, r.hasMore);
   }
 
+  @Get('inbox/count')
+  @RequirePermissions(PERM.approvalInbox)
+  @ApiOperation({
+    summary:
+      'Badge counts { mine, delegated, overdue } — the rows of box=mine, box=delegated and box=mine&overdue=true ' +
+      '(approval.inbox.view; approvals module)',
+  })
+  @ApiEnvelope('ApprovalInboxCount')
+  inboxCount(@Auth() auth: AuthContext) {
+    return this.approvals.inboxCount(auth);
+  }
+
   @Get('requests/:id')
   @AuthenticatedOnly()
   @ApiOperation({

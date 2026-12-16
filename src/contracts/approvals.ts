@@ -238,6 +238,17 @@ export const ApprovalInboxItem = z
   })
   .meta({ id: 'ApprovalInboxItem' });
 export const ApprovalInboxList = z.array(ApprovalInboxItem).meta({ id: 'ApprovalInboxList' });
+/** §11.10.3 — badge counts (same rows as box=mine / box=delegated / box=mine&overdue=true) */
+export const ApprovalInboxCount = z
+  .object({
+    /** Pending requests waiting for my decision on their current step (delegated ones included) */
+    mine: z.number().int(),
+    /** Subset of `mine` that reached me through a delegation */
+    delegated: z.number().int(),
+    /** Subset of `mine` whose current step is past its due time */
+    overdue: z.number().int(),
+  })
+  .meta({ id: 'ApprovalInboxCount' });
 
 export const ApprovalStepView = z
   .object({

@@ -144,6 +144,13 @@ describeDb('Phase 6 — approval engine edge cases', () => {
     expect(item.step).toMatchObject({ overdue: true });
     const onTime = (await req(h, 'get', '/approvals/inbox?overdue=false', manager).expect(200)).body.data;
     expect(onTime.map((i: { id: string }) => i.id)).not.toContain(requestId);
+    // §11.10.3 badge counts = the rows of the same boxes (one aggregate, no page download).
+    const count = (await req(h, 'get', '/approvals/inbox/count', manager).expect(200)).body.data;
+    const mineAll = (await req(h, 'get', '/approvals/inbox?box=mine&limit=100', manager).expect(200)).body.data;
+    const delegatedAll = (await req(h, 'get', '/approvals/inbox?box=delegated&limit=100', manager).expect(200)).body
+      .data;
+    expect(count).toEqual({ mine: mineAll.length, delegated: delegatedAll.length, overdue: overdue.length });
+    expect(count.overdue).toBeGreaterThanOrEqual(1);
     expect((await maintain(new Date(Date.now() + 10 * HOUR))).escalated).toBe(0);
     await act(h, manager, requestId, 'APPROVE', 1).expect(201);
     await deactivate('no_escalation');
@@ -344,6 +351,7 @@ describeDb('Phase 6 — approval engine edge cases', () => {
     await h.owner.tenant.update({ where: { id: A.tenantId }, data: { entitlementVersion: { increment: 1 } } });
     const calls: [string, ReturnType<typeof req>][] = [
       ['inbox', req(h, 'get', '/approvals/inbox', manager)],
+      ['count', req(h, 'get', '/approvals/inbox/count', manager)],
       ['detail', req(h, 'get', `/approvals/requests/${requestId}`, manager)],
       ['action', act(h, manager, requestId, 'APPROVE', 1)],
       ['delegations', req(h, 'get', '/approvals/delegations?who=mine', manager)],
@@ -370,18 +378,19 @@ describeDb('Phase 6 — approval engine edge cases', () => {
     for (const [name, call] of calls) {
       const r = await call;
       expect(r.status, name).toBe(403);
-      // Routes without a module-bound permission reach the entitlement check (MODULE_NOT_ENABLED + upgrade hint);
-      // routes guarded by an `approvals` permission are refused by the permission guard first (the module's
-      // permissions are not effective while it is off) — FORBIDDEN { permission }.
-      if (['inbox', 'detail', 'action'].includes(name))
-        expect(r.body.error, name).toMatchObject({ code: 'MODULE_NOT_ENABLED', details: { key: 'approvals' } });
-      else expect(r.body.error.code, name).toBe('FORBIDDEN');
+      // §11.10.4: every route of the disabled module answers the entitlement error, including the routes guarded by
+      // an `approvals` permission (delegations, rule studio, tester) — the permission is missing because the module is off.
+      expect(r.body.error, name).toMatchObject({
+        code: 'MODULE_NOT_ENABLED',
+        details: { key: 'approvals', upgradeHint: true },
+      });
     }
     // Nothing was decided while off.
     expect((await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: requestId } })).status).toBe('PENDING');
     await h.owner.tenantEntitlementOverride.deleteMany({ where: { tenantId: A.tenantId, featureKey: 'approvals' } });
     await h.owner.tenant.update({ where: { id: A.tenantId }, data: { entitlementVersion: { increment: 1 } } });
     await req(h, 'get', '/approvals/inbox', manager).expect(200);
+    await req(h, 'get', '/approvals/inbox/count', manager).expect(200);
     await act(h, manager, requestId, 'APPROVE', 1).expect(201);
     await deactivate('mod_rule');
   });

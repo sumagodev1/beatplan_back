@@ -658,6 +658,26 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /** Inbox (keyset on created_at desc, id desc). `requested` = own requests (any user); the other boxes need approval.inbox.view. */
+  /** GET /approvals/inbox/count (§11.10.3): one aggregate over the same predicate as box=mine. */
+  async inboxCount(auth: AuthContext): Promise<{ mine: number; delegated: number; overdue: number }> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const rows = await tx.$queryRaw<{ mine: number; delegated: number; overdue: number }[]>`
+        SELECT count(*)::int AS mine,
+               count(*) FILTER (WHERE x.delegated)::int AS delegated,
+               count(*) FILTER (WHERE x.overdue)::int AS overdue
+          FROM (
+            SELECT bool_or(a.delegated_from_user_id IS NOT NULL) AS delegated,
+                   bool_or(s.due_at IS NOT NULL AND s.due_at < now()) AS overdue
+              FROM approval_requests r
+              JOIN approval_steps s ON s.request_id = r.id AND s.step_index = r.current_step AND s.status = 'PENDING'
+              JOIN approval_step_approvers a ON a.step_id = s.id AND a.request_id = r.id
+             WHERE r.status = 'PENDING' AND a.user_id = ${auth.userId}::uuid AND a.status = 'PENDING'
+             GROUP BY r.id
+          ) x`;
+      return rows[0] ?? { mine: 0, delegated: 0, overdue: 0 };
+    });
+  }
+
   async inbox(auth: AuthContext, authz: Authz, q: In<typeof ApprovalInboxQuery>) {
     if (q.box !== 'requested' && !authz.permissions.has(PERM.approvalInbox)) {
       throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: PERM.approvalInbox });

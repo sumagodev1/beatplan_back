@@ -4,6 +4,8 @@ import { Reflector } from '@nestjs/core';
 import { describe, expect, it } from 'vitest';
 import type { PermissionCatalogueService } from './catalogue.service.js';
 import { AuthenticatedOnly, RequireAnyPermission, RequirePermissions } from './decorators.js';
+import { AppError } from '../common/errors/app-error.js';
+import type { EntitlementService } from '../saas/entitlement.service.js';
 import { PermissionGuard } from './permission.guard.js';
 
 @RequireAnyPermission('portal.mobile.access')
@@ -59,5 +61,53 @@ describe('PermissionGuard (review M6 default-deny, M7 class + method any-of grou
     });
     await expect(run(Mobile, 'both', ['portal.mobile.access', 'd.e.f'])).resolves.toBe(true);
     await expect(run(Mobile, 'plain', ['portal.mobile.access'])).resolves.toBe(true);
+  });
+});
+
+describe('PermissionGuard — module-tied permissions answer the entitlement error first (§11.10.4)', () => {
+  class Mod {
+    @RequirePermissions('approval.delegate')
+    tied() {}
+    @RequirePermissions('core.thing')
+    core() {}
+    @RequireAnyPermission('approval.delegate', 'core.thing')
+    mixed() {}
+  }
+  const cat = {
+    load: () =>
+      Promise.resolve({
+        byKey: new Map([
+          ['approval.delegate', { key: 'approval.delegate', channel: 'BOTH', moduleKey: 'approvals' }],
+          ['core.thing', { key: 'core.thing', channel: 'BOTH', moduleKey: null }],
+        ]),
+      }),
+  } as unknown as PermissionCatalogueService;
+  const ent = (enabled: boolean) =>
+    ({
+      checkEntitlement: () => Promise.resolve({ allowed: enabled, code: enabled ? undefined : 'MODULE_NOT_ENABLED' }),
+      assertEnabled: (_t: unknown, key: string) =>
+        Promise.reject(new AppError('MODULE_NOT_ENABLED', 'off', { key, upgradeHint: true })),
+    }) as unknown as EntitlementService;
+  const go = (method: string, enabled: boolean) => {
+    const ctx = {
+      getHandler: () => (Mod.prototype as unknown as Record<string, unknown>)[method],
+      getClass: () => Mod,
+      switchToHttp: () => ({
+        getRequest: () => ({ beatplan: { tenant: { id: 't' }, authz: { permissions: new Set<string>() } } }),
+      }),
+    } as unknown as ExecutionContext;
+    return new PermissionGuard(new Reflector(), cat, ent(enabled)).canActivate(ctx);
+  };
+
+  it('module off → MODULE_NOT_ENABLED { key, upgradeHint } instead of FORBIDDEN', async () => {
+    await expect(go('tied', false)).rejects.toMatchObject({
+      code: 'MODULE_NOT_ENABLED',
+      details: { key: 'approvals', upgradeHint: true },
+    });
+  });
+  it('module on but permission missing → FORBIDDEN; core permission → FORBIDDEN; mixed any-of → FORBIDDEN', async () => {
+    await expect(go('tied', true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(go('core', false)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(go('mixed', false)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
