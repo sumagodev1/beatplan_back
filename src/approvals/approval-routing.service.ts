@@ -27,6 +27,19 @@ type Person = { userId: string; nodeId: string; nodeName: string; depth: number 
  * Fallback approver roles when an organization has no approval_settings row — the same value as the column default
  * (migration 20261225100000). The organization changes it with PUT /approvals/settings (M13).
  */
+/** Self-approval FORBIDDEN → the requester is never an approver of their own request (any route, fallback). */
+export function excludedApprovers(
+  def: Pick<ApprovalRuleDefinition, 'selfApproval'>,
+  requesterUserId: string,
+): string[] {
+  return def.selfApproval === 'FORBIDDEN' ? [requesterUserId] : [];
+}
+
+/** USERS route: the named people in their configured order, duplicates and excluded people removed. */
+export function namedApprovers(userIds: readonly string[], exclude: readonly string[]): string[] {
+  return userIds.filter((id, i) => !exclude.includes(id) && userIds.indexOf(id) === i);
+}
+
 export const DEFAULT_FALLBACK_ROLE_KEYS: readonly string[] = ['ORG_ADMIN'];
 const granting = Prisma.join(GRANTING_ROLE_STATUSES.map((s) => Prisma.sql`${s}::"RoleStatus"`));
 
@@ -188,7 +201,7 @@ export class ApprovalRoutingService {
     target: ScopeTarget,
     extraLevels = 0,
   ): Promise<Resolved[]> {
-    const exclude = def.selfApproval === 'FORBIDDEN' ? [requesterUserId] : [];
+    const exclude = excludedApprovers(def, requesterUserId);
     let out: Resolved[] = [];
     const r = step.route;
     if (r.type === 'LEVELS_UP' && requesterNode) {
@@ -220,7 +233,7 @@ export class ApprovalRoutingService {
         },
       }));
     } else if (r.type === 'USERS') {
-      const named = r.userIds.filter((id, i) => !exclude.includes(id) && r.userIds.indexOf(id) === i);
+      const named = namedApprovers(r.userIds, exclude);
       out = (
         await this.filterDecide(
           tx,

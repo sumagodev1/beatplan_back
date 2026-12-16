@@ -86,6 +86,46 @@ export function parseRule(v: unknown): RuleDef | null {
  * of the entity whose trigger actions contain the transition (or the rule bound by the transition), condition true;
  * highest priority wins (then key).
  */
+/**
+ * Rule resolution (pure, §5 / §11.6): candidates sorted by priority (highest first, then key); a rule is triggered by
+ * its entity + one of its trigger actions, or by the transition's bound rule; its condition (JSONLogic over `data`)
+ * must be truthy (non-empty array). The first triggered + true rule matches; later true ones are LOWER_PRIORITY.
+ * A condition that throws never matches (CONDITION_ERROR).
+ */
+export function pickRule<T extends { rule: { key: string; entityKey: string }; def: RuleDef }>(
+  list: readonly T[],
+  m: Pick<MatchInput, 'entityKey' | 'action' | 'boundRule'>,
+  data: Record<string, unknown>,
+  today: string,
+): { matched: T | null; candidates: { ruleKey: string; matched: boolean; reason: string }[] } {
+  const sorted = [...list].sort((a, b) => b.def.priority - a.def.priority || a.rule.key.localeCompare(b.rule.key));
+  const candidates: { ruleKey: string; matched: boolean; reason: string }[] = [];
+  let matched: T | null = null;
+  for (const c of sorted) {
+    const triggered =
+      c.rule.entityKey === m.entityKey && (c.def.triggerActions.includes(m.action) || m.boundRule === c.rule.key);
+    if (!triggered) {
+      candidates.push({ ruleKey: c.rule.key, matched: false, reason: 'TRIGGER_MISMATCH' });
+      continue;
+    }
+    let ok = true;
+    let reason = 'MATCHED';
+    if (c.def.condition !== undefined) {
+      try {
+        const v = applyLogic(c.def.condition, data, { today });
+        ok = !!v && !(Array.isArray(v) && v.length === 0);
+        if (!ok) reason = 'CONDITION_FALSE';
+      } catch {
+        ok = false;
+        reason = 'CONDITION_ERROR';
+      }
+    }
+    candidates.push({ ruleKey: c.rule.key, matched: ok && !matched, reason: ok && matched ? 'LOWER_PRIORITY' : reason });
+    if (ok && !matched) matched = c;
+  }
+  return { matched, candidates };
+}
+
 @Injectable()
 export class ApprovalRulesService implements OnModuleInit {
   constructor(
@@ -496,37 +536,8 @@ export class ApprovalRulesService implements OnModuleInit {
         const def = parseRule(draftOf ? r.draft : v?.definition);
         return def ? { rule: r, def, version: draftOf ? null : (v?.version ?? null) } : null;
       })
-      .filter((x): x is NonNullable<typeof x> => !!x)
-      .sort((a, b) => b.def.priority - a.def.priority || a.rule.key.localeCompare(b.rule.key));
-    const candidates: { ruleKey: string; matched: boolean; reason: string }[] = [];
-    let matched: (typeof list)[number] | null = null;
-    for (const c of list) {
-      const triggered =
-        c.rule.entityKey === m.entityKey && (c.def.triggerActions.includes(m.action) || m.boundRule === c.rule.key);
-      if (!triggered) {
-        candidates.push({ ruleKey: c.rule.key, matched: false, reason: 'TRIGGER_MISMATCH' });
-        continue;
-      }
-      let ok = true;
-      let reason = 'MATCHED';
-      if (c.def.condition !== undefined) {
-        try {
-          const v = applyLogic(c.def.condition, data, { today });
-          ok = !!v && !(Array.isArray(v) && v.length === 0);
-          if (!ok) reason = 'CONDITION_FALSE';
-        } catch {
-          ok = false;
-          reason = 'CONDITION_ERROR';
-        }
-      }
-      candidates.push({
-        ruleKey: c.rule.key,
-        matched: ok && !matched,
-        reason: ok && matched ? 'LOWER_PRIORITY' : reason,
-      });
-      if (ok && !matched) matched = c;
-    }
-    return { matched, candidates };
+      .filter((x): x is NonNullable<typeof x> => !!x);
+    return pickRule(list, m, data, today);
   }
 
   /** The rule a transition of the entity's current workflow binds (`approvalRule`), for the tester. */
