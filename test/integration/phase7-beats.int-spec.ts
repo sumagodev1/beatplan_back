@@ -274,6 +274,67 @@ describeDb('Phase 7 — beats: CRUD, ordered customers, assignments, impact, mob
     );
   });
 
+  it('team membership change alone moves the beat in / out of the phone delta (§11.7.7)', async () => {
+    type Ch = { id: string; deleted: boolean; record?: { assignment?: { via: string } } };
+    const pullFrom = async (cursor?: string) => {
+      const changes: Ch[] = [];
+      let c = cursor;
+      for (;;) {
+        const r = await h
+          .http()
+          .get(`${api}/mobile/sync/pull`)
+          .query(c === undefined ? { dataset: 'beats' } : { dataset: 'beats', cursor: c })
+          .set(field.headers)
+          .expect(200);
+        changes.push(...(r.body.data.changes as Ch[]));
+        c = r.body.data.nextCursor as string;
+        if (!r.body.data.hasMore) return { changes, cursor: c };
+      }
+    };
+    const team = (await send('post', '/teams', { code: 'T-BEAT', name: 'Beat team', reason: 'x' }).expect(200)).body
+      .data as { id: string };
+    const b = (await send('post', '/beats', { name: 'Team beat', reason: 'x' }).expect(200)).body.data;
+    const asg = (
+      await send('post', `/beats/${b.id}/assignments`, {
+        kind: 'TEAM',
+        targetId: team.id,
+        effectiveFrom: today,
+        version: b.version,
+        reason: 'team covers it',
+      }).expect(200)
+    ).body.data as { version: number };
+    let p = await pullFrom();
+    expect(p.changes.find((c) => c.id === b.id)).toBeUndefined();
+    // joins the team today → the next delta brings the beat (no write on the beat itself)
+    await send('post', `/teams/${team.id}/members`, { add: [{ userId: A.userId, isPrimary: false }], reason: 'join' }).expect(
+      200,
+    );
+    p = await pullFrom(p.cursor);
+    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({ deleted: false, record: { assignment: { via: 'TEAM' } } });
+    // removed the same day (the membership row is deleted) → the next delta removes it
+    await send('post', `/teams/${team.id}/members`, { remove: [A.userId], reason: 'oops' }).expect(200);
+    p = await pullFrom(p.cursor);
+    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({ deleted: true });
+    expect(await h.owner.teamMembershipRemoval.count({ where: { teamId: team.id, userId: A.userId } })).toBe(1);
+    // a running membership (since yesterday) that ends → tombstone too
+    await h.owner.teamMembership.create({
+      data: {
+        tenantId: A.tenantId,
+        teamId: team.id,
+        userId: A.userId,
+        isPrimary: false,
+        effectiveFrom: new Date(`${shift(today, -1)}T00:00:00Z`),
+      },
+    });
+    p = await pullFrom(p.cursor);
+    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({ deleted: false });
+    await send('post', `/teams/${team.id}/members`, { remove: [A.userId], reason: 'left' }).expect(200);
+    p = await pullFrom(p.cursor);
+    expect(p.changes.find((c) => c.id === b.id)).toMatchObject({ deleted: true });
+    // the beat itself did not change version (membership is not a beat edit)
+    expect((await get(`/beats/${b.id}`).expect(200)).body.data.version).toBe(asg.version);
+  });
+
   it('transfer moves beat assignments with history; exit unassigns', async () => {
     const b2 = (
       await send('post', '/beats', { name: 'Transfer beat', customerIds: [A.customerIds[4]], reason: 'x' }).expect(200)
