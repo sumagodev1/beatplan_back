@@ -157,6 +157,7 @@ export class EntityStudioService {
       ownerMode: input.ownerMode,
       ...(input.editPolicy ? { editPolicy: input.editPolicy } : {}),
       ...(input.autoNumber ? { autoNumber: input.autoNumber } : {}),
+      ...(input.locationField ? { locationField: input.locationField } : {}),
     };
     const issues = definitionIssues(d).map((i) => ({ ...i, path: `definition.${i.path}` }));
     for (const [i, r] of d.relations.entries()) {

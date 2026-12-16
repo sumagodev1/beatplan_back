@@ -66,6 +66,10 @@ export const SyncPushResult = z
             /** Phase 7: VALIDATION_FAILED field issues ({ path, code, params }) */
             issues: z.array(z.record(z.string(), z.unknown())).optional(),
             field: z.string().optional(),
+            /** Phase 7: EVIDENCE_REQUIRED — missing evidence kinds (gps, comment) */
+            missing: z.array(z.string()).optional(),
+            /** Phase 7: FORBIDDEN on a visit transition — any of these permissions */
+            anyOf: z.array(z.string()).optional(),
           })
           .optional(),
       })

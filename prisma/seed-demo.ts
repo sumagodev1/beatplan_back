@@ -305,8 +305,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   await prisma.workflowDefinition.upsert({
     where: { tenantId_key_version: { tenantId, key: 'visit', version: 1 } },
     create: { id: wfId, tenantId, key: 'visit', version: 1, isPublished: true, definition: VISIT_WORKFLOW },
-    // Never re-publish v1 over a newer published version (one current version per key).
-    update: { definition: VISIT_WORKFLOW },
+    // Published versions are immutable; existing organizations got v2 of the default in migration 20261231300000.
+    update: {},
   });
   for (const w of DEFAULT_WORKFLOWS) {
     const id = k(`workflow:${w.key}:1`);

@@ -20,7 +20,9 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { applyLogic } from '../form-engine/index.js';
+import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
@@ -465,8 +467,19 @@ export class SyncPushService {
       const customer = await store.getCustomer(p.customerId);
       if (!customer || customer.deletedAt) throw reject('NOT_FOUND', 'Customer not found');
       if (customer.assignedUserId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
-      const initial = wf.definition.states.find((s) => s.category === 'OPEN');
-      if (!initial) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
+      const firstOpen = wf.definition.states.find((s) => s.category === 'OPEN');
+      if (!firstOpen) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
+      let initial = firstOpen;
+      if (p.status && p.status !== firstOpen.code) {
+        // Phase 7: another entry state (OPEN, no transition leads to it), e.g. an unplanned visit
+        const target = new Set(wf.definition.transitions.map((t) => t.to));
+        const st = wf.definition.states.find((s) => s.code === p.status);
+        if (!st || st.category !== 'OPEN' || target.has(st.code))
+          throw reject('INVALID_TRANSITION', `A visit cannot start in ${p.status}`);
+        if (actor.authz && !actor.authz.permissions.has(PERM.visitUnplanned))
+          throw reject('FORBIDDEN', 'You may not add unplanned visits', { permission: PERM.visitUnplanned });
+        initial = st;
+      }
       const row = await store.createVisit(
         {
           id: op.entityId,
@@ -513,10 +526,39 @@ export class SyncPushService {
       }
       await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
       await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
+      // Phase 7 engine rules on the visit workflow: transition permissions, guard, gps / comment evidence.
+      if (t.permissions?.length && actor.authz && !t.permissions.some((k) => actor.authz!.permissions.has(k)))
+        throw reject('FORBIDDEN', 'You may not run this action', { permission: t.permissions[0], anyOf: t.permissions });
+      if (t.guard !== undefined) {
+        const settings = await store.getSettings();
+        const today = todayIn(settings.timezone, now);
+        let ok = false;
+        try {
+          const v = applyLogic(
+            t.guard,
+            {
+              record: toClientRecord(before),
+              state: before.status,
+              actor: { id: actor.userId },
+              today,
+              $ctx: exprContext({ userId: actor.userId, state: before.status, entityKey: 'visit', recordId: before.id }),
+            },
+            { today },
+          );
+          ok = !!v && !(Array.isArray(v) && v.length === 0);
+        } catch {
+          ok = false;
+        }
+        if (!ok) throw reject('INVALID_TRANSITION', 'The conditions for this action are not met', { reason: 'GUARD_FAILED' });
+      }
+      const missing: string[] = [];
+      if (t.evidence?.gps && (p.checkInLat == null || p.checkInLng == null)) missing.push('gps');
+      if ((t.evidence?.comment || t.reasonRequired) && !(p.comment ?? p.notes)) missing.push('comment');
+      if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
       const category = categoryOf(wf.definition, t.to);
       const patch: Record<string, unknown> = {
         status: t.to,
-        notes: p.notes,
+        notes: p.notes ?? (p.comment !== undefined ? p.comment : undefined),
         outcome: p.outcome,
         missedReason: p.missedReason,
       };

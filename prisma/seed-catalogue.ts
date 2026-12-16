@@ -31,17 +31,52 @@ export const TERMINOLOGY = [
   { key: 'visit', labels: L('Visit', 'विज़िट', 'भेट') },
 ];
 
+/**
+ * Default visit workflow (BUILD_GUIDE F.3.3; v2 since Phase 7): Phase 1 states + exception states. UNPLANNED is an
+ * entry state (no transition leads to it: a visit created on the spot, visit.unplanned.create); RESCHEDULE_REQUESTED
+ * waits for the plan (Phase 8 approves reschedules). Organizations change it in the workflow studio.
+ */
 export const VISIT_WORKFLOW = {
   states: [
     { code: 'PLANNED', category: 'OPEN', labels: L('Planned', 'नियोजित', 'नियोजित') },
+    { code: 'UNPLANNED', category: 'OPEN', labels: L('Unplanned', 'अनियोजित', 'अनियोजित') },
+    {
+      code: 'RESCHEDULE_REQUESTED',
+      category: 'OPEN',
+      labels: L('Reschedule requested', 'पुनर्निर्धारण का अनुरोध', 'वेळ बदलण्याची विनंती'),
+    },
     { code: 'IN_PROGRESS', category: 'IN_PROGRESS', labels: L('In progress', 'जारी', 'सुरू आहे') },
     { code: 'COMPLETED', category: 'DONE', labels: L('Completed', 'पूर्ण', 'पूर्ण') },
     { code: 'MISSED', category: 'CANCELLED', labels: L('Missed', 'छूट गई', 'चुकलेली') },
+    { code: 'CANCELLED', category: 'CANCELLED', labels: L('Cancelled', 'रद्द', 'रद्द') },
   ],
   transitions: [
     { from: 'PLANNED', to: 'IN_PROGRESS', action: 'check_in' },
+    { from: 'UNPLANNED', to: 'IN_PROGRESS', action: 'check_in' },
+    { from: 'RESCHEDULE_REQUESTED', to: 'IN_PROGRESS', action: 'check_in' },
     { from: 'IN_PROGRESS', to: 'COMPLETED', action: 'complete' },
     { from: 'PLANNED', to: 'MISSED', action: 'mark_missed' },
+    {
+      from: 'PLANNED',
+      to: 'RESCHEDULE_REQUESTED',
+      action: 'request_reschedule',
+      labels: L('Request reschedule', 'पुनर्निर्धारण का अनुरोध करें', 'वेळ बदलण्याची विनंती करा'),
+      reasonRequired: true,
+    },
+    {
+      from: 'PLANNED',
+      to: 'CANCELLED',
+      action: 'cancel',
+      labels: L('Cancel', 'रद्द करें', 'रद्द करा'),
+      reasonRequired: true,
+    },
+    {
+      from: 'RESCHEDULE_REQUESTED',
+      to: 'CANCELLED',
+      action: 'cancel',
+      labels: L('Cancel', 'रद्द करें', 'रद्द करा'),
+      reasonRequired: true,
+    },
   ],
 };
 

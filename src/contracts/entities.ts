@@ -67,6 +67,8 @@ export const EntityDefinitionInput = z
     editPolicy: EntityEditPolicy.optional(),
     /** Auto-numbering of a text field (§11.9); null / absent = none */
     autoNumber: EntityAutoNumber.nullish(),
+    /** Phase 7: the geo field stored as the record's location (maps, near-me filter); absent = the first geo field */
+    locationField: FieldKey.nullish(),
   })
   .strict()
   .meta({ id: 'EntityDefinition' });
@@ -130,8 +132,9 @@ export const EntitySummary = z
   .meta({ id: 'EntitySummary' });
 export const EntitySummaryList = z.array(EntitySummary).meta({ id: 'EntitySummaryList' });
 export const EntityDetail = EntitySummary.extend({
-  draft: z.unknown(),
-  published: z.unknown().nullable(),
+  /** Draft definition (may not validate yet — it is checked on publish) */
+  draft: EntityDefinitionInput,
+  published: EntityDefinitionInput.nullable(),
   versions: z.array(
     z.object({
       version: z.number().int(),
@@ -207,6 +210,17 @@ export const RecordListQuery = z.looseObject({
   ownerUserId: z.uuid().optional(),
   nodeId: z.uuid().optional(),
   search: z.string().trim().min(1).max(200).optional(),
+  /** Phase 7 (near me): records whose location is within radiusM (≤ 50 000) of nearLat / nearLng */
+  nearLat: z.coerce.number().min(-90).max(90).optional(),
+  nearLng: z.coerce.number().min(-180).max(180).optional(),
+  radiusM: z.coerce.number().min(1).max(50_000).optional(),
+  /** Phase 7 (lookup titles by id): comma-separated record ids, at most 100 — only those in scope come back */
+  ids: z
+    .string()
+    .max(3800)
+    .transform((s) => [...new Set(s.split(',').map((x) => x.trim()).filter(Boolean))])
+    .pipe(z.array(z.uuid()).max(100))
+    .optional(),
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
@@ -226,6 +240,15 @@ export const EntityRecord = z
     pendingApprovalRequestId: z.uuid().nullable(),
     /** Fields an applied / approved transition relied on: changing them → 400 READ_ONLY (`*` = every field, §11.8.2) */
     lockedFields: z.array(z.string()),
+    /** Phase 7: the location field's value as columns (null when the record has none) */
+    location: z
+      .object({
+        lat: z.number(),
+        lng: z.number(),
+        accuracyM: z.number().nullable(),
+        capturedAt: z.string().nullable(),
+      })
+      .nullable(),
     version: z.number().int(),
     createdBy: z.uuid().nullable(),
     createdAt: z.string(),
@@ -308,7 +331,7 @@ export const PublishedEntity = z
     pluralLabels: LanguageLabels,
     icon: z.string().nullable(),
     version: z.number().int(),
-    definition: z.unknown(),
+    definition: EntityDefinitionInput,
     /** What the caller may do (entity.<key>.<action> held, on this channel) */
     can: z.object({
       view: z.boolean(),

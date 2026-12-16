@@ -29,7 +29,7 @@ export function transitionsFrom(w: WorkflowSpec, from: string | null): Transitio
  * states, no duplicate (from, action), terminal states without outgoing transitions, every state reachable from the
  * initial one, safe guards. Permission / form / rule references are checked by the caller (they need the database).
  */
-export function workflowIssues(w: WorkflowSpec): WorkflowIssue[] {
+export function workflowIssues(w: WorkflowSpec, opts: { openEntryStates?: boolean } = {}): WorkflowIssue[] {
   const issues: WorkflowIssue[] = [];
   const codes = new Set<string>();
   w.states.forEach((s, i) => {
@@ -57,7 +57,12 @@ export function workflowIssues(w: WorkflowSpec): WorkflowIssue[] {
     }
   });
   if (!issues.length) {
-    const seen = new Set([initialStateOf(w)]);
+    // Visit workflow (Phase 7): OPEN states no transition leads to are entry states too (e.g. UNPLANNED)
+    const targets = new Set(w.transitions.map((t) => t.to));
+    const entries = opts.openEntryStates
+      ? w.states.filter((s) => s.category === 'OPEN' && !targets.has(s.code)).map((s) => s.code)
+      : [];
+    const seen = new Set([initialStateOf(w), ...entries]);
     const queue = [...seen];
     while (queue.length) {
       const s = queue.shift()!;

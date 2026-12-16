@@ -1,3 +1,4 @@
+import { recordLocation } from './entity-records.service.js';
 import { describe, expect, it } from 'vitest';
 import type { Field } from '../form-engine/index.js';
 import {
@@ -190,5 +191,32 @@ describe('lock closure and edit policy (review 2026-12-16)', () => {
   it('locked categories default to DONE + CANCELLED and follow the definition', () => {
     expect(lockedCategoriesOf(EMPTY_DEFINITION)).toEqual(['DONE', 'CANCELLED']);
     expect(lockedCategoriesOf({ ...EMPTY_DEFINITION, editPolicy: { lockedCategories: [] } })).toEqual([]);
+  });
+});
+
+describe('record location (Phase 7)', () => {
+  const def = (locationField?: string) => ({
+    schema: {
+      fields: [
+        { key: 'a', type: 'geo' },
+        { key: 'b', type: 'geo' },
+      ],
+    },
+    locationField,
+  });
+  it('uses the first geo field by default, or the configured one', () => {
+    const data = { a: { lat: 1, lng: 2, accuracy: 5, capturedAt: '2026-12-16T00:00:00.000Z' }, b: { lat: 3, lng: 4 } };
+    expect(recordLocation(def(), data)).toEqual({
+      lat: 1,
+      lng: 2,
+      locationAccuracyM: 5,
+      locationCapturedAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    expect(recordLocation(def('b'), data)).toMatchObject({ lat: 3, lng: 4, locationAccuracyM: null, locationCapturedAt: null });
+  });
+  it('clears the columns when the value is missing or malformed', () => {
+    expect(recordLocation(def(), {})).toEqual({ lat: null, lng: null, locationAccuracyM: null, locationCapturedAt: null });
+    expect(recordLocation(def(), { a: { lat: 'x', lng: 2 } }).lat).toBeNull();
+    expect(recordLocation({ schema: { fields: [{ key: 't', type: 'text' }] } }, { t: 'x' }).lat).toBeNull();
   });
 });

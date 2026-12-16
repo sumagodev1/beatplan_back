@@ -1901,6 +1901,11 @@ model EntityRecord {
   /// Fields a transition / approval relied on (conditions of the approval rules watching the last transition): a
   /// change needs a new transition (READ_ONLY reason APPROVED, PHASE6_CONTRACT §11.8)
   lockedFields             String[]  @default([]) @map("locked_fields")
+  /// Phase 7: location of the record = its definition's `locationField` (default: first geo field), for maps / near-me
+  lat                      Float?
+  lng                      Float?
+  locationAccuracyM        Float?    @map("location_accuracy_m")
+  locationCapturedAt       DateTime? @map("location_captured_at") @db.Timestamptz(3)
   version                  Int       @default(1)
   createdBy                String?   @map("created_by") @db.Uuid
   updatedBy                String?   @map("updated_by") @db.Uuid
@@ -1910,6 +1915,7 @@ model EntityRecord {
 
   /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
   @@unique([tenantId, id])
+  @@index([tenantId, entityKey, lat, lng])
   @@map("entity_records")
 }
 
@@ -2095,6 +2101,19 @@ model WorkflowDraft {
 
   @@unique([tenantId, key])
   @@map("workflow_drafts")
+}
+
+/// Phase 7: memberships deleted before they started (same-day add + remove), written by the team_memberships trigger.
+/// Keeps the team a `beats` pull candidate for the person so the phone receives the removal (append-only).
+model TeamMembershipRemoval {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  teamId    String   @map("team_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  removedAt DateTime @default(now()) @map("removed_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId])
+  @@map("team_membership_removals")
 }
 
 /// Transition history (append-only); idempotent on operation_id.

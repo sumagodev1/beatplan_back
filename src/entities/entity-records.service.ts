@@ -288,6 +288,15 @@ export class EntityRecordsService {
       stateKey: r.stateKey,
       pendingApprovalRequestId: r.pendingApprovalRequestId,
       lockedFields: r.lockedFields,
+      location:
+        r.lat != null && r.lng != null
+          ? {
+              lat: r.lat,
+              lng: r.lng,
+              accuracyM: r.locationAccuracyM,
+              capturedAt: r.locationCapturedAt?.toISOString() ?? null,
+            }
+          : null,
       version: r.version,
       createdBy: r.createdBy,
       createdAt: r.createdAt.toISOString(),
@@ -301,7 +310,18 @@ export class EntityRecordsService {
     auth: AuthContext,
     authz: Authz,
     key: string,
-    q: { state?: string; ownerUserId?: string; nodeId?: string; search?: string; cursor?: string; limit: number },
+    q: {
+      state?: string;
+      ownerUserId?: string;
+      nodeId?: string;
+      search?: string;
+      ids?: string[];
+      nearLat?: number;
+      nearLng?: number;
+      radiusM?: number;
+      cursor?: string;
+      limit: number;
+    },
     filters: Record<string, string>,
   ) {
     const perm = await this.need(auth, authz, key, 'view');
@@ -316,6 +336,16 @@ export class EntityRecordsService {
       if (q.state) conds.push(Prisma.sql`r.state_key = ${q.state}`);
       if (q.ownerUserId) conds.push(Prisma.sql`r.owner_user_id = ${q.ownerUserId}::uuid`);
       if (q.nodeId) conds.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
+      if (q.ids) conds.push(Prisma.sql`r.id = ANY(${q.ids}::uuid[])`);
+      if (q.nearLat !== undefined && q.nearLng !== undefined) {
+        const radius = q.radiusM ?? 1000;
+        const dLat = (radius / 6_371_000) * (180 / Math.PI);
+        const dLng = dLat / Math.max(Math.cos((q.nearLat * Math.PI) / 180), 0.01);
+        conds.push(Prisma.sql`r.lat BETWEEN ${q.nearLat - dLat} AND ${q.nearLat + dLat}
+          AND r.lng BETWEEN ${q.nearLng - dLng} AND ${q.nearLng + dLng}
+          AND 2 * 6371000 * asin(sqrt(power(sin(radians(r.lat - ${q.nearLat}) / 2), 2)
+              + cos(radians(${q.nearLat})) * cos(radians(r.lat)) * power(sin(radians(r.lng - ${q.nearLng}) / 2), 2))) <= ${radius}`);
+      }
       if (q.search) conds.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
       const searchable = new Set(p.def.searchFields);
       const idx = fieldIndex(p.def.schema);
@@ -528,6 +558,7 @@ export class EntityRecordsService {
         workflowKey: wf ? p.def.workflowKey : null,
         workflowVersion: wf?.version ?? null,
         stateKey: wf?.state ?? null,
+        ...recordLocation(p.def, data),
         createdBy: auth.userId,
         updatedBy: auth.userId,
       },
@@ -607,6 +638,7 @@ export class EntityRecordsService {
         data: {
           data: data as Prisma.InputJsonValue,
           title,
+          ...recordLocation(p.def, data),
           entityVersion: p.version,
           ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
           ...(input.ownerUserId !== undefined && input.ownerUserId !== null ? { ownerUserId: input.ownerUserId } : {}),
@@ -1132,4 +1164,29 @@ function filterValue(type: string | undefined, raw: string): unknown {
     default:
       return raw;
   }
+}
+
+/**
+ * Location columns of a record (Phase 7): the value of the definition's `locationField` (default: the first geo field
+ * of the schema) — `{ lat, lng, accuracy?, capturedAt? }` — or nulls.
+ */
+export function recordLocation(
+  def: { schema: { fields: unknown[] }; locationField?: string | null },
+  data: Record<string, unknown>,
+): { lat: number | null; lng: number | null; locationAccuracyM: number | null; locationCapturedAt: Date | null } {
+  const none = { lat: null, lng: null, locationAccuracyM: null, locationCapturedAt: null };
+  const fields = (def.schema.fields ?? []) as { key?: unknown; type?: unknown }[];
+  const key =
+    def.locationField ??
+    (fields.find((f) => f && f.type === 'geo' && typeof f.key === 'string')?.key as string | undefined);
+  if (!key) return none;
+  const v = data[key] as { lat?: unknown; lng?: unknown; accuracy?: unknown; capturedAt?: unknown } | null | undefined;
+  if (!v || typeof v !== 'object' || typeof v.lat !== 'number' || typeof v.lng !== 'number') return none;
+  const at = typeof v.capturedAt === 'string' ? new Date(v.capturedAt) : null;
+  return {
+    lat: v.lat,
+    lng: v.lng,
+    locationAccuracyM: typeof v.accuracy === 'number' ? v.accuracy : null,
+    locationCapturedAt: at && !Number.isNaN(at.getTime()) ? at : null,
+  };
 }

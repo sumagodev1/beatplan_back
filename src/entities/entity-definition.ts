@@ -18,6 +18,8 @@ export type EntityDefinition = {
   editPolicy?: { lockedCategories: StateCategory[] };
   /** §11.9: the server numbers records (field read-only for clients) */
   autoNumber?: AutoNumber | null;
+  /** Phase 7: the geo field stored as the record location (default: the first geo field) */
+  locationField?: string | null;
 };
 
 /** Default edit policy (a definition may override it): finished / cancelled records are read-only. */
@@ -80,6 +82,11 @@ export function definitionIssues(d: EntityDefinition): DefinitionIssue[] {
     if (!idx.has(m[1]!)) issues.push({ path: 'titleTemplate', code: 'UNKNOWN_FIELD', params: { key: m[1] } });
   }
   if (d.autoNumber) issues.push(...autoNumberIssues(d.schema, d.autoNumber));
+  if (d.locationField) {
+    const f = idx.get(d.locationField);
+    if (!f) issues.push({ path: 'locationField', code: 'UNKNOWN_FIELD', params: { key: d.locationField } });
+    else if (f.type !== 'geo') issues.push({ path: 'locationField', code: 'NOT_GEO', params: { key: d.locationField } });
+  }
   return issues;
 }
 

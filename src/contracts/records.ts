@@ -177,6 +177,11 @@ export const CustomerUpdatePayload = CustomerCreatePayload.partial();
 export const VisitCreatePayload = z.object({
   customerId: z.uuid(),
   plannedDate: IsoDate,
+  /**
+   * Phase 7: start state — the workflow's first OPEN state by default; another OPEN state that no transition leads
+   * to (e.g. UNPLANNED) needs visit.unplanned.create
+   */
+  status: z.string().max(64).optional(),
   sequence: z.number().int().min(0).max(10_000).optional(),
   notes: z.string().max(2000).nullish(),
 });
@@ -195,6 +200,8 @@ export const VisitActionPayload = z.object({
   missedReason: MasterCode.nullish(),
   checkInLat: Lat.nullish(),
   checkInLng: Lng.nullish(),
+  /** Phase 7: comment of the transition (evidence.comment / reasonRequired; notes also count) */
+  comment: z.string().max(2000).nullish(),
 });
 
 export const AttendanceCreatePayload = z.object({

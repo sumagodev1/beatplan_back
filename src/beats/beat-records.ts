@@ -10,7 +10,7 @@ export type MyBeat = { id: string; version: number; updatedAt: Date; deleted: bo
 
 /**
  * The beats of one employee as the phone sees them (PHASE7_CONTRACT §5 / §11.6): every beat they were ever assigned
- * (directly or through a team they belong to) is a candidate; it carries a record while an assignment runs on / after
+ * (directly or through a team they belong / belonged to, incl. memberships deleted before they started) is a candidate; it carries a record while an assignment runs on / after
  * `today` (or on `date` for the online read), otherwise a tombstone. Customers: live ones, in sequence order.
  */
 export async function beatsOfUser(
@@ -46,7 +46,9 @@ export async function beatsOfUser(
       FROM beats b LEFT JOIN hierarchy_nodes n ON n.id = b.territory_node_id
      WHERE EXISTS (SELECT 1 FROM beat_assignments ba WHERE ba.beat_id = b.id
                      AND (ba.user_id = ${userId}::uuid
-                          OR ba.team_id IN (SELECT tm.team_id FROM team_memberships tm WHERE tm.user_id = ${userId}::uuid)))
+                          OR ba.team_id IN (SELECT tm.team_id FROM team_memberships tm WHERE tm.user_id = ${userId}::uuid)
+                          OR ba.team_id IN (SELECT r.team_id FROM team_membership_removals r
+                                             WHERE r.user_id = ${userId}::uuid)))
        ${upTo} ${after}
      ORDER BY b.updated_at ASC, b.id ASC ${limit}`;
   if (!beats.length) return [];
