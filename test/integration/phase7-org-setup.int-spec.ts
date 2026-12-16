@@ -319,4 +319,28 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
       );
     }
   });
+
+  it('organization profile: read, versioned partial update, validation, audit, config bump, isolation', async () => {
+    const p = (await get('/org-profile').expect(200)).body.data;
+    expect(p).toMatchObject({ orgCode: A.code, version: 1, taxId: null });
+    expect(p.branding.primaryColor).toEqual(expect.any(String));
+    const cfg = (await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).configVersion;
+    const u = (
+      await send('patch', '/org-profile', {
+        legalName: 'P7 Foods Pvt Ltd',
+        taxId: '27aapfu0939f1zv',
+        website: 'https://example.test',
+        version: 1,
+        reason: 'KYC',
+      }).expect(200)
+    ).body.data;
+    expect(u).toMatchObject({ legalName: 'P7 Foods Pvt Ltd', taxId: '27AAPFU0939F1ZV', version: 2 });
+    expect((await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).configVersion).toBeGreaterThan(cfg);
+    await send('patch', '/org-profile', { name: 'New name', version: 1, reason: 'x' }).expect(409);
+    await send('patch', '/org-profile', { taxId: '$$', version: 2, reason: 'x' }).expect(400);
+    await send('patch', '/org-profile', { branding: {}, version: 2, reason: 'x' }).expect(400);
+    const audit = await h.owner.auditLog.findFirst({ where: { tenantId: A.tenantId, action: 'org.profile_updated' } });
+    expect(audit?.reason).toBe('KYC');
+    expect((await get('/org-profile', adminB).expect(200)).body.data.taxId).toBeNull();
+  });
 });

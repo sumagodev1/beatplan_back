@@ -488,3 +488,65 @@ export const ImportRowsQuery = z.object({
   cursor: z.coerce.number().int().min(0).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
+
+// ───────────────────────────── organization profile (I.2, tenant side) ─────────────────────────────
+
+export const OrgProfile = z
+  .object({
+    orgCode: z.string(),
+    /** Display name */
+    name: z.string(),
+    legalName: z.string().nullable(),
+    /** Set from the tenant template; read-only here */
+    industry: z.string().nullable(),
+    country: z.string(),
+    /** Read-only (Super Admin) */
+    timezone: z.string(),
+    address: z.string().nullable(),
+    contactName: z.string().nullable(),
+    contactEmail: z.string().nullable(),
+    contactPhone: z.string().nullable(),
+    /** GSTIN / tax ID */
+    taxId: z.string().nullable(),
+    website: z.string().nullable(),
+    /** From org settings (edit via PATCH /admin/org-settings) */
+    defaultLanguage: z.string(),
+    /** Branding is owned by the Super Admin (Phase 3); read-only here */
+    branding: z.object({
+      primaryColor: z.string(),
+      secondaryColor: z.string().nullable(),
+      logoUrl: z.string().nullable(),
+      appName: z.string().nullable(),
+    }),
+    status: z.string(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'OrgProfile' });
+
+const OptText = (max: number) => z.string().trim().min(1).max(max).nullable().optional();
+export const OrgProfileUpdateRequest = z
+  .object({
+    name: z.string().trim().min(2).max(200).optional(),
+    legalName: OptText(200),
+    address: OptText(500),
+    contactName: OptText(120),
+    contactEmail: z.email().max(254).nullable().optional(),
+    contactPhone: z
+      .string()
+      .regex(/^\+?[0-9 -]{8,20}$/)
+      .nullable()
+      .optional(),
+    /** Indian GSTIN (15 characters) or another tax ID (letters / digits / - /, 4–30) */
+    taxId: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9/-]{4,30}$/)
+      .nullable()
+      .optional(),
+    website: z.url().max(300).nullable().optional(),
+    version: z.number().int().min(1),
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict()
+  .meta({ id: 'OrgProfileUpdateRequest' });

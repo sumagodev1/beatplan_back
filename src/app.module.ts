@@ -38,6 +38,7 @@ import { WorkflowsModule } from './workflows/workflows.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { OrgSetupModule } from './org-setup/org-setup.module.js';
 import { PeopleModule } from './people/people.module.js';
+import { GeoModule } from './geo/geo.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -57,6 +58,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     OrgSetupModule,
     ImportsModule,
     PeopleModule,
+    GeoModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

@@ -22,6 +22,7 @@ import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
+import { areaKm2, bboxOf } from '../src/geo/geo.js';
 
 export {
   FIELD_EMPLOYEE_PERMISSIONS,
@@ -327,6 +328,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   // Phase 7: settings row + the default calendar (GENERAL shift, Sunday off) — the STANDARD bundle defaults.
   await applyOrgSetup(prisma, tenantId, undefined);
   await seedPeople(prisma, tenantId, k, userIds, nodeIds.TERRITORY ?? {});
+  await seedBoundaries(prisma, tenantId, k);
 
   const customerIds: string[] = [];
   const n = input.customers ?? CUSTOMERS.length;
@@ -461,6 +463,77 @@ async function seedPeople(
           effectiveFrom: new Date('2025-06-02T00:00:00.000Z'),
         },
       });
+  }
+}
+
+/** Simplified DEMO boundaries ([lng, lat] rings) of the seeded TERRITORY nodes, by node code. */
+const DEMO_BOUNDARIES: Record<string, number[][]> = {
+  MH: [
+    [72.6, 15.6],
+    [74.3, 15.6],
+    [76.0, 16.4],
+    [78.3, 17.8],
+    [80.9, 19.0],
+    [80.4, 21.4],
+    [77.6, 21.9],
+    [74.0, 22.1],
+    [72.7, 20.2],
+    [72.6, 15.6],
+  ],
+  NSK: [
+    [73.7, 19.93],
+    [73.88, 19.93],
+    [73.9, 20.0],
+    [73.88, 20.1],
+    [73.7, 20.1],
+    [73.68, 20.0],
+    [73.7, 19.93],
+  ],
+  PUN: [
+    [73.75, 18.43],
+    [73.98, 18.43],
+    [74.0, 18.53],
+    [73.98, 18.63],
+    [73.75, 18.63],
+    [73.73, 18.53],
+    [73.75, 18.43],
+  ],
+};
+
+async function seedBoundaries(prisma: PrismaClient, tenantId: string, k: (s: string) => string) {
+  const nodes = await prisma.hierarchyNode.findMany({
+    where: { tenantId, treeKey: 'TERRITORY', deletedAt: null, code: { in: Object.keys(DEMO_BOUNDARIES) } },
+  });
+  for (const n of nodes) {
+    const exists = await prisma.territoryBoundary.findFirst({ where: { tenantId, nodeId: n.id, deletedAt: null } });
+    if (exists) continue;
+    const ring = DEMO_BOUNDARIES[n.code]!;
+    const geometry = { type: 'Polygon' as const, coordinates: [ring as [number, number][]] };
+    const id = k(`boundary:${n.id}`);
+    await prisma.territoryBoundary.create({
+      data: {
+        id,
+        tenantId,
+        nodeId: n.id,
+        geometry,
+        source: 'GEOJSON',
+        vertexCount: ring.length - 1,
+        areaKm2: areaKm2(geometry),
+        ...bboxOf(geometry),
+      },
+    });
+    await prisma.territoryBoundaryHistory.create({
+      data: {
+        tenantId,
+        nodeId: n.id,
+        boundaryId: id,
+        version: 1,
+        action: 'SAVED',
+        geometry,
+        vertexCount: ring.length - 1,
+        reason: 'Demo seed',
+      },
+    });
   }
 }
 

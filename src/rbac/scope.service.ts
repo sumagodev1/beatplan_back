@@ -76,11 +76,17 @@ export class ScopeService {
       ${v.maxDepth != null ? Prisma.sql`AND c.depth <= ${v.maxDepth}` : Prisma.empty})`;
   }
 
-  /** Out-of-scope node → 404 NOT_FOUND. */
-  async assertNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<void> {
+  /** Is the node inside the scope (node trees)? */
+  async isNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<boolean> {
+    if (v.scope === 'ORG') return true;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${this.nodeSql(v, treeKey, Prisma.sql`${nodeId}::uuid`)} AS ok`;
-    if (row?.ok !== true) throw new AppError('NOT_FOUND', 'Node not found');
+    return row?.ok === true;
+  }
+
+  /** Out-of-scope node → 404 NOT_FOUND. */
+  async assertNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<void> {
+    if (!(await this.isNodeVisible(tx, v, treeKey, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
   }
 
   /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */

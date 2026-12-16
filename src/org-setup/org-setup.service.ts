@@ -1,3 +1,4 @@
+import { readBranding } from '../tenants/branding.js';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -15,6 +16,7 @@ import type {
   HolidaysQuery,
   HolidayUpdateRequest,
   OrgSettings,
+  OrgProfileUpdateRequest,
   OrgSettingsUpdateRequest,
   ShiftCreateRequest,
   ShiftUpdateRequest,
@@ -104,6 +106,62 @@ export class OrgSetupService {
       version: row?.version ?? 0,
       updatedAt: row?.updatedAt.toISOString() ?? null,
     };
+  }
+
+  // ───────────────────────────── organization profile ─────────────────────────────
+
+  private async profileOf(tx: Tx, tenantId: string) {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+    const s = await this.settingsOf(tx, tenantId);
+    return {
+      orgCode: t.code,
+      name: t.name,
+      legalName: t.legalName,
+      industry: t.industry,
+      country: t.country,
+      timezone: t.timezone,
+      address: t.address,
+      contactName: t.contactName,
+      contactEmail: t.contactEmail,
+      contactPhone: t.contactPhone,
+      taxId: t.taxId,
+      website: t.website,
+      defaultLanguage: s.defaultLanguage as string,
+      branding: readBranding(t.branding),
+      status: t.status as string,
+      version: t.profileVersion,
+    };
+  }
+
+  getProfile(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, (tx) => this.profileOf(tx, auth.tenantId));
+  }
+
+  /** PATCH /admin/org-profile: tenant-editable profile fields (versioned, audited, bumps config_version). */
+  updateProfile(auth: AuthContext, input: In<typeof OrgProfileUpdateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${auth.tenantId}::uuid FOR UPDATE`;
+      const before = await this.profileOf(tx, auth.tenantId);
+      if (before.version !== input.version) throw conflict('profile', before.version);
+      const pick = <K extends keyof typeof input>(k: K) => (input[k] !== undefined ? { [k]: input[k] } : {});
+      await tx.tenant.update({
+        where: { id: auth.tenantId },
+        data: {
+          ...pick('name'),
+          ...pick('legalName'),
+          ...pick('address'),
+          ...pick('contactName'),
+          ...pick('contactEmail'),
+          ...pick('contactPhone'),
+          ...pick('taxId'),
+          ...pick('website'),
+          profileVersion: { increment: 1 },
+        },
+      });
+      const after = await this.profileOf(tx, auth.tenantId);
+      await this.changed(tx, auth, 'org.profile_updated', 'tenant', auth.tenantId, before, after, input.reason);
+      return after;
+    });
   }
 
   async getSettings(auth: AuthContext) {

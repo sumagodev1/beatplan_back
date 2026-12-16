@@ -11,6 +11,7 @@ import {
   HolidayCreateRequest,
   HolidaysQuery,
   HolidayUpdateRequest,
+  OrgProfileUpdateRequest,
   OrgSettingsUpdateRequest,
   ShiftCreateRequest,
   ShiftUpdateRequest,
@@ -50,6 +51,27 @@ export class OrgSetupController {
   @ApiEnvelope('OrgSettings')
   updateSettings(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.s.updateSettings(auth, parseOrThrow(OrgSettingsUpdateRequest, body));
+  }
+
+  @Get('org-profile')
+  @RequireAnyPermission(PERM.orgProfileView, PERM.orgProfileManage)
+  @ApiOperation({
+    summary: 'Organization profile (name, legal name, address, contact, tax ID, website; branding read-only)',
+  })
+  @ApiEnvelope('OrgProfile')
+  profile(@Auth() auth: AuthContext) {
+    return this.s.getProfile(auth);
+  }
+
+  @Patch('org-profile')
+  @RequirePermissions(PERM.orgProfileManage)
+  @ApiOperation({
+    summary: 'Update the organization profile (partial; version + reason; audited; bumps config_version)',
+  })
+  @ApiZodBody('OrgProfileUpdateRequest')
+  @ApiEnvelope('OrgProfile')
+  updateProfile(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.s.updateProfile(auth, parseOrThrow(OrgProfileUpdateRequest, body));
   }
 
   // ── calendars ──

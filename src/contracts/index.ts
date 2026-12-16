@@ -20,3 +20,4 @@ export * from './policy.js';
 export * from './hierarchy.js';
 export * from './org-setup.js';
 export * from './people.js';
+export * from './geo.js';
