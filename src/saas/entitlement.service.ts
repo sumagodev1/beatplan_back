@@ -158,9 +158,23 @@ export class EntitlementService {
    * limit, usage and an upgrade hint (I.1 Quotas).
    */
   async assertWithinLimit(tenant: TenantRef | string, key: string, used: number, adding = 1): Promise<void> {
+    (await this.limitGuard(tenant, key))(used, adding);
+  }
+
+  /**
+   * Resolves a limit up front and returns the synchronous check. Use it when the count is taken inside a transaction
+   * that serializes on an advisory lock: nothing inside the lock needs a second pooled connection (a lock holder
+   * waiting for a connection held by lock waiters would stall the pool).
+   */
+  async limitGuard(tenant: TenantRef | string, key: string): Promise<(used: number, adding?: number) => void> {
     const r = await this.checkEntitlement(tenant, key);
     if (r.code === 'SUBSCRIPTION_EXPIRED') await this.assertEnabled(tenant, key);
     if (r.kind !== 'LIMIT') throw new AppError('ENTITLEMENT_NOT_AVAILABLE', 'Unknown limit', { key });
+    return (used, adding = 1) => this.limitCheck(key, r.limit, used, adding);
+  }
+
+  private limitCheck(key: string, limit: number | null | undefined, used: number, adding: number): void {
+    const r = { limit };
     if (withinLimit(r.limit, used, adding)) return;
     const code: ErrorCode =
       key === LIMIT_KEYS.maxUsers

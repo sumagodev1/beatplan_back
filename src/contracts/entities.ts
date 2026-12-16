@@ -204,6 +204,8 @@ export const EntityRecord = z
     workflowVersion: z.number().int().nullable(),
     stateKey: z.string().nullable(),
     pendingApprovalRequestId: z.uuid().nullable(),
+    /** Fields an applied / approved transition relied on: changing them → 400 READ_ONLY (`*` = every field, §11.8.2) */
+    lockedFields: z.array(z.string()),
     version: z.number().int(),
     createdBy: z.uuid().nullable(),
     createdAt: z.string(),

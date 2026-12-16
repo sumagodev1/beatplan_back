@@ -106,4 +106,162 @@ describeDb('E2E: Phase 6 exit — Asset entity, form, workflow and amount-based 
     }).expect(409);
     expect(again.body.error.details.reason).toBe('ALREADY_DECIDED');
   });
+
+  it('capex: step 0.01 with 7-digit amounts, conditional + calculated fields, boundary, reject, replay, approved amount locked', async () => {
+    const T = await seedTestTenant(h, 'E2EB');
+    const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const L = (en: string) => ({ en });
+    await req(h, 'post', '/admin/studio/workflows', admin, {
+      key: 'capex_flow',
+      labels: L('Capex'),
+      definition: {
+        states: [
+          { code: 'DRAFT', category: 'OPEN', labels: L('Draft'), initial: true },
+          { code: 'ORDERED', category: 'IN_PROGRESS', labels: L('Ordered') },
+          { code: 'CLOSED', category: 'DONE', labels: L('Closed'), terminal: true },
+        ],
+        transitions: [
+          { from: 'DRAFT', to: 'ORDERED', action: 'order', labels: L('Order') },
+          { from: 'ORDERED', to: 'CLOSED', action: 'close', labels: L('Close') },
+        ],
+      },
+      reason: 'capex',
+    }).expect(201);
+    await req(h, 'post', '/admin/studio/workflows/capex_flow/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    await req(h, 'post', '/admin/studio/entities', admin, {
+      key: 'capex',
+      labels: L('Capex'),
+      pluralLabels: L('Capex'),
+      definition: {
+        schema: {
+          schemaVersion: 1,
+          fields: [
+            { key: 'name', type: 'text', labels: L('Name'), required: true },
+            { key: 'qty', type: 'number', labels: L('Quantity'), required: true, min: 1, step: 1 },
+            { key: 'unitPrice', type: 'currency', labels: L('Unit price'), required: true, min: 0, step: 0.01 },
+            {
+              key: 'amount',
+              type: 'calculated',
+              labels: L('Amount'),
+              expression: { '*': [{ var: 'qty' }, { var: 'unitPrice' }] },
+            },
+            {
+              key: 'justification',
+              type: 'text',
+              labels: L('Justification'),
+              visibleIf: { '>': [{ var: 'amount' }, 100000] },
+              requiredIf: { '>': [{ var: 'amount' }, 100000] },
+            },
+          ],
+        },
+        titleTemplate: '{name}',
+        searchFields: ['name'],
+        workflowKey: 'capex_flow',
+        ownerMode: 'CREATOR',
+      },
+      reason: 'capex',
+    }).expect(201);
+    await req(h, 'post', '/admin/studio/entities/capex/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    await req(h, 'post', '/admin/studio/approval-rules', admin, {
+      key: 'capex_big',
+      labels: L('Big capex'),
+      entityKey: 'capex',
+      definition: {
+        triggerActions: ['order'],
+        condition: { '>': [{ var: 'amount' }, 1000000] },
+        steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY' }],
+      },
+      reason: 'capex',
+    }).expect(201);
+    await req(h, 'post', '/admin/studio/approval-rules/capex_big/publish', admin, { version: 1, reason: 'go' }).expect(
+      201,
+    );
+    const roles = (await req(h, 'get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    for (const key of ['FIELD_EMPLOYEE', 'MANAGER']) {
+      const id = roles.find((r) => r.key === key)!.id;
+      const role = (await req(h, 'get', `/admin/roles/${id}`, admin).expect(200)).body.data;
+      await req(h, 'patch', `/admin/roles/${id}`, admin, {
+        permissionKeys: [...role.permissionKeys, 'entity.capex.view', 'entity.capex.create', 'entity.capex.update'],
+        reason: 'capex',
+        version: role.version,
+      }).expect(200);
+    }
+    const field = await login(h, T.code);
+    const manager = await webLogin(h, T.code, '9876543211');
+    const create = (data: object) => req(h, 'post', '/entities/capex/records', field, { data });
+    const go = (id: string, version: number, operationId = randomUUID()) =>
+      req(h, 'post', `/entities/capex/records/${id}/transitions`, field, { transition: 'order', version, operationId });
+
+    // step 0.01 holds for 7-digit amounts (no float drift); a third decimal is refused.
+    const bad = await create({ name: 'x', qty: 1, unitPrice: 1234567.891, justification: 'y' }).expect(400);
+    expect(bad.body.error.details).toEqual([
+      expect.objectContaining({ path: 'unitPrice', code: 'TYPE', params: expect.objectContaining({ step: 0.01 }) }),
+    ]);
+    await create({ name: 'ok', qty: 1, unitPrice: 9999999.99, justification: 'y' }).expect(201);
+    // conditional: above 100 000 the justification shows and is required; the client cannot set `amount`.
+    const noWhy = await create({ name: 'Server', qty: 1, unitPrice: 1234567.89 }).expect(400);
+    expect(noWhy.body.error.details).toEqual([expect.objectContaining({ path: 'justification', code: 'REQUIRED' })]);
+    const forged = await create({ name: 'Cheap', qty: 1, unitPrice: 10, amount: 99 }).expect(201);
+    expect(forged.body.data.data.amount).toBe(10);
+    // a hidden conditional value is dropped
+    const small = await create({ name: 'Mouse', qty: 2, unitPrice: 12.5, justification: 'n/a' }).expect(201);
+    expect(small.body.data.data).toEqual({ name: 'Mouse', qty: 2, unitPrice: 12.5, amount: 25 });
+
+    // boundary: exactly 1 000 000.00 moves at once; 1 000 000.01 waits for approval.
+    const edge = (await create({ name: 'Edge', qty: 1, unitPrice: 1000000, justification: 'replacement' }).expect(201))
+      .body.data;
+    expect((await go(edge.id, edge.version).expect(201)).body.data.outcome).toBe('APPLIED');
+    const over = (
+      await create({ name: 'Over', qty: 1, unitPrice: 1000000.01, justification: 'replacement' }).expect(201)
+    ).body.data;
+    const op = randomUUID();
+    const p1 = await go(over.id, over.version, op).expect(201);
+    expect(p1.body.data.outcome).toBe('PENDING_APPROVAL');
+    // replay: the same operationId answers the stored outcome, no second request
+    const p2 = await go(over.id, over.version, op).expect(201);
+    expect(p2.body.data).toMatchObject({ replayed: true, outcome: 'PENDING_APPROVAL' });
+    const requestId = p1.body.data.record.pendingApprovalRequestId as string;
+    expect(p2.body.data.record.pendingApprovalRequestId).toBe(requestId);
+    // reject → stays in DRAFT, the requester can still edit
+    await act(h, manager, requestId, 'REJECT', 1).expect(400);
+    await act(h, manager, requestId, 'REJECT', 1, { comment: 'Over budget' }).expect(201);
+    const rejected = (await req(h, 'get', `/entities/capex/records/${over.id}`, field).expect(200)).body.data;
+    expect(rejected).toMatchObject({ stateKey: 'DRAFT', pendingApprovalRequestId: null });
+
+    // M.2 #24: an approved amount cannot change without a new approval.
+    const big = (await create({ name: 'Rack', qty: 3, unitPrice: 400000.5, justification: 'new site' }).expect(201))
+      .body.data;
+    expect(big.data.amount).toBe(1200001.5);
+    const pb = await go(big.id, big.version).expect(201);
+    const bigReq = pb.body.data.record.pendingApprovalRequestId as string;
+    // while pending, nothing the approver sees can change
+    await req(h, 'patch', `/entities/capex/records/${big.id}`, field, {
+      data: { qty: 30 },
+      version: pb.body.data.record.version,
+    }).expect(409);
+    await act(h, manager, bigReq, 'APPROVE', 1, { comment: 'ok' }).expect(201);
+    const approved = (await req(h, 'get', `/entities/capex/records/${big.id}`, field).expect(200)).body.data;
+    expect(approved).toMatchObject({ stateKey: 'ORDERED', data: expect.objectContaining({ amount: 1200001.5 }) });
+    const raise = await req(h, 'patch', `/entities/capex/records/${big.id}`, field, {
+      data: { qty: 30 },
+      version: approved.version,
+    }).expect(400);
+    expect(raise.body.error.details).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'READ_ONLY' })]));
+    // fields the rule never looked at stay editable
+    await req(h, 'patch', `/entities/capex/records/${big.id}`, field, {
+      data: { name: 'Rack (site B)' },
+      version: approved.version,
+    }).expect(200);
+    // after the terminal state nothing changes (edit policy: DONE locked)
+    const closed = await req(h, 'post', `/entities/capex/records/${big.id}/transitions`, field, {
+      transition: 'close',
+      version: approved.version + 1,
+      operationId: randomUUID(),
+    }).expect(201);
+    const locked = await req(h, 'patch', `/entities/capex/records/${big.id}`, field, {
+      data: { name: 'late' },
+      version: closed.body.data.record.version,
+    }).expect(409);
+    expect(locked.body.error.details.reason).toBe('RECORD_LOCKED');
+  });
 });

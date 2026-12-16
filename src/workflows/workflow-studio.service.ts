@@ -171,6 +171,7 @@ export class WorkflowStudioService {
   }
 
   async create(auth: AuthContext, input: In<typeof WorkflowCreateRequest>) {
+    const withinLimit = await this.entitlements.limitGuard(auth.tenantId, WORKFLOW_LIMIT_KEY);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${WORKFLOW_LIMIT_KEY}:${auth.tenantId}`}))`;
       const { versions, draft } = await this.state(tx, input.key);
@@ -179,7 +180,7 @@ export class WorkflowStudioService {
       // max_workflows (M20): distinct workflow keys (published or draft) of the organization.
       const [count] = await tx.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM (SELECT key FROM workflow_definitions UNION SELECT key FROM workflow_drafts) k`;
-      await this.entitlements.assertWithinLimit(auth.tenantId, WORKFLOW_LIMIT_KEY, Number(count?.n ?? 0), 1);
+      withinLimit(Number(count?.n ?? 0), 1);
       await this.checkOrThrow(tx, input.key, input.definition);
       await tx.workflowDraft.create({
         data: {

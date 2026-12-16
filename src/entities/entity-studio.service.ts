@@ -182,6 +182,7 @@ export class EntityStudioService {
   }
 
   async create(auth: AuthContext, input: In<typeof EntityCreateRequest>) {
+    const withinLimit = await this.entitlements.limitGuard(auth.tenantId, ENTITY_LIMIT_KEY);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       if (await tx.dynamicEntity.findFirst({ where: { key: input.key }, select: { id: true } })) {
         throw new AppError('DUPLICATE', 'An entity with this key already exists', { key: input.key });
@@ -192,7 +193,7 @@ export class EntityStudioService {
       // Serialize creates of the organization: the quota count cannot race (L8).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${ENTITY_LIMIT_KEY}:${auth.tenantId}`}))`;
       const used = await tx.dynamicEntity.count();
-      await this.entitlements.assertWithinLimit(auth.tenantId, ENTITY_LIMIT_KEY, used, 1);
+      withinLimit(used, 1);
       const def = input.definition ? await this.checkDefinition(tx, input.key, input.definition) : EMPTY_DEFINITION;
       const e = await tx.dynamicEntity.create({
         data: {

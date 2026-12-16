@@ -158,6 +158,7 @@ export class FormsService {
   }
 
   async create(auth: AuthContext, input: In<typeof FormCreateRequest>) {
+    const withinLimit = await this.entitlements.limitGuard(auth.tenantId, FORM_LIMIT_KEY);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       if (await tx.formDefinition.findFirst({ where: { key: input.key }, select: { id: true } })) {
         throw new AppError('DUPLICATE', 'A form with this key already exists', { key: input.key });
@@ -165,7 +166,7 @@ export class FormsService {
       // Serialize creates of the organization: the quota count cannot race (L8).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`quota:${FORM_LIMIT_KEY}:${auth.tenantId}`}))`;
       const used = await tx.formDefinition.count();
-      await this.entitlements.assertWithinLimit(auth.tenantId, FORM_LIMIT_KEY, used, 1);
+      withinLimit(used, 1);
       await this.checkEntity(tx, input.purpose, input.entityKey);
       const schema = input.schema ? await this.runtime.checkOrThrow(tx, input.schema, 'schema') : EMPTY_SCHEMA;
       const f = await tx.formDefinition.create({

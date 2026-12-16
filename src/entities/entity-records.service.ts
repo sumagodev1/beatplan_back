@@ -30,6 +30,7 @@ import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import {
   type EntityDefinition,
   fromCsvCell,
+  lockClosure,
   lockedCategoriesOf,
   recordTitle,
   searchText,
@@ -273,6 +274,7 @@ export class EntityRecordsService {
       workflowVersion: r.workflowVersion,
       stateKey: r.stateKey,
       pendingApprovalRequestId: r.pendingApprovalRequestId,
+      lockedFields: r.lockedFields,
       version: r.version,
       createdBy: r.createdBy,
       createdAt: r.createdAt.toISOString(),
@@ -528,13 +530,24 @@ export class EntityRecordsService {
         else merged[k] = val;
       }
       // Fields an approval / transition relied on (locked_fields) and read-only fields keep their stored values.
-      const locked = new Map(cur.lockedFields.map((k) => [k, 'APPROVED']));
+      // A locked calculated field locks its inputs too (M.2 #24), and the cleaned result is re-checked so no path
+      // (defaults, migrations of the definition) can move a locked value.
+      const locked = new Map(lockClosure(p.def.schema, cur.lockedFields).map((k) => [k, 'APPROVED']));
       const data = await this.runtime.prepare(tx, auth.tenantId, p.def.schema, merged, {
         data: exprContext({ userId: auth.userId, state: cur.stateKey, entityKey: key, recordId: cur.id }),
         lookups: this.lookupsFor(auth, authz),
         readOnly: { changes: input.data ?? {}, stored: before, locked },
         previous: before,
       });
+      const moved = cur.lockedFields
+        .filter((k) => k !== '*')
+        .filter((k) => JSON.stringify(data[k] ?? null) !== JSON.stringify(before[k] ?? null));
+      if (moved.length) {
+        throw invalid(
+          'Some values cannot be changed',
+          moved.map((k) => ({ path: k, code: 'READ_ONLY', params: { reason: 'APPROVED' } })),
+        );
+      }
       const title = recordTitle(p.def, data);
       const saved = await tx.entityRecord.update({
         where: { id },

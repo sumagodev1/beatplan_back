@@ -1,5 +1,5 @@
 import type { WORKFLOW_STATE_CATEGORIES } from '../contracts/bootstrap.js';
-import { type Field, fieldIndex, type FormSchema, uniqueFields } from '../form-engine/index.js';
+import { type Field, fieldIndex, type FormSchema, referencedKeys, uniqueFields } from '../form-engine/index.js';
 
 type StateCategory = (typeof WORKFLOW_STATE_CATEGORIES)[number];
 
@@ -291,4 +291,23 @@ export function toCsvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
   if (Array.isArray(v)) return v.every((x) => typeof x !== 'object') ? v.join(';') : JSON.stringify(v);
   return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+/**
+ * Locked fields of a record (approval-watched) plus everything they are calculated from, transitively: changing an
+ * input of a locked calculated field (qty of amount = qty × unitPrice) is changing the locked value (M.2 #24).
+ */
+export function lockClosure(schema: FormSchema, keys: readonly string[]): string[] {
+  if (keys.includes('*')) return ['*'];
+  const idx = fieldIndex(schema);
+  const out = new Set<string>();
+  const todo = [...keys];
+  while (todo.length) {
+    const k = todo.pop()!;
+    if (out.has(k)) continue;
+    out.add(k);
+    const f = idx.get(k);
+    if (f?.type === 'calculated' && f.expression !== undefined) todo.push(...referencedKeys(f.expression));
+  }
+  return [...out].sort();
 }

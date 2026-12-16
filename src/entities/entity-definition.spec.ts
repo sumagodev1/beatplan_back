@@ -7,6 +7,8 @@ import {
   EMPTY_DEFINITION,
   type EntityDefinition,
   fromCsvCell,
+  lockClosure,
+  lockedCategoriesOf,
   recordTitle,
   toCsvCell,
   uniqueNorm,
@@ -165,5 +167,28 @@ describe('entity definition helpers', () => {
       'entity.asset.import',
     ]);
     expect(rows[0]!.labels.en).toBe('View Assets');
+  });
+});
+
+describe('lock closure and edit policy (review 2026-12-16)', () => {
+  const schema = {
+    schemaVersion: 1 as const,
+    fields: [
+      { key: 'qty', type: 'number' },
+      { key: 'price', type: 'currency' },
+      { key: 'net', type: 'calculated', expression: { '*': [{ var: 'qty' }, { var: 'price' }] } },
+      { key: 'tax', type: 'calculated', expression: { '*': [{ var: 'net' }, 0.18] } },
+      { key: 'note', type: 'text' },
+    ] as Field[],
+  };
+  it('a locked calculated field locks its inputs transitively; "*" stays all', () => {
+    expect(lockClosure(schema, ['tax'])).toEqual(['net', 'price', 'qty', 'tax']);
+    expect(lockClosure(schema, ['note'])).toEqual(['note']);
+    expect(lockClosure(schema, ['*', 'qty'])).toEqual(['*']);
+    expect(lockClosure(schema, [])).toEqual([]);
+  });
+  it('locked categories default to DONE + CANCELLED and follow the definition', () => {
+    expect(lockedCategoriesOf(EMPTY_DEFINITION)).toEqual(['DONE', 'CANCELLED']);
+    expect(lockedCategoriesOf({ ...EMPTY_DEFINITION, editPolicy: { lockedCategories: [] } })).toEqual([]);
   });
 });
