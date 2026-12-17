@@ -388,6 +388,12 @@ export class AdminUsersService {
     const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await this.lockedUser(tx, auth, id, input.version, [PERM.employeeEdit]);
+      // SEC2-L3: an exited person's grants ended with the exit (dated history); roles never open a new period
+      if (user.status === 'EXITED')
+        throw new AppError('INVALID_TRANSITION', 'The roles of an exited person cannot be changed', {
+          reason: 'USER_EXITED',
+          status: user.status,
+        });
       const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
       const issues = roleIds.flatMap((rid, i) => {
         const r = roles.find((x) => x.id === rid);
