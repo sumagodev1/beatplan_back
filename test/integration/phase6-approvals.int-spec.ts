@@ -116,7 +116,7 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
     }).expect(409);
     expect(stale.body.error.details).toMatchObject({ reason: 'VERSION_CONFLICT', currentVersion: d.version });
     const list = (await req(h, 'get', '/admin/studio/approval-rules', admin).expect(200)).body.data;
-    expect(list.map((r: { key: string }) => r.key)).toEqual(['asset_high']);
+    expect(list.map((r: { key: string }) => r.key).filter((k: string) => !k.startsWith('plan_'))).toEqual(['asset_high']); // + Phase 8 default plan rules
     await req(h, 'get', '/admin/studio/approval-rules', manager).expect(403);
     await req(h, 'get', '/admin/studio/approval-rules', field).expect(403);
     await req(h, 'get', '/admin/studio/approval-rules/NOT-A-KEY', admin).expect(404);

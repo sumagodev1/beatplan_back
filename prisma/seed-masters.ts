@@ -201,8 +201,9 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'visit_outcome',
     labels: L('Visit outcome', 'विज़िट परिणाम', 'भेटीचा परिणाम'),
     values: [
-      v('ORDER', 1, L('Order taken', 'ऑर्डर मिला', 'ऑर्डर मिळाली')),
-      v('COLLECTION', 2, L('Payment collected', 'भुगतान प्राप्त', 'पेमेंट मिळाले')),
+      // metadata.productive (Phase 8 KPI "Productive visit %"): the outcome counts as a productive visit
+      v('ORDER', 1, L('Order taken', 'ऑर्डर मिला', 'ऑर्डर मिळाली'), { metadata: { productive: true } }),
+      v('COLLECTION', 2, L('Payment collected', 'भुगतान प्राप्त', 'पेमेंट मिळाले'), { metadata: { productive: true } }),
       v('NO_ORDER', 3, L('No order', 'कोई ऑर्डर नहीं', 'ऑर्डर नाही')),
       v('OTHER', 9, L('Other', 'अन्य', 'इतर')),
     ],
@@ -280,12 +281,22 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'target_type',
     labels: L('Target type', 'लक्ष्य प्रकार', 'लक्ष्य प्रकार'),
     values: [
-      v('SALES', 1, L('Sales', 'बिक्री', 'विक्री')),
-      v('VISIT', 2, L('Visit', 'विज़िट', 'भेट')),
-      v('COLLECTION', 3, L('Collection', 'वसूली', 'वसुली')),
-      v('NEW_CUSTOMER', 4, L('New customer', 'नया ग्राहक', 'नवीन ग्राहक')),
-      v('COVERAGE', 5, L('Coverage', 'कवरेज', 'व्याप्ती')),
-      v('ACTIVITY', 6, L('Activity', 'गतिविधि', 'उपक्रम')),
+      // Phase 8 (PHASE8_CONTRACT §4): unit CURRENCY / COUNT / PERCENT, aggregation SUM (children add up to at most the
+      // parent) / AVG (each child at most 100 %), kpiKey = the KPI definition that measures Planned / Actual.
+      v('SALES', 1, L('Sales', 'बिक्री', 'विक्री'), { metadata: { unit: 'CURRENCY', aggregation: 'SUM', kpiKey: 'sales_value' } }),
+      v('VISIT', 2, L('Visit', 'विज़िट', 'भेट'), { metadata: { unit: 'COUNT', aggregation: 'SUM', kpiKey: 'completed_visits' } }),
+      v('COLLECTION', 3, L('Collection', 'वसूली', 'वसुली'), {
+        metadata: { unit: 'CURRENCY', aggregation: 'SUM', kpiKey: 'collection_value' },
+      }),
+      v('NEW_CUSTOMER', 4, L('New customer', 'नया ग्राहक', 'नवीन ग्राहक'), {
+        metadata: { unit: 'COUNT', aggregation: 'SUM', kpiKey: 'new_customers' },
+      }),
+      v('COVERAGE', 5, L('Coverage', 'कवरेज', 'व्याप्ती'), {
+        metadata: { unit: 'PERCENT', aggregation: 'AVG', kpiKey: 'coverage_pct' },
+      }),
+      v('ACTIVITY', 6, L('Activity', 'गतिविधि', 'उपक्रम'), {
+        metadata: { unit: 'COUNT', aggregation: 'SUM', kpiKey: 'activities_done' },
+      }),
     ],
   },
   {

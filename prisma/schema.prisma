@@ -2913,3 +2913,163 @@ model BeatHistory {
   @@index([tenantId, beatId, createdAt])
   @@map("beat_history")
 }
+
+// ───────────────────────────── Phase 8: planning, targets, exceptions ─────────────────────────────
+
+/// Planning periods (PHASE8_CONTRACT §1): MONTH → WEEK → DAY per organization (organization day / week start).
+model PlanningPeriod {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  /// MONTH | WEEK | DAY (technical granularity)
+  kind      String
+  startDate DateTime  @map("start_date") @db.Date
+  endDate   DateTime  @map("end_date") @db.Date
+  parentId  String?   @map("parent_id") @db.Uuid
+  /// OPEN | CLOSED (technical lifecycle)
+  status    String    @default("OPEN")
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
+  closedBy  String?   @map("closed_by") @db.Uuid
+  /// Frozen week-closure summary (§6)
+  summary   Json?
+  version   Int       @default(1)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, kind, startDate])
+  @@index([tenantId, kind, endDate])
+  @@map("planning_periods")
+}
+
+/// Monthly / weekly / daily plans (G.7). Status = state of the published `plan` workflow.
+model Plan {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  /// MONTH | WEEK | DAY (= the period kind)
+  kind              String
+  /// Reporting-tree node of a node plan (monthly commitments); null for an employee plan
+  nodeId            String?   @map("node_id") @db.Uuid
+  ownerUserId       String?   @map("owner_user_id") @db.Uuid
+  /// Weekly plan a daily plan was generated from
+  parentPlanId      String?   @map("parent_plan_id") @db.Uuid
+  title             String    @default("")
+  status            String
+  workflowVersion   Int       @map("workflow_version")
+  version           Int       @default(1)
+  lockedAt          DateTime? @map("locked_at") @db.Timestamptz(3)
+  lockedReason      String?   @map("locked_reason")
+  notes             String?
+  customData        Json      @default("{}") @map("custom_data")
+  submittedBy       String?   @map("submitted_by") @db.Uuid
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(3)
+  approvedBy        String?   @map("approved_by") @db.Uuid
+  approvedAt        DateTime? @map("approved_at") @db.Timestamptz(3)
+  publishedBy       String?   @map("published_by") @db.Uuid
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, periodId])
+  @@index([tenantId, ownerUserId, updatedAt, id])
+  @@index([tenantId, nodeId])
+  @@map("plans")
+}
+
+/// Append-only snapshot of a plan per change of state / content (submit, approve, change request, …).
+model PlanVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  planId      String   @map("plan_id") @db.Uuid
+  version     Int
+  action      String
+  status      String
+  snapshot    Json
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId, createdAt])
+  @@map("plan_versions")
+}
+
+/// Plan items: visits (customer, day, sequence), monthly commitments (metric + value) and activities.
+model PlanItem {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  planId          String    @map("plan_id") @db.Uuid
+  /// VISIT | COMMITMENT | ACTIVITY
+  itemType        String    @default("VISIT") @map("item_type")
+  /// Employee who does the work (the plan owner for employee plans)
+  userId          String?   @map("user_id") @db.Uuid
+  customerId      String?   @map("customer_id") @db.Uuid
+  beatId          String?   @map("beat_id") @db.Uuid
+  date            DateTime? @db.Date
+  endDate         DateTime? @map("end_date") @db.Date
+  sequence        Int?
+  timeFrom        String?   @map("time_from")
+  timeTo          String?   @map("time_to")
+  /// master visit_purpose
+  purpose         String?
+  /// master priority
+  priority        String?
+  expectedOutcome String?   @map("expected_outcome")
+  taskRef         String?   @map("task_ref")
+  targetRef       String?   @map("target_ref") @db.Uuid
+  /// COMMITMENT: master target_type + value
+  metricCode      String?   @map("metric_code")
+  value           Decimal?  @db.Decimal(18, 2)
+  title           String?
+  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY
+  source          String    @default("MANUAL")
+  originItemId    String?   @map("origin_item_id") @db.Uuid
+  /// Weekly item a daily item was copied from
+  sourceItemId    String?   @map("source_item_id") @db.Uuid
+  /// PLANNED | EXECUTED | MISSED | PENDING | CARRIED_FORWARD | REASSIGNED | RESCHEDULED | CANCELLED
+  state           String    @default("PLANNED")
+  visitId         String?   @map("visit_id") @db.Uuid
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId, date, sequence])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, visitId])
+  @@index([tenantId, originItemId])
+  @@map("plan_items")
+}
+
+/// Change of a locked (approved / published / past lock time) plan: diff + reason → approval → new plan version.
+model PlanChangeRequest {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  planId            String    @map("plan_id") @db.Uuid
+  /// PENDING | APPROVED | REJECTED | CANCELLED (APPROVED = applied)
+  status            String    @default("PENDING")
+  diff              Json
+  reason            String
+  requestedBy       String    @map("requested_by") @db.Uuid
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  decidedBy         String?   @map("decided_by") @db.Uuid
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment   String?   @map("decision_comment")
+  appliedVersion    Int?      @map("applied_version")
+  planVersion       Int       @map("plan_version")
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId])
+  @@index([tenantId, status, createdAt])
+  @@map("plan_change_requests")
+}

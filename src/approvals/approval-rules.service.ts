@@ -1,3 +1,4 @@
+import { isCoreApprovalEntity } from '../planning/planning-defaults.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -279,7 +280,11 @@ export class ApprovalRulesService implements OnModuleInit {
       });
     }
     const issues: { path: string; code: string; params?: Record<string, unknown> }[] = [];
-    if (!(await tx.dynamicEntity.findFirst({ where: { key: entityKey }, select: { id: true } }))) {
+    // Phase 8: core objects (plans, plan changes, …) are routed by the engine without a dynamic entity
+    if (
+      !isCoreApprovalEntity(entityKey) &&
+      !(await tx.dynamicEntity.findFirst({ where: { key: entityKey }, select: { id: true } }))
+    ) {
       issues.push({ path: 'entityKey', code: 'ENTITY_NOT_FOUND', params: { entity: entityKey } });
     }
     if (d.condition !== undefined) issues.push(...checkLogic(d.condition, 'definition.condition'));

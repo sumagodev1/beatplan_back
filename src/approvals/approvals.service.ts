@@ -106,8 +106,24 @@ const EMPTY_LABELS: ReqLabels = {
   ruleLabels: {},
 };
 
+/**
+ * Phase 8: a core object (plan, plan change, …) routed by the engine. `decided` runs in the deciding transaction
+ * instead of the workflow runtime's resolveApproval (there is no entity record).
+ */
+export type CoreApprovalHandler = {
+  decided(
+    tx: Tx,
+    req: ApprovalRequest,
+    outcome: Decision,
+    actorUserId: string | null,
+    comment: string | null,
+  ): Promise<void>;
+};
+
 @Injectable()
 export class ApprovalsService implements OnModuleInit {
+  private readonly core = new Map<string, CoreApprovalHandler>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -129,6 +145,28 @@ export class ApprovalsService implements OnModuleInit {
     });
     // Deactivation / exit / transfer of a person: their pending steps are re-routed in the same transaction.
     this.lifecycle?.on((tx, e) => this.rerouteForUser(tx, e.userId, e.change));
+  }
+
+  /** Phase 8: registers the decision handler of a core object (entity key of CORE_APPROVAL_ENTITIES). */
+  registerCore(entityKey: string, handler: CoreApprovalHandler): void {
+    this.core.set(entityKey, handler);
+  }
+
+  /**
+   * Phase 8: raises an approval request for a core object when an ACTIVE rule matches (approvals module on); null
+   * otherwise (the caller applies its own fallback: manual approval by a permission holder). Refuses with 409
+   * NO_APPROVER like entity records.
+   */
+  requestCore(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
+    return this.createRequest(tx, ctx);
+  }
+
+  /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */
+  async cancelCore(tx: Tx, requestId: string, actorUserId: string | null, comment: string | null): Promise<void> {
+    const req = await tx.approvalRequest.findFirst({ where: { id: requestId, status: 'PENDING' } });
+    if (!req) return;
+    await this.log(tx, req, 'CANCEL', actorUserId, comment, null, {});
+    await this.finish(tx, req, 'CANCELLED', actorUserId, comment, true);
   }
 
   /** Is the approvals module enabled for the organization of `tx` (rules are inert when it is off, M6)? */
@@ -524,7 +562,15 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /** Final decision: steps / approvers closed, request decided (version + 1), workflow moved, audit + outbox. */
-  private async finish(tx: Tx, req: ApprovalRequest, status: Decision, actor: string | null, comment: string | null) {
+  private async finish(
+    tx: Tx,
+    req: ApprovalRequest,
+    status: Decision,
+    actor: string | null,
+    comment: string | null,
+    /** the core object itself cancelled the request: do not call its handler back */
+    quiet = false,
+  ) {
     const now = new Date();
     await tx.approvalStep.updateMany({
       where: { requestId: req.id, status: { in: ['PENDING', 'WAITING'] } },
@@ -538,7 +584,10 @@ export class ApprovalsService implements OnModuleInit {
       where: { id: req.id },
       data: { status, decidedAt: now, version: { increment: 1 }, updatedAt: now },
     });
-    await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
+    const core = this.core.get(req.entityKey);
+    if (core) {
+      if (!quiet) await core.decided(tx, saved, status, actor, comment);
+    } else await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
     await this.audit.record(tx, {
       tenantId: req.tenantId,
       actorUserId: actor,
@@ -829,7 +878,7 @@ export class ApprovalsService implements OnModuleInit {
       );
       const dataSource: 'LIVE' | 'SNAPSHOT' | 'HIDDEN' = !participant
         ? 'HIDDEN'
-        : r.status === 'PENDING' && (r.requesterUserId === auth.userId || pendingApprover)
+        : record && r.status === 'PENDING' && (r.requesterUserId === auth.userId || pendingApprover)
           ? 'LIVE'
           : 'SNAPSHOT';
       const shownVersion =

@@ -1,0 +1,1054 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { z } from 'zod';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
+import type {
+  WorkPlanCreateRequest,
+  PlanItemInput,
+  PlanItemPatch,
+  PlanItemsAddRequest,
+  PlanItemsRemoveRequest,
+  PlanItemsUpdateRequest,
+  PlansQuery,
+  PlanSequenceRequest,
+  PlanTransitionRequest,
+  WorkPlanUpdateRequest,
+} from '../contracts/planning.js';
+import { ApprovalsService } from '../approvals/approvals.service.js';
+import { customerActiveSql, onUsersBeatSql } from '../beats/beat-records.js';
+import { CustomFieldsService } from '../entities/custom-fields.service.js';
+import { Prisma, type ApprovalRequest, type Plan, type PlanItem } from '../generated/prisma/client.js';
+import { REPORTING_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { itemShapeIssues, loadIssues, periodBounds, type DayLoad, type PeriodKind } from './period-math.js';
+import { PeriodsService, periodView } from './periods.service.js';
+import { masterIssues } from './planning-masters.js';
+import {
+  type Authz,
+  PLAN_WORKFLOW_KEY,
+  planNotFound,
+  type PlanCtx,
+  PlanStore,
+  type PlanWithPeriod,
+  versionConflict,
+} from './plan-store.js';
+
+type In<T extends z.ZodType> = z.output<T>;
+type ItemIn = In<typeof PlanItemInput>;
+type ItemPatch = In<typeof PlanItemPatch>;
+type Spec = Awaited<ReturnType<PlanStore['spec']>>['spec'];
+
+const lab = (j: unknown): Record<string, string> =>
+  j && typeof j === 'object'
+    ? Object.fromEntries(Object.entries(j).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
+const day = (d: Date | null) => (d ? dateToDay(d) : null);
+const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
+  MONTH: ['COMMITMENT', 'ACTIVITY'],
+  WEEK: ['VISIT', 'ACTIVITY'],
+  DAY: ['VISIT', 'ACTIVITY'],
+};
+/** Item states that still count as planned work (capacity, duplicates, commitments). */
+export const LIVE_ITEM_STATES = ['PLANNED', 'EXECUTED', 'MISSED', 'PENDING'];
+
+/** Origin (carry-forward / reassign history) provider: registered by the exceptions module (PHASE8 §5). */
+export type OriginProvider = (tx: Tx, items: PlanItem[]) => Promise<Map<string, unknown>>;
+/** Runs after a plan entered a state (daily publish → visits, week start, …). */
+export type PlanStateListener = (tx: Tx, c: PlanCtx | null, plan: PlanWithPeriod, action: string) => Promise<void>;
+/** Fills a newly created plan (weekly generation, module 2). */
+export type PlanGenerator = (tx: Tx, c: PlanCtx, plan: PlanWithPeriod) => Promise<number>;
+
+/**
+ * Plans (PHASE8_CONTRACT §2 / §11.1): monthly node plans (commitments + activities), weekly and daily employee plans.
+ * Status = the published `plan` workflow; approvals through the approval engine (rule on entity `plan`, action
+ * `submit`): APPROVED → `approve`, REJECTED / RETURNED → `reject`, CANCELLED → `withdraw`. Without a matching rule
+ * (or with the approvals module off) a holder of plan.record.approve in scope approves; when the owner's policy
+ * `beat.approvalRequired` is false a submit approves at once. Every change: optimistic version, plan_versions
+ * snapshot, audit, outbox.
+ */
+@Injectable()
+export class PlansService implements OnModuleInit {
+  private origin: OriginProvider | null = null;
+  private readonly listeners: PlanStateListener[] = [];
+  private generator: PlanGenerator | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    readonly store: PlanStore,
+    private readonly periods: PeriodsService,
+    private readonly approvals: ApprovalsService,
+    private readonly customFields: CustomFieldsService,
+  ) {}
+
+  onModuleInit(): void {
+    this.approvals.registerCore('plan', {
+      decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
+    });
+  }
+
+  setOriginProvider(p: OriginProvider): void {
+    this.origin = p;
+  }
+  onState(l: PlanStateListener): void {
+    this.listeners.push(l);
+  }
+  setGenerator(g: PlanGenerator): void {
+    this.generator = g;
+  }
+  /** Tells the state listeners (daily publish → visits, …) that `action` ran on the plan. */
+  async notify(tx: Tx, c: PlanCtx | null, plan: PlanWithPeriod, action: string): Promise<void> {
+    for (const l of this.listeners) await l(tx, c, plan, action);
+  }
+
+  // ───────────────────────────── reads ─────────────────────────────
+
+  async list(auth: AuthContext, q: In<typeof PlansQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planView);
+      const conds: Prisma.Sql[] = [Prisma.sql`p.deleted_at IS NULL`, this.store.planSql(c)];
+      if (q.kind) conds.push(Prisma.sql`p.kind = ${q.kind}`);
+      if (q.periodId) conds.push(Prisma.sql`p.period_id = ${q.periodId}::uuid`);
+      if (q.status) conds.push(Prisma.sql`p.status = ${q.status}`);
+      if (q.ownerUserId) conds.push(Prisma.sql`p.owner_user_id = ${q.ownerUserId}::uuid`);
+      if (q.nodeId) conds.push(Prisma.sql`p.node_id = ${q.nodeId}::uuid`);
+      if (q.from) conds.push(Prisma.sql`pp.end_date >= ${q.from}::date`);
+      if (q.to) conds.push(Prisma.sql`pp.start_date <= ${q.to}::date`);
+      if (q.q) {
+        const like = `%${q.q.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+        conds.push(Prisma.sql`(p.title ILIKE ${like} OR EXISTS (SELECT 1 FROM users u WHERE u.id = p.owner_user_id
+          AND u.full_name ILIKE ${like}))`);
+      }
+      const where = Prisma.join(conds, ' AND ');
+      const [count] = await tx.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM plans p JOIN planning_periods pp ON pp.id = p.period_id WHERE ${where}`;
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id WHERE ${where}
+         ORDER BY pp.start_date DESC, p.kind, p.created_at DESC, p.id
+         LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+      const plans = await this.withPeriods(tx, ids.map((r) => r.id));
+      return { items: await this.rows(tx, c, plans), total: Number(count?.n ?? 0) };
+    });
+  }
+
+  async detail(auth: AuthContext, authz: Authz, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planView);
+      return this.detailOf(tx, c, authz, await this.store.load(tx, c, id));
+    });
+  }
+
+  async withPeriods(tx: Tx, ids: string[]): Promise<PlanWithPeriod[]> {
+    if (!ids.length) return [];
+    const plans = await tx.plan.findMany({ where: { id: { in: ids } } });
+    const periods = await tx.planningPeriod.findMany({ where: { id: { in: [...new Set(plans.map((p) => p.periodId))] } } });
+    const per = new Map(periods.map((p) => [p.id, p]));
+    const byId = new Map(plans.map((p) => [p.id, { ...p, period: per.get(p.periodId)! }]));
+    return ids.map((i) => byId.get(i)!).filter(Boolean);
+  }
+
+  async rows(tx: Tx, c: PlanCtx, plans: PlanWithPeriod[]) {
+    if (!plans.length) return [];
+    const ids = plans.map((p) => p.id);
+    const [counts, users, nodes] = await Promise.all([
+      tx.$queryRaw<{ plan_id: string; n: number; v: number }[]>`
+        SELECT plan_id::text, count(*)::int AS n, count(*) FILTER (WHERE item_type = 'VISIT')::int AS v
+          FROM plan_items WHERE plan_id = ANY(${ids}::uuid[]) AND deleted_at IS NULL GROUP BY plan_id`,
+      tx.user.findMany({
+        where: { id: { in: plans.map((p) => p.ownerUserId).filter((x): x is string => !!x) } },
+        select: { id: true, name: true },
+      }),
+      tx.hierarchyNode.findMany({
+        where: { id: { in: plans.map((p) => p.nodeId).filter((x): x is string => !!x) } },
+        select: { id: true, name: true },
+      }),
+    ]);
+    const count = new Map(counts.map((r) => [r.plan_id, r]));
+    const uname = new Map(users.map((u) => [u.id, u.name]));
+    const nname = new Map(nodes.map((n) => [n.id, n.name]));
+    const out = [];
+    for (const p of plans) {
+      const { spec } = await this.store.spec(tx, c.tenantId, p.workflowVersion);
+      const st = spec.states.find((s) => s.code === p.status);
+      const lock = this.store.lockState(c, p, spec);
+      out.push({
+        id: p.id,
+        kind: p.kind as PeriodKind,
+        periodId: p.periodId,
+        periodStart: dateToDay(p.period.startDate),
+        periodEnd: dateToDay(p.period.endDate),
+        nodeId: p.nodeId,
+        nodeName: p.nodeId ? (nname.get(p.nodeId) ?? null) : null,
+        ownerUserId: p.ownerUserId,
+        ownerName: p.ownerUserId ? (uname.get(p.ownerUserId) ?? null) : null,
+        parentPlanId: p.parentPlanId,
+        title: p.title,
+        status: p.status,
+        statusLabels: lab(st?.labels),
+        statusCategory: st?.category ?? 'OPEN',
+        workflowVersion: p.workflowVersion,
+        locked: lock.locked,
+        lockedReason: lock.reason,
+        itemCount: count.get(p.id)?.n ?? 0,
+        visitCount: count.get(p.id)?.v ?? 0,
+        submittedAt: p.submittedAt?.toISOString() ?? null,
+        approvedAt: p.approvedAt?.toISOString() ?? null,
+        publishedAt: p.publishedAt?.toISOString() ?? null,
+        approvalRequestId: p.approvalRequestId,
+        pendingApproval: !!p.approvalRequestId,
+        version: p.version,
+        createdAt: p.createdAt.toISOString(),
+        updatedAt: p.updatedAt.toISOString(),
+      });
+    }
+    return out;
+  }
+
+  /** Item rows of plans (live only) mapped to the PlanItem contract. */
+  async itemViews(tx: Tx, planIds: string[], where: Prisma.Sql = Prisma.empty) {
+    if (!planIds.length) return [];
+    const rows = await tx.$queryRaw<
+      (PlanItem & {
+        user_name: string | null;
+        customer_code: string | null;
+        customer_name: string | null;
+        customer_lat: number | null;
+        customer_lng: number | null;
+        beat_code: string | null;
+        visit_status: string | null;
+      })[]
+    >`SELECT i.id, i.plan_id AS "planId", i.item_type AS "itemType", i.user_id AS "userId", i.customer_id AS "customerId",
+             i.beat_id AS "beatId", i.date, i.end_date AS "endDate", i.sequence, i.time_from AS "timeFrom",
+             i.time_to AS "timeTo", i.purpose, i.priority, i.expected_outcome AS "expectedOutcome",
+             i.task_ref AS "taskRef", i.target_ref AS "targetRef", i.metric_code AS "metricCode", i.value, i.title,
+             i.source, i.origin_item_id AS "originItemId", i.source_item_id AS "sourceItemId", i.state,
+             i.visit_id AS "visitId", i.version, i.tenant_id AS "tenantId", i.created_at AS "createdAt",
+             u.full_name AS user_name, cu.code AS customer_code, cu.name AS customer_name, cu.lat AS customer_lat,
+             cu.lng AS customer_lng, b.code AS beat_code, v.status AS visit_status
+        FROM plan_items i
+        LEFT JOIN users u ON u.id = i.user_id
+        LEFT JOIN customers cu ON cu.id = i.customer_id
+        LEFT JOIN beats b ON b.id = i.beat_id
+        LEFT JOIN visits v ON v.id = i.visit_id
+       WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.deleted_at IS NULL ${where}
+       ORDER BY i.item_type <> 'COMMITMENT', i.item_type = 'VISIT', i.date NULLS FIRST, i.sequence NULLS LAST, i.created_at, i.id`;
+    const origins = this.origin ? await this.origin(tx, rows) : new Map<string, unknown>();
+    return rows.map((i) => ({
+      id: i.id,
+      planId: i.planId,
+      itemType: i.itemType as 'VISIT' | 'COMMITMENT' | 'ACTIVITY',
+      userId: i.userId,
+      userName: i.user_name,
+      customerId: i.customerId,
+      customerCode: i.customer_code,
+      customerName: i.customer_name,
+      customerLat: i.customer_lat == null ? null : Number(i.customer_lat),
+      customerLng: i.customer_lng == null ? null : Number(i.customer_lng),
+      beatId: i.beatId,
+      beatCode: i.beat_code,
+      date: day(i.date),
+      endDate: day(i.endDate),
+      sequence: i.sequence,
+      timeFrom: i.timeFrom,
+      timeTo: i.timeTo,
+      purposeCode: i.purpose,
+      priorityCode: i.priority,
+      expectedOutcome: i.expectedOutcome,
+      taskRef: i.taskRef,
+      targetRef: i.targetRef,
+      metricCode: i.metricCode,
+      value: i.value == null ? null : Number(i.value),
+      title: i.title,
+      source: i.source as never,
+      originItemId: i.originItemId,
+      sourceItemId: i.sourceItemId,
+      state: i.state as never,
+      visitId: i.visitId,
+      visitStatus: i.visit_status,
+      origin: (origins.get(i.id) ?? null) as never,
+      version: i.version,
+    }));
+  }
+
+  async detailOf(tx: Tx, c: PlanCtx, authz: Authz | null, plan: PlanWithPeriod) {
+    const [row] = await this.rows(tx, c, [plan]);
+    const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
+    const lock = this.store.lockState(c, plan, spec);
+    const items = await this.itemViews(tx, [plan.id]);
+    const versions = await this.versionEntries(tx, plan.id);
+    const changes = await this.changeRows(tx, { planId: plan.id });
+    return {
+      ...row!,
+      notes: plan.notes,
+      customData: (plan.customData ?? {}) as Record<string, unknown>,
+      items,
+      actions: authz ? await this.actionsFor(c, authz, plan, spec) : [],
+      editable: lock.editable,
+      changeRequests: changes,
+      versions,
+    };
+  }
+
+  /** Workflow actions from the current state the caller holds a permission for (approve / reject only without a request). */
+  private async actionsFor(c: PlanCtx, authz: Authz, plan: Plan, spec: Spec) {
+    const out = [];
+    for (const t of spec.transitions.filter((x) => x.from === plan.status)) {
+      if (plan.approvalRequestId && (t.action === 'approve' || t.action === 'reject')) continue;
+      if (t.permissions?.length && !(await this.store.passing(c.auth, authz, t.permissions)).length) continue;
+      out.push({ action: t.action, to: t.to, labels: lab(t.labels), reasonRequired: !!t.reasonRequired });
+    }
+    return out;
+  }
+
+  async versionEntries(tx: Tx, planId: string) {
+    const rows = await tx.planVersion.findMany({ where: { planId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    const users = await tx.user.findMany({
+      where: { id: { in: [...new Set(rows.map((r) => r.actorUserId).filter((x): x is string => !!x))] } },
+      select: { id: true, name: true },
+    });
+    const name = new Map(users.map((u) => [u.id, u.name]));
+    return rows.map((r) => ({
+      version: r.version,
+      action: r.action,
+      status: r.status,
+      reason: r.reason,
+      actorUserId: r.actorUserId,
+      actorName: r.actorUserId ? (name.get(r.actorUserId) ?? null) : null,
+      at: r.createdAt.toISOString(),
+      itemCount: Array.isArray((r.snapshot as { items?: unknown[] })?.items)
+        ? (r.snapshot as { items: unknown[] }).items.length
+        : 0,
+    }));
+  }
+
+  async versions(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planView);
+      await this.store.load(tx, c, id);
+      return this.versionEntries(tx, id);
+    });
+  }
+
+  async version(auth: AuthContext, id: string, version: number) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planView);
+      await this.store.load(tx, c, id);
+      const all = await this.versionEntries(tx, id);
+      const hit = all.find((v) => v.version === version);
+      const row = await tx.planVersion.findFirst({ where: { planId: id, version }, orderBy: { createdAt: 'desc' } });
+      if (!hit || !row) throw new AppError('NOT_FOUND', 'Plan version not found');
+      return { ...hit, snapshot: (row.snapshot ?? {}) as Record<string, unknown> };
+    });
+  }
+
+  /** Change requests (rows) of a plan / the caller's scope — implemented in PlanChangesService (registered). */
+  changeRows: (tx: Tx, f: { planId?: string }) => Promise<unknown[]> = () => Promise.resolve([]);
+
+  /** GET /mobile/plans — the caller's weekly and daily plan covering `date` (default today), items with history. */
+  async mine(auth: AuthContext, date?: IsoDay) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = { ...(await this.store.ctx(tx, auth, PERM.planView)), visible: { scope: 'OWN' as const, actorId: auth.userId } };
+      const d = date ?? c.today;
+      const [week, dayPlan] = await Promise.all([
+        this.planOf(tx, auth.userId, 'WEEK', d),
+        this.planOf(tx, auth.userId, 'DAY', d),
+      ]);
+      return {
+        date: d,
+        week: week ? await this.detailOf(tx, c, null, week) : null,
+        day: dayPlan ? await this.detailOf(tx, c, null, dayPlan) : null,
+      };
+    });
+  }
+
+  // ───────────────────────────── create / edit ─────────────────────────────
+
+  async create(auth: AuthContext, authz: Authz, input: In<typeof WorkPlanCreateRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planCreate);
+        const plan = await this.createIn(tx, c, input);
+        return this.detailOf(tx, c, authz, plan);
+      },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  /** Creates a plan (+ items / generation) inside a transaction. */
+  async createIn(
+    tx: Tx,
+    c: PlanCtx,
+    input: In<typeof WorkPlanCreateRequest>,
+    opts: { source?: string; skipOwnerPolicy?: boolean } = {},
+  ): Promise<PlanWithPeriod> {
+    const kind = input.kind;
+    const issues: FieldIssue[] = [];
+    if (kind === 'MONTH' && !input.nodeId && !input.ownerUserId)
+      issues.push({ path: 'nodeId', code: 'REQUIRED' });
+    if (kind !== 'MONTH' && !input.ownerUserId) issues.push({ path: 'ownerUserId', code: 'REQUIRED' });
+    if (input.nodeId && input.ownerUserId) issues.push({ path: 'nodeId', code: 'EITHER_NODE_OR_OWNER' });
+    if (!input.periodId && !input.date) issues.push({ path: 'date', code: 'REQUIRED' });
+    if (issues.length) throw invalid('Invalid plan', issues);
+    // Period
+    let period;
+    if (input.periodId) {
+      period = await tx.planningPeriod.findFirst({ where: { id: input.periodId } });
+      if (!period) throw invalid('Unknown period', [{ path: 'periodId', code: 'NOT_FOUND' }]);
+      if (period.kind !== kind) throw invalid('Period kind differs', [{ path: 'periodId', code: 'KIND_MISMATCH' }]);
+    } else {
+      period = await this.periods.ensure(tx, c.tenantId, kind, input.date!, c.settings.weekStart);
+    }
+    if (period.status === 'CLOSED') throw new AppError('CONFLICT', 'This period is closed', { reason: 'PERIOD_CLOSED' });
+    if (dateToDay(period.endDate) < c.today)
+      throw invalid('The period has ended', [{ path: input.periodId ? 'periodId' : 'date', code: 'PAST_PERIOD' }]);
+    // Owner / node in scope
+    if (input.ownerUserId) {
+      const u = await tx.user.findFirst({ where: { id: input.ownerUserId }, select: { id: true } });
+      if (!u) throw new AppError('NOT_FOUND', 'Employee not found');
+      await this.store.scope.assertVisible(tx, c.visible, input.ownerUserId, 'Employee');
+      if (!opts.skipOwnerPolicy && input.ownerUserId === c.actorId && c.visible.scope === 'OWN' && kind === 'WEEK') {
+        const pol = await this.store.policyOf(tx, c.tenantId, c.actorId);
+        if (!pol.employeeCreatesWeeklyPlan)
+          throw new AppError('FORBIDDEN', 'Your organization lets managers create weekly plans', {
+            reason: 'POLICY_EMPLOYEE_PLAN_OFF',
+            policy: 'planning.employeeCreatesWeeklyPlan',
+          });
+      }
+    }
+    if (input.nodeId) {
+      const n = await tx.hierarchyNode.findFirst({ where: { id: input.nodeId, deletedAt: null }, select: { treeKey: true } });
+      if (!n || n.treeKey !== REPORTING_TREE) throw new AppError('NOT_FOUND', 'Node not found');
+      await this.store.scope.assertNodeVisible(tx, c.visible, REPORTING_TREE, input.nodeId);
+    }
+    // One live plan per (period, owner | node): serialized by an advisory lock
+    const who = input.ownerUserId ?? input.nodeId!;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`plan:${c.tenantId}:${period.id}:${who}`}))`;
+    const { version, spec } = await this.store.spec(tx, c.tenantId);
+    const cancelled = spec.states.filter((s) => s.category === 'CANCELLED').map((s) => s.code);
+    const dup = await tx.plan.findFirst({
+      where: {
+        periodId: period.id,
+        deletedAt: null,
+        status: { notIn: cancelled },
+        ...(input.ownerUserId ? { ownerUserId: input.ownerUserId, nodeId: null } : { nodeId: input.nodeId }),
+      },
+      select: { id: true },
+    });
+    if (dup) throw new AppError('DUPLICATE', 'A plan for this period exists', { existingId: dup.id, reason: 'PLAN_EXISTS' });
+    // Daily plans hang under the owner's weekly plan of that week
+    let parentPlanId: string | null = null;
+    if (kind === 'DAY' && input.ownerUserId) {
+      const w = await tx.$queryRaw<{ id: string }[]>`
+        SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.owner_user_id = ${input.ownerUserId}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL
+           AND NOT (p.status = ANY(${cancelled}::text[]))
+           AND pp.start_date <= ${dateToDay(period.startDate)}::date AND pp.end_date >= ${dateToDay(period.startDate)}::date
+         ORDER BY p.created_at DESC LIMIT 1`;
+      parentPlanId = w[0]?.id ?? null;
+    }
+    const customData = await this.customFields.prepare(tx, c.tenantId, 'plan', input.customData, {});
+    const initial = (spec.states.find((s) => s.initial) ?? spec.states[0]!).code;
+    const created = await tx.plan.create({
+      data: {
+        tenantId: c.tenantId,
+        periodId: period.id,
+        kind,
+        nodeId: input.nodeId ?? null,
+        ownerUserId: input.ownerUserId ?? null,
+        parentPlanId,
+        title: input.title ?? '',
+        status: initial,
+        workflowVersion: version,
+        notes: input.notes ?? null,
+        customData: customData as Prisma.InputJsonValue,
+        createdBy: c.actorId,
+        updatedBy: c.actorId,
+      },
+    });
+    let plan: PlanWithPeriod = { ...created, period };
+    if (input.items?.length) await this.addItemsIn(tx, c, plan, input.items, opts.source ?? 'MANUAL');
+    let generated = 0;
+    if (input.generate && this.generator) generated = await this.generator(tx, c, plan);
+    plan = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period };
+    await this.store.trail(tx, c.actorId, plan, 'CREATED', null, null, {
+      items: input.items?.length ?? 0,
+      generated,
+    });
+    return plan;
+  }
+
+  async update(auth: AuthContext, authz: Authz, id: string, input: In<typeof WorkPlanUpdateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planEdit);
+      const plan = await this.store.load(tx, c, id, true);
+      if (plan.version !== input.version) throw versionConflict(plan.version);
+      await this.assertEditable(tx, c, plan);
+      const data: Prisma.PlanUncheckedUpdateManyInput = { updatedBy: c.actorId };
+      if (input.title !== undefined) data.title = input.title;
+      if (input.notes !== undefined) data.notes = input.notes;
+      if (input.customData !== undefined)
+        data.customData = (await this.customFields.prepare(
+          tx,
+          c.tenantId,
+          'plan',
+          input.customData,
+          (plan.customData ?? {}) as Record<string, unknown>,
+        )) as Prisma.InputJsonValue;
+      const saved = await this.store.bump(tx, plan, input.version, data);
+      await this.store.trail(tx, c.actorId, saved, 'EDITED', input.reason ?? null, {
+        title: plan.title,
+        notes: plan.notes,
+      });
+      return this.detailOf(tx, c, authz, { ...saved, period: plan.period });
+    });
+  }
+
+  async assertEditable(tx: Tx, c: PlanCtx, plan: PlanWithPeriod): Promise<void> {
+    const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
+    const lock = this.store.lockState(c, plan, spec);
+    if (!lock.editable)
+      throw new AppError('CONFLICT', 'This plan is locked. Send a change request instead.', {
+        reason: 'PLAN_LOCKED',
+        lockedReason: lock.reason,
+      });
+  }
+
+  async addItems(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanItemsAddRequest>) {
+    return this.itemsChange(auth, authz, id, input.version, 'ITEMS_ADDED', input.reason, (tx, c, plan) =>
+      this.addItemsIn(tx, c, plan, input.items, 'MANUAL'),
+    );
+  }
+
+  async updateItems(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanItemsUpdateRequest>) {
+    return this.itemsChange(auth, authz, id, input.version, 'ITEMS_UPDATED', input.reason, (tx, c, plan) =>
+      this.updateItemsIn(tx, c, plan, input.items),
+    );
+  }
+
+  async removeItems(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanItemsRemoveRequest>) {
+    return this.itemsChange(auth, authz, id, input.version, 'ITEMS_REMOVED', input.reason, (tx, c, plan) =>
+      this.removeItemsIn(tx, c, plan, input.itemIds),
+    );
+  }
+
+  async sequence(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanSequenceRequest>) {
+    return this.itemsChange(auth, authz, id, input.version, 'SEQUENCED', null, (tx, c, plan) =>
+      this.sequenceIn(tx, plan, input.date, input.itemIds),
+    );
+  }
+
+  private async itemsChange(
+    auth: AuthContext,
+    authz: Authz,
+    id: string,
+    version: number,
+    action: string,
+    reason: string | null | undefined,
+    fn: (tx: Tx, c: PlanCtx, plan: PlanWithPeriod) => Promise<unknown>,
+  ) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planEdit);
+        const plan = await this.store.load(tx, c, id, true);
+        if (plan.version !== version) throw versionConflict(plan.version);
+        await this.assertEditable(tx, c, plan);
+        await fn(tx, c, plan);
+        const saved = await this.store.bump(tx, plan, version, { updatedBy: c.actorId });
+        await this.store.trail(tx, c.actorId, saved, action, reason ?? null);
+        return this.detailOf(tx, c, authz, { ...saved, period: plan.period });
+      },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  /**
+   * Validates items against the plan (shape, period, masters, customers active + reachable for the owner) and the
+   * resulting load (capacity per day, duplicates). `existing` = items that stay. Throws 400 with item paths.
+   */
+  async checkItems(
+    tx: Tx,
+    c: PlanCtx,
+    plan: PlanWithPeriod,
+    items: { input: ItemIn & { id?: string }; path: string }[],
+    opts: { skipLoad?: boolean } = {},
+  ): Promise<void> {
+    const kind = plan.kind as PeriodKind;
+    const start = dateToDay(plan.period.startDate);
+    const end = dateToDay(plan.period.endDate);
+    const issues: FieldIssue[] = [];
+    issues.push(
+      ...itemShapeIssues(
+        items.map((i) => i.input),
+        { kind, start, end },
+        (n) => items[n]!.path,
+      ),
+    );
+    items.forEach((i) => {
+      if (!ITEM_KINDS_BY_PLAN[kind].includes(i.input.itemType))
+        issues.push({ path: `${i.path}.itemType`, code: 'NOT_ALLOWED', params: { planKind: kind } });
+    });
+    issues.push(
+      ...(await masterIssues(
+        tx,
+        items.flatMap((i) => [
+          { list: 'visit_purpose', code: i.input.purposeCode, path: `${i.path}.purposeCode` },
+          { list: 'priority', code: i.input.priorityCode, path: `${i.path}.priorityCode` },
+          { list: 'target_type', code: i.input.metricCode, path: `${i.path}.metricCode` },
+        ]),
+      )),
+    );
+    // Customers: live, active status, and reachable for the owner (assigned, on their beat that day, or in the
+    // actor's customer scope)
+    const owner = plan.ownerUserId;
+    const custVisible = this.store.scope.visible(c.auth, [PERM.customerView, PERM.planEdit, PERM.planCreate], 'any');
+    for (const i of items) {
+      const cid = i.input.customerId;
+      if (!cid) continue;
+      const d = i.input.date ?? start;
+      const [row] = await tx.$queryRaw<{ active: boolean; reach: boolean }[]>`
+        SELECT ${customerActiveSql(Prisma.sql`c`)} AS active,
+               (${this.store.scope.customerSql(custVisible, 'c')}
+                ${owner ? Prisma.sql`OR c.assigned_user_id = ${owner}::uuid OR ${onUsersBeatSql(Prisma.sql`c.id`, owner, d)}` : Prisma.empty}) AS reach
+          FROM customers c WHERE c.id = ${cid}::uuid AND c.deleted_at IS NULL`;
+      if (!row || !row.reach) issues.push({ path: `${i.path}.customerId`, code: 'NOT_FOUND' });
+      else if (!row.active) issues.push({ path: `${i.path}.customerId`, code: 'INACTIVE' });
+    }
+    for (const i of items) {
+      if (!i.input.beatId) continue;
+      const b = await tx.beat.findFirst({ where: { id: i.input.beatId, deletedAt: null }, select: { id: true } });
+      if (!b) issues.push({ path: `${i.path}.beatId`, code: 'NOT_FOUND' });
+    }
+    if (issues.length) throw invalid('Some plan items are invalid', issues);
+    if (opts.skipLoad || kind === 'MONTH') return;
+    await this.checkLoad(tx, c, plan);
+  }
+
+  /** Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction). */
+  async checkLoad(tx: Tx, c: PlanCtx, plan: Plan): Promise<void> {
+    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+    const visits = await tx.$queryRaw<{ date: Date; customer_id: string; user_id: string | null }[]>`
+      SELECT date, customer_id::text, user_id::text FROM plan_items
+       WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL AND item_type = 'VISIT'
+         AND state = ANY(${LIVE_ITEM_STATES}::text[]) AND customer_id IS NOT NULL AND date IS NOT NULL`;
+    const load = loadIssues(
+      visits.map((v): DayLoad => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id })),
+      { maxPerDay: Number(pol.maxVisitsPerDay), allowDuplicates: !!pol.allowDuplicateVisits },
+    );
+    const issues: FieldIssue[] = [
+      ...load.capacity.map((x) => ({
+        path: 'items',
+        code: 'CAPACITY_EXCEEDED',
+        params: { date: x.date, planned: x.planned, max: x.max, policy: 'planning.maxVisitsPerDay' },
+      })),
+      ...load.duplicates.map((x) => ({
+        path: 'items',
+        code: 'DUPLICATE_VISIT',
+        params: { date: x.date, customerId: x.customerId, policy: 'planning.allowDuplicateVisits' },
+      })),
+    ];
+    if (issues.length) throw invalid('The plan breaks the planning rules', issues);
+  }
+
+  /** Inserts items (sequence appended per day when absent); returns the new rows. */
+  async addItemsIn(
+    tx: Tx,
+    c: PlanCtx,
+    plan: PlanWithPeriod,
+    items: (ItemIn & { originItemId?: string | null; sourceItemId?: string | null; userId?: string | null })[],
+    source: string,
+    opts: { skipCheck?: boolean } = {},
+  ): Promise<PlanItem[]> {
+    const created: PlanItem[] = [];
+    for (const it of items) {
+      let seq = it.sequence ?? null;
+      if (it.itemType === 'VISIT' && seq == null && it.date) {
+        const [m] = await tx.$queryRaw<{ m: number | null }[]>`
+          SELECT max(sequence)::int AS m FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
+             AND date = ${it.date}::date AND item_type = 'VISIT'`;
+        seq = (m?.m ?? 0) + 1;
+      }
+      created.push(
+        await tx.planItem.create({
+          data: {
+            tenantId: c.tenantId,
+            planId: plan.id,
+            itemType: it.itemType,
+            userId: it.userId ?? plan.ownerUserId,
+            customerId: it.customerId ?? null,
+            beatId: it.beatId ?? null,
+            date: it.date ? dayToDate(it.date) : null,
+            endDate: it.endDate ? dayToDate(it.endDate) : null,
+            sequence: seq,
+            timeFrom: it.timeFrom ?? null,
+            timeTo: it.timeTo ?? null,
+            purpose: it.purposeCode ?? null,
+            priority: it.priorityCode ?? null,
+            expectedOutcome: it.expectedOutcome ?? null,
+            taskRef: it.taskRef ?? null,
+            targetRef: it.targetRef ?? null,
+            metricCode: it.metricCode ?? null,
+            value: it.value ?? null,
+            title: it.title ?? null,
+            source,
+            originItemId: it.originItemId ?? null,
+            sourceItemId: it.sourceItemId ?? null,
+            createdBy: c.actorId,
+          },
+        }),
+      );
+    }
+    if (!opts.skipCheck)
+      await this.checkItems(
+        tx,
+        c,
+        plan,
+        items.map((input, i) => ({ input, path: `items.${i}` })),
+      );
+    return created;
+  }
+
+  private mergeItem(i: PlanItem, patch: ItemPatch): ItemIn & { id: string } {
+    const pick = <T>(k: keyof ItemPatch, cur: T): T => (patch[k] !== undefined ? (patch[k] as T) : cur);
+    return {
+      id: i.id,
+      itemType: i.itemType as ItemIn['itemType'],
+      customerId: pick('customerId', i.customerId),
+      beatId: pick('beatId', i.beatId),
+      date: pick('date', day(i.date)),
+      endDate: pick('endDate', day(i.endDate)),
+      sequence: pick('sequence', i.sequence),
+      timeFrom: pick('timeFrom', i.timeFrom),
+      timeTo: pick('timeTo', i.timeTo),
+      purposeCode: pick('purposeCode', i.purpose),
+      priorityCode: pick('priorityCode', i.priority),
+      expectedOutcome: pick('expectedOutcome', i.expectedOutcome),
+      taskRef: pick('taskRef', i.taskRef),
+      targetRef: pick('targetRef', i.targetRef),
+      metricCode: pick('metricCode', i.metricCode),
+      value: pick('value', i.value == null ? null : Number(i.value)),
+      title: pick('title', i.title),
+    };
+  }
+
+  async updateItemsIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, updates: { id: string; patch: ItemPatch }[]) {
+    const ids = updates.map((u) => u.id);
+    const rows = await tx.planItem.findMany({ where: { id: { in: ids }, planId: plan.id, deletedAt: null } });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const missing = updates.map((u, i) => ({ u, i })).filter(({ u }) => !byId.has(u.id));
+    if (missing.length)
+      throw invalid(
+        'Unknown plan items',
+        missing.map(({ i }) => ({ path: `items.${i}.id`, code: 'NOT_FOUND' })),
+      );
+    const merged = updates.map((u, i) => ({ input: this.mergeItem(byId.get(u.id)!, u.patch), path: `items.${i}.patch` }));
+    for (const m of merged) {
+      const it = m.input;
+      await tx.planItem.update({
+        where: { id: it.id },
+        data: {
+          customerId: it.customerId ?? null,
+          beatId: it.beatId ?? null,
+          date: it.date ? dayToDate(it.date) : null,
+          endDate: it.endDate ? dayToDate(it.endDate) : null,
+          sequence: it.sequence ?? null,
+          timeFrom: it.timeFrom ?? null,
+          timeTo: it.timeTo ?? null,
+          purpose: it.purposeCode ?? null,
+          priority: it.priorityCode ?? null,
+          expectedOutcome: it.expectedOutcome ?? null,
+          taskRef: it.taskRef ?? null,
+          targetRef: it.targetRef ?? null,
+          metricCode: it.metricCode ?? null,
+          value: it.value ?? null,
+          title: it.title ?? null,
+          version: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+    }
+    await this.checkItems(tx, c, plan, merged);
+  }
+
+  async removeItemsIn(tx: Tx, _c: PlanCtx, plan: PlanWithPeriod, itemIds: string[]) {
+    const rows = await tx.planItem.findMany({ where: { id: { in: itemIds }, planId: plan.id, deletedAt: null } });
+    if (rows.length !== new Set(itemIds).size)
+      throw invalid('Unknown plan items', [{ path: 'itemIds', code: 'NOT_FOUND' }]);
+    const executed = rows.filter((r) => r.visitId);
+    if (executed.length)
+      throw new AppError('CONFLICT', 'Items with a visit cannot be removed; act on the visit instead', {
+        reason: 'ITEM_HAS_VISIT',
+        itemIds: executed.map((r) => r.id),
+      });
+    await tx.planItem.updateMany({
+      where: { id: { in: itemIds } },
+      data: { deletedAt: new Date(), state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
+    });
+  }
+
+  async sequenceIn(tx: Tx, plan: PlanWithPeriod, date: IsoDay, itemIds: string[]) {
+    const rows = await tx.planItem.findMany({
+      where: { planId: plan.id, deletedAt: null, itemType: 'VISIT', date: dayToDate(date) },
+      select: { id: true },
+    });
+    const have = new Set(rows.map((r) => r.id));
+    if (have.size !== itemIds.length || new Set(itemIds).size !== itemIds.length || itemIds.some((i) => !have.has(i)))
+      throw invalid('Send every visit of the day exactly once', [
+        { path: 'itemIds', code: 'INCOMPLETE', params: { expected: have.size } },
+      ]);
+    // two passes: avoid transient duplicates (no unique index, but keeps visits in step)
+    for (const [i, id] of itemIds.entries()) {
+      await tx.planItem.update({
+        where: { id },
+        data: { sequence: i + 1, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await tx.$executeRaw`UPDATE visits SET sequence = ${i + 1}, version = version + 1, updated_at = now()
+         WHERE id = (SELECT visit_id FROM plan_items WHERE id = ${id}::uuid) AND sequence IS DISTINCT FROM ${i + 1}`;
+    }
+  }
+
+  // ───────────────────────────── transitions / approvals ─────────────────────────────
+
+  async transition(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanTransitionRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        // Visibility: the plan in the scope of any plan permission; the transition permission's own scope below
+        const c = await this.store.ctx(tx, auth, [
+          PERM.planView,
+          PERM.planSubmit,
+          PERM.planApprove,
+          PERM.planPublish,
+          PERM.planEdit,
+          PERM.periodClose,
+        ]);
+        const plan = await this.store.load(tx, c, id, true);
+        if (plan.version !== input.version) throw versionConflict(plan.version);
+        const saved = await this.transitionIn(tx, c, authz, plan, input.action, input.comment ?? null);
+        return this.detailOf(tx, c, authz, saved);
+      },
+      { timeoutMs: 120_000 },
+    );
+  }
+
+  /**
+   * Runs a workflow action on a locked plan row. `authz` null = system (approval outcome, jobs): no permission check.
+   */
+  async transitionIn(
+    tx: Tx,
+    c: PlanCtx,
+    authz: Authz | null,
+    plan: PlanWithPeriod,
+    action: string,
+    comment: string | null,
+  ): Promise<PlanWithPeriod> {
+    const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
+    const t = spec.transitions.find((x) => x.from === plan.status && x.action === action);
+    if (!t)
+      throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
+        from: plan.status,
+        action,
+        allowed: spec.transitions.filter((x) => x.from === plan.status).map((x) => x.action),
+      });
+    if (authz) {
+      if (t.permissions?.length) {
+        const perms = await this.store.passing(c.auth, authz, t.permissions);
+        if (!perms.length)
+          throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+            permission: t.permissions[0],
+            anyOf: t.permissions,
+          });
+        // scope of the permission used (H4): the plan must be inside it
+        const v = this.store.scope.visible(c.auth, perms, 'any');
+        const [ok] = await tx.$queryRaw<{ ok: boolean }[]>`
+          SELECT ${this.store.planSql({ visible: v, actorId: c.actorId })} AS ok FROM plans p WHERE p.id = ${plan.id}::uuid`;
+        if (!ok?.ok) throw planNotFound();
+      }
+      if (plan.approvalRequestId && (action === 'approve' || action === 'reject'))
+        throw new AppError('CONFLICT', 'This plan waits in the approvals inbox', {
+          reason: 'APPROVAL_PENDING',
+          approvalRequestId: plan.approvalRequestId,
+        });
+      if ((action === 'approve' || action === 'reject') && plan.submittedBy === c.actorId)
+        throw new AppError('FORBIDDEN', 'You cannot decide your own plan', { reason: 'SELF_APPROVAL_FORBIDDEN' });
+    }
+    if (t.reasonRequired && !comment)
+      throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);
+    const now = new Date();
+    const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: c.actorId };
+    if (action === 'submit') {
+      if (plan.kind === 'WEEK') await this.checkWithinCommitments(tx, plan);
+      if (plan.kind !== 'MONTH') await this.checkLoad(tx, c, plan);
+      Object.assign(data, { submittedBy: c.actorId, submittedAt: now });
+    }
+    if (action === 'approve') Object.assign(data, { approvedBy: c.actorId, approvedAt: now, approvalRequestId: null });
+    if (action === 'reject' || action === 'withdraw') Object.assign(data, { approvalRequestId: null });
+    if (action === 'publish') Object.assign(data, { publishedBy: c.actorId, publishedAt: now, lockedAt: now });
+    if (action === 'cancel' && plan.approvalRequestId) {
+      await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
+      data.approvalRequestId = null;
+    }
+    if (action === 'withdraw' && plan.approvalRequestId && authz)
+      await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
+    let saved = await this.store.bump(tx, plan, plan.version, data);
+    await this.store.trail(tx, authz ? c.actorId : null, saved, action.toUpperCase(), comment, { status: plan.status });
+    let next: PlanWithPeriod = { ...saved, period: plan.period };
+    await this.notify(tx, c, next, action);
+    // After submit: the approval engine (rule on `plan`) or the owner's policy decides
+    if (action === 'submit') {
+      next = await this.afterSubmit(tx, c, next, comment);
+    }
+    saved = next;
+    return next;
+  }
+
+  /** submit → request on the approval engine; no rule + policy says no approval → approve at once (system). */
+  private async afterSubmit(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, comment: string | null): Promise<PlanWithPeriod> {
+    const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
+    const approve = spec.transitions.find((t) => t.from === plan.status && t.action === 'approve');
+    if (!approve) return plan;
+    const req = await this.approvals.requestCore(tx, {
+      auth: c.auth,
+      entityKey: 'plan',
+      record: this.asRecord(plan),
+      workflowKey: PLAN_WORKFLOW_KEY,
+      workflowVersion: plan.workflowVersion,
+      transition: spec.transitions.find((t) => t.action === 'submit' && t.to === plan.status) ?? approve,
+      comment,
+    });
+    if (req) {
+      const saved = await tx.plan.update({
+        where: { id: plan.id },
+        data: { approvalRequestId: req.requestId },
+      });
+      return { ...saved, period: plan.period };
+    }
+    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+    if (!pol.approvalRequired) return this.transitionIn(tx, c, null, plan, 'approve', 'AUTO_APPROVED');
+    return plan;
+  }
+
+  /** The plan as the approval engine sees a record (rule conditions read kind / counts / owner). */
+  private asRecord(plan: PlanWithPeriod) {
+    return {
+      id: plan.id,
+      version: plan.version - 1,
+      title: plan.title || `${plan.kind} ${dateToDay(plan.period.startDate)}`,
+      stateKey: plan.status,
+      data: {
+        kind: plan.kind,
+        periodStart: dateToDay(plan.period.startDate),
+        periodEnd: dateToDay(plan.period.endDate),
+        ownerUserId: plan.ownerUserId,
+        nodeId: plan.nodeId,
+      },
+      ownerUserId: plan.ownerUserId,
+      nodeId: plan.nodeId,
+      entityVersion: 0,
+    } as never;
+  }
+
+  /** Approval engine outcome of a plan request (deciding transaction). */
+  private async approvalDecided(
+    tx: Tx,
+    req: ApprovalRequest,
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ): Promise<void> {
+    const plan = await tx.plan.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
+    if (!plan) return;
+    await tx.$queryRaw`SELECT id FROM plans WHERE id = ${plan.id}::uuid FOR UPDATE`;
+    const period = await tx.planningPeriod.findUniqueOrThrow({ where: { id: plan.periodId } });
+    const c = await this.systemCtx(tx, plan.tenantId, actor ?? req.requesterUserId);
+    const action = outcome === 'APPROVED' ? 'approve' : outcome === 'CANCELLED' ? 'withdraw' : 'reject';
+    const { spec } = await this.store.spec(tx, plan.tenantId, plan.workflowVersion);
+    if (!spec.transitions.some((t) => t.from === plan.status && t.action === action)) {
+      await tx.plan.update({ where: { id: plan.id }, data: { approvalRequestId: null } });
+      return;
+    }
+    const fresh = { ...(await tx.plan.update({ where: { id: plan.id }, data: { approvalRequestId: null } })), period };
+    const moved = await this.transitionIn(tx, c, null, fresh, action, comment ?? (outcome === 'RETURNED' ? 'RETURNED' : null));
+    if (outcome === 'APPROVED' && actor)
+      await tx.plan.update({ where: { id: moved.id }, data: { approvedBy: actor } });
+  }
+
+  /** Context for system work (approval outcomes, jobs): ORG visibility, actor = the deciding person or null. */
+  async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
+    const auth = { tenantId, tenantCode: '', userId: actorId ?? '00000000-0000-0000-0000-000000000000', sessionId: '' };
+    const c = await this.store.ctx(tx, auth, PERM.planView);
+    return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
+  }
+
+  /**
+   * Weekly plans stay within approved monthly commitments (PHASE8 §2): for every COMMITMENT of a VISIT-counting target
+   * type (master target_type metadata kpiKey `completed_visits`) on an approved / running monthly plan of a node above
+   * the owner, the visits planned in that month by everyone under the node must not exceed it → 409 EXCEEDS_PARENT.
+   */
+  async checkWithinCommitments(tx: Tx, plan: PlanWithPeriod): Promise<void> {
+    if (!plan.ownerUserId) return;
+    const weekStart = dateToDay(plan.period.startDate);
+    const commitments = await tx.$queryRaw<
+      { node_id: string; metric_code: string; value: number; start_date: Date; end_date: Date }[]
+    >`SELECT mp.node_id::text, i.metric_code, i.value::float8 AS value, pp.start_date, pp.end_date
+        FROM plans mp JOIN planning_periods pp ON pp.id = mp.period_id
+        JOIN plan_items i ON i.plan_id = mp.id AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+        JOIN master_values mv ON mv.code = i.metric_code AND mv.deleted_at IS NULL
+        JOIN master_lists ml ON ml.id = mv.list_id AND ml.key = 'target_type' AND ml.deleted_at IS NULL
+        JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = mp.workflow_version
+       WHERE mp.kind = 'MONTH' AND mp.deleted_at IS NULL AND mp.node_id IS NOT NULL
+         AND mv.metadata ->> 'kpiKey' = 'completed_visits'
+         AND pp.start_date <= ${weekStart}::date AND pp.end_date >= ${weekStart}::date
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                      WHERE s ->> 'code' = mp.status AND s ->> 'category' = 'IN_PROGRESS')
+         AND mp.node_id IN (SELECT hc.ancestor_id FROM hierarchy_closure hc
+                              JOIN node_user_assignments a ON a.node_id = hc.descendant_id
+                             WHERE a.user_id = ${plan.ownerUserId}::uuid AND a.tree_key = ${REPORTING_TREE}
+                               AND a.is_primary AND ${validOn('a', weekStart)})`;
+    for (const cm of commitments) {
+      const [row] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM plan_items i JOIN plans p ON p.id = i.plan_id
+         WHERE p.kind = 'WEEK' AND p.deleted_at IS NULL AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+           AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
+           AND i.date BETWEEN ${cm.start_date}::date AND ${cm.end_date}::date
+           AND (p.id = ${plan.id}::uuid OR p.submitted_at IS NOT NULL)
+           AND p.owner_user_id IN (SELECT a.user_id FROM node_user_assignments a JOIN hierarchy_closure hc
+                                     ON hc.descendant_id = a.node_id
+                                   WHERE hc.ancestor_id = ${cm.node_id}::uuid AND a.tree_key = ${REPORTING_TREE}
+                                     AND a.is_primary AND ${validOn('a', weekStart)})`;
+      const planned = row?.n ?? 0;
+      if (planned > cm.value)
+        throw new AppError('EXCEEDS_PARENT', 'The plan goes beyond the approved monthly commitment', {
+          metricCode: cm.metric_code,
+          nodeId: cm.node_id,
+          parentValue: cm.value,
+          allocated: planned,
+          remaining: Math.max(0, cm.value - (planned - 0)),
+        });
+    }
+  }
+
+  // ───────────────────────────── helpers for other planning services ─────────────────────────────
+
+  /** Live plan of an owner for the period of `kind` containing `day` (not cancelled). */
+  async planOf(tx: Tx, ownerUserId: string, kind: PeriodKind, d: IsoDay): Promise<PlanWithPeriod | null> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+        JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = p.workflow_version
+       WHERE p.owner_user_id = ${ownerUserId}::uuid AND p.kind = ${kind} AND p.deleted_at IS NULL
+         AND pp.start_date <= ${d}::date AND pp.end_date >= ${d}::date
+         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                          WHERE s ->> 'code' = p.status AND s ->> 'category' = 'CANCELLED')
+       ORDER BY p.created_at DESC LIMIT 1`;
+    if (!rows[0]) return null;
+    return (await this.withPeriods(tx, [rows[0].id]))[0] ?? null;
+  }
+
+  periodBoundsFor(c: PlanCtx, kind: PeriodKind, d: IsoDay) {
+    return periodBounds(kind, d, c.settings.weekStart);
+  }
+
+  periodView = periodView;
+}

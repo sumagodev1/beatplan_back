@@ -1,0 +1,426 @@
+import { z } from 'zod';
+import { LanguageLabels } from './common.js';
+
+/**
+ * PHASE8_CONTRACT §1–§2 / §11.1 — planning periods, monthly / weekly / daily plans, plan items, plan versions, change
+ * requests. Plan statuses come from the published `plan` workflow (organization data); the ACTION keys of
+ * POST /admin/plans/:id/transitions are contract identifiers (submit, withdraw, approve, reject, reopen, publish, start,
+ * complete, cancel).
+ */
+const Reason = z.string().trim().min(1).max(500);
+const MasterCode = z.string().trim().min(1).max(64);
+const IsoDate = z.iso.date();
+const HhMm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM');
+const Version = z.number().int().min(1);
+
+export const PLANNING_PERIOD_KINDS = ['MONTH', 'WEEK', 'DAY'] as const;
+export const PlanningPeriodKind = z.enum(PLANNING_PERIOD_KINDS);
+/** Technical item kinds: a visit to a customer, a monthly commitment (target type + value), an activity / campaign. */
+export const PLAN_ITEM_TYPES = ['VISIT', 'COMMITMENT', 'ACTIVITY'] as const;
+/** Where an item came from (badges on web / mobile; history keeps `originItemId`). */
+export const PLAN_ITEM_SOURCES = [
+  'GENERATED',
+  'MANUAL',
+  'CARRY_FORWARD',
+  'PENDING',
+  'REASSIGNED',
+  'RESCHEDULED',
+  'RECURRENCE',
+  'TEMPLATE',
+  'COPY',
+  'DUE',
+] as const;
+/** What happened to the item (technical lifecycle; the visit itself follows the visit workflow). */
+export const PLAN_ITEM_STATES = [
+  'PLANNED',
+  'EXECUTED',
+  'MISSED',
+  'PENDING',
+  'CARRIED_FORWARD',
+  'REASSIGNED',
+  'RESCHEDULED',
+  'CANCELLED',
+] as const;
+
+// ───────────────────────────── periods ─────────────────────────────
+
+export const PlanningPeriod = z
+  .object({
+    id: z.uuid(),
+    kind: PlanningPeriodKind,
+    startDate: z.string(),
+    endDate: z.string(),
+    parentId: z.uuid().nullable(),
+    /** OPEN | CLOSED */
+    status: z.enum(['OPEN', 'CLOSED']),
+    /** e.g. 2026-12, 2026-W51, 2026-12-17 */
+    label: z.string(),
+    closedAt: z.string().nullable(),
+    closedBy: z.uuid().nullable(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'PlanningPeriod' });
+export const PlanningPeriodList = z.array(PlanningPeriod).meta({ id: 'PlanningPeriodList' });
+
+export const PeriodsQuery = z.object({
+  kind: PlanningPeriodKind.optional(),
+  /** periods ending on / after */
+  from: IsoDate.optional(),
+  /** periods starting on / before */
+  to: IsoDate.optional(),
+  status: z.enum(['OPEN', 'CLOSED']).optional(),
+  /** the period of this kind containing this day */
+  containing: IsoDate.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
+});
+
+export const PeriodsGenerateRequest = z
+  .object({
+    /** Generate months / weeks / days through this day (default: today + the organization planning horizon) */
+    through: IsoDate.optional(),
+  })
+  .strict()
+  .meta({ id: 'PeriodsGenerateRequest' });
+export const PeriodsGenerateResult = z
+  .object({ created: z.number().int(), from: z.string(), through: z.string() })
+  .meta({ id: 'PeriodsGenerateResult' });
+
+// ───────────────────────────── plans ─────────────────────────────
+
+export const PlanItemOrigin = z
+  .object({
+    /** The first item of the chain (the original planned visit) */
+    itemId: z.uuid(),
+    date: z.string().nullable(),
+    userId: z.uuid().nullable(),
+    userName: z.string().nullable(),
+    planId: z.uuid(),
+    /** Missed / pending reason of the latest move (master missed_reason) */
+    reasonCode: z.string().nullable(),
+    /** How many times the work was carried forward */
+    carryForwardCount: z.number().int(),
+    /** Each move, oldest first: action (exception action), from / to day and employee */
+    moves: z.array(
+      z.object({
+        action: z.string(),
+        fromDate: z.string().nullable(),
+        toDate: z.string().nullable(),
+        fromUserId: z.uuid().nullable(),
+        toUserId: z.uuid().nullable(),
+        reasonCode: z.string().nullable(),
+        remark: z.string().nullable(),
+        at: z.string(),
+      }),
+    ),
+  })
+  .meta({ id: 'PlanItemOrigin' });
+
+export const PlanItem = z
+  .object({
+    id: z.uuid(),
+    planId: z.uuid(),
+    itemType: z.enum(PLAN_ITEM_TYPES),
+    userId: z.uuid().nullable(),
+    userName: z.string().nullable(),
+    customerId: z.uuid().nullable(),
+    customerCode: z.string().nullable(),
+    /** null when the customer is outside the caller's customer scope */
+    customerName: z.string().nullable(),
+    customerLat: z.number().nullable(),
+    customerLng: z.number().nullable(),
+    beatId: z.uuid().nullable(),
+    beatCode: z.string().nullable(),
+    date: z.string().nullable(),
+    endDate: z.string().nullable(),
+    sequence: z.number().int().nullable(),
+    timeFrom: z.string().nullable(),
+    timeTo: z.string().nullable(),
+    /** master visit_purpose */
+    purposeCode: z.string().nullable(),
+    /** master priority */
+    priorityCode: z.string().nullable(),
+    expectedOutcome: z.string().nullable(),
+    taskRef: z.string().nullable(),
+    targetRef: z.uuid().nullable(),
+    /** COMMITMENT: master target_type + value */
+    metricCode: z.string().nullable(),
+    value: z.number().nullable(),
+    title: z.string().nullable(),
+    source: z.enum(PLAN_ITEM_SOURCES),
+    originItemId: z.uuid().nullable(),
+    sourceItemId: z.uuid().nullable(),
+    state: z.enum(PLAN_ITEM_STATES),
+    visitId: z.uuid().nullable(),
+    /** State code of the linked visit (visit workflow) */
+    visitStatus: z.string().nullable(),
+    /** Carry-forward / reassign / reschedule history (null for an original item) */
+    origin: PlanItemOrigin.nullable(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'PlanItem' });
+
+export const WorkPlanRow = z
+  .object({
+    id: z.uuid(),
+    kind: PlanningPeriodKind,
+    periodId: z.uuid(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    nodeId: z.uuid().nullable(),
+    nodeName: z.string().nullable(),
+    ownerUserId: z.uuid().nullable(),
+    ownerName: z.string().nullable(),
+    parentPlanId: z.uuid().nullable(),
+    title: z.string(),
+    /** State code of the `plan` workflow */
+    status: z.string(),
+    statusLabels: LanguageLabels,
+    /** OPEN | IN_PROGRESS | DONE | CANCELLED (workflow category) */
+    statusCategory: z.string(),
+    workflowVersion: z.number().int(),
+    /** Content can no longer be edited directly: approved / published / past the daily lock time → change request */
+    locked: z.boolean(),
+    lockedReason: z.string().nullable(),
+    itemCount: z.number().int(),
+    visitCount: z.number().int(),
+    submittedAt: z.string().nullable(),
+    approvedAt: z.string().nullable(),
+    publishedAt: z.string().nullable(),
+    /** Pending approval request (approval inbox) */
+    approvalRequestId: z.uuid().nullable(),
+    pendingApproval: z.boolean(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'WorkPlanRow' });
+export const WorkPlanList = z.array(WorkPlanRow).meta({ id: 'WorkPlanList' });
+
+export const PlanAction = z
+  .object({
+    action: z.string(),
+    to: z.string(),
+    labels: LanguageLabels,
+    reasonRequired: z.boolean(),
+  })
+  .meta({ id: 'PlanAction' });
+
+export const PlanVersionEntry = z
+  .object({
+    version: z.number().int(),
+    /** CREATED | EDITED | ITEMS_ADDED | ITEMS_UPDATED | ITEMS_REMOVED | SEQUENCED | GENERATED | <workflow action> |
+     * CHANGE_APPLIED | EXCEPTION_ACTION */
+    action: z.string(),
+    status: z.string(),
+    reason: z.string().nullable(),
+    actorUserId: z.uuid().nullable(),
+    actorName: z.string().nullable(),
+    at: z.string(),
+    itemCount: z.number().int(),
+  })
+  .meta({ id: 'PlanVersionEntry' });
+
+export const PlanChangeRequestRow = z
+  .object({
+    id: z.uuid(),
+    planId: z.uuid(),
+    planKind: PlanningPeriodKind,
+    planTitle: z.string(),
+    ownerUserId: z.uuid().nullable(),
+    ownerName: z.string().nullable(),
+    /** PENDING | APPROVED (applied) | REJECTED | CANCELLED */
+    status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']),
+    reason: z.string(),
+    diff: z.object({
+      add: z.array(z.record(z.string(), z.unknown())),
+      remove: z.array(z.uuid()),
+      update: z.array(z.object({ id: z.uuid(), patch: z.record(z.string(), z.unknown()) })),
+    }),
+    requestedBy: z.uuid(),
+    requestedByName: z.string().nullable(),
+    approvalRequestId: z.uuid().nullable(),
+    decidedBy: z.uuid().nullable(),
+    decidedAt: z.string().nullable(),
+    decisionComment: z.string().nullable(),
+    planVersion: z.number().int(),
+    appliedVersion: z.number().int().nullable(),
+    version: z.number().int(),
+    createdAt: z.string(),
+  })
+  .meta({ id: 'PlanChangeRequestRow' });
+export const PlanChangeRequestList = z.array(PlanChangeRequestRow).meta({ id: 'PlanChangeRequestList' });
+
+export const WorkPlanDetail = WorkPlanRow.extend({
+  notes: z.string().nullable(),
+  customData: z.record(z.string(), z.unknown()),
+  /** Ordered by date, sequence (commitments / activities first) */
+  items: z.array(PlanItem),
+  /** Workflow actions from the current state the caller may run */
+  actions: z.array(PlanAction),
+  /** Items can be added / changed / removed directly (otherwise: change request) */
+  editable: z.boolean(),
+  changeRequests: z.array(PlanChangeRequestRow),
+  versions: z.array(PlanVersionEntry),
+}).meta({ id: 'WorkPlanDetail' });
+
+export const PlansQuery = z.object({
+  kind: PlanningPeriodKind.optional(),
+  periodId: z.uuid().optional(),
+  /** plans whose period overlaps [from, to] */
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  status: z.string().max(64).optional(),
+  ownerUserId: z.uuid().optional(),
+  nodeId: z.uuid().optional(),
+  q: z.string().trim().max(100).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(20),
+});
+
+export const PlanItemInput = z
+  .object({
+    itemType: z.enum(PLAN_ITEM_TYPES).default('VISIT'),
+    customerId: z.uuid().nullish(),
+    beatId: z.uuid().nullish(),
+    /** VISIT: the day (inside the plan period); ACTIVITY: first day */
+    date: IsoDate.nullish(),
+    endDate: IsoDate.nullish(),
+    sequence: z.number().int().min(1).max(500).nullish(),
+    timeFrom: HhMm.nullish(),
+    timeTo: HhMm.nullish(),
+    purposeCode: MasterCode.nullish(),
+    priorityCode: MasterCode.nullish(),
+    expectedOutcome: z.string().trim().max(500).nullish(),
+    taskRef: z.string().trim().max(100).nullish(),
+    targetRef: z.uuid().nullish(),
+    metricCode: MasterCode.nullish(),
+    value: z.number().min(0).max(1e15).nullish(),
+    title: z.string().trim().max(200).nullish(),
+  })
+  .strict()
+  .meta({ id: 'PlanItemInput' });
+
+export const WorkPlanCreateRequest = z
+  .object({
+    kind: PlanningPeriodKind,
+    /** The period (default: the period of `kind` containing `date`) */
+    periodId: z.uuid().optional(),
+    date: IsoDate.optional(),
+    /** Employee plan (weekly / daily) */
+    ownerUserId: z.uuid().optional(),
+    /** Node plan (monthly commitments) — reporting-tree node */
+    nodeId: z.uuid().optional(),
+    title: z.string().trim().max(200).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    customData: z.record(z.string(), z.unknown()).optional(),
+    items: z.array(PlanItemInput).max(1000).optional(),
+    /** WEEK: fill the plan from beats, frequency, recurrences and carry-forward (module 2) */
+    generate: z.boolean().optional(),
+  })
+  .strict()
+  .meta({ id: 'WorkPlanCreateRequest' });
+
+export const WorkPlanUpdateRequest = z
+  .object({
+    version: Version,
+    title: z.string().trim().max(200).optional(),
+    notes: z.string().trim().max(2000).nullish(),
+    customData: z.record(z.string(), z.unknown()).optional(),
+    reason: Reason.optional(),
+  })
+  .strict()
+  .meta({ id: 'WorkPlanUpdateRequest' });
+
+export const PlanItemsAddRequest = z
+  .object({
+    version: Version,
+    items: z.array(PlanItemInput).min(1).max(1000),
+    reason: Reason.optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanItemsAddRequest' });
+
+export const PlanItemPatch = PlanItemInput.omit({ itemType: true }).partial().meta({ id: 'PlanItemPatch' });
+export const PlanItemsUpdateRequest = z
+  .object({
+    version: Version,
+    items: z
+      .array(z.object({ id: z.uuid(), patch: PlanItemPatch }).strict())
+      .min(1)
+      .max(1000),
+    reason: Reason.optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanItemsUpdateRequest' });
+
+export const PlanItemsRemoveRequest = z
+  .object({ version: Version, itemIds: z.array(z.uuid()).min(1).max(1000), reason: Reason.optional() })
+  .strict()
+  .meta({ id: 'PlanItemsRemoveRequest' });
+
+export const PlanSequenceRequest = z
+  .object({
+    version: Version,
+    date: IsoDate,
+    /** Every visit item of that day in the new order (sequence = position from 1) */
+    itemIds: z.array(z.uuid()).min(1).max(500),
+  })
+  .strict()
+  .meta({ id: 'PlanSequenceRequest' });
+
+export const PlanTransitionRequest = z
+  .object({
+    action: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    version: Version,
+    comment: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanTransitionRequest' });
+
+export const PlanVersionsResult = z.array(PlanVersionEntry).meta({ id: 'PlanVersionsResult' });
+export const PlanVersionSnapshot = PlanVersionEntry.extend({
+  snapshot: z.record(z.string(), z.unknown()),
+}).meta({ id: 'PlanVersionSnapshot' });
+
+export const PlanChangeRequestCreate = z
+  .object({
+    /** The plan version the diff was made against */
+    version: Version,
+    reason: Reason,
+    add: z.array(PlanItemInput).max(500).default([]),
+    remove: z.array(z.uuid()).max(500).default([]),
+    update: z
+      .array(z.object({ id: z.uuid(), patch: PlanItemPatch }).strict())
+      .max(500)
+      .default([]),
+  })
+  .strict()
+  .meta({ id: 'PlanChangeRequestCreate' });
+
+export const PlanChangeRequestsQuery = z.object({
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']).optional(),
+  planId: z.uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(20),
+});
+
+export const PlanChangeDecisionRequest = z
+  .object({
+    decision: z.enum(['APPROVE', 'REJECT']),
+    version: Version,
+    comment: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanChangeDecisionRequest' });
+
+export const PlanChangeCancelRequest = z
+  .object({ version: Version, comment: z.string().trim().max(1000).optional() })
+  .strict()
+  .meta({ id: 'PlanChangeCancelRequest' });
+
+/** GET /mobile/plans — my weekly and daily plans covering `date` (default today) with their items. */
+export const MobilePlansQuery = z.object({ date: IsoDate.optional() });
+export const MobilePlans = z
+  .object({ date: z.string(), week: WorkPlanDetail.nullable(), day: WorkPlanDetail.nullable() })
+  .meta({ id: 'MobilePlans' });

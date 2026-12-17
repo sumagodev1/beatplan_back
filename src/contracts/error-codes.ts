@@ -39,6 +39,11 @@ export const ERROR_CODES = [
   'DUPLICATE_SUSPECTED',
   /** Phase 7: the change touches open future visits / plan items (details.impact); repeat with confirmImpact: true */
   'IMPACT_CONFIRMATION_REQUIRED',
+  /**
+   * Phase 8: an allocation / weekly plan goes beyond its parent (target allocation sum, approved monthly commitment);
+   * details { remaining, parentValue, allocated, requested, metricCode? }
+   */
+  'EXCEEDS_PARENT',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -78,4 +83,5 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   PASSWORD_POLICY_FAILED: { status: 422, retryable: false },
   DUPLICATE_SUSPECTED: { status: 409, retryable: false },
   IMPACT_CONFIRMATION_REQUIRED: { status: 409, retryable: false },
+  EXCEEDS_PARENT: { status: 409, retryable: false },
 };

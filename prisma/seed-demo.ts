@@ -20,6 +20,7 @@ import {
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
+import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
@@ -389,6 +390,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
 
   // Phase 7: settings row + the default calendar (GENERAL shift, Sunday off) — the STANDARD bundle defaults.
   await applyOrgSetup(prisma, tenantId, undefined);
+  // Phase 8: default approval rules of plans / plan changes
+  await applyPlanningDefaults(prisma, tenantId);
   await seedPeople(prisma, tenantId, k, userIds, nodeIds.TERRITORY ?? {});
   await seedBoundaries(prisma, tenantId, k);
 

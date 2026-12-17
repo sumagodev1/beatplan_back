@@ -123,7 +123,7 @@ export const FEATURE_CATALOGUE: {
     category: 'CORE',
     en: 'Beat planning',
     usageMetric: 'visits',
-    policySections: ['beat'],
+    policySections: ['beat', 'planning'],
   },
   { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits', policySections: ['visit'] },
   {

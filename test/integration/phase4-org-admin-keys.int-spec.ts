@@ -49,6 +49,10 @@ const LATER_KEYS = new Set([
   // Phase 7 audit close-out (migration 20270102100000)
   'org.module.manage',
   'customer.note.create',
+  // Phase 8 (migration 20270105100000)
+  ...ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter((k) =>
+    /^(plan|target|exception|replan|issue|period)\./.test(k),
+  ),
 ]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),
@@ -130,8 +134,24 @@ describeDb('Phase 4 fix round 2 — Org Admin view keys (UI review H1)', () => {
     const tenantBefore = await h.owner.tenant.findUniqueOrThrow({ where: { id: T.tenantId } });
     // an untouched system role of another organization (already up to date) is not rewritten
     const U = await seedTestTenant(h, 'OAU');
-    const other = await h.owner.role.findFirstOrThrow({ where: { tenantId: U.tenantId, key: 'ORG_ADMIN' } });
+    const current = await h.owner.role.findFirstOrThrow({ where: { tenantId: U.tenantId, key: 'ORG_ADMIN' } });
+    // as of that migration the up-to-date role still held the Phase 4 bpl.plan.* keys (renamed in Phase 8)
+    const other = await h.owner.role.update({
+      where: { id: current.id },
+      data: {
+        permissionKeys: [
+          ...current.permissionKeys,
+          ...['bpl.plan.view', 'bpl.plan.create', 'bpl.plan.approve', 'bpl.plan.reassign'].filter(
+            (k) => !current.permissionKeys.includes(k),
+          ),
+        ],
+      },
+    });
 
+    // the old migration also rewrites platform role templates / tenant templates; they are put back afterwards so the
+    // re-run does not leak its (since renamed) keys into other specs
+    const templates = await h.owner.tenantTemplate.findMany({ select: { id: true, bundle: true } });
+    const roleTemplates = await h.owner.roleTemplate.findMany({ select: { key: true, permissionKeys: true } });
     const client = new pg.Client({ connectionString: inject('ownerUrl') });
     await client.connect();
     try {
@@ -143,6 +163,10 @@ describeDb('Phase 4 fix round 2 — Org Admin view keys (UI review H1)', () => {
       throw e;
     } finally {
       await client.end();
+      for (const t of templates)
+        await h.owner.tenantTemplate.update({ where: { id: t.id }, data: { bundle: t.bundle as never } });
+      for (const t of roleTemplates)
+        await h.owner.roleTemplate.update({ where: { key: t.key }, data: { permissionKeys: t.permissionKeys } });
     }
 
     const after = await h.owner.role.findUniqueOrThrow({ where: { id: role.id } });

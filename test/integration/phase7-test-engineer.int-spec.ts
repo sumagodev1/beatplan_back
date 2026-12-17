@@ -777,7 +777,7 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const mods = (await get('/modules', ae).expect(200)).body.data;
     const bp = mods.modules.find((m: { key: string }) => m.key === 'beat_planning');
     expect(bp).toMatchObject({ inSubscription: true, enabled: true });
-    expect(bp.settings.sections).toEqual(['beat']);
+    expect(bp.settings.sections).toEqual(['beat', 'planning']);
     await send('patch', '/modules/beat_planning', { enabled: false, version: bp.version, reason: 'Pause beats' }, ae)
       .expect(200);
 

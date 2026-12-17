@@ -30,6 +30,7 @@ export const POLICY_SECTION_KEYS = [
   'customer',
   'notification',
   'overrides',
+  'planning',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -287,6 +288,61 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     min: 1,
     max: 20,
     integer: true,
+  },
+  // ── Added 2026-12-17 (Phase 8, PHASE8_CONTRACT §2 / §5): planning rules. The daily lock time and same-day change rule
+  // are organization settings (`planning.lockTime`, `planning.sameDayChange`, Phase 7); `beat.approvalRequired` says
+  // whether submitted plans wait for approval. ──
+  {
+    path: 'planning.maxVisitsPerDay',
+    kind: 'number',
+    default: 20,
+    label: 'Planned visits per day (capacity)',
+    min: 1,
+    max: 100,
+    integer: true,
+  },
+  { path: 'planning.allowDuplicateVisits', kind: 'bool', default: false, label: 'Allow two visits to one customer a day' },
+  { path: 'planning.reapproveOnEdit', kind: 'bool', default: true, label: 'Re-approval after an approved plan changes' },
+  {
+    path: 'planning.employeeCreatesWeeklyPlan',
+    kind: 'bool',
+    default: false,
+    label: 'Employees may create their own weekly plan',
+  },
+  {
+    path: 'planning.fieldCanProposeChanges',
+    kind: 'bool',
+    default: true,
+    label: 'Field users may propose plan changes',
+  },
+  {
+    path: 'planning.carryForwardEscalateAfter',
+    kind: 'number',
+    default: 3,
+    label: 'Escalate after this many carry-forwards',
+    min: 1,
+    max: 10,
+    integer: true,
+    orgOnly: true,
+  },
+  {
+    path: 'planning.presentNoVisitCutoff',
+    kind: 'time',
+    default: '14:00',
+    label: 'Present but no visit — check at',
+    orgOnly: true,
+  },
+  { path: 'planning.weekCloseTime', kind: 'time', default: '23:00', label: 'Close the week at (last day)', orgOnly: true },
+  {
+    path: 'planning.issueSlaHours',
+    kind: 'number',
+    default: 24,
+    label: 'Issue reply due within',
+    min: 1,
+    max: 720,
+    unit: 'h',
+    integer: true,
+    orgOnly: true,
   },
 ];
 

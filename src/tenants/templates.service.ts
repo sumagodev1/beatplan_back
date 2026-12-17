@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { applyOrgSetup } from '../org-setup/org-defaults.js';
+import { applyPlanningDefaults } from '../planning/planning-defaults.js';
 import type { z } from 'zod';
 import { TemplateBundle, type TemplateCreateRequest, type TemplateUpdateRequest } from '../contracts/tenants.js';
 import { AppError } from '../common/errors/app-error.js';
@@ -230,6 +231,8 @@ export class TemplatesService {
         },
       });
     }
+    // Phase 8: default approval rules of plans / plan changes (approval engine; organizations edit them)
+    await applyPlanningDefaults(tx, tenantId);
     return roleIds;
   }
 
