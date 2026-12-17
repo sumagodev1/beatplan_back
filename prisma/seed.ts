@@ -20,6 +20,7 @@ try {
         'users 9876543210 (field), 9876543211 (manager), admin@demo.local (org admin); super admin superadmin@beatplan.local',
     );
     console.log(`[seed] DEMO upgrade NSK-B3 → team NSK-FIELD-1: ${r.upgrades.nskB3TeamAssignment}`);
+    console.log(`[seed] DEMO planning: ${JSON.stringify(r.planning)}`);
   }
 } finally {
   await prisma.$disconnect();
