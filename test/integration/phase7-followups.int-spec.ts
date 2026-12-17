@@ -2,6 +2,7 @@ import { addDays, dateToDay, todayIn } from '../../src/common/dates.js';
 import { seedUuid } from '../../prisma/seed-catalogue.js';
 import { upgradeDemoBeatTeamAssignment } from '../../prisma/seed-demo-upgrades.js';
 import { seedTenant } from '../../prisma/seed-demo.js';
+import { randomUUID } from 'node:crypto';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -11,6 +12,7 @@ import {
   seedTestTenant,
   syncOp,
   WEB,
+  webLogin,
 } from '../support/harness.js';
 
 /** Phase 7 follow-ups (2026-12-17): unplanned visit stop number, DEMO NSK-B3 team assignment, re-seed bumps, org lookup throttle. */
@@ -183,6 +185,71 @@ describeDb('Phase 7 follow-ups: visit sequence, DEMO seed upgrades', () => {
         orderBy: { id: 'asc' },
       }),
     ).toEqual(beats);
+  });
+});
+
+describeDb('Phase 7 follow-ups: customer policy fields and the pin_code term', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await createHarness();
+  });
+  afterAll(async () => h.close());
+
+  it('customer.weakAccuracyM / maxContacts have defaults in bootstrap, maxContacts limits contacts, pin_code term exists', async () => {
+    const T = await seedTestTenant(h, 'P7P');
+    const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const field = await login(h, T.code);
+    const boot = (await h.http().get(`${api}/mobile/bootstrap`).set(field.headers).expect(200)).body.data;
+    expect(boot.policy.customer).toMatchObject({ weakAccuracyM: 100, maxContacts: 5 });
+    const send = (m: 'post' | 'patch', path: string, body: object) =>
+      h
+        .http()
+        [m](`${api}/admin${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const contacts = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `Contact ${i + 1}` }));
+    // default 5
+    const six = await send('post', '/customers', { name: 'Six Contacts Store', contacts: contacts(6) }).expect(400);
+    expect(six.body.error.details).toEqual(
+      expect.arrayContaining([{ path: 'contacts', code: 'TOO_MANY', params: { max: 5 } }]),
+    );
+    await send('post', '/customers', { name: 'Five Contacts Store', contacts: contacts(5) }).expect(200);
+    // the organization lowers it to 2
+    const mods = (await h.http().get(`${api}/admin/modules`).set(admin.headers).expect(200)).body.data;
+    expect(
+      mods.modules
+        .find((m: { key: string }) => m.key === 'customers')
+        .settings.fields.map((f: { path: string }) => f.path),
+    ).toEqual(expect.arrayContaining(['customer.weakAccuracyM', 'customer.maxContacts']));
+    await send('patch', '/modules/customers', {
+      settings: { customer: { maxContacts: 2, weakAccuracyM: 40 } },
+      policyVersion: mods.policyVersion,
+      version: 0,
+      reason: 'Small shops',
+    }).expect(200);
+    const three = await send('post', '/customers', { name: 'Three Contacts Store', contacts: contacts(3) }).expect(400);
+    expect(three.body.error.details).toEqual(
+      expect.arrayContaining([{ path: 'contacts', code: 'TOO_MANY', params: { max: 2 } }]),
+    );
+    const boot2 = (await h.http().get(`${api}/mobile/bootstrap`).set(field.headers).expect(200)).body.data;
+    expect(boot2.policy.customer).toMatchObject({ weakAccuracyM: 40, maxContacts: 2 });
+    // above the ceiling is refused by the policy editor
+    await send('patch', '/modules/customers', {
+      settings: { customer: { maxContacts: 21 } },
+      policyVersion: mods.policyVersion + 1,
+      version: 0,
+      reason: 'x',
+    }).expect(400);
+
+    const terms = (await h.http().get(`${api}/admin/terminology`).set(admin.headers).expect(200)).body.data.terms as {
+      key: string;
+      defaultLabels: Record<string, string>;
+    }[];
+    expect(terms.find((x) => x.key === 'pin_code')?.defaultLabels).toEqual({
+      en: 'Postal code',
+      hi: 'पिन कोड',
+      mr: 'पिन कोड',
+    });
   });
 });
 

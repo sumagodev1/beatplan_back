@@ -55,6 +55,14 @@ export function duplicateRules(customerPolicy: Record<string, unknown> | null | 
   };
 }
 
+/** Contacts one customer may hold: policy `customer.maxContacts` (1..20, default 5 — 2026-12-17). */
+export const DEFAULT_MAX_CONTACTS = 5;
+export const MAX_CONTACTS_CEILING = 20;
+export function maxContacts(customerPolicy: Record<string, unknown> | null | undefined): number {
+  const v = (customerPolicy ?? {}).maxContacts;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_CONTACTS_CEILING ? v : DEFAULT_MAX_CONTACTS;
+}
+
 export function normalizePhone(v: string | null | undefined): string | null {
   const d = (v ?? '').replace(/\D/g, '');
   return d.length >= 6 ? d.slice(-10) : null;

@@ -18,6 +18,7 @@ import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { circleBBox } from '../geo/geo.js';
 import {
   duplicateRules,
+  maxContacts,
   findDuplicates,
   normalizeCode,
   normalizePhone,
@@ -113,6 +114,8 @@ export type WriterContext = {
   today: IsoDay;
   lists: Map<string, Map<string, ListValue>>;
   rules: DuplicateRules;
+  /** policy customer.maxContacts */
+  maxContacts: number;
   verificationRequired: boolean;
   verification: { version: number; definition: WorkflowDefinition } | null;
   index?: DuplicateIndex;
@@ -246,6 +249,7 @@ export class CustomerWriter {
       today: todayIn(t.timezone),
       lists,
       rules: duplicateRules(cp),
+      maxContacts: maxContacts(cp),
       verificationRequired: a.source === 'MOBILE' && cp.onboardingNeedsVerification === true,
       verification: await loadPublishedWorkflow(tx, VERIFICATION_WORKFLOW),
       nodeOk: new Map(),
@@ -560,9 +564,13 @@ export class CustomerWriter {
 
   // ───────────────────────────── contacts / assignments / history ─────────────────────────────
 
-  contactIssues(contacts: ContactInput[] | undefined): FieldIssue[] {
+  contactIssues(ctx: WriterContext, contacts: ContactInput[] | undefined): FieldIssue[] {
     if (!contacts) return [];
-    return contacts.filter((c) => c.isPrimary).length > 1 ? [{ path: 'contacts', code: 'MULTIPLE_PRIMARY' }] : [];
+    const out: FieldIssue[] = [];
+    if (contacts.length > ctx.maxContacts)
+      out.push({ path: 'contacts', code: 'TOO_MANY', params: { max: ctx.maxContacts } });
+    if (contacts.filter((c) => c.isPrimary).length > 1) out.push({ path: 'contacts', code: 'MULTIPLE_PRIMARY' });
+    return out;
   }
 
   /** Replaces the contact list (ids kept, missing ones soft-deleted); the first becomes primary when none is. */
@@ -689,7 +697,7 @@ export class CustomerWriter {
     }
     if (f.assignedUserId && f.territoryNodeId === undefined)
       f.territoryNodeId = await this.primaryTerritory(tx, ctx, f.assignedUserId);
-    const issues = [...(await this.issues(tx, ctx, f, null)), ...this.contactIssues(opts.contacts)];
+    const issues = [...(await this.issues(tx, ctx, f, null)), ...this.contactIssues(ctx, opts.contacts)];
     if (f.customData !== undefined) {
       try {
         f.customData = await this.customFields.prepare(tx, ctx.tenantId, 'customer', f.customData, {});
@@ -784,7 +792,7 @@ export class CustomerWriter {
     opts: { contacts?: ContactInput[]; override?: OverrideInput; reason?: string | null; action?: string } = {},
   ): Promise<Customer | null> {
     const f: CustomerFields = { ...input };
-    const issues = [...(await this.issues(tx, ctx, f, before)), ...this.contactIssues(opts.contacts)];
+    const issues = [...(await this.issues(tx, ctx, f, before)), ...this.contactIssues(ctx, opts.contacts)];
     if (f.customData !== undefined) {
       try {
         f.customData = await this.customFields.prepare(

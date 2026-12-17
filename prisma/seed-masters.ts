@@ -432,4 +432,6 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'leave', group: 'people', labels: L('Leave', 'छुट्टी', 'रजा') },
   // Phase 7 review: organizations rename the customer tax identifier (e.g. "GSTIN")
   { key: 'tax_id', group: 'field', labels: L('Tax ID', 'टैक्स आईडी', 'कर क्रमांक') },
+  // 2026-12-17: postal code label of customer addresses (mobile + web)
+  { key: 'pin_code', group: 'field', labels: L('Postal code', 'पिन कोड', 'पिन कोड') },
 ];

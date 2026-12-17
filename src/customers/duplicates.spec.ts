@@ -141,3 +141,15 @@ describe('customer duplicate detection (same rules as the mobile pre-check)', ()
     );
   });
 });
+
+describe('maxContacts (policy customer.maxContacts)', () => {
+  it('uses the policy value within 1..20, else the default 5', async () => {
+    const { maxContacts } = await import('./duplicates.js');
+    expect(maxContacts({ maxContacts: 2 })).toBe(2);
+    expect(maxContacts({ maxContacts: 20 })).toBe(20);
+    expect(maxContacts({ maxContacts: 21 })).toBe(5);
+    expect(maxContacts({ maxContacts: 0 })).toBe(5);
+    expect(maxContacts({ maxContacts: 2.5 })).toBe(5);
+    expect(maxContacts(null)).toBe(5);
+  });
+});
