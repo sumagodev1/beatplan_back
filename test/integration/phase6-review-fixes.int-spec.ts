@@ -228,7 +228,8 @@ describeDb('Phase 6 — review fixes (2026-12-16)', () => {
         definition: {
           ...def,
           transitions: def.transitions.map((t: object, i: number) =>
-            i === 0 ? { ...t, permissions: ['visit.record.create'] } : t,
+            // Phase 7: permissions / guards run on the visit workflow now; approval routing waits for Phase 9
+            i === 0 ? { ...t, approvalRule: 'any_rule' } : t,
           ),
         },
         reason: 'x',
@@ -238,7 +239,7 @@ describeDb('Phase 6 — review fixes (2026-12-16)', () => {
       const bad = await req(h, 'post', '/admin/studio/workflows', admin, {
         key: 'visit',
         labels: L('Visit'),
-        definition: { states, transitions: [{ from: 'A', to: 'B', action: 'go', guard: { '==': [1, 1] } }] },
+        definition: { states, transitions: [{ from: 'A', to: 'B', action: 'go', rejectTo: 'A' }] },
         reason: 'x',
       }).expect(400);
       expect(bad.body.error.details[0]).toMatchObject({ code: 'NOT_SUPPORTED_FOR_VISIT' });

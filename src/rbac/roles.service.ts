@@ -34,6 +34,7 @@ import { PermissionsService } from './permissions.service.js';
 import { RolePolicyReader } from './role-policy.reader.js';
 import { keepRoleManagers } from './role-managers.js';
 import type { RevokeTarget } from './revocation.js';
+import { roleChangeContext } from '../people/role-history.js';
 
 type Ctx = { cat: Catalogue; modules: ReadonlySet<string> };
 
@@ -612,11 +613,15 @@ export class RolesService {
       // Reassignment + deactivation must leave someone (and the actor, if they had it) able to manage roles.
       const updated = await keepRoleManagers(tx, auth.userId, async () => {
         if (target) {
-          // Set-based move (no per-holder list in memory): holders get the target role, then lose this one.
+          // P7-B1: the dated role history records the move (trigger on user_roles) with this actor / reason
+          await roleChangeContext(tx, { actorUserId: auth.userId, reason: input.reason, source: 'ROLE_REASSIGN' });
+          // Set-based move (no per-holder list in memory): holders get the target role, then lose this one. Exited
+          // people get nothing new (SEC2-L3: their dated grants ended with the exit; no new open period).
           await tx.$executeRaw`
             INSERT INTO user_roles (id, tenant_id, user_id, role_id, created_at)
             SELECT gen_random_uuid(), ur.tenant_id, ur.user_id, ${target.id}::uuid, now()
-            FROM user_roles ur WHERE ur.role_id = ${role.id}::uuid
+            FROM user_roles ur JOIN users u ON u.id = ur.user_id AND u.status <> 'EXITED'
+            WHERE ur.role_id = ${role.id}::uuid
             ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING`;
           await tx.userRole.deleteMany({ where: { roleId: role.id } });
         }

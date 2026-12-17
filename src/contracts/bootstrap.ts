@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BootstrapCalendar, BootstrapOrgSettings } from './org-setup.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
@@ -161,6 +162,10 @@ export const BootstrapResponse = z
     workflows: z.object({ visit: WorkflowDefinition }),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
+    /** Phase 7 §1: organization settings needed offline */
+    orgSettings: BootstrapOrgSettings,
+    /** Phase 7 §1: the user's calendar today (shifts, weekly offs, holidays ±1 year); null = none configured */
+    calendar: BootstrapCalendar.nullable(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

@@ -17,6 +17,7 @@ import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import {
   AllowArchivedWrite,
   AuthThrottle,
+  LookupThrottle,
   Public,
   RefreshThrottle,
   SkipDevice,
@@ -34,7 +35,7 @@ export class AuthController {
 
   @Post('discover')
   @Public()
-  @AuthThrottle()
+  @LookupThrottle()
   @HttpCode(200)
   @ApiOperation({ summary: 'Resolve an organization by org code, or by the domain of an e-mail address' })
   @ApiZodBody('DiscoverRequest')

@@ -1,5 +1,6 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiBody, ApiDefaultResponse, ApiOkResponse } from '@nestjs/swagger';
+import { ApiBody, ApiDefaultResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
+import { z } from 'zod';
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
@@ -23,3 +24,24 @@ export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean }) 
 }
 
 export const ApiZodBody = (schema: string) => ApiBody({ schema: ref(schema) });
+
+/**
+ * Documents every query parameter of a Zod object (name, type, enum, bounds) — the list filters are part of the
+ * contract (§11.8), not only `page` / `pageSize`.
+ */
+export function ApiZodQuery(schema: z.ZodObject) {
+  const js = z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' }) as {
+    properties?: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+  return applyDecorators(
+    ...Object.entries(js.properties ?? {}).map(([name, s]) =>
+      ApiQuery({
+        name,
+        required: js.required?.includes(name) ?? false,
+        schema: s as never,
+        ...(typeof s.description === 'string' ? { description: s.description } : {}),
+      }),
+    ),
+  );
+}

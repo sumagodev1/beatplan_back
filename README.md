@@ -3,12 +3,43 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–5 done (tag `phase-05`, 2026-12-15). Phase 6 (metadata engines and configurable masters) is done on
-branch `phase-06-forms` (2026-12-16), merge to `main` and tag `phase-06` pending. Next: Phase 7 (organization setup,
-people, territory, customers, beats). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
-`../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md` and
-`../docs/generated/FORM_ENGINE.md`, and the contracts `../docs/generated/PHASE2_CONTRACT.md`, `PHASE3_CONTRACT.md`,
-`PHASE3_CLOSEOUT_CONTRACT.md`, `PHASE4_CONTRACT.md`, `PHASE5_CONTRACT.md`, `PHASE6_CONTRACT.md`.
+Status: Phases 0–6 done (tag `phase-06`, 2026-12-16). Phase 7 (organization setup, people, territory, customers,
+beats) is done on branch `phase-07-org` (2026-12-17); merge to `main` and tag `phase-07` pending. Next: Phase 8
+(planning, targets, exceptions). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
+`../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md`,
+`../docs/generated/FORM_ENGINE.md` and `../docs/generated/ORG_SETUP_ENGINE.md`, and the contracts
+`../docs/generated/PHASE2_CONTRACT.md` … `PHASE7_CONTRACT.md`.
+
+## What Phase 7 added (in plain words)
+
+* **Organization setup** (`src/org-setup/`): settings (`GET|PATCH /admin/org-settings`, numbering patterns for
+  employee / customer / beat codes, `GET /admin/org-settings/next-codes`), tenant profile (`/admin/org-profile`),
+  calendars with shifts, dated weekly offs and holidays (`/admin/calendars`, `/admin/holidays`), a calendar per person
+  (`/admin/employees/:userId/calendar`); the phone gets `orgSettings` + `calendar` in bootstrap. Organization **module
+  switches** inside the subscription (`GET /admin/modules`, `PATCH /admin/modules/:key`, key `org.module.manage`;
+  disabling deletes nothing).
+* **Shared import framework** (`src/imports/`): versioned templates, raw CSV / XLSX upload (≤ 30 MB, parsed in a worker
+  thread) → 202 → background validation → preview + `errors.csv` → commit; one savepoint per row, idempotent by key,
+  runs with the uploader's current permissions and scope. Kinds `employee`, `customer`, `holiday`, `beat`. Runner is
+  in-process (`ImportRunner`, chunks of 500, lease + recovery) until BullMQ.
+* **People** (`src/people/`): employees (`/admin/employees`, auto ID, profiles, custom fields, territories, profile
+  correction), teams (`/admin/teams`), transfer and deactivate / exit with preview and dependent hand-over
+  (`/admin/employees/:id/transfer|exit[/preview]`, `/dependents`), history and `as-of` reads, **dated role history**
+  (`role_assignment_history`, trigger on `user_roles`; `GET /admin/employees/:id/role-history`), batched names
+  (`GET /admin/users/names`).
+* **Territory and geo** (`src/geo/`): boundaries drawn or imported from GeoJSON / KML (`/admin/territories/*`, history,
+  point lookup), geofences (`/admin/geofences`, circle 50–5000 m or polygon). No PostGIS yet: GeoJSON + bbox, checked
+  in TypeScript; geocoding through a mock `Geocoder` adapter.
+* **Customers** (`src/customers/`): full customer record, contacts, owner history, verification, **duplicate engine**
+  (exact phone / tax ID / code, similar name within 200 m; out-of-scope candidates redacted; rate-limited check),
+  bulk reassign with preview, scoped CSV / XLSX export, Customer 360 with notes, deactivation that cancels future
+  planned visits the user may cancel.
+* **Beats** (`src/beats/`): ordered customers, preferred days, frequency, priority, dated person / team assignments,
+  impact preview + `confirmImpact`; mobile `GET /mobile/beats` and the `beats` sync dataset with assignment windows.
+* Visit workflow v2 (Unplanned, Reschedule requested, Cancelled) applied on sync; entity record location and near-me.
+* Migrations: `20261227100000_phase7_org_setup` … `20270104100000_role_history_definer` (12). The seed can be run
+  again safely (DEMO customers, beats, teams, calendars).
+* Plain-language description: `../docs/generated/ORG_SETUP_ENGINE.md`.
 
 ## What Phase 6 added (in plain words)
 
@@ -165,6 +196,8 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Custom domains (Phase 3) | `DOMAIN_VERIFIER` = `mock` (dev / test default) or `dns` (TXT lookup; **production must set `dns`**) |
 | Sync | `SYNC_CURSOR_SECRET`, `SYNC_CURSOR_TTL_DAYS`, `SYNC_PULL_PAGE_SIZE`, `SYNC_OFFLINE_THRESHOLD_SECONDS`, `SYNC_PULL_SAFETY_LAG_MS` |
 | HTTP / security | `CORS_ORIGINS`, `RATE_LIMIT_*`, `AUTH_RATE_LIMIT_TTL_SECONDS` + `AUTH_RATE_LIMIT_MAX` (per IP + organization + identifier, default 20) + `AUTH_IP_RATE_LIMIT_MAX` (per-IP ceiling, default 200; new in Phase 4), `REFRESH_RATE_LIMIT_*`, `TRUST_PROXY`, `SWAGGER_ENABLED`, `SWAGGER_ALLOW_IN_PRODUCTION`, `APP_VERSION_CACHE_SECONDS` |
+| Organization look-up (Phase 7) | `ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS` (default 60) + `ORG_LOOKUP_RATE_LIMIT_MAX` (per IP + org code or e-mail domain, default 10) + `ORG_LOOKUP_IP_RATE_LIMIT_MAX` (per-IP ceiling over all look-ups, default 60) — `/auth/discover` has its own buckets, separate from sign-in |
+| Duplicate check (Phase 7) | `PROBE_RATE_LIMIT_TTL_SECONDS` (default 60) + `PROBE_RATE_LIMIT_MAX` (per session + IP, default 30) — limits `POST /admin/customers/duplicates/check` so it cannot be used to list customers |
 | Dev services (not used by code yet) | `REDIS_URL`, `S3_*`, `SMTP_HOST`, `SMTP_PORT` |
 
 ## Test, build and contract
@@ -174,20 +207,21 @@ npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
 npm run test:e2e                # mobile HTTP journey against real PostgreSQL
-npm run test:perf               # 50,000-node hierarchy + 100,000-record / approval routing stress tests (needs PostgreSQL, a few minutes)
+npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports (needs PostgreSQL, ~5 min)
 npm run gen:engine              # copy packages/form-engine/src/index.ts into src/form-engine/ (also run by `npm run openapi`)
 npm run build                   # compile to dist/
 npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.json and docs/ROLE_PERMISSION_CHANNEL_MATRIX.md,
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 6 (2026-12-16): lint and typecheck clean; **457 unit**, **455 integration**, **4 e2e**
-(incl. the Asset exit criterion `test/e2e/asset-approval.e2e-spec.ts`) and **2 perf** suites pass; build passes.
-`docs/openapi.json` has 209 paths. Phase 6 suites are `test/integration/phase6-*.int-spec.ts` (entities, forms,
-workflows, approvals, routing property test, security and attack regressions, review fixes); perf:
-`test/perf/phase6-records-approvals.perf-spec.ts` (100,000-record list pages 5–21 ms, approval routing on a 50,111-node
-tree 15–21 ms). (End of Phase 5: 340 unit, 365 integration, 2 e2e, 154 paths. End of Phase 4: 344 unit, 319
-integration, 132 paths.)
+Status at the end of Phase 7 (2026-12-17, `d7a8cff`): lint and typecheck clean; **541 unit**, **554 integration**
+(68 files, run twice), **7 e2e** (incl. `test/e2e/phase7-org.e2e-spec.ts`: duplicates at 199 / 201 m, transfer history,
+M.2 rows) and **4 perf** tests pass; build passes. `docs/openapi.json` has 282 paths. Phase 7 suites are
+`test/integration/phase7-*.int-spec.ts` (org setup, people, transfer, geo, customers, beats, carried gaps, review fixes,
+attack regressions, security audit 2, RLS of every Phase 7 table, route auth matrix); perf
+`test/perf/phase7-imports.perf-spec.ts`: 10,000 employees ~92–101 s, 50,000 customers ~45–73 s, re-imports 6–16 s,
+50k customer list ~60 ms. (End of Phase 6: 457 unit, 455 integration, 4 e2e, 209 paths. End of Phase 5: 340 unit,
+365 integration, 2 e2e, 154 paths.)
 
 ## Scripts
 
@@ -198,11 +232,12 @@ integration, 132 paths.)
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | full mobile HTTP journey against real PostgreSQL |
-| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s) and Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`) |
+| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`) and Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) |
 | `gen:engine` | copies the shared form engine (`packages/form-engine/src/index.ts`) into `src/form-engine/index.ts`; a unit test fails when the copy is stale |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
 | `openapi` | runs `gen:engine`, then writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
 | `db:embedded` | local PostgreSQL 16 without Docker |
+| `npx tsx scripts/gen-catalogue-delta-sql.ts --tag <t> --keys k1,k2 --lists l1,l2` (tool, Phase 7) | prints the idempotent SQL of a catalogue delta (new permission keys, gates, navigation, master lists + back-fill of existing organizations) for a migration; the seed stays the single source |
 
 ## Architecture (what exists now)
 
@@ -234,6 +269,13 @@ src/
   forms/         Studio forms, published forms, submissions
   workflows/     Studio workflows, transitions runtime, side effects / state actions to the outbox
   approvals/     rules + tester, routing through the closure table, inbox / actions / bulk, delegation, SLA job
+  org-setup/     org settings + profile, calendars, shifts, weekly offs, holidays, module switches, next codes
+  imports/       shared import framework (templates, upload, worker-thread parsers, ImportRunner, error report)
+  people/        employees, teams, territories, transfer / exit + dependents, history, as-of, role history
+  geo/           shared geo module (GeoJSON / KML, validation, point-in-polygon, haversine), boundaries, geofences,
+                 Geocoder adapter (mock)
+  customers/     customers, contacts, assignments, history, duplicates, verification, reassign, export, 360, notes
+  beats/         beats, ordered customers, dated assignments + windows, impact, history, mobile beats
   policy/        policy engine Organization → Role → Employee, policy fields as data, effective policy
   platform/      Super Admin boundary: platform auth (separate tables / audience / secret), app-version catalogue,
                  maintenance windows, platform users + roles, system settings, CSV exports, platform audit, PlatformGuard
@@ -314,6 +356,16 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   (+ `export.csv`, `imports`, `relations`, `workflow`, `transitions`), `GET /forms`, `GET /forms/:key/published`,
   `/forms/:key/submissions`, `GET /custom-fields/:target`, `/approvals/inbox` (+ `count`), `/approvals/requests/:id`
   (+ `actions`), `POST /approvals/bulk`, `/approvals/delegations`, `GET|PUT /approvals/settings`
+* Phase 7 (organization setup, people, territory, customers, beats): `/admin/org-settings` (+ `next-codes`),
+  `/admin/org-profile`, `/admin/modules[/:key]`, `/admin/calendars[/:id]` (+ `weekly-offs`, `days`, `shifts`),
+  `/admin/holidays`, `/admin/imports` (`templates`, `/:kind` upload, `/:id`, `rows`, `errors.csv`, `commit`, `cancel`),
+  `/admin/employees` (+ `next-code`, `/:id`, `territories`, `calendar`, `correction/resolve`, `dependents`,
+  `transfer[/preview]`, `exit[/preview]`, `history`, `as-of`, `role-history`), `/admin/teams` (+ `members`),
+  `GET /admin/users/names`, `/admin/territories` (`boundaries`, `boundaries/import`, `locate`, `/:nodeId/boundary`
+  + `history`), `/admin/geofences`, `/admin/customers` (+ `verification-states`, `export`, `duplicates[/check]`,
+  `duplicates/:id/resolve`, `reassign[/preview]`, `/:id`, `360`, `history`, `notes`, `deactivate[/preview]`,
+  `activate`, `verify`), `/admin/beats` (+ `/:id`, `history`, `impact`, `customers`, `assignments`,
+  `assignments/:assignmentId/end`), `GET /mobile/beats`
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /

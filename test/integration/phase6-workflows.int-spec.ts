@@ -260,13 +260,16 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
     await go(field, old.id, { transition: 'assign', version: 1, evidence: { signature: randomUUID() } }).expect(201);
     const lost = await go(field, old.id, { transition: 'report_lost', version: 2 }).expect(409); // v2 record: no such action
     expect(lost.body.error.details.reason).toBe('NOT_FROM_STATE');
-    // bootstrap visit workflow of the phone is unchanged
+    // bootstrap visit workflow of the phone is unchanged by other workflows (Phase 7 default: with exception states)
     const boot = await req('get', '/mobile/bootstrap', field).expect(200);
     expect(boot.body.data.workflows.visit.states.map((s: { code: string }) => s.code)).toEqual([
       'PLANNED',
+      'UNPLANNED',
+      'RESCHEDULE_REQUESTED',
       'IN_PROGRESS',
       'COMPLETED',
       'MISSED',
+      'CANCELLED',
     ]);
     // §11.10.2: the organization's IANA time zone for the phone's organization day
     expect(boot.body.data.tenant.timezone).toBe('Asia/Kolkata');

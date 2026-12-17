@@ -70,7 +70,8 @@ describe('SyncPushService', () => {
     const [r] = await push([o]);
     expect(r).toMatchObject({ operationId: o.operationId, status: 'ACCEPTED', serverVersion: 1 });
     expect(r!.serverRecord).toMatchObject({ id: o.entityId, name: 'New Shop', category: 'A', version: 1 });
-    expect(r!.serverRecord).not.toHaveProperty('assignedUserId');
+    // PHASE7_CONTRACT §11.0: customers carry their assigned employee on the wire
+    expect(r!.serverRecord).toHaveProperty('assignedUserId', actor.userId);
     expect(state.audits).toEqual([{ action: 'customer.created', entityId: o.entityId }]);
     expect(state.outbox).toEqual([{ eventType: 'customer.created', aggregateId: o.entityId }]);
     expect(state.processed.get(o.operationId)?.serverVersion).toBe(1);
@@ -245,6 +246,21 @@ describe('SyncPushService', () => {
     expect(scope).toMatchObject({ status: 'REJECTED', error: { code: 'SCOPE_VIOLATION' } });
     const [missing] = await push([op({ entity: 'customer', op: 'UPDATE', baseVersion: 1, payload: { name: 'x' } })]);
     expect(missing).toMatchObject({ status: 'REJECTED', error: { code: 'NOT_FOUND' } });
+  });
+
+  it('visit CREATE without a sequence stores no stop number (null, 2026-12-17); a given sequence is kept', async () => {
+    const { push, state } = setup();
+    const customerId = state.visits.get(seedVisit(state))!.customerId;
+    const bare = op({ entity: 'visit', op: 'CREATE', payload: { customerId, plannedDate: '2026-12-14' } });
+    const placed = op({
+      entity: 'visit',
+      op: 'CREATE',
+      payload: { customerId, plannedDate: '2026-12-14', sequence: 2 },
+    });
+    const [a, b] = await push([bare, placed]);
+    expect(a).toMatchObject({ status: 'ACCEPTED', serverRecord: { sequence: null } });
+    expect(state.visits.get(bare.entityId as string)!.sequence).toBeNull();
+    expect(b).toMatchObject({ status: 'ACCEPTED', serverRecord: { sequence: 2 } });
   });
 
   it('CREATE on an existing id is REJECTED as DUPLICATE', async () => {

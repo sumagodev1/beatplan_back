@@ -51,6 +51,29 @@ export const PERM = {
   approvalDelegate: 'approval.delegation.manage',
   formSubmissionView: 'form.submission.view',
   formSubmissionCreate: 'form.submission.create',
+  // Phase 7
+  calendarView: 'org.calendar.view',
+  calendarManage: 'org.calendar.manage',
+  // Phase 7 audit close-out
+  orgModuleManage: 'org.module.manage',
+  customerNoteCreate: 'customer.note.create',
+  employeeImport: 'employee.record.import',
+  employeeTransfer: 'employee.record.transfer',
+  teamView: 'team.record.view',
+  teamManage: 'team.record.manage',
+  boundaryManage: 'territory.boundary.manage',
+  geofenceView: 'geofence.record.view',
+  geofenceManage: 'geofence.record.manage',
+  customerVerify: 'customer.record.verify',
+  customerExport: 'customer.record.export',
+  customerImport: 'customer.record.import',
+  customerReassign: 'customer.record.reassign',
+  customerDeactivate: 'customer.record.deactivate',
+  customerDuplicateReview: 'customer.duplicate.review',
+  beatView: 'beat.record.view',
+  beatManage: 'beat.record.manage',
+  beatAssign: 'beat.assignment.manage',
+  planReassign: 'bpl.plan.reassign',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
@@ -68,6 +91,7 @@ export const GATE = {
   visitCreate: 'mobile.visit.create',
   visitEdit: 'mobile.visit.edit',
   attendanceMark: 'mobile.attendance.mark',
+  beats: 'mobile.beats',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -111,6 +135,7 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   customers: GATE.customers,
   visits: GATE.visits,
   attendance: GATE.attendance,
+  beats: GATE.beats,
 };
 
 /**

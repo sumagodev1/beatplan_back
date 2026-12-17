@@ -31,6 +31,12 @@ export interface SyncStore {
   ): Promise<void>;
 
   getCustomer(id: string): Promise<CustomerRow | null>;
+  /**
+   * Review M11: may the caller plan / record a visit at this customer on `day` although it is not assigned to them —
+   * inside their customer scope (customer.record.view / customer.field.create / visit.record.create), or on a beat
+   * assigned to them (directly or through a team) on that day. Absent = only the assignee.
+   */
+  canVisitCustomer?(customerId: string, day: string): Promise<boolean>;
   /** Custom-field hook (Phase 6): cleaned + validated values to store; absent = custom fields not supported here. */
   prepareCustomData?(
     target: 'customer',
@@ -38,6 +44,21 @@ export interface SyncStore {
     existing: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   createCustomer(row: Omit<CustomerRow, 'version' | 'deletedAt'>, actorId: string): Promise<CustomerRow>;
+  /**
+   * Phase 7 customer rules (PHASE7_CONTRACT §4): master codes, duplicate detection (throws AppError
+   * DUPLICATE_SUSPECTED unless `duplicateOverride`), verification start, contacts, assignment + field history. When
+   * present the push delegates CREATE / UPDATE / DELETE of customers to them (absent in the in-memory unit store).
+   */
+  customerRules?: {
+    create(id: string, payload: Record<string, unknown>, actorId: string): Promise<CustomerRow>;
+    update(
+      id: string,
+      expectedVersion: number,
+      payload: Record<string, unknown>,
+      actorId: string,
+    ): Promise<CustomerRow | null>;
+    remove(id: string, expectedVersion: number, actorId: string): Promise<CustomerRow | null>;
+  };
   /** Returns null when the row's version is no longer `expectedVersion` (lost the race). */
   updateCustomer(
     id: string,

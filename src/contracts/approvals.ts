@@ -235,6 +235,12 @@ export const ApprovalInboxItem = z
     version: z.number().int(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    /** Display labels (Phase 7, carried-in GAPS): entity, transition, states (workflow version of the request), rule */
+    entityLabels: LanguageLabels,
+    actionLabels: LanguageLabels,
+    fromStateLabels: LanguageLabels,
+    toStateLabels: LanguageLabels,
+    ruleLabels: LanguageLabels,
   })
   .meta({ id: 'ApprovalInboxItem' });
 export const ApprovalInboxList = z.array(ApprovalInboxItem).meta({ id: 'ApprovalInboxList' });

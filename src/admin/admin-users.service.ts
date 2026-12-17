@@ -19,7 +19,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../saas/entitlements.js';
 import { QuotaAlertsService } from '../saas/quota-alerts.service.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
-import { todayIn } from '../common/dates.js';
+import { dayToDate, todayIn } from '../common/dates.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { AuthzService, type EffectiveAuthz, GRANTING_ROLE_STATUSES, type TenantRef } from '../rbac/authz.service.js';
@@ -27,7 +27,8 @@ import { compareGrants, grantOf, OWN_GRANT, type ScopeGrant, scopesView } from '
 import { keepRoleManagers } from '../rbac/role-managers.js';
 import { PERM } from '../rbac/permission-keys.js';
 import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
-import type { Role } from '../generated/prisma/client.js';
+import { roleChangeContext, type RoleChangeSource } from '../people/role-history.js';
+import type { Role, Tenant } from '../generated/prisma/client.js';
 
 /** Masks digit runs of a free-text search before it is written to the audit trail (a phone number, review L-8). */
 export function maskSearch(search: string | undefined): string | undefined {
@@ -71,12 +72,7 @@ export class AdminUsersService {
   ) {}
 
   /** Phase 6 custom fields of employees (custom_field_schemas target `user`). */
-  private async userCustomData(
-    tx: Tx,
-    tenantId: string,
-    values: Record<string, unknown> | undefined,
-    existing: unknown,
-  ) {
+  async userCustomData(tx: Tx, tenantId: string, values: Record<string, unknown> | undefined, existing: unknown) {
     if (values === undefined || !this.customFields) return undefined;
     const cur = (existing && typeof existing === 'object' ? existing : {}) as Record<string, unknown>;
     return (await this.customFields.prepare(tx, tenantId, 'user', values, cur)) as Prisma.InputJsonValue;
@@ -285,6 +281,19 @@ export class AdminUsersService {
             : await write();
       const statusChanged = input.status !== undefined && input.status !== user.status;
       const ref = statusChanged ? await this.authz.bump(tx, auth.tenantId) : tenant;
+      if (statusChanged)
+        // Phase 7: employee status history (append-only).
+        await tx.employeeStatusHistory.create({
+          data: {
+            tenantId: auth.tenantId,
+            userId: user.id,
+            fromStatus: user.status,
+            toStatus: input.status!,
+            effectiveOn: dayToDate(todayIn(tenant.timezone)),
+            reason: input.reason,
+            actorUserId: auth.userId,
+          },
+        });
       let revokedSessions = 0;
       if (statusChanged && input.status === 'INACTIVE') {
         // Phase 6: pending approvals of this person are re-routed in the same transaction.
@@ -344,6 +353,21 @@ export class AdminUsersService {
   }
 
   /** GET /admin/users/:id — out of the caller's scope or another tenant → 404. */
+  /**
+   * Batched names (Phase 7, lookup by id): `{id, name, employeeCode, status}` of the ids the caller may see
+   * (employee.record.view scope); unknown / out-of-scope ids are left out.
+   */
+  async names(auth: AuthContext, ids: string[]) {
+    if (!ids.length) return [];
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const visible = this.scope.visible(auth, PERM.employeeView);
+      return tx.$queryRaw<{ id: string; name: string; employeeCode: string | null; status: string }[]>`
+        SELECT u.id::text AS id, u.full_name AS name, u.employee_code AS "employeeCode", u.status::text AS status FROM users u
+         WHERE u.id = ANY(${ids}::uuid[]) AND ${this.scope.sql(visible, Prisma.sql`u.id`)}
+         ORDER BY u.full_name`;
+    });
+  }
+
   async get(auth: AuthContext, id: string): Promise<AdminUserDetail> {
     const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -364,6 +388,12 @@ export class AdminUsersService {
     const tenant = await this.tenantRef(auth.tenantId);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const user = await this.lockedUser(tx, auth, id, input.version, [PERM.employeeEdit]);
+      // SEC2-L3: an exited person's grants ended with the exit (dated history); roles never open a new period
+      if (user.status === 'EXITED')
+        throw new AppError('INVALID_TRANSITION', 'The roles of an exited person cannot be changed', {
+          reason: 'USER_EXITED',
+          status: user.status,
+        });
       const roles = await tx.role.findMany({ where: { id: { in: roleIds }, deletedAt: null } });
       const issues = roleIds.flatMap((rid, i) => {
         const r = roles.find((x) => x.id === rid);
@@ -378,6 +408,7 @@ export class AdminUsersService {
       await this.assertMayManage(tx, tenant, auth, actor, user.id, { roles: true });
       this.assertGrantable(actor, roles);
       const before = await this.detailOf(tx, tenant, user, auth);
+      await roleChangeContext(tx, { actorUserId: auth.userId, reason: input.reason, source: 'USER_ROLES' });
       const updated = await keepRoleManagers(tx, auth.userId, async () => {
         await tx.userRole.deleteMany({ where: { userId: user.id, roleId: { notIn: roleIds } } });
         await tx.userRole.createMany({
@@ -411,7 +442,7 @@ export class AdminUsersService {
     });
   }
 
-  private async rows(tx: Tx, users: User[]) {
+  async rows(tx: Tx, users: User[]) {
     const ids = users.map((u) => u.id);
     const [links, levelOf] = await Promise.all([
       tx.userRole.findMany({ where: { userId: { in: ids } } }),
@@ -526,73 +557,10 @@ export class AdminUsersService {
       : null;
     let created;
     try {
-      created = await this.prisma.withTenant(auth.tenantId, async (tx) => {
-        // Serialize user creation per organization so two parallel requests cannot both take the last seat.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
-        const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
-        await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
-        // Phase 4 §4: only roles that grant (ACTIVE / RECONFIRMATION_REQUIRED) can be given to a user.
-        const roles = await tx.role.findMany({
-          where: { key: { in: input.roleKeys }, deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
-        });
-        const missing = input.roleKeys.filter((k) => !roles.some((r) => r.key === k));
-        if (missing.length) {
-          throw new AppError('VALIDATION_FAILED', 'Unknown or inactive role', [
-            { path: 'roleKeys', message: missing.join(', ') },
-          ]);
-        }
-        this.assertGrantable(await this.authz.resolve(tx, tenant, auth.userId), roles);
-        const clash = await tx.user.findFirst({
-          where: { mobile: input.mobile, status: { not: 'EXITED' } },
-          select: { id: true },
-        });
-        if (clash) throw new AppError('DUPLICATE', 'A user with this mobile number already exists');
-        const customData = await this.userCustomData(tx, auth.tenantId, input.customData, {});
-        const user = await tx.user.create({
-          data: {
-            tenantId: auth.tenantId,
-            employeeCode: input.employeeCode,
-            name: input.name,
-            mobile: input.mobile,
-            email: input.email ?? null,
-            ...(customData !== undefined ? { customData } : {}),
-          },
-        });
-        await tx.userRole.createMany({
-          data: roles.map((r) => ({ tenantId: auth.tenantId, userId: user.id, roleId: r.id })),
-        });
-        if (input.placement && placementTenant) {
-          await this.hierarchy.assignIn(
-            { tx, auth, tenant: placementTenant, today: todayIn(placementTenant.timezone) },
-            {
-              nodeId: input.placement.nodeId,
-              userId: user.id,
-              roleId: input.placement.roleId ?? null,
-              isPrimary: true,
-              effectiveFrom: input.placement.effectiveFrom,
-              reason: `Placed when created (${input.employeeCode})`,
-            },
-            { newUser: true },
-          );
-        }
-        const [row] = await this.rows(tx, [user]);
-        await this.audit.record(tx, {
-          tenantId: auth.tenantId,
-          actorUserId: auth.userId,
-          action: 'user.created',
-          entity: 'user',
-          entityId: user.id,
-          after: row,
-        });
-        await this.outbox.enqueue(tx, {
-          tenantId: auth.tenantId,
-          aggregateType: 'user',
-          aggregateId: user.id,
-          eventType: 'user.created',
-          payload: { userId: user.id, roleKeys: row!.roleKeys },
-        });
-        return row!;
-      });
+      created = await this.prisma.withTenant(
+        auth.tenantId,
+        async (tx) => (await this.createIn(tx, auth, tenant, placementTenant, input)).row,
+      );
     } catch (e) {
       if (isUniqueViolation(e)) throw new AppError('DUPLICATE', 'A user with this employee code already exists');
       throw e;
@@ -600,5 +568,91 @@ export class AdminUsersService {
     // Quota threshold alerts (close-out E7) after commit; never fails the creation.
     await this.quotaAlerts.check(auth.tenantId);
     return created;
+  }
+
+  /**
+   * The user creation of POST /admin/users inside the caller's transaction (also used by POST /admin/employees and the
+   * employee import): quota, grantable roles, unique mobile, custom fields, roles, optional placement, audit, outbox.
+   */
+  async createIn(
+    tx: Tx,
+    auth: AuthContext,
+    tenant: TenantRef,
+    placementTenant: Tenant | null,
+    input: z.infer<typeof AdminUserCreateRequest>,
+    opts: { actor?: EffectiveAuthz; skipAudit?: boolean; roleSource?: RoleChangeSource; reason?: string | null } = {},
+  ): Promise<{ user: User; row: Awaited<ReturnType<AdminUsersService['rows']>>[number] }> {
+    // Serialize user creation per organization so two parallel requests cannot both take the last seat.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
+    const activeUsers = await tx.user.count({ where: { status: 'ACTIVE' } });
+    await this.entitlements.assertWithinLimit(tenant, LIMIT_KEYS.maxUsers, activeUsers);
+    // Phase 4 §4: only roles that grant (ACTIVE / RECONFIRMATION_REQUIRED) can be given to a user.
+    const roles = await tx.role.findMany({
+      where: { key: { in: input.roleKeys }, deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
+    });
+    const missing = input.roleKeys.filter((k) => !roles.some((r) => r.key === k));
+    if (missing.length) {
+      throw new AppError('VALIDATION_FAILED', 'Unknown or inactive role', [
+        { path: 'roleKeys', message: missing.join(', ') },
+      ]);
+    }
+    this.assertGrantable(opts.actor ?? (await this.authz.resolve(tx, tenant, auth.userId)), roles);
+    const clash = await tx.user.findFirst({
+      where: { mobile: input.mobile, status: { not: 'EXITED' } },
+      select: { id: true },
+    });
+    if (clash) throw new AppError('DUPLICATE', 'A user with this mobile number already exists');
+    const customData = await this.userCustomData(tx, auth.tenantId, input.customData, {});
+    const user = await tx.user.create({
+      data: {
+        tenantId: auth.tenantId,
+        employeeCode: input.employeeCode,
+        name: input.name,
+        mobile: input.mobile,
+        email: input.email ?? null,
+        ...(customData !== undefined ? { customData } : {}),
+      },
+    });
+    // P7-B1: the grants open dated periods (role_assignment_history trigger) with this actor / reason / source
+    await roleChangeContext(tx, {
+      actorUserId: auth.userId,
+      reason: opts.reason ?? `Created (${input.employeeCode})`,
+      source: opts.roleSource ?? 'USER_CREATE',
+    });
+    await tx.userRole.createMany({
+      data: roles.map((r) => ({ tenantId: auth.tenantId, userId: user.id, roleId: r.id })),
+    });
+    if (input.placement && placementTenant) {
+      await this.hierarchy.assignIn(
+        { tx, auth, tenant: placementTenant, today: todayIn(placementTenant.timezone) },
+        {
+          nodeId: input.placement.nodeId,
+          userId: user.id,
+          roleId: input.placement.roleId ?? null,
+          isPrimary: true,
+          effectiveFrom: input.placement.effectiveFrom,
+          reason: `Placed when created (${input.employeeCode})`,
+        },
+        { newUser: true },
+      );
+    }
+    const [row] = await this.rows(tx, [user]);
+    if (!opts.skipAudit)
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'user.created',
+        entity: 'user',
+        entityId: user.id,
+        after: row,
+      });
+    await this.outbox.enqueue(tx, {
+      tenantId: auth.tenantId,
+      aggregateType: 'user',
+      aggregateId: user.id,
+      eventType: 'user.created',
+      payload: { userId: user.id, roleKeys: row!.roleKeys },
+    });
+    return { user, row: row! };
   }
 }

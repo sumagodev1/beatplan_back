@@ -252,10 +252,11 @@ export class PlatformReportsService {
       if (sg !== null && sg !== undefined && sg > 0) storagePct.push((Number(u.storage_mb) * 100) / 1024 / sg);
     }
 
-    // Module adoption: current effective modules of every non-archived organization in the filter.
+    // Module adoption: current subscription modules of every non-archived organization in the filter (security audit 2
+    // I4: never narrowed by the organization’s own module switches).
     const adoption = new Map<string, number>();
     for (const t of base.tenants) {
-      for (const m of await this.entitlements.enabledModules(t)) adoption.set(m, (adoption.get(m) ?? 0) + 1);
+      for (const m of await this.entitlements.subscriptionModules(t)) adoption.set(m, (adoption.get(m) ?? 0) + 1);
     }
 
     // Force-update compliance: active devices on a build ≥ the platform minimum and not blocked.

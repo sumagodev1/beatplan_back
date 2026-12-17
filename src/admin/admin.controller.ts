@@ -22,6 +22,7 @@ import {
   AdminUserQuery,
   AdminUserRolesRequest,
   AdminUserUpdateRequest,
+  UserNamesQuery,
 } from '../contracts/quotas.js';
 import { sendCsv, toCsv } from '../common/export/csv.js';
 import { QuotasService } from '../saas/quotas.service.js';
@@ -133,6 +134,20 @@ export class AdminController {
   @ApiEnvelope('AdminUserDetail')
   updateUser(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     return this.users.update(auth, uuidParam(id), parseOrThrow(AdminUserUpdateRequest, body), authzOf(req).permissions);
+  }
+
+  // Declared before `users/:id` so the literal path wins.
+  @RequirePermissions(PERM.employeeView)
+  @Get('users/names')
+  @ApiOperation({
+    summary:
+      'Batched user names by id (`ids` = comma-separated, ≤ 100): {id, name, employeeCode, status} of the users in ' +
+      'scope; others are left out',
+  })
+  @ApiQuery({ name: 'ids', required: true })
+  @ApiEnvelope('UserNameList')
+  userNames(@Auth() auth: AuthContext, @Query() query: unknown) {
+    return this.users.names(auth, parseOrThrow(UserNamesQuery, query).ids);
   }
 
   @RequirePermissions(PERM.employeeView)

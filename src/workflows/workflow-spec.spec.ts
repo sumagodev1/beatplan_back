@@ -17,7 +17,9 @@ describe('workflow definitions', () => {
   it('every seeded default (and the Phase 1 visit workflow) passes the publish checks', () => {
     for (const w of DEFAULT_WORKFLOWS) expect([w.key, workflowIssues(w.definition)]).toEqual([w.key, []]);
     const visit = parseWorkflow(VISIT_WORKFLOW)!;
-    expect(workflowIssues(visit)).toEqual([]);
+    // Phase 7: UNPLANNED is an entry state (OPEN, nothing leads to it) — reachable only under the visit rule
+    expect(workflowIssues(visit, { openEntryStates: true })).toEqual([]);
+    expect(workflowIssues(visit).map((i) => i.params?.state)).toEqual(['UNPLANNED']);
     expect(initialStateOf(visit)).toBe('PLANNED');
     expect(transitionOf(visit, 'PLANNED', 'check_in')?.to).toBe('IN_PROGRESS');
   });
@@ -54,7 +56,11 @@ describe('workflow definitions', () => {
 
   it('diff lists added / removed states and transitions', () => {
     const a = parseWorkflow(VISIT_WORKFLOW)!;
-    const b = { ...a, states: a.states.slice(0, 3), transitions: a.transitions.slice(0, 2) };
+    const b = {
+      ...a,
+      states: a.states.filter((x) => x.code !== 'MISSED'),
+      transitions: a.transitions.filter((t) => t.to !== 'MISSED'),
+    };
     expect(workflowDiff(a, b)).toEqual({
       statesAdded: [],
       statesRemoved: ['MISSED'],

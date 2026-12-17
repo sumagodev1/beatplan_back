@@ -16,6 +16,8 @@ import { AuthzService } from '../rbac/authz.service.js';
 import { DisclosureService } from '../rbac/disclosure.service.js';
 import { legacyView } from '../policy/policy-engine.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
+import { OrgSetupService } from '../org-setup/org-setup.service.js';
+import { todayIn } from '../common/dates.js';
 
 @Injectable()
 export class BootstrapService {
@@ -28,6 +30,7 @@ export class BootstrapService {
     private readonly navigation: NavigationService,
     private readonly disclosure: DisclosureService,
     private readonly hierarchy: HierarchyService,
+    private readonly orgSetup: OrgSetupService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -79,6 +82,7 @@ export class BootstrapService {
         workflows: { visit: visit.definition },
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
+        ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
       };
     });
   }

@@ -5,7 +5,13 @@ import { AdminModule } from './admin/admin.module.js';
 import { AppConfigModule } from './app-config/app-config.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CommonModule } from './common/common.module.js';
-import { authAttemptTracker, THROTTLE_CLASS, type ThrottleClass } from './common/decorators/route-flags.js';
+import {
+  authAttemptTracker,
+  orgLookupTracker,
+  probeTracker,
+  THROTTLE_CLASS,
+  type ThrottleClass,
+} from './common/decorators/route-flags.js';
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter.js';
 import { AppVersionGuard } from './common/guards/app-version.guard.js';
 import { AuthGuard } from './common/guards/auth.guard.js';
@@ -36,6 +42,12 @@ import { EntitiesModule } from './entities/entities.module.js';
 import { FormsModule } from './forms/forms.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
+import { OrgSetupModule } from './org-setup/org-setup.module.js';
+import { PeopleModule } from './people/people.module.js';
+import { GeoModule } from './geo/geo.module.js';
+import { CustomersModule } from './customers/customers.module.js';
+import { BeatsModule } from './beats/beats.module.js';
+import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
 @Module({
@@ -51,6 +63,12 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     FormsModule,
     WorkflowsModule,
     ApprovalsModule,
+    OrgSetupModule,
+    ImportsModule,
+    PeopleModule,
+    GeoModule,
+    CustomersModule,
+    BeatsModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {
@@ -76,10 +94,32 @@ import { PermissionGuard } from './rbac/permission.guard.js';
             getTracker: authAttemptTracker,
           },
           {
+            // Per-IP ceiling over all organization lookups (checked first; default tracker = IPv6 /64), SEC2-M3
+            name: 'lookupIp',
+            ttl: c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.ORG_LOOKUP_IP_RATE_LIMIT_MAX,
+            skipIf: only('lookup'),
+          },
+          {
+            // Organization lookup (/auth/discover): per IP + org code, never the sign-in buckets
+            name: 'lookup',
+            ttl: c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.ORG_LOOKUP_RATE_LIMIT_MAX,
+            skipIf: only('lookup'),
+            getTracker: orgLookupTracker,
+          },
+          {
             name: 'refresh',
             ttl: c.REFRESH_RATE_LIMIT_TTL_SECONDS * 1000,
             limit: c.REFRESH_RATE_LIMIT_MAX,
             skipIf: only('refresh'),
+          },
+          {
+            name: 'probe',
+            ttl: c.PROBE_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.PROBE_RATE_LIMIT_MAX,
+            skipIf: only('probe'),
+            getTracker: probeTracker,
           },
         ];
       },

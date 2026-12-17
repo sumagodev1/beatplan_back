@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MeEmployeeProfile, ProfileCorrection } from './people.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 
@@ -172,6 +173,9 @@ export const MeResponse = z
     authzVersion: z.number().int(),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
+    /** Phase 7: HR profile (department, designation, grade, employment type, joining date), primary team and
+     * territory today, manager, open correction request */
+    employeeProfile: MeEmployeeProfile,
   })
   .meta({ id: 'MeResponse' });
 export type MeResponse = z.infer<typeof MeResponse>;
@@ -226,10 +230,24 @@ export const LocationDisclosureResponse = z
   .meta({ id: 'LocationDisclosureResponse' });
 
 export const ProfileConfirmRequest = z
-  .object({ name: z.string().trim().min(1).max(120).optional(), email: Email.optional() })
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    email: Email.optional(),
+    /**
+     * Phase 7: "something is wrong" — the employee confirms and asks HR to fix these fields (e.g. designationCode,
+     * territory, manager). Stored on the employee profile as an OPEN correction request (admin list filter
+     * correctionOpen=true; closed by POST /admin/employees/:id/correction/resolve).
+     */
+    correction: z
+      .object({
+        fields: z.array(z.string().trim().min(1).max(64)).min(1).max(20),
+        note: z.string().trim().max(1000).nullish(),
+      })
+      .optional(),
+  })
   .meta({ id: 'ProfileConfirmRequest' });
 export const ProfileConfirmResponse = z
-  .object({ profileConfirmedAt: z.string() })
+  .object({ profileConfirmedAt: z.string(), correctionRequest: ProfileCorrection.nullable() })
   .meta({ id: 'ProfileConfirmResponse' });
 
 export const AdminDevice = z

@@ -116,7 +116,7 @@ describe('PermissionsService.list (GET /admin/permissions)', () => {
   it('groups in catalogue order; PLATFORM / inactive never listed; empty groups dropped; module keys unselectable', async () => {
     const svc = new PermissionsService(
       { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
-      { enabledModules: () => Promise.resolve(['visits']) } as unknown as EntitlementService,
+      { subscriptionModules: () => Promise.resolve(['visits']) } as unknown as EntitlementService,
     );
     const r = await svc.list('t');
     expect(r.catalogueVersion).toBe(3);
@@ -139,7 +139,7 @@ describe('PermissionsService.list (GET /admin/permissions)', () => {
   it('inactive subscription (no enabled module): every module permission is unselectable', async () => {
     const svc = new PermissionsService(
       { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
-      { enabledModules: () => Promise.resolve([]) } as unknown as EntitlementService,
+      { subscriptionModules: () => Promise.resolve([]) } as unknown as EntitlementService,
     );
     const all = (await svc.list('t')).groups.flatMap((g) => g.permissions);
     expect(all.filter((p) => p.moduleKey).every((p) => !p.selectable)).toBe(true);
@@ -497,15 +497,18 @@ describe('ScopeService', () => {
       expect(text).not.toContain('WITH RECURSIVE');
     }
   });
-  it('isVisible: ORG / OWN answer without a query; subtree runs one EXISTS', async () => {
+  it('isVisible: OWN answers without a query; ORG (user exists, TE7-2) and subtree run one EXISTS', async () => {
     const q = vi.fn(() => Promise.resolve([{ ok: true }]));
     const tx = { $queryRaw: q } as never;
-    expect(await scope.isVisible(tx, { scope: 'ORG', actorId: 'a' }, 'z')).toBe(true);
     expect(await scope.isVisible(tx, { scope: 'OWN', actorId: 'a' }, 'a')).toBe(true);
     expect(await scope.isVisible(tx, { scope: 'OWN', actorId: 'a' }, 'z')).toBe(false);
     expect(q).not.toHaveBeenCalled();
-    expect(await scope.isVisible(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' }, 'z')).toBe(true);
+    expect(await scope.isVisible(tx, { scope: 'ORG', actorId: 'a' }, 'z')).toBe(true);
     expect(q).toHaveBeenCalledTimes(1);
+    expect(await scope.isVisible(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' }, 'z')).toBe(true);
+    expect(q).toHaveBeenCalledTimes(2);
+    const none = { $queryRaw: () => Promise.resolve([{ ok: false }]) } as never;
+    expect(await scope.isVisible(none, { scope: 'ORG', actorId: 'a' }, 'unknown')).toBe(false);
   });
   it('assertVisible: out of scope → 404 NOT_FOUND (never 403, no existence leak)', async () => {
     const tx = { $queryRaw: () => Promise.resolve([{ ok: false }]) } as never;

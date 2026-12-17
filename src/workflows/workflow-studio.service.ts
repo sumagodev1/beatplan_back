@@ -22,11 +22,13 @@ const conflict = (current: number) =>
 
 export const WORKFLOW_LIMIT_KEY = 'max_workflows';
 /**
- * The mobile visit workflow (Phase 1 sync) does not run through this engine until Phase 7: its definition may only use
- * the Phase 1 shape (M19). Engine-only transition fields are refused on it with NOT_SUPPORTED_FOR_VISIT.
+ * The mobile visit workflow runs in the sync push (Phase 7): transition permissions, guards, gps / comment evidence and
+ * reasonRequired apply there. Side effects, approvals, rejectTo, state hooks and photo / signature / form evidence
+ * need the field-execution work of Phase 9 and are refused on it with NOT_SUPPORTED_FOR_VISIT.
  */
 export const VISIT_WORKFLOW_KEY = 'visit';
-const ENGINE_ONLY_FIELDS = ['permissions', 'guard', 'evidence', 'sideEffects', 'approvalRule', 'rejectTo'] as const;
+const ENGINE_ONLY_FIELDS = ['sideEffects', 'approvalRule', 'rejectTo'] as const;
+const VISIT_EVIDENCE_LATER = ['photo', 'signature', 'form'] as const;
 const lock = (tenantId: string, key: string) => `workflow:${tenantId}:${key}`;
 
 /** Extra publish-time reference checks registered by the approval engine (approval rule keys). */
@@ -134,13 +136,13 @@ export class WorkflowStudioService {
    * effects need the endpoint registry (Phase 12: refused until then); the visit workflow keeps the Phase 1 shape.
    */
   async checkOrThrow(tx: Tx, key: string, spec: WorkflowSpec, prefix = 'definition'): Promise<void> {
-    const issues = workflowIssues(spec);
+    const issues = workflowIssues(spec, { openEntryStates: key === VISIT_WORKFLOW_KEY });
     const cat = await this.catalogue.loadTx(tx);
     for (const [i, st] of spec.states.entries()) {
       for (const on of ['onEnter', 'onExit'] as const) {
         if (st[on] === undefined) continue;
         if (key === VISIT_WORKFLOW_KEY) {
-          issues.push({ path: `states.${i}.${on}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 7 } });
+          issues.push({ path: `states.${i}.${on}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 9 } });
           continue;
         }
         for (const [j, e] of (st[on] ?? []).entries())
@@ -152,7 +154,15 @@ export class WorkflowStudioService {
       if (key === VISIT_WORKFLOW_KEY) {
         for (const f of ENGINE_ONLY_FIELDS) {
           if (t[f] !== undefined)
-            issues.push({ path: `transitions.${i}.${f}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 7 } });
+            issues.push({ path: `transitions.${i}.${f}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 9 } });
+        }
+        for (const f of VISIT_EVIDENCE_LATER) {
+          if (t.evidence?.[f])
+            issues.push({
+              path: `transitions.${i}.evidence.${f}`,
+              code: 'NOT_SUPPORTED_FOR_VISIT',
+              params: { untilPhase: 9 },
+            });
         }
       }
       for (const [j, e] of (t.sideEffects ?? []).entries()) {

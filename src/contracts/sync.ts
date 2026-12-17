@@ -11,7 +11,7 @@ export const SYNC_RESULT_STATUSES = [
   'BLOCKED_BY_POLICY',
   'DUPLICATE_ALREADY_PROCESSED',
 ] as const;
-export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology'] as const;
+export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology', 'beats'] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
 export type SyncEntity = z.infer<typeof SyncEntity>;
@@ -57,7 +57,26 @@ export const SyncPushResult = z
         code: z.string(),
         message: z.string(),
         /** Phase 4: `{ permission }` (FORBIDDEN, missing permission) or `{ reason: 'LOCATION_DISCLOSURE' }` */
-        details: z.object({ permission: z.string().optional(), reason: z.string().optional() }).optional(),
+        details: z
+          .object({
+            permission: z.string().optional(),
+            reason: z.string().optional(),
+            /**
+             * Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[], outOfScope }).
+             * Review fix H1 (§11.8): out-of-scope candidates have id / name / code / distanceM / score null.
+             */
+            candidates: z.array(z.record(z.string(), z.unknown())).optional(),
+            /** Number of redacted (out-of-scope) candidates */
+            hiddenMatches: z.number().int().optional(),
+            /** Phase 7: VALIDATION_FAILED field issues ({ path, code, params }) */
+            issues: z.array(z.record(z.string(), z.unknown())).optional(),
+            field: z.string().optional(),
+            /** Phase 7: EVIDENCE_REQUIRED — missing evidence kinds (gps, comment) */
+            missing: z.array(z.string()).optional(),
+            /** Phase 7: FORBIDDEN on a visit transition — any of these permissions */
+            anyOf: z.array(z.string()).optional(),
+          })
+          .optional(),
       })
       .optional(),
   })

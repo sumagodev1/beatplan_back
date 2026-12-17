@@ -18,6 +18,7 @@ import { findPrice } from '../saas/pricing.js';
 import { TenantConfigService } from './tenant-config.service.js';
 import { TenantsService } from './tenants.service.js';
 import { TemplatesService } from './templates.service.js';
+import { roleChangeContext } from '../people/role-history.js';
 
 /** Holders of this permission are organization admins for invitations (data: which role holds it; review L5). */
 export const ADMIN_PERMISSION = ORG_ADMIN_MARKER;
@@ -163,6 +164,7 @@ export class TenantOnboardingService {
               status: 'ACTIVE',
             },
           });
+          await roleChangeContext(tx, { actorUserId: null, reason: 'Organization created', source: 'ONBOARDING' });
           await tx.userRole.create({ data: { tenantId, userId: user.id, roleId: roleIds.get(bundle.adminRoleKey)! } });
 
           const sub = await tx.tenantSubscription.create({

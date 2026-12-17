@@ -18,7 +18,7 @@ import {
   treeViolations,
   type Violation,
 } from './hierarchy-quotas.js';
-import { bumpUsers, closureRebuildTree, historize, liveLevels, validOn } from './hierarchy-sql.js';
+import { bumpUsers, closureRebuildTree, historize, liveLevels, TERRITORY_TREE, validOn } from './hierarchy-sql.js';
 
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_DIFF = 500;
@@ -798,11 +798,6 @@ export class RestructureService {
           if (customers.startsWith('NODE:')) {
             await this.assertTargets(tx, treeKey, [customers.slice(5)], removed, () => 'reassign.customers');
           }
-          impact.warnings.push({
-            code: 'CUSTOMERS_BY_NODE_PHASE7',
-            message: 'Customers are linked to territory nodes from Phase 7; the rule is recorded for them',
-            params: { customers },
-          });
         }
         const byUser = new Map(explicit.map((r) => [r.userId, r.toNodeId]));
         // People on the removed nodes: explicit target, else the (active) parent node (bottom level / collapse).
@@ -848,6 +843,25 @@ export class RestructureService {
            WHERE c.parent_id = p.id AND p.level_id = ${level.id}::uuid AND p.deleted_at IS NULL AND c.deleted_at IS NULL
           RETURNING c.id::text, c.name, p.id::text AS old, p.parent_id::text AS neu`;
         for (const p of promoted) changes.push({ type: 'NODE_MOVED', id: p.id, name: p.name, from: p.old, to: p.neu });
+        if (treeKey === TERRITORY_TREE) {
+          // Phase 7: customers and beats on removed territory nodes move to the rule's node (PARENT = the active
+          // parent; NODE:<id>); customers keep their history (assignment row + REASSIGNED history).
+          const rule = req.operation === 'REMOVE_LEVEL' ? req.reassign.customers : 'PARENT';
+          const fixed = rule.startsWith('NODE:') ? rule.slice(5) : null;
+          const work = await moveTerritoryWork(
+            tx,
+            auth,
+            [...removed],
+            (id) => fixed ?? parentOf.get(id) ?? null,
+            req.reason,
+          );
+          if (work.customers || work.beats)
+            impact.warnings.push({
+              code: 'CUSTOMERS_MOVED',
+              message: 'Customers and beats on the removed nodes move to the chosen node',
+              params: { customers: rule, count: work.customers, beats: work.beats },
+            });
+        }
         await tx.$executeRaw`
           UPDATE hierarchy_nodes SET deleted_at = now(), version = version + 1
            WHERE level_id = ${level.id}::uuid AND deleted_at IS NULL`;
@@ -912,4 +926,58 @@ export class RestructureService {
     }
     return { impact, changes, removedNodeIds, summary, params, quotaRows, levelsBefore };
   }
+}
+
+/**
+ * Customers and beats of removed TERRITORY nodes → `target(node)` (null = no territory). Customers: version bump,
+ * open assignment row closed + reopened with the new node, history REASSIGNED (source SYSTEM). Beats: territory moved,
+ * version bump, history UPDATED.
+ */
+async function moveTerritoryWork(
+  tx: Tx,
+  auth: AuthContext,
+  nodeIds: string[],
+  target: (nodeId: string) => string | null,
+  reason: string,
+): Promise<{ customers: number; beats: number }> {
+  if (!nodeIds.length) return { customers: 0, beats: 0 };
+  const targets = nodeIds.map(target);
+  const customers = await tx.$queryRaw<
+    { id: string; version: number; old: string; neu: string | null; user_id: string | null }[]
+  >`
+    UPDATE customers c SET territory_node_id = m.neu, version = c.version + 1, updated_by = ${auth.userId}::uuid,
+           updated_at = now()
+      FROM unnest(${nodeIds}::uuid[], ${targets}::uuid[]) AS m(old, neu)
+     WHERE c.territory_node_id = m.old AND c.deleted_at IS NULL
+    RETURNING c.id::text, c.version, m.old::text, m.neu::text, c.assigned_user_id::text AS user_id`;
+  if (customers.length) {
+    const ids = customers.map((c) => c.id);
+    const at = new Date();
+    await tx.$executeRaw`UPDATE customer_assignments SET valid_to = ${at}
+                          WHERE customer_id = ANY(${ids}::uuid[]) AND valid_to IS NULL`;
+    await tx.$executeRaw`
+      INSERT INTO customer_assignments (id, tenant_id, customer_id, user_id, territory_node_id, valid_from, reason, created_by)
+      SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, m.u, m.n, ${at}, ${reason}, ${auth.userId}::uuid
+        FROM unnest(${ids}::uuid[], ${customers.map((c) => c.user_id)}::uuid[], ${customers.map((c) => c.neu)}::uuid[]) AS m(id, u, n)
+       WHERE m.u IS NOT NULL OR m.n IS NOT NULL`;
+    await tx.$executeRaw`
+      INSERT INTO customer_history (id, tenant_id, customer_id, version, action, changes, reason, source, actor_user_id)
+      SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, m.v, 'REASSIGNED',
+             jsonb_build_array(jsonb_build_object('field', 'territoryNodeId', 'from', m.old, 'to', m.neu)), ${reason}, 'SYSTEM',
+             ${auth.userId}::uuid
+        FROM unnest(${ids}::uuid[], ${customers.map((c) => c.version)}::int[], ${customers.map((c) => c.old)}::text[],
+                    ${customers.map((c) => c.neu)}::text[]) AS m(id, v, old, neu)`;
+  }
+  const beats = await tx.$queryRaw<{ id: string; version: number; old: string; neu: string | null }[]>`
+    UPDATE beats b SET territory_node_id = m.neu, version = b.version + 1, updated_by = ${auth.userId}::uuid, updated_at = now()
+      FROM unnest(${nodeIds}::uuid[], ${targets}::uuid[]) AS m(old, neu)
+     WHERE b.territory_node_id = m.old AND b.deleted_at IS NULL
+    RETURNING b.id::text, b.version, m.old::text, m.neu::text`;
+  for (const b of beats)
+    await tx.$executeRaw`
+      INSERT INTO beat_history (id, tenant_id, beat_id, version, action, changes, reason, actor_user_id)
+      VALUES (gen_random_uuid(), ${auth.tenantId}::uuid, ${b.id}::uuid, ${b.version}, 'UPDATED',
+              ${JSON.stringify({ territoryNodeId: { from: b.old, to: b.neu }, restructure: true })}::jsonb, ${reason},
+              ${auth.userId}::uuid)`;
+  return { customers: customers.length, beats: beats.length };
 }

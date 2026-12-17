@@ -586,7 +586,94 @@ export const PERMISSIONS: PermRow[] = [
     null,
     L('Export the audit trail', 'ऑडिट ट्रेल निर्यात करें', 'लेखापरीक्षण नोंदी निर्यात करणे'),
     true,
+  ), // Added 2026-12-16 (Phase 7, PHASE7_CONTRACT §7): appended so existing sort orders never move.
+  P(
+    'org',
+    'org.calendar.view',
+    'WEB',
+    null,
+    L('View calendars & holidays', 'कैलेंडर और छुट्टियाँ देखें', 'दिनदर्शिका आणि सुट्ट्या पाहणे'),
   ),
+  P(
+    'employee',
+    'employee.record.transfer',
+    'WEB',
+    null,
+    L('Transfer employees', 'कर्मचारी स्थानांतरित करें', 'कर्मचारी बदली करणे'),
+    true,
+  ),
+  P('employee', 'team.record.view', 'WEB', null, L('View teams', 'टीमें देखें', 'टीम पाहणे')),
+  P('employee', 'team.record.manage', 'WEB', null, L('Manage teams', 'टीमें प्रबंधित करें', 'टीम व्यवस्थापित करणे')),
+  // Phase 7 (PHASE7_CONTRACT §7): customer import / reassign / deactivate / duplicate review (WEB, I.11.1)
+  P(
+    'customer',
+    'customer.record.import',
+    'WEB',
+    'customers',
+    L('Bulk import customers', 'ग्राहक बल्क इम्पोर्ट', 'ग्राहक एकत्रित आयात'),
+    true,
+  ),
+  P(
+    'customer',
+    'customer.record.reassign',
+    'WEB',
+    'customers',
+    L('Reassign customers', 'ग्राहक पुनः सौंपें', 'ग्राहक पुन्हा सोपवणे'),
+  ),
+  P(
+    'customer',
+    'customer.record.deactivate',
+    'WEB',
+    'customers',
+    L('Deactivate customers', 'ग्राहक निष्क्रिय करें', 'ग्राहक निष्क्रिय करणे'),
+    true,
+  ),
+  P(
+    'customer',
+    'customer.duplicate.review',
+    'WEB',
+    'customers',
+    L('Review duplicate customers', 'डुप्लिकेट ग्राहकों की समीक्षा', 'प्रत ग्राहकांचे पुनरावलोकन'),
+  ),
+  P(
+    'customer',
+    'territory.boundary.manage',
+    'WEB',
+    null,
+    L('Draw / import territory boundaries', 'क्षेत्र सीमाएँ बनाएँ / इम्पोर्ट करें', 'क्षेत्र सीमा काढणे / आयात करणे'),
+    true,
+  ),
+  P('customer', 'geofence.record.view', 'BOTH', null, L('View geofences', 'जियोफ़ेंस देखें', 'जिओफेन्स पाहणे')),
+  P(
+    'customer',
+    'geofence.record.manage',
+    'WEB',
+    null,
+    L('Manage geofences', 'जियोफ़ेंस प्रबंधित करें', 'जिओफेन्स व्यवस्थापित करणे'),
+  ),
+  P('bpl', 'beat.record.view', 'BOTH', 'beat_planning', L('View beats', 'बीट देखें', 'बीट पाहणे')),
+  P(
+    'bpl',
+    'beat.record.manage',
+    'WEB',
+    'beat_planning',
+    L('Create & edit beats', 'बीट बनाएँ और संपादित करें', 'बीट तयार व संपादित करणे'),
+  ),
+  P('bpl', 'beat.assignment.manage', 'WEB', 'beat_planning', L('Assign beats', 'बीट सौंपें', 'बीट सोपवणे')),
+  // Phase 7 audit close-out: organization module settings (OA-25, P7-B2) and Customer 360 notes (P7-S5)
+  P(
+    'org',
+    'org.module.manage',
+    'WEB',
+    null,
+    L(
+      'Switch modules on / off within the subscription',
+      'सदस्यता के भीतर मॉड्यूल चालू / बंद करें',
+      'सदस्यतेमधील मॉड्यूल चालू / बंद करणे',
+    ),
+    true,
+  ),
+  P('customer', 'customer.note.create', 'WEB', 'customers', L('Add customer notes', 'ग्राहक नोट जोड़ें', 'ग्राहक टीप जोडणे')),
 ];
 
 /**
@@ -657,6 +744,12 @@ const TEAM = [
   'notify.center.view',
   'hierarchy.node.view',
   'territory.node.view',
+  // Phase 7: beats, teams, geofences and the customer verification queue of the team
+  'beat.record.view',
+  'team.record.view',
+  'geofence.record.view',
+  'customer.record.verify',
+  'org.calendar.view',
 ];
 /**
  * Organization Admin (I.11, UI review H1): every tenant WEB / BOTH key — configuration plus the views and approval
@@ -686,6 +779,8 @@ const VIEWER = [
   'hierarchy.node.view',
   'report.standard.view',
   'audit.log.view',
+  'team.record.view',
+  'org.calendar.view',
 ];
 
 export type RoleTemplateSeed = {
@@ -1011,6 +1106,10 @@ export const DEMO_ROLES: DemoRoleSeed[] = [
       'employee.record.edit',
       'employee.record.deactivate',
       'employee.record.import',
+      'employee.record.transfer',
+      'team.record.view',
+      'team.record.manage',
+      'org.calendar.view',
       'att.record.view',
       'att.correction.approve',
       'leave.request.approve',
@@ -1145,6 +1244,8 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
   },
   { key: 'mobile.visit.edit', anyOf: ['visit.record.create'], description: 'Visit steps (push UPDATE / ACTION)' },
   { key: 'mobile.attendance.mark', anyOf: ['att.record.mark'], description: 'Mark attendance (push)' },
+  // Phase 7: the Beat screen (assigned beats with their customer sequence, read-only)
+  { key: 'mobile.beats', anyOf: ['beat.record.view', 'visit.record.create'], description: 'Beat tab (assigned beats)' },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {
@@ -1290,12 +1391,52 @@ export const NAVIGATION: NavSeed[] = [
     route: '/org/territories/map',
     perms: ['territory.node.view'],
   }),
+  // Phase 7 screens (A2.7: OA-09 geofences, OA-12 verification + duplicate review, OA-13 beats)
+  N('WEB_ORG', 'org-geofences', L('Geofences', 'जियोफ़ेंस', 'जिओफेन्स'), {
+    parent: 'org.customers',
+    icon: 'CircleDot',
+    route: '/org/territories/geofences',
+    perms: ['geofence.record.view', 'geofence.record.manage'],
+  }),
+  N('WEB_ORG', 'org-customer-verification', L('Customer verification', 'ग्राहक सत्यापन', 'ग्राहक पडताळणी'), {
+    parent: 'org.customers',
+    icon: 'BadgeCheck',
+    route: '/org/customers/verification',
+    perms: ['customer.record.verify'],
+    module: 'customers',
+  }),
+  N('WEB_ORG', 'org-customer-duplicates', L('Duplicate review', 'डुप्लिकेट समीक्षा', 'प्रत पुनरावलोकन'), {
+    parent: 'org.customers',
+    icon: 'Copy',
+    route: '/org/customers/duplicates',
+    perms: ['customer.duplicate.review'],
+    module: 'customers',
+  }),
+  N('WEB_ORG', 'org-beats', L('Beats', 'बीट', 'बीट'), {
+    parent: 'org.customers',
+    icon: 'Route',
+    route: '/org/beats',
+    perms: ['beat.record.view', 'beat.record.manage'],
+    module: 'beat_planning',
+  }),
   N('WEB_ORG', 'org.people', L('People & hierarchy', 'लोग और पदानुक्रम', 'लोक आणि पदानुक्रम')),
   N('WEB_ORG', 'org-employees', L('Employees', 'कर्मचारी', 'कर्मचारी'), {
     parent: 'org.people',
     icon: 'Users',
     route: '/org/employees',
     perms: ['employee.record.view'],
+  }),
+  N('WEB_ORG', 'org-teams', L('Teams', 'टीमें', 'टीम'), {
+    parent: 'org.people',
+    icon: 'UsersRound',
+    route: '/org/teams',
+    perms: ['team.record.view', 'team.record.manage'],
+  }),
+  N('WEB_ORG', 'org-imports', L('Bulk import', 'बल्क इम्पोर्ट', 'एकत्रित आयात'), {
+    parent: 'org.people',
+    icon: 'Upload',
+    route: '/org/imports',
+    perms: ['employee.record.import', 'customer.record.import', 'org.calendar.manage', 'beat.record.manage'],
   }),
   N('WEB_ORG', 'org-hierarchy', L('Hierarchy builder', 'पदानुक्रम बिल्डर', 'पदानुक्रम बिल्डर'), {
     parent: 'org.people',
@@ -1418,11 +1559,28 @@ export const NAVIGATION: NavSeed[] = [
     route: '/org/users',
     perms: ['employee.record.view'],
   }),
+  N(
+    'WEB_ORG',
+    'org-calendars',
+    L('Calendars, shifts & holidays', 'कैलेंडर, शिफ्ट और छुट्टियाँ', 'दिनदर्शिका, शिफ्ट आणि सुट्ट्या'),
+    {
+      parent: 'org.admin',
+      icon: 'CalendarDays',
+      route: '/org/settings/calendars',
+      perms: ['org.calendar.view', 'org.calendar.manage'],
+    },
+  ),
   N('WEB_ORG', 'org-settings', L('Organization settings', 'संगठन सेटिंग', 'संस्था सेटिंग्ज'), {
     parent: 'org.admin',
     icon: 'Settings',
     route: '/org/settings',
     perms: ['org.profile.view', 'org.profile.manage', 'org.policy.manage'],
+  }),
+  N('WEB_ORG', 'org-modules', L('Module settings', 'मॉड्यूल सेटिंग', 'मॉड्यूल सेटिंग्ज'), {
+    parent: 'org.admin',
+    icon: 'ToggleRight',
+    route: '/org/settings/modules',
+    perms: ['org.module.manage'],
   }),
   N('WEB_ORG', 'org-integrations', L('Webhooks & API', 'वेबहुक और API', 'वेबहुक आणि API'), {
     parent: 'org.admin',
@@ -1597,6 +1755,12 @@ export const NAVIGATION: NavSeed[] = [
     route: 'approvals',
     perms: ['approval.inbox.view'],
     module: 'approvals',
+  }),
+  N('MOBILE_DRAWER', 'beats', L('My beats', 'मेरे बीट', 'माझे बीट'), {
+    icon: 'map',
+    route: 'beats',
+    gate: 'mobile.beats',
+    module: 'beat_planning',
   }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),
   N('MOBILE_DRAWER', 'security', L('Security', 'सुरक्षा', 'सुरक्षा'), { icon: 'shield', route: 'security' }),

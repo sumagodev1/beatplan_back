@@ -1,0 +1,96 @@
+import type { MeEmployeeProfile } from '../contracts/people.js';
+import { dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import type { Tx } from '../prisma/prisma.service.js';
+
+/** Employee self-view helpers (no DI: used by /auth/me and the mobile profile confirmation). */
+const obj = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const validToday = (day: IsoDay) => ({
+  effectiveFrom: { lte: dayToDate(day) },
+  OR: [{ effectiveTo: null }, { effectiveTo: { gte: dayToDate(day) } }],
+});
+
+/** The employee's own profile (/auth/me, mobile confirmation). */
+export async function employeeProfileOf(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  timezone: string,
+): Promise<MeEmployeeProfile> {
+  const today = todayIn(timezone);
+  const [p, user, team, terr] = await Promise.all([
+    tx.employeeProfile.findUnique({ where: { tenantId_userId: { tenantId, userId } } }),
+    tx.user.findUniqueOrThrow({ where: { id: userId } }),
+    tx.teamMembership.findFirst({ where: { userId, isPrimary: true, ...validToday(today) } }),
+    tx.nodeUserAssignment.findFirst({
+      where: { userId, treeKey: TERRITORY_TREE, isPrimary: true, ...validToday(today) },
+    }),
+  ]);
+  const [t, n, m] = await Promise.all([
+    team ? tx.team.findUnique({ where: { id: team.teamId } }) : null,
+    terr ? tx.hierarchyNode.findUnique({ where: { id: terr.nodeId } }) : null,
+    user.reportsToUserId
+      ? tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
+      : null,
+  ]);
+  return {
+    departmentCode: p?.departmentCode ?? null,
+    designationCode: p?.designationCode ?? null,
+    gradeCode: p?.gradeCode ?? null,
+    employmentTypeCode: p?.employmentTypeCode ?? null,
+    joiningDate: p?.joiningDate ? dateToDay(p.joiningDate) : null,
+    team: t ? { id: t.id, name: t.name } : null,
+    territory: n ? { nodeId: n.id, code: n.code, name: n.name } : null,
+    manager: m,
+    correctionRequest: p?.correctionRequest ? correctionView(obj(p.correctionRequest)) : null,
+  };
+}
+
+/** Mobile confirmation with a correction request (PATCH /mobile/profile/confirm `correction`). */
+export async function requestProfileCorrection(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  c: { fields: string[]; note?: string | null },
+) {
+  const p = await tx.employeeProfile.upsert({
+    where: { tenantId_userId: { tenantId, userId } },
+    create: { tenantId, userId },
+    update: {},
+  });
+  const next = {
+    fields: [...new Set(c.fields)].sort(),
+    note: c.note ?? null,
+    requestedAt: new Date().toISOString(),
+    status: 'OPEN',
+    resolvedAt: null,
+    resolvedBy: null,
+    resolution: null,
+  };
+  await tx.employeeProfile.update({
+    where: { id: p.id },
+    data: { correctionRequest: next, version: { increment: 1 }, updatedAt: new Date() },
+  });
+  return next;
+}
+
+export function correctionView(cr: Record<string, unknown>): {
+  fields: string[];
+  note: string | null;
+  requestedAt: string;
+  status: 'OPEN' | 'RESOLVED';
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  resolution: string | null;
+} {
+  return {
+    fields: Array.isArray(cr.fields) ? (cr.fields as string[]) : [],
+    note: (cr.note as string | null) ?? null,
+    requestedAt: typeof cr.requestedAt === 'string' ? cr.requestedAt : '',
+    status: cr.status === 'RESOLVED' ? 'RESOLVED' : 'OPEN',
+    resolvedAt: (cr.resolvedAt as string | null) ?? null,
+    resolvedBy: (cr.resolvedBy as string | null) ?? null,
+    resolution: (cr.resolution as string | null) ?? null,
+  };
+}

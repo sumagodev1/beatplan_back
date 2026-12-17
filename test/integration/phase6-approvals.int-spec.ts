@@ -202,6 +202,12 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
       version: 1,
     });
     expect(inbox.body.pagination).toMatchObject({ hasMore: false });
+    // Phase 7 (GAPS 117): display labels travel with the item — no extra lookups in the inbox
+    expect(item.entityLabels).toMatchObject({ en: expect.any(String) });
+    expect(item).toHaveProperty('actionLabels');
+    expect(item).toHaveProperty('fromStateLabels');
+    expect(item).toHaveProperty('toStateLabels');
+    expect(item).toHaveProperty('ruleLabels');
     // Field user: no inbox permission, but sees own requests.
     await req(h, 'get', '/approvals/inbox', field).expect(403);
     const mine = await req(h, 'get', '/approvals/inbox?box=requested', field).expect(200);

@@ -101,7 +101,7 @@ export const ConfigSchema = z
       ),
     RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
-    /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, discover, forgot / reset, logout). */
+    /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, forgot / reset, logout; discover: ORG_LOOKUP_*). */
     AUTH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
     /**
@@ -110,9 +110,20 @@ export const ConfigSchema = z
      * ceiling still bounds everything one IP sends to the auth endpoints (same TTL).
      */
     AUTH_IP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(200),
+    /**
+     * Organization lookup before sign-in (/auth/discover): per IP + organization code (or e-mail domain), separate from
+     * the sign-in buckets above (2026-12-17).
+     */
+    ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+    ORG_LOOKUP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+    /** Per-IP ceiling over all organization lookups in the same TTL, whatever the code / domain (SEC2-M3). */
+    ORG_LOOKUP_IP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
     /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
     REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
+    /** Per session + IP limit of scope-probing searches (duplicate check, security review H1). */
+    PROBE_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+    PROBE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
     /**
      * A refresh token presented again within this many seconds of its first use, while the token it produced was never
      * used, is treated as a retried lost response (new sibling pair) instead of token theft (contract C5).

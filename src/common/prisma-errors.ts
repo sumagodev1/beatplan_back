@@ -49,3 +49,37 @@ export function isExclusionViolation(e: unknown): boolean {
   const msg = (e as { message?: unknown }).message;
   return typeof msg === 'string' && msg.includes('conflicting key value violates exclusion constraint');
 }
+
+/**
+ * A failure worth retrying a background job for (import runner, review M9): serialization failure / deadlock, a
+ * transaction that timed out or was closed under it, a pool timeout or a dropped connection.
+ */
+export function isRetryableDbError(e: unknown): boolean {
+  if (isSerializationFailure(e)) return true;
+  if (typeof e !== 'object' || e === null) return false;
+  const code = (e as { code?: unknown }).code;
+  if (
+    typeof code === 'string' &&
+    [
+      'P1001',
+      'P1002',
+      'P1008',
+      'P1017',
+      'P2024',
+      'P2028',
+      'ECONNRESET',
+      'ECONNREFUSED',
+      '57P01',
+      '08006',
+      '08003',
+    ].includes(code)
+  )
+    return true;
+  const msg = (e as { message?: unknown }).message;
+  return (
+    typeof msg === 'string' &&
+    /Transaction (already closed|API error)|timed out fetching a new connection|Connection terminated|ECONNRESET|Server has closed the connection/i.test(
+      msg,
+    )
+  );
+}

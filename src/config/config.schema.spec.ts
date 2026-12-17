@@ -90,6 +90,8 @@ describe('config validation', () => {
   it('auth / refresh rate limits and the refresh grace window are validated config', () => {
     const c = loadConfig({ ...base });
     expect(c.AUTH_RATE_LIMIT_MAX).toBe(20);
+    expect(c.ORG_LOOKUP_RATE_LIMIT_MAX).toBe(10);
+    expect(c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS).toBe(60);
     expect(c.REFRESH_RATE_LIMIT_MAX).toBeGreaterThan(c.AUTH_RATE_LIMIT_MAX);
     expect(c.REFRESH_REUSE_GRACE_SECONDS).toBe(30);
     expect(() => loadConfig({ ...base, REFRESH_RATE_LIMIT_MAX: '0' })).toThrow(/REFRESH_RATE_LIMIT_MAX/);

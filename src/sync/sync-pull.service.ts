@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type CustomerContact } from '../generated/prisma/client.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { MasterValueRecord, TerminologyRecord } from '../contracts/records.js';
@@ -10,6 +10,10 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { type CursorCheck, type CursorPosition, decodeCursor, encodeCursor } from './cursor.js';
 import { attendanceRow, customerRow, visitRow } from './prisma-sync.store.js';
 import { toClientRecord } from './sync-push.service.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { beatsOfUser } from '../beats/beat-records.js';
+import { todayIn } from '../common/dates.js';
+import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 
 type Page = { changes: (PullChange & { _ts: Date })[] };
 
@@ -69,7 +73,7 @@ export class SyncPullService {
     const limit = this.config.SYNC_PULL_PAGE_SIZE;
     const upTo = new Date(now - this.config.SYNC_PULL_SAFETY_LAG_MS);
     const page = await this.prisma.withTenant(auth.tenantId, (tx) =>
-      this.fetch(tx, dataset, visible, position, upTo, limit + 1),
+      this.fetch(tx, dataset, visible, position, upTo, limit + 1, auth),
     );
     const hasMore = page.changes.length > limit;
     const changes = page.changes.slice(0, limit);
@@ -99,18 +103,40 @@ export class SyncPullService {
     pos: CursorPosition,
     upTo: Date,
     take: number,
-  ): Promise<string[]> {
+  ): Promise<{ ids: string[]; gone: ReadonlySet<string> }> {
     const t = Prisma.raw(table);
     const col = Prisma.raw(`t.${userColumn}`);
+    // Phase 7 (§3): TERRITORY_SUBTREE also reaches customers of the territory subtree and their visits.
+    const scope =
+      table === 'customers'
+        ? this.scope.customerSql(visible, 't')
+        : table === 'visits' && visible.scope === 'TERRITORY_SUBTREE'
+          ? Prisma.sql`(${this.scope.sql(visible, col)} OR EXISTS (SELECT 1 FROM customers c
+              WHERE c.id = t.customer_id AND ${this.scope.customerSql(visible, 'c')}))`
+          : this.scope.sql(visible, col);
     const after = pos
       ? Prisma.sql`AND (t.updated_at > ${new Date(pos.ts)} OR (t.updated_at = ${new Date(pos.ts)} AND t.id > ${pos.id}::uuid))`
       : Prisma.empty;
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT t.id::text AS id FROM ${t} t
-      WHERE t.updated_at <= ${upTo} ${after} AND ${this.scope.sql(visible, col)}
+    // Review H1: on an incremental pull a customer that LEFT the caller's scope (reassigned away, transferred, moved to
+    // another territory, restructured) is also selected — the caller gets its tombstone. "Was visible" = a closed
+    // assignment-history row of a visible owner / territory; nothing else (no existence oracle for other customers).
+    const left =
+      table === 'customers' && pos
+        ? Prisma.sql`OR EXISTS (SELECT 1 FROM customer_assignments ca
+              WHERE ca.customer_id = t.id AND ca.valid_to IS NOT NULL
+                AND (${this.scope.sql(visible, Prisma.sql`ca.user_id`)}
+                     ${
+                       visible.scope === 'TERRITORY_SUBTREE'
+                         ? Prisma.sql`OR ${this.scope.nodeSql(visible, TERRITORY_TREE, Prisma.sql`ca.territory_node_id`)}`
+                         : Prisma.empty
+                     }))`
+        : Prisma.empty;
+    const rows = await tx.$queryRaw<{ id: string; visible: boolean }[]>`
+      SELECT t.id::text AS id, (${scope}) AS visible FROM ${t} t
+      WHERE t.updated_at <= ${upTo} ${after} AND (${scope} ${left})
       ORDER BY t.updated_at ASC, t.id ASC
       LIMIT ${take}`;
-    return rows.map((r) => r.id);
+    return { ids: rows.map((r) => r.id), gone: new Set(rows.filter((r) => !r.visible).map((r) => r.id)) };
   }
 
   private inOrder<R extends { id: string }>(ids: string[], rows: R[]): R[] {
@@ -135,30 +161,55 @@ export class SyncPullService {
     pos: CursorPosition,
     upTo: Date,
     take: number,
+    auth: Pick<AuthContext, 'tenantId' | 'userId'>,
   ): Promise<Page> {
     const orderBy = [{ updatedAt: 'asc' as const }, { id: 'asc' as const }];
     const where = this.after(pos, upTo);
     switch (dataset) {
       case 'customers': {
         // Data scope (§5): customers assigned to a visible user (ORG: every customer).
-        const ids = await this.scopedIds(tx, 'customers', 'assigned_user_id', visible!, pos, upTo, take);
+        const { ids, gone } = await this.scopedIds(tx, 'customers', 'assigned_user_id', visible!, pos, upTo, take);
         const rows = this.inOrder(ids, ids.length ? await tx.customer.findMany({ where: { id: { in: ids } } }) : []);
+        // out of scope now (review H1) → tombstone, like a deleted row
+        const isGone = (r: { id: string; deletedAt: Date | null }) => !!r.deletedAt || gone.has(r.id);
+        const live = rows.filter((r) => !isGone(r));
+        const [contacts, wf, nodes] = await Promise.all([
+          live.length
+            ? tx.customerContact.findMany({
+                where: { customerId: { in: live.map((r) => r.id) }, deletedAt: null },
+                orderBy: { sortOrder: 'asc' },
+              })
+            : Promise.resolve([]),
+          loadPublishedWorkflow(tx, 'customer_verification'),
+          tx.hierarchyNode.findMany({
+            where: { id: { in: live.map((r) => r.territoryNodeId).filter((x): x is string => !!x) } },
+            select: { id: true, name: true },
+          }),
+        ]);
+        const view = { verification: wf?.definition ?? null, territory: new Map(nodes.map((n) => [n.id, n.name])) };
+        const byCustomer = new Map<string, CustomerContact[]>();
+        for (const c of contacts) {
+          const l = byCustomer.get(c.customerId);
+          if (l) l.push(c);
+          else byCustomer.set(c.customerId, [c]);
+        }
         return {
           changes: rows.map((r) => {
-            const row = customerRow(r);
+            if (isGone(r)) return { entity: 'customer', id: r.id, version: r.version, deleted: true, _ts: r.updatedAt };
+            const row = customerRow(r, byCustomer.get(r.id) ?? [], view);
             return {
               entity: 'customer',
               id: r.id,
               version: r.version,
-              deleted: !!r.deletedAt,
+              deleted: false,
               _ts: r.updatedAt,
-              ...(r.deletedAt ? {} : { record: toClientRecord(row) }),
+              record: toClientRecord(row),
             };
           }),
         };
       }
       case 'visits': {
-        const ids = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, upTo, take);
+        const { ids } = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, upTo, take);
         const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
         return {
           changes: rows.map((r) => ({
@@ -173,7 +224,7 @@ export class SyncPullService {
         };
       }
       case 'attendance': {
-        const ids = await this.scopedIds(tx, 'attendance_days', 'user_id', visible!, pos, upTo, take);
+        const { ids } = await this.scopedIds(tx, 'attendance_days', 'user_id', visible!, pos, upTo, take);
         const rows = this.inOrder(
           ids,
           ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
@@ -223,6 +274,25 @@ export class SyncPullService {
               ...(deleted ? {} : { record }),
             };
           }),
+        };
+      }
+      case 'beats': {
+        // The caller's own beats (PHASE7_CONTRACT §11.6): records while an assignment runs today or later, else tombstones.
+        const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+        const rows = await beatsOfUser(tx, auth.userId, todayIn(t.timezone), {
+          after: pos ? { ts: new Date(pos.ts), id: pos.id } : null,
+          upTo,
+          take,
+        });
+        return {
+          changes: rows.map((r) => ({
+            entity: 'beat',
+            id: r.id,
+            version: r.version,
+            deleted: r.deleted,
+            _ts: r.updatedAt,
+            ...(r.record ? { record: r.record } : {}),
+          })),
         };
       }
       case 'terminology': {

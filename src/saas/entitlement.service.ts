@@ -13,7 +13,35 @@ import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY, parseBillingPolicy } from '
 export { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY };
 
 type TenantRef = Pick<Tenant, 'id' | 'entitlementVersion' | 'timezone'>;
-type Cached = { version: number; loadedAt: number; snapshot: EntitlementSnapshot; policy: BillingPolicy };
+/**
+ * Runtime snapshot: `entitlements.modules` already has the organization's own module switches applied (I.2 module
+ * settings, P7-B2) — a module the organization switched off answers MODULE_NOT_ENABLED like one outside the plan.
+ * `subscriptionModules` = the modules of the subscription alone (role channel calculation, module settings screen).
+ */
+export type RuntimeSnapshot = EntitlementSnapshot & {
+  subscriptionModules: Record<string, boolean>;
+  /** Modules of the subscription the organization switched off */
+  orgDisabled: string[];
+};
+type Cached = { version: number; loadedAt: number; snapshot: RuntimeSnapshot; policy: BillingPolicy };
+
+/** Applies the organization's module switches (off only; a switch never turns on a module outside the plan). */
+export function applyOrgModuleSwitches(snapshot: EntitlementSnapshot, offKeys: string[]): RuntimeSnapshot {
+  const subscriptionModules = { ...snapshot.entitlements.modules };
+  const modules = { ...subscriptionModules };
+  const orgDisabled: string[] = [];
+  for (const k of offKeys)
+    if (modules[k]) {
+      modules[k] = false;
+      orgDisabled.push(k);
+    }
+  return {
+    ...snapshot,
+    entitlements: { ...snapshot.entitlements, modules },
+    subscriptionModules,
+    orgDisabled: orgDisabled.sort(),
+  };
+}
 
 export type EntitlementCheck = {
   key: string;
@@ -45,7 +73,14 @@ export class EntitlementService {
     const hit = this.cache.get(tenant.id);
     if (hit && hit.version === tenant.entitlementVersion && Date.now() - hit.loadedAt < MAX_AGE_MS) return hit;
     const [snapshot, policyRow] = await Promise.all([
-      this.prisma.withTenant(tenant.id, (tx) => loadEntitlements(tx, tenant.id)),
+      this.prisma.withTenant(tenant.id, async (tx) => {
+        const base = await loadEntitlements(tx, tenant.id);
+        const off = await tx.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
+        return applyOrgModuleSwitches(
+          base,
+          off.map((o) => o.moduleKey),
+        );
+      }),
       this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }),
     ]);
     const entry: Cached = {
@@ -80,7 +115,7 @@ export class EntitlementService {
   }
 
   /** Effective entitlements + subscription of a tenant (cached by version). */
-  async snapshot(tenant: TenantRef | string): Promise<EntitlementSnapshot & { subscriptionActive: boolean }> {
+  async snapshot(tenant: TenantRef | string): Promise<RuntimeSnapshot & { subscriptionActive: boolean }> {
     const t = await this.ref(tenant);
     const c = await this.load(t);
     return { ...c.snapshot, subscriptionActive: this.subscriptionActive(c, t.timezone) };
@@ -89,6 +124,18 @@ export class EntitlementService {
   async enabledModules(tenant: TenantRef | string): Promise<string[]> {
     const s = await this.snapshot(tenant);
     return s.subscriptionActive ? enabledModules(s.entitlements) : [];
+  }
+
+  /**
+   * Modules of the subscription, ignoring the organization's own switches (role editor / permission picker / channel
+   * calculation: switching a module off in module settings never changes what a role may hold). Empty while the
+   * subscription is inactive.
+   */
+  async subscriptionModules(tenant: TenantRef | string): Promise<string[]> {
+    const s = await this.snapshot(tenant);
+    return s.subscriptionActive
+      ? enabledModules({ ...s.entitlements, modules: s.subscriptionModules ?? s.entitlements.modules })
+      : [];
   }
 
   private subscriptionActive(c: Cached, timezone: string): boolean {

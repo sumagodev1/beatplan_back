@@ -1474,7 +1474,7 @@ export class HierarchyService {
   }
 
   /** Back-dating rule (§3): before today needs org.hierarchy.backdate (sensitive). */
-  private assertBackdate(ctx: Ctx, day: IsoDay, path: string) {
+  assertBackdate(ctx: Ctx, day: IsoDay, path: string) {
     if (day >= ctx.today) return;
     const held = RequestContext.get()?.scopes?.has(PERM.hierarchyBackdate) ?? false;
     if (!held) {
@@ -1701,8 +1701,13 @@ export class HierarchyService {
   }
 
   endAssignment(auth: AuthContext, id: string, input: z.infer<typeof AssignmentEndRequest>) {
-    return this.run(auth, async (ctx) => {
-      const { tx } = ctx;
+    return this.run(auth, (ctx) => this.endAssignmentIn(ctx, id, input));
+  }
+
+  /** Closes an open assignment inside the caller's transaction (employee territories, exit wizard). */
+  async endAssignmentIn(ctx: Ctx, id: string, input: z.infer<typeof AssignmentEndRequest>) {
+    {
+      const { tx, auth } = ctx;
       await this.lock(ctx);
       const row = await tx.nodeUserAssignment.findUnique({ where: { id } });
       if (!row) throw new AppError('NOT_FOUND', 'Assignment not found');
@@ -1751,12 +1756,17 @@ export class HierarchyService {
         payload: { userId: row.userId, nodeId: row.nodeId },
       });
       return view;
-    });
+    }
   }
 
   transfer(auth: AuthContext, userId: string, input: z.infer<typeof TransferRequest>) {
-    return this.run(auth, async (ctx) => {
-      const { tx } = ctx;
+    return this.run(auth, (ctx) => this.transferIn(ctx, userId, input));
+  }
+
+  /** Primary move inside the caller's transaction (transfer wizard). */
+  async transferIn(ctx: Ctx, userId: string, input: z.infer<typeof TransferRequest>) {
+    {
+      const { tx, auth } = ctx;
       await this.lock(ctx);
       const node = await this.assignableNode(ctx, input.toNodeId);
       if (node.treeKey !== input.treeKey) {
@@ -1855,7 +1865,7 @@ export class HierarchyService {
         payload: { userId, fromNodeId: open?.nodeId ?? null, toNodeId: node.id, effectiveFrom: from },
       });
       return { closed: closedView, opened: openedView };
-    });
+    }
   }
 
   /**

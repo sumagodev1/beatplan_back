@@ -20,7 +20,9 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { applyLogic } from '../form-engine/index.js';
+import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 
@@ -48,7 +50,31 @@ class OpOutcome extends Error {
     super(result.status);
   }
 }
-const reject = (code: ErrorCode, message: string) => new OpOutcome({ status: 'REJECTED', error: { code, message } });
+const reject = (code: ErrorCode, message: string, details?: NonNullable<SyncPushResult['error']>['details']) =>
+  new OpOutcome({ status: 'REJECTED', error: { code, message, ...(details ? { details } : {}) } });
+
+/** A business error of the shared customer writer → the operation's REJECTED result (other ops go on). */
+function rejectFrom(e: AppError): OpOutcome {
+  if (e.code === 'VALIDATION_FAILED' && Array.isArray(e.details)) {
+    const issues = e.details as { path: string; code?: string }[];
+    return reject('VALIDATION_FAILED', issues.map((x) => `${x.path}: ${x.code ?? 'invalid'}`).join('; ') || e.message, {
+      issues: issues,
+    });
+  }
+  const d = (e.details ?? {}) as {
+    candidates?: Record<string, unknown>[];
+    hiddenMatches?: number;
+    field?: string;
+    reason?: string;
+  };
+  return reject(e.code, e.message, {
+    // already redacted by the writer (security H1): out-of-scope candidates carry only matchedOn + outOfScope
+    ...(d.candidates ? { candidates: d.candidates } : {}),
+    ...(typeof d.hiddenMatches === 'number' ? { hiddenMatches: d.hiddenMatches } : {}),
+    ...(d.field ? { field: d.field } : {}),
+    ...(d.reason ? { reason: d.reason } : {}),
+  });
+}
 const blocked = (message: string) =>
   new OpOutcome({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN', message } });
 
@@ -56,7 +82,7 @@ const blocked = (message: string) =>
 export function toClientRecord(row: Row): Record<string, unknown> {
   const { deletedAt: _d, ...rest } = row as Row & { assignedUserId?: unknown; userId?: unknown };
   const out: Record<string, unknown> = { ...rest };
-  delete out.assignedUserId;
+  // Phase 7 (§11.0): customers carry assignedUserId; visits / attendance stay without the owner id.
   delete out.userId;
   return out;
 }
@@ -334,6 +360,7 @@ export class SyncPushService {
   // ───────────────────────── customer ─────────────────────────
   private async applyCustomer(store: SyncStore, actor: Actor, op: SyncOperation): Promise<CustomerRow> {
     const owner = (r: CustomerRow) => r.assignedUserId === actor.userId;
+    if (store.customerRules) return this.applyCustomerRules(store, store.customerRules, actor, op, owner);
     if (op.op === 'CREATE') {
       const p = this.payload(CustomerCreatePayload, op.payload);
       if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
@@ -363,7 +390,8 @@ export class SyncPushService {
       const p = this.payload(CustomerUpdatePayload, op.payload);
       const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
       await this.assertMaster(store, 'customer_category', p.category, 'category');
-      const { customData: cd, ...rest } = p;
+      // Legacy store (unit tests): the Phase 7 extras need the customer rules.
+      const { customData: cd, contacts: _c, duplicateOverride: _d, pincode: _p, ...rest } = p;
       const customData = cd === undefined ? undefined : await this.customData(store, cd, before.customData ?? {});
       const patch = { ...rest, ...(customData ? { customData } : {}) };
       const after =
@@ -376,6 +404,53 @@ export class SyncPushService {
       const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
       const after =
         (await store.updateCustomer(op.entityId, before.version, { deleted: true }, actor.userId)) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.deleted', before, after);
+      return after;
+    }
+    throw reject('VALIDATION_FAILED', 'ACTION is not supported for customer');
+  }
+
+  /**
+   * Phase 7 path (PHASE7_CONTRACT §4 / §11.0): the shared customer writer validates, checks duplicates (per-op
+   * DUPLICATE_SUSPECTED with details.candidates; `duplicateOverride` creates anyway and queues a review), starts
+   * verification per policy and writes contacts, assignment and field history. It throws before writing anything.
+   */
+  private async applyCustomerRules(
+    store: SyncStore,
+    rules: NonNullable<SyncStore['customerRules']>,
+    actor: Actor,
+    op: SyncOperation,
+    owner: (r: CustomerRow) => boolean,
+  ): Promise<CustomerRow> {
+    const run = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (e) {
+        if (e instanceof AppError && e.code !== 'INTERNAL_ERROR') throw rejectFrom(e);
+        throw e;
+      }
+    };
+    if (op.op === 'CREATE') {
+      const p = this.payload(CustomerCreatePayload, op.payload);
+      if (await store.getCustomer(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
+      const row = await run(() => rules.create(op.entityId, p, actor.userId));
+      await this.record(store, op, 'customer.created', null, row);
+      return row;
+    }
+    if (op.op === 'UPDATE') {
+      const p = this.payload(CustomerUpdatePayload, op.payload);
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      const after =
+        (await run(() => rules.update(op.entityId, before.version, p, actor.userId))) ??
+        (await this.lostRace(() => store.getCustomer(op.entityId)));
+      await this.record(store, op, 'customer.updated', before, after);
+      return after;
+    }
+    if (op.op === 'DELETE') {
+      const before = this.checkExisting(await store.getCustomer(op.entityId), op, owner);
+      const after =
+        (await run(() => rules.remove(op.entityId, before.version, actor.userId))) ??
         (await this.lostRace(() => store.getCustomer(op.entityId)));
       await this.record(store, op, 'customer.deleted', before, after);
       return after;
@@ -398,16 +473,31 @@ export class SyncPushService {
       if (await store.getVisit(op.entityId)) throw reject('DUPLICATE', 'Record already exists');
       const customer = await store.getCustomer(p.customerId);
       if (!customer || customer.deletedAt) throw reject('NOT_FOUND', 'Customer not found');
-      if (customer.assignedUserId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
-      const initial = wf.definition.states.find((s) => s.category === 'OPEN');
-      if (!initial) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
+      // Review M11: the caller's own customer, one inside their customer scope (territory / team), or one on a beat
+      // assigned to them on the planned day.
+      if (customer.assignedUserId !== actor.userId && !(await store.canVisitCustomer?.(p.customerId, p.plannedDate)))
+        throw reject('SCOPE_VIOLATION', 'Customer is outside your scope');
+      const firstOpen = wf.definition.states.find((s) => s.category === 'OPEN');
+      if (!firstOpen) throw reject('INVALID_TRANSITION', 'Visit workflow has no initial state');
+      let initial = firstOpen;
+      if (p.status && p.status !== firstOpen.code) {
+        // Phase 7: another entry state (OPEN, no transition leads to it), e.g. an unplanned visit
+        const target = new Set(wf.definition.transitions.map((t) => t.to));
+        const st = wf.definition.states.find((s) => s.code === p.status);
+        if (!st || st.category !== 'OPEN' || target.has(st.code))
+          throw reject('INVALID_TRANSITION', `A visit cannot start in ${p.status}`);
+        if (actor.authz && !actor.authz.permissions.has(PERM.visitUnplanned))
+          throw reject('FORBIDDEN', 'You may not add unplanned visits', { permission: PERM.visitUnplanned });
+        initial = st;
+      }
       const row = await store.createVisit(
         {
           id: op.entityId,
           customerId: p.customerId,
           userId: actor.userId,
           plannedDate: p.plannedDate,
-          sequence: p.sequence ?? 0,
+          // No position given (unplanned visit) → no stop number, not stop 0
+          sequence: p.sequence ?? null,
           status: initial.code,
           outcome: null,
           notes: p.notes ?? null,
@@ -447,16 +537,60 @@ export class SyncPushService {
       }
       await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
       await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
+      // Phase 7 engine rules on the visit workflow: transition permissions, guard, gps / comment evidence.
+      if (t.permissions?.length && actor.authz && !t.permissions.some((k) => actor.authz!.permissions.has(k)))
+        throw reject('FORBIDDEN', 'You may not run this action', {
+          permission: t.permissions[0],
+          anyOf: t.permissions,
+        });
+      if (t.guard !== undefined) {
+        const settings = await store.getSettings();
+        const today = todayIn(settings.timezone, now);
+        let ok = false;
+        try {
+          const v = applyLogic(
+            t.guard,
+            {
+              record: toClientRecord(before),
+              state: before.status,
+              actor: { id: actor.userId },
+              today,
+              $ctx: exprContext({
+                userId: actor.userId,
+                state: before.status,
+                entityKey: 'visit',
+                recordId: before.id,
+              }),
+            },
+            { today },
+          );
+          ok = !!v && !(Array.isArray(v) && v.length === 0);
+        } catch {
+          ok = false;
+        }
+        if (!ok)
+          throw reject('INVALID_TRANSITION', 'The conditions for this action are not met', { reason: 'GUARD_FAILED' });
+      }
+      const missing: string[] = [];
+      const lat = p.lat ?? p.checkInLat;
+      const lng = p.lng ?? p.checkInLng;
+      if (t.evidence?.gps && (lat == null || lng == null)) missing.push('gps');
+      if ((t.evidence?.comment || t.reasonRequired) && !(p.comment ?? p.notes)) missing.push('comment');
+      if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
       const category = categoryOf(wf.definition, t.to);
       const patch: Record<string, unknown> = {
         status: t.to,
-        notes: p.notes,
+        notes: p.notes ?? (p.comment !== undefined ? p.comment : undefined),
         outcome: p.outcome,
         missedReason: p.missedReason,
       };
       // Server time wins: lifecycle timestamps follow the target state's category (data-driven, not state names).
+      // Review M12: GPS evidence is kept for every transition — check-in fields when entering IN_PROGRESS, check-out
+      // fields otherwise (a DONE / MISSED with evidence.gps no longer drops it).
       if (category === 'IN_PROGRESS') {
-        Object.assign(patch, { checkInAt: now.toISOString(), checkInLat: p.checkInLat, checkInLng: p.checkInLng });
+        Object.assign(patch, { checkInAt: now.toISOString(), checkInLat: lat, checkInLng: lng });
+      } else if (lat != null && lng != null) {
+        Object.assign(patch, { checkOutAt: now.toISOString(), checkOutLat: lat, checkOutLng: lng });
       }
       if (category === 'DONE') patch.completedAt = now.toISOString();
       const after =

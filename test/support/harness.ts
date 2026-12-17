@@ -45,6 +45,9 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     AUTH_RATE_LIMIT_MAX: '100000',
     AUTH_IP_RATE_LIMIT_MAX: '100000',
     REFRESH_RATE_LIMIT_MAX: '100000',
+    PROBE_RATE_LIMIT_MAX: '100000',
+    ORG_LOOKUP_RATE_LIMIT_MAX: '100000',
+    ORG_LOOKUP_IP_RATE_LIMIT_MAX: '100000',
     // Billing tests simulate future period ends with manual job runs (asOf > today); production refuses this flag.
     JOBS_ALLOW_FUTURE_AS_OF: 'true',
     ...env,

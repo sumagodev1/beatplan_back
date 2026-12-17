@@ -76,11 +76,36 @@ export class ScopeService {
       ${v.maxDepth != null ? Prisma.sql`AND c.depth <= ${v.maxDepth}` : Prisma.empty})`;
   }
 
-  /** Out-of-scope node → 404 NOT_FOUND. */
-  async assertNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<void> {
+  /** Is the node inside the scope (node trees)? */
+  async isNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<boolean> {
+    if (v.scope === 'ORG') return true;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${this.nodeSql(v, treeKey, Prisma.sql`${nodeId}::uuid`)} AS ok`;
-    if (row?.ok !== true) throw new AppError('NOT_FOUND', 'Node not found');
+    return row?.ok === true;
+  }
+
+  /** Out-of-scope node → 404 NOT_FOUND. */
+  async assertNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<void> {
+    if (!(await this.isNodeVisible(tx, v, treeKey, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
+  }
+
+  /**
+   * SQL predicate "customer `alias` is visible" (PHASE7_CONTRACT §3): its assigned employee is visible; with
+   * TERRITORY_SUBTREE also when its territory node is inside the actor's territory subtree (customers of a territory
+   * are visible even when unassigned or assigned to someone outside the subtree).
+   */
+  customerSql(v: Visible, alias = 'c'): Prisma.Sql {
+    const a = Prisma.raw(alias);
+    const byUser = this.sql(v, Prisma.sql`${a}.assigned_user_id`);
+    if (v.scope !== 'TERRITORY_SUBTREE') return byUser;
+    return Prisma.sql`(${byUser} OR ${this.nodeSql(v, TERRITORY_TREE, Prisma.sql`${a}.territory_node_id`)})`;
+  }
+
+  /** Is the customer (live or deleted) inside the scope? */
+  async isCustomerVisible(tx: Tx, v: Visible, customerId: string): Promise<boolean> {
+    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${this.customerSql(v, 'c')} AS ok FROM customers c WHERE c.id = ${customerId}::uuid`;
+    return row?.ok === true;
   }
 
   /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */
@@ -109,9 +134,16 @@ export class ScopeService {
     }
   }
 
-  /** One EXISTS query (no list). */
+  /**
+   * One EXISTS query (no list). ORG = any user of the organization of `tx` (RLS): an unknown or other-organization id
+   * is not visible (TE7-2), so callers answer 404 instead of acting on nothing.
+   */
   async isVisible(tx: Tx, v: Visible, userId: string): Promise<boolean> {
-    if (v.scope === 'ORG') return true;
+    if (v.scope === 'ORG') {
+      const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = ${userId}::uuid) AS ok`;
+      return row?.ok === true;
+    }
     if (v.scope === 'OWN') return userId === v.actorId;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (${this.users(v)}) s WHERE s.id = ${userId}::uuid) AS ok`;

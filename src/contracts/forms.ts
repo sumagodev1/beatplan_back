@@ -67,8 +67,8 @@ export const FormSummary = z
 export const FormSummaryList = z.array(FormSummary).meta({ id: 'FormSummaryList' });
 
 export const FormDetail = FormSummary.extend({
-  draft: z.unknown(),
-  published: z.unknown().nullable(),
+  draft: FormSchemaInput,
+  published: FormSchemaInput.nullable(),
   versions: z.array(
     z.object({
       version: z.number().int(),
@@ -104,7 +104,7 @@ export const PublishedForm = z
     purpose: FormPurpose,
     entityKey: z.string().nullable(),
     version: z.number().int(),
-    schema: z.unknown(),
+    schema: FormSchemaInput,
     publishedAt: z.string(),
   })
   .meta({ id: 'PublishedForm' });

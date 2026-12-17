@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { DEFAULT_TENANT_SECURITY } from '../src/security/security-policy.js';
 import { MASTER_DEFAULTS, TERM_CATALOGUE } from './seed-masters.js';
+import { ORG_SETUP_DEFAULTS } from './seed-org.js';
 import { seedPolicyFields } from './seed-policy.js';
 import { DEFAULT_WORKFLOWS, VISIT_WORKFLOW_LABELS } from './seed-workflows.js';
 import { ROLE_TEMPLATES, SYSTEM_ROLE_TEMPLATE_KEYS, seedRbacCatalogue, templateChannel } from './seed-rbac.js';
@@ -30,17 +31,52 @@ export const TERMINOLOGY = [
   { key: 'visit', labels: L('Visit', 'विज़िट', 'भेट') },
 ];
 
+/**
+ * Default visit workflow (BUILD_GUIDE F.3.3; v2 since Phase 7): Phase 1 states + exception states. UNPLANNED is an
+ * entry state (no transition leads to it: a visit created on the spot, visit.unplanned.create); RESCHEDULE_REQUESTED
+ * waits for the plan (Phase 8 approves reschedules). Organizations change it in the workflow studio.
+ */
 export const VISIT_WORKFLOW = {
   states: [
     { code: 'PLANNED', category: 'OPEN', labels: L('Planned', 'नियोजित', 'नियोजित') },
+    { code: 'UNPLANNED', category: 'OPEN', labels: L('Unplanned', 'अनियोजित', 'अनियोजित') },
+    {
+      code: 'RESCHEDULE_REQUESTED',
+      category: 'OPEN',
+      labels: L('Reschedule requested', 'पुनर्निर्धारण का अनुरोध', 'वेळ बदलण्याची विनंती'),
+    },
     { code: 'IN_PROGRESS', category: 'IN_PROGRESS', labels: L('In progress', 'जारी', 'सुरू आहे') },
     { code: 'COMPLETED', category: 'DONE', labels: L('Completed', 'पूर्ण', 'पूर्ण') },
     { code: 'MISSED', category: 'CANCELLED', labels: L('Missed', 'छूट गई', 'चुकलेली') },
+    { code: 'CANCELLED', category: 'CANCELLED', labels: L('Cancelled', 'रद्द', 'रद्द') },
   ],
   transitions: [
     { from: 'PLANNED', to: 'IN_PROGRESS', action: 'check_in' },
+    { from: 'UNPLANNED', to: 'IN_PROGRESS', action: 'check_in' },
+    { from: 'RESCHEDULE_REQUESTED', to: 'IN_PROGRESS', action: 'check_in' },
     { from: 'IN_PROGRESS', to: 'COMPLETED', action: 'complete' },
     { from: 'PLANNED', to: 'MISSED', action: 'mark_missed' },
+    {
+      from: 'PLANNED',
+      to: 'RESCHEDULE_REQUESTED',
+      action: 'request_reschedule',
+      labels: L('Request reschedule', 'पुनर्निर्धारण का अनुरोध करें', 'वेळ बदलण्याची विनंती करा'),
+      reasonRequired: true,
+    },
+    {
+      from: 'PLANNED',
+      to: 'CANCELLED',
+      action: 'cancel',
+      labels: L('Cancel', 'रद्द करें', 'रद्द करा'),
+      reasonRequired: true,
+    },
+    {
+      from: 'RESCHEDULE_REQUESTED',
+      to: 'CANCELLED',
+      action: 'cancel',
+      labels: L('Cancel', 'रद्द करें', 'रद्द करा'),
+      reasonRequired: true,
+    },
   ],
 };
 
@@ -78,17 +114,40 @@ export const FEATURE_CATALOGUE: {
   unit?: string;
   /** MODULE: stored-record metric telling the module holds data (downgrade preflight) */
   usageMetric?: 'visits' | 'attendance' | 'customers';
+  /** MODULE: policy sections that are this module's settings on the organization's module settings screen (OA-25) */
+  policySections?: string[];
 }[] = [
-  { key: 'beat_planning', kind: 'MODULE', category: 'CORE', en: 'Beat planning', usageMetric: 'visits' },
-  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits' },
-  { key: 'attendance', kind: 'MODULE', category: 'CORE', en: 'Attendance', usageMetric: 'attendance' },
-  { key: 'customers', kind: 'MODULE', category: 'CORE', en: 'Customers', usageMetric: 'customers' },
-  { key: 'gps_tracking', kind: 'MODULE', category: 'CORE', en: 'GPS tracking' },
+  {
+    key: 'beat_planning',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Beat planning',
+    usageMetric: 'visits',
+    policySections: ['beat'],
+  },
+  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits', policySections: ['visit'] },
+  {
+    key: 'attendance',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Attendance',
+    usageMetric: 'attendance',
+    policySections: ['attendance'],
+  },
+  {
+    key: 'customers',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Customers',
+    usageMetric: 'customers',
+    policySections: ['customer'],
+  },
+  { key: 'gps_tracking', kind: 'MODULE', category: 'CORE', en: 'GPS tracking', policySections: ['gps'] },
   { key: 'targets', kind: 'MODULE', category: 'CORE', en: 'Targets' },
   { key: 'tasks', kind: 'MODULE', category: 'CORE', en: 'Tasks' },
   { key: 'expenses', kind: 'MODULE', category: 'CORE', en: 'Expenses & claims' },
   { key: 'approvals', kind: 'MODULE', category: 'CORE', en: 'Approvals' },
-  { key: 'notifications', kind: 'MODULE', category: 'CORE', en: 'Notifications' },
+  { key: 'notifications', kind: 'MODULE', category: 'CORE', en: 'Notifications', policySections: ['notification'] },
   { key: 'reports', kind: 'MODULE', category: 'CORE', en: 'Reports' },
   { key: 'report_builder', kind: 'MODULE', category: 'CORE', en: 'Report builder' },
   { key: 'integrations', kind: 'MODULE', category: 'CORE', en: 'Integrations hub (webhooks / API)' },
@@ -268,6 +327,7 @@ export const STANDARD_TEMPLATE_BUNDLE = {
       ...(v.metadata ? { metadata: v.metadata } : {}),
     })),
   })),
+  orgSetup: ORG_SETUP_DEFAULTS,
   workflows: [
     { key: 'visit', labels: VISIT_WORKFLOW_LABELS, definition: VISIT_WORKFLOW },
     ...DEFAULT_WORKFLOWS.map((w) => ({ key: w.key, labels: w.labels, definition: w.definition })),
@@ -335,6 +395,12 @@ export async function seedPlatformCatalogue(prisma: PrismaClient) {
       await prisma.featureCatalogue.updateMany({
         where: { key: f.key, usageMetric: null },
         data: { usageMetric: f.usageMetric },
+      });
+    }
+    if (f.policySections?.length) {
+      await prisma.featureCatalogue.updateMany({
+        where: { key: f.key, policySections: { isEmpty: true } },
+        data: { policySections: f.policySections },
       });
     }
   }
@@ -409,6 +475,7 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
     masters?: { key: string }[];
     terminology?: { key: string }[];
     workflows?: { key: string }[];
+    orgSetup?: unknown;
   };
   const masters = bundle.masters ?? [];
   const terminology = bundle.terminology ?? [];
@@ -416,7 +483,8 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
   const addM = STANDARD_TEMPLATE_BUNDLE.masters.filter((m) => !masters.some((x) => x.key === m.key));
   const addT = STANDARD_TEMPLATE_BUNDLE.terminology.filter((m) => !terminology.some((x) => x.key === m.key));
   const addW = STANDARD_TEMPLATE_BUNDLE.workflows.filter((m) => !workflows.some((x) => x.key === m.key));
-  if (!addM.length && !addT.length && !addW.length) return;
+  const addOrgSetup = bundle.orgSetup === undefined;
+  if (!addM.length && !addT.length && !addW.length && !addOrgSetup) return;
   await prisma.tenantTemplate.update({
     where: { key: 'STANDARD' },
     data: {
@@ -425,6 +493,7 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
         masters: [...masters, ...addM],
         terminology: [...terminology, ...addT],
         workflows: [...workflows, ...addW],
+        ...(addOrgSetup ? { orgSetup: STANDARD_TEMPLATE_BUNDLE.orgSetup } : {}),
       } as never,
     },
   });

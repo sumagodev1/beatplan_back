@@ -6,7 +6,21 @@ import type { SyncEntity } from '../contracts/sync.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import type { AttendanceDay, Customer, Prisma, Visit } from '../generated/prisma/client.js';
+import {
+  Prisma,
+  type AttendanceDay,
+  type Customer,
+  type CustomerContact,
+  type Visit,
+} from '../generated/prisma/client.js';
+import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import { grantFor } from '../rbac/scope.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { onUsersBeatSql } from '../beats/beat-records.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { CustomerWriter, type CustomerFields, type WriterContext } from '../customers/customer-writer.service.js';
+import { fieldsOf } from '../customers/customers.service.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
@@ -26,20 +40,63 @@ const day = (d: Date) => d.toISOString().slice(0, 10);
 const toDate = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const ts = (s: string | null | undefined) => (s === undefined ? undefined : s === null ? null : new Date(s));
 
-export const customerRow = (c: Customer): CustomerRow => ({
-  id: c.id,
-  code: c.code,
-  name: c.name,
-  phone: c.phone,
-  category: c.category,
-  address: c.address,
-  lat: c.lat,
-  lng: c.lng,
-  customData: (c.customData && typeof c.customData === 'object' ? c.customData : {}) as Record<string, unknown>,
-  version: c.version,
-  assignedUserId: c.assignedUserId,
-  deletedAt: iso(c.deletedAt),
-});
+/** Labels of the customer's verification state (published customer_verification workflow). */
+export type CustomerViewCtx = {
+  verification: WorkflowDefinition | null;
+  territory?: Map<string, string>;
+};
+
+export const customerRow = (c: Customer, contacts?: CustomerContact[], v?: CustomerViewCtx): CustomerRow => {
+  const state = c.verificationStatus ? v?.verification?.states.find((x) => x.code === c.verificationStatus) : undefined;
+  return {
+    id: c.id,
+    code: c.code,
+    name: c.name,
+    phone: c.phone,
+    category: c.category,
+    address: c.address,
+    lat: c.lat,
+    lng: c.lng,
+    customData: (c.customData && typeof c.customData === 'object' ? c.customData : {}) as Record<string, unknown>,
+    version: c.version,
+    assignedUserId: c.assignedUserId,
+    deletedAt: iso(c.deletedAt),
+    type: c.type,
+    customerClass: c.customerClass,
+    priority: c.priority,
+    visitFrequency: c.visitFrequency,
+    visitEveryDays: c.visitEveryDays,
+    parentCustomerId: c.parentCustomerId,
+    territoryNodeId: c.territoryNodeId,
+    territoryName: c.territoryNodeId ? (v?.territory?.get(c.territoryNodeId) ?? null) : null,
+    status: c.status,
+    verificationStatus: c.verificationStatus,
+    verificationLabels: state?.labels ?? null,
+    verificationCategory: state?.category ?? null,
+    taxId: c.taxId,
+    email: c.email,
+    addressLine2: c.addressLine2,
+    city: c.city,
+    district: c.district,
+    state: c.state,
+    pinCode: c.pinCode,
+    pincode: c.pinCode,
+    locationAccuracyM: c.locationAccuracyM,
+    locationCapturedAt: iso(c.locationCapturedAt),
+    ...(contacts
+      ? {
+          contacts: contacts.map((x) => ({
+            id: x.id,
+            name: x.name,
+            designation: x.designation,
+            phone: x.phone,
+            email: x.email,
+            isPrimary: x.isPrimary,
+          })),
+        }
+      : {}),
+  };
+};
 export const visitRow = (v: Visit): VisitRow => ({
   id: v.id,
   customerId: v.customerId,
@@ -53,6 +110,9 @@ export const visitRow = (v: Visit): VisitRow => ({
   checkInLat: v.checkInLat,
   checkInLng: v.checkInLng,
   completedAt: iso(v.completedAt),
+  checkOutAt: iso(v.checkOutAt),
+  checkOutLat: v.checkOutLat,
+  checkOutLng: v.checkOutLng,
   version: v.version,
   userId: v.userId,
   deletedAt: iso(v.deletedAt),
@@ -81,7 +141,79 @@ export class PrismaSyncStore implements SyncStore {
     private readonly outboxSvc: OutboxService,
     private readonly policy: Pick<PolicyService, 'effectiveFor' | 'fields'>,
     private readonly customFields?: CustomFieldsService,
-  ) {}
+    private readonly writer?: CustomerWriter,
+    private readonly scope?: ScopeService,
+  ) {
+    if (writer) this.customerRules = this.rules(writer);
+  }
+
+  async canVisitCustomer(customerId: string, day: string): Promise<boolean> {
+    if (!this.scope) return false;
+    const g = grantFor(
+      RequestContext.get()?.scopes,
+      [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute],
+      'any',
+    );
+    const v: Visible = { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+    const [row] = await this.tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT (${this.scope.customerSql(v, 'c')} OR ${onUsersBeatSql(Prisma.sql`c.id`, this.actorUserId, day)}) AS ok
+        FROM customers c WHERE c.id = ${customerId}::uuid AND c.deleted_at IS NULL`;
+    return row?.ok === true;
+  }
+
+  customerRules?: SyncStore['customerRules'];
+  private view?: CustomerViewCtx;
+
+  /** The caller's customer scope on the phone (customer.record.view or customer.field.create; OWN otherwise). */
+  private seeScope(): Visible {
+    const g = grantFor(RequestContext.get()?.scopes, [PERM.customerView, PERM.customerFieldCreate], 'any');
+    return { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+  }
+  private writerCtx?: WriterContext;
+
+  private async viewCtx(): Promise<CustomerViewCtx> {
+    this.view ??= { verification: (await loadPublishedWorkflow(this.tx, 'customer_verification'))?.definition ?? null };
+    return this.view;
+  }
+
+  /** Customer rules of the shared writer (mobile source: verification per policy, owner = the caller). */
+  private rules(writer: CustomerWriter): NonNullable<SyncStore['customerRules']> {
+    const ctx = async () =>
+      (this.writerCtx ??= await writer.context(this.tx, {
+        tenantId: this.tenantId,
+        actorId: this.actorUserId,
+        source: 'MOBILE',
+        // Owner and territory are server-derived (the caller, the caller's primary territory): no scope lookup.
+        visible: null,
+        // Security H1: duplicate candidates (and a parent customer) only by name inside what the phone may see
+        see: this.seeScope(),
+        quiet: true,
+      }));
+    const row = async (c: Customer | null) => (c ? this.getCustomer(c.id) : null);
+    return {
+      create: async (id, payload, actorId) => {
+        const { fields, contacts, override } = fieldsOf(payload);
+        const c = await writer.create(
+          this.tx,
+          await ctx(),
+          { ...(fields as CustomerFields & { name: string }), assignedUserId: actorId },
+          { id, contacts, override },
+        );
+        return (await row(c))!;
+      },
+      update: async (id, expectedVersion, payload) => {
+        const before = await this.tx.customer.findUnique({ where: { id } });
+        if (!before) return null;
+        const { fields, contacts, override } = fieldsOf(payload);
+        return row(await writer.update(this.tx, await ctx(), before, expectedVersion, fields, { contacts, override }));
+      },
+      remove: async (id, expectedVersion) => {
+        const before = await this.tx.customer.findUnique({ where: { id } });
+        if (!before) return null;
+        return row(await writer.softDelete(this.tx, await ctx(), before, expectedVersion));
+      },
+    };
+  }
 
   async prepareCustomData(
     target: 'customer',
@@ -127,7 +259,12 @@ export class PrismaSyncStore implements SyncStore {
   // customers
   async getCustomer(id: string) {
     const c = await this.tx.customer.findUnique({ where: { id } });
-    return c ? customerRow(c) : null;
+    if (!c) return null;
+    const contacts = await this.tx.customerContact.findMany({
+      where: { customerId: id, deletedAt: null },
+      orderBy: { sortOrder: 'asc' },
+    });
+    return customerRow(c, contacts, await this.viewCtx());
   }
   async createCustomer(row: Omit<CustomerRow, 'version' | 'deletedAt'>, actorId: string) {
     const now = new Date();
@@ -195,7 +332,7 @@ export class PrismaSyncStore implements SyncStore {
     return visitRow(v);
   }
   async updateVisit(id: string, expectedVersion: number, patch: VisitPatch, actorId: string) {
-    const { deleted, plannedDate, checkInAt, completedAt, ...fields } = patch;
+    const { deleted, plannedDate, checkInAt, completedAt, checkOutAt, ...fields } = patch;
     const n = await this.tx.visit.updateMany({
       where: { id, version: expectedVersion },
       data: {
@@ -203,6 +340,7 @@ export class PrismaSyncStore implements SyncStore {
         ...(plannedDate !== undefined ? { plannedDate: toDate(plannedDate) } : {}),
         ...(checkInAt !== undefined ? { checkInAt: ts(checkInAt) } : {}),
         ...(completedAt !== undefined ? { completedAt: ts(completedAt) } : {}),
+        ...(checkOutAt !== undefined ? { checkOutAt: ts(checkOutAt) } : {}),
         ...(deleted ? { deletedAt: new Date() } : {}),
         version: { increment: 1 },
         updatedBy: actorId,
@@ -301,13 +439,27 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly outboxSvc: OutboxService,
     private readonly policy: PolicyService,
     private readonly customFields: CustomFieldsService,
+    private readonly writer: CustomerWriter,
+    private readonly scope: ScopeService,
   ) {
     super();
   }
 
   run<T>(tenantId: string, actorUserId: string, fn: (store: SyncStore) => Promise<T>): Promise<T> {
     return this.prisma.withTenant(tenantId, (tx) =>
-      fn(new PrismaSyncStore(tx, tenantId, actorUserId, this.auditSvc, this.outboxSvc, this.policy, this.customFields)),
+      fn(
+        new PrismaSyncStore(
+          tx,
+          tenantId,
+          actorUserId,
+          this.auditSvc,
+          this.outboxSvc,
+          this.policy,
+          this.customFields,
+          this.writer,
+          this.scope,
+        ),
+      ),
     );
   }
 }

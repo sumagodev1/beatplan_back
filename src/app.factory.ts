@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { requestContextMiddleware } from './common/context/request-context.middleware.js';
 import { httpLogger } from './common/logging/http-logger.js';
 import { APP_CONFIG } from './config/config.module.js';
+import { importUploadBody } from './imports/upload-body.middleware.js';
 import type { AppConfig } from './config/config.schema.js';
 
 export const API_PREFIX = 'api/v1';
@@ -25,6 +26,10 @@ export function configureApp(app: INestApplication): AppConfig {
   express.set('trust proxy', config.TRUST_PROXY);
   express.useBodyParser('json', { limit: '1mb' });
   app.use(requestContextMiddleware);
+  // Bulk import uploads (PHASE7_CONTRACT §2): the file is the raw request body (CSV / XLSX), read ONLY on
+  // POST /admin/imports/:kind, after a bearer-token pre-check, ≤ 30 MB (security review M8). No other route buffers a
+  // raw body.
+  app.use(importUploadBody);
   app.use(httpLogger);
   app.use(helmet());
   // Every API response (data, errors, CSV exports) is private and must never be written to an HTTP cache: iOS's

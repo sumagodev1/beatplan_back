@@ -56,6 +56,11 @@ model Tenant {
   contactEmail       String?      @map("contact_email")
   contactPhone       String?      @map("contact_phone")
   address            String?
+  /// GSTIN / tax ID of the organization (Phase 7 organization profile)
+  taxId              String?      @map("tax_id")
+  website            String?
+  /// Optimistic version of the organization profile (PATCH /admin/org-profile, Phase 7)
+  profileVersion     Int          @default(1) @map("profile_version")
   /// Tenant template (tenant_templates.key) the organization was created from
   templateKey        String?      @map("template_key")
   /// First transition to ACTIVE; tenant_code is immutable from then on (A2.5, C-30)
@@ -114,6 +119,9 @@ model FeatureCatalogue {
   /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
   /// used by the downgrade preflight. Data, not code (C-L6).
   usageMetric String?  @map("usage_metric")
+  /// MODULE only: policy sections (policy_fields.section) that are this module's settings on the organization's
+  /// module settings screen (OA-25). Data, not code.
+  policySections String[] @default([]) @map("policy_sections")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -774,6 +782,50 @@ model UserRole {
   @@map("user_roles")
 }
 
+/// Dated role grants (A2.8 role_assignment_history, P7-B1). Written ONLY by the trigger on user_roles (insert opens a
+/// period, delete closes it) and by the exit wizard (closes every open period at the end of the last working day).
+/// Append-only: a period is only ever closed once (valid_to); FORCE RLS.
+model RoleAssignmentHistory {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  roleId        String    @map("role_id") @db.Uuid
+  validFrom     DateTime  @map("valid_from") @db.Timestamptz(3)
+  /// null = still held
+  validTo       DateTime? @map("valid_to") @db.Timestamptz(3)
+  /// USER_ROLES | USER_CREATE | IMPORT | ROLE_REASSIGN | ONBOARDING | BACKFILL | SYSTEM
+  source        String
+  reason        String?
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  /// USER_ROLES | ROLE_REASSIGN | EXIT | SYSTEM
+  endedSource   String?   @map("ended_source")
+  endedReason   String?   @map("ended_reason")
+  endedByUserId String?   @map("ended_by_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, validFrom])
+  @@map("role_assignment_history")
+}
+
+/// Organization module switches (I.2 module settings, OA-25, P7-B2): a module the subscription includes can be switched
+/// off by the organization (never deletes data). No row = on.
+model TenantModuleSetting {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  moduleKey String   @map("module_key")
+  enabled   Boolean  @default(true)
+  reason    String?
+  version   Int      @default(1)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, moduleKey])
+  @@unique([tenantId, id])
+  @@map("tenant_module_settings")
+}
+
 model OtpChallenge {
   id         String    @id @default(uuid()) @db.Uuid
   tenantId   String    @map("tenant_id") @db.Uuid
@@ -1074,6 +1126,40 @@ model Customer {
   assignedUserId String?   @map("assigned_user_id") @db.Uuid
   /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
   customData     Json      @default("{}") @map("custom_data")
+  // ── Phase 7 (PHASE7_CONTRACT §4 / §11.5); every code is a master value ──
+  /// master customer_type
+  type               String?   @map("customer_type")
+  /// master customer_class (A / B / C)
+  customerClass      String?   @map("customer_class")
+  /// master priority
+  priority           String?
+  /// master visit_frequency (metadata.custom → visitEveryDays)
+  visitFrequency     String?   @map("visit_frequency")
+  visitEveryDays     Int?      @map("visit_every_days")
+  parentCustomerId   String?   @map("parent_customer_id") @db.Uuid
+  /// TERRITORY tree node (TERRITORY_SUBTREE scope)
+  territoryNodeId    String?   @map("territory_node_id") @db.Uuid
+  /// master customer_status (metadata.active)
+  status             String    @default("ACTIVE")
+  /// customer_verification workflow state code; null = verification not required
+  verificationStatus String?   @map("verification_status")
+  verifiedBy         String?   @map("verified_by") @db.Uuid
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(3)
+  verificationReason String?   @map("verification_reason")
+  taxId              String?   @map("tax_id")
+  email              String?
+  addressLine2       String?   @map("address_line2")
+  city               String?
+  district           String?
+  state              String?
+  pinCode            String?   @map("pin_code")
+  locationAccuracyM  Float?    @map("location_accuracy_m")
+  locationCapturedAt DateTime? @map("location_captured_at") @db.Timestamptz(3)
+  /// Normalized keys of the exact duplicate checks (digits of the phone, last 10; upper-case alphanumeric tax ID)
+  phoneNorm          String?   @map("phone_norm")
+  taxIdNorm          String?   @map("tax_id_norm")
+  /// WEB | MOBILE | IMPORT | SYSTEM
+  source             String?
   version        Int       @default(1)
   createdBy      String?   @map("created_by") @db.Uuid
   updatedBy      String?   @map("updated_by") @db.Uuid
@@ -1086,7 +1172,118 @@ model Customer {
   @@unique([tenantId, id])
   @@unique([tenantId, code])
   @@index([tenantId, assignedUserId, updatedAt, id])
+  @@index([tenantId, territoryNodeId])
+  @@index([tenantId, phoneNorm])
+  @@index([tenantId, taxIdNorm])
+  @@index([tenantId, lat, lng])
   @@map("customers")
+}
+
+/// Contacts of a customer (replaced as a list by the customer write APIs; one primary).
+model CustomerContact {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  customerId  String    @map("customer_id") @db.Uuid
+  name        String
+  designation String?
+  phone       String?
+  email       String?
+  isPrimary   Boolean   @default(false) @map("is_primary")
+  sortOrder   Int       @default(0) @map("sort_order")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId])
+  @@map("customer_contacts")
+}
+
+/// Who / which territory node a customer belonged to over time ([validFrom, validTo), one open row per customer).
+model CustomerAssignment {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  userId          String?   @map("user_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  validFrom       DateTime  @map("valid_from") @db.Timestamptz(3)
+  validTo         DateTime? @map("valid_to") @db.Timestamptz(3)
+  reason          String?
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, validFrom])
+  @@index([tenantId, userId])
+  @@map("customer_assignments")
+}
+
+/// Field-level change history of customers (append-only).
+model CustomerHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  customerId  String   @map("customer_id") @db.Uuid
+  version     Int
+  /// CREATED | UPDATED | DEACTIVATED | ACTIVATED | VERIFIED | REJECTED | REASSIGNED | DELETED
+  action      String
+  /// [{ field, from, to }]
+  changes     Json     @default("[]")
+  reason      String?
+  /// WEB | MOBILE | IMPORT | SYSTEM
+  source      String
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, createdAt])
+  @@map("customer_history")
+}
+
+/// A suspected duplicate pair kept for review (created when a user overrides the duplicate warning).
+/// Customer 360 free notes (P7-S5): append-only, author + time; read with customer.record.view scope.
+model CustomerNote {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  authorUserId String   @map("author_user_id") @db.Uuid
+  text         String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, createdAt])
+  @@map("customer_notes")
+}
+
+model DuplicateCandidate {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  /// The customer created / changed despite the warning
+  customerId         String    @map("customer_id") @db.Uuid
+  /// The existing customer it resembles
+  candidateId        String    @map("candidate_id") @db.Uuid
+  score              Float?
+  distanceM          Float?    @map("distance_m")
+  matchedOn          String[]  @map("matched_on")
+  /// master duplicate_override_reason
+  overrideReason     String?   @map("override_reason")
+  remark             String?
+  source             String
+  /// OPEN | NOT_DUPLICATE | RESOLVED
+  status             String    @default("OPEN")
+  /// NOT_DUPLICATE | DEACTIVATE
+  resolution         String?
+  deactivatedId      String?   @map("deactivated_id") @db.Uuid
+  resolutionReason   String?   @map("resolution_reason")
+  resolvedBy         String?   @map("resolved_by") @db.Uuid
+  resolvedAt         DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdBy          String?   @map("created_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, customerId, candidateId])
+  @@index([tenantId, status, createdAt])
+  @@map("duplicate_candidates")
 }
 
 model Visit {
@@ -1095,7 +1292,8 @@ model Visit {
   customerId      String    @map("customer_id") @db.Uuid
   userId          String    @map("user_id") @db.Uuid
   plannedDate     DateTime  @map("planned_date") @db.Date
-  sequence        Int       @default(0)
+  /// stop number on the planned route; NULL for an unplanned visit / one created without a position (2026-12-17)
+  sequence        Int?
   /// workflow state code (workflow "visit")
   status          String
   workflowVersion Int       @default(1) @map("workflow_version")
@@ -1106,6 +1304,10 @@ model Visit {
   checkInLat      Float?    @map("check_in_lat")
   checkInLng      Float?    @map("check_in_lng")
   completedAt     DateTime? @map("completed_at") @db.Timestamptz(3)
+  /// GPS evidence of the transition that left IN_PROGRESS / closed the visit (review M12)
+  checkOutAt      DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat     Float?    @map("check_out_lat")
+  checkOutLng     Float?    @map("check_out_lng")
   version         Int       @default(1)
   createdBy       String?   @map("created_by") @db.Uuid
   updatedBy       String?   @map("updated_by") @db.Uuid
@@ -1765,6 +1967,11 @@ model EntityRecord {
   /// Fields a transition / approval relied on (conditions of the approval rules watching the last transition): a
   /// change needs a new transition (READ_ONLY reason APPROVED, PHASE6_CONTRACT §11.8)
   lockedFields             String[]  @default([]) @map("locked_fields")
+  /// Phase 7: location of the record = its definition's `locationField` (default: first geo field), for maps / near-me
+  lat                      Float?
+  lng                      Float?
+  locationAccuracyM        Float?    @map("location_accuracy_m")
+  locationCapturedAt       DateTime? @map("location_captured_at") @db.Timestamptz(3)
   version                  Int       @default(1)
   createdBy                String?   @map("created_by") @db.Uuid
   updatedBy                String?   @map("updated_by") @db.Uuid
@@ -1774,6 +1981,7 @@ model EntityRecord {
 
   /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
   @@unique([tenantId, id])
+  @@index([tenantId, entityKey, lat, lng])
   @@map("entity_records")
 }
 
@@ -1959,6 +2167,19 @@ model WorkflowDraft {
 
   @@unique([tenantId, key])
   @@map("workflow_drafts")
+}
+
+/// Phase 7: memberships deleted before they started (same-day add + remove), written by the team_memberships trigger.
+/// Keeps the team a `beats` pull candidate for the person so the phone receives the removal (append-only).
+model TeamMembershipRemoval {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  teamId    String   @map("team_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  removedAt DateTime @default(now()) @map("removed_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId])
+  @@map("team_membership_removals")
 }
 
 /// Transition history (append-only); idempotent on operation_id.
@@ -2186,4 +2407,509 @@ model ApprovalEscalation {
   @@index([tenantId, requestId])
   @@index([tenantId, sourceEventId])
   @@map("approval_escalations")
+}
+
+// ───────────────────────────── Phase 7: organization setup (RLS) ─────────────────────────────
+
+/// Organization settings (PHASE7_CONTRACT §1, I.2): localisation, units, working week, privacy text, planning horizon
+/// (stored now, enforced in Phase 8), employee ID pattern and boundary limits. One row per organization; every write
+/// is versioned (`version`), audited (before / after) and bumps config_version. Profile fields live on `tenants`.
+model OrgSettings {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  languages       String[] @default(["en", "hi", "mr"])
+  defaultLanguage String   @default("en") @map("default_language")
+  currency        String   @default("INR")
+  dateFormat      String   @default("DD/MM/YYYY") @map("date_format")
+  timeFormat      String   @default("HH:mm") @map("time_format")
+  /// KM | MI
+  distanceUnit    String   @default("KM") @map("distance_unit")
+  /// ISO weekday 1 = Monday … 7 = Sunday
+  weekStart       Int      @default(1) @map("week_start")
+  workingDays     Int[]    @default([1, 2, 3, 4, 5, 6]) @map("working_days")
+  /// { en, hi, mr }
+  privacyText     Json     @default("{}") @map("privacy_text")
+  /// { daysAhead, lockTime "HH:MM", sameDayChange: ALLOWED | APPROVAL | BLOCKED } (enforced in Phase 8)
+  planning        Json     @default("{}")
+  /// { pattern, prefix, enabled } — tokens as entity auto-numbering ({PREFIX} {YYYY} {YY} {MM} {DD} {SEQ:n})
+  employeeId      Json     @default("{}") @map("employee_id")
+  /// { pattern, prefix, enabled, reset } — customer codes generated when left empty (Phase 7)
+  customerCode    Json     @default("{}") @map("customer_code")
+  /// { pattern, prefix, enabled, reset } — beat codes generated when left empty (review M15)
+  beatCode        Json     @default("{}") @map("beat_code")
+  /// { maxVertices } — territory boundary limits
+  geo             Json     @default("{}")
+  version         Int      @default(1)
+  updatedBy       String?  @map("updated_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId])
+  @@unique([tenantId, id])
+  @@map("org_settings")
+}
+
+/// Working calendars (I.2): shifts, weekly offs and holidays hang off a calendar. One default per organization
+/// (partial unique, raw SQL); employees get the default or an effective-dated override (employee_calendars).
+model Calendar {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  code      String
+  name      String
+  labels    Json      @default("{}")
+  isDefault Boolean   @default(false) @map("is_default")
+  active    Boolean   @default(true)
+  version   Int       @default(1)
+  createdBy String?   @map("created_by") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@map("calendars")
+}
+
+/// Shifts of a calendar: start / end (HH:MM, an end before the start crosses midnight), grace and break minutes.
+model Shift {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  calendarId   String    @map("calendar_id") @db.Uuid
+  code         String
+  name         String
+  labels       Json      @default("{}")
+  startTime    String    @map("start_time")
+  endTime      String    @map("end_time")
+  graceMinutes Int       @default(0) @map("grace_minutes")
+  breakMinutes Int       @default(0) @map("break_minutes")
+  isDefault    Boolean   @default(false) @map("is_default")
+  active       Boolean   @default(true)
+  version      Int       @default(1)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, calendarId])
+  @@map("shifts")
+}
+
+/// Weekly offs of a calendar: ISO weekday + optional weeks of the month (empty = every week; [2,4] = 2nd and 4th).
+model WeeklyOff {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  calendarId String   @map("calendar_id") @db.Uuid
+  weekday    Int
+  weeks      Int[]    @default([])
+  halfDay    Boolean  @default(false) @map("half_day")
+  /// Review M13: a weekly-off set is effective-dated — a change applies from its day on, past days keep their answer
+  effectiveFrom DateTime  @default(dbgenerated("'1900-01-01'::date")) @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, calendarId, weekday, effectiveFrom])
+  @@map("weekly_offs")
+}
+
+/// Review M13: which calendar was the organization default from which day (calendarFor resolves by day).
+model DefaultCalendarPeriod {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  calendarId    String   @map("calendar_id") @db.Uuid
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, effectiveFrom])
+  @@map("default_calendar_periods")
+}
+
+/// Holidays: a date with a type (master `holiday_type`), optional / mandatory, scoped to a calendar (null = every
+/// calendar) and optionally a territory node (and its subtree). Manual entry or CSV import.
+model Holiday {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  calendarId      String?   @map("calendar_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  date            DateTime  @db.Date
+  name            String
+  labels          Json      @default("{}")
+  typeCode        String    @map("type_code")
+  optional        Boolean   @default(false)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, date])
+  @@map("holidays")
+}
+
+/// Calendar override of an employee (effective-dated; no row = the organization's default calendar).
+model EmployeeCalendar {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  calendarId    String    @map("calendar_id") @db.Uuid
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId])
+  @@map("employee_calendars")
+}
+
+/// Shared import framework (I.3; employees, customers, holidays, beats): one job per uploaded file. Status QUEUED →
+/// VALIDATING → PREVIEW_READY (mode PREVIEW) → QUEUED → IMPORTING → DONE | FAILED. Runs in the in-process import runner.
+model ImportJob {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  /// EMPLOYEE | CUSTOMER | HOLIDAY | BEAT
+  kind            String
+  templateVersion Int       @map("template_version")
+  fileName        String    @map("file_name")
+  /// sha256 of the uploaded bytes (audit)
+  fileHash        String    @map("file_hash")
+  /// CSV | XLSX
+  format          String
+  /// PREVIEW (stop after validation) | COMMIT (validate + import valid rows)
+  mode            String
+  status          String
+  /// Partial import allowed (default); false = any invalid row → nothing written
+  partial         Boolean   @default(true)
+  options         Json      @default("{}")
+  totalRows       Int       @default(0) @map("total_rows")
+  validRows       Int       @default(0) @map("valid_rows")
+  invalidRows     Int       @default(0) @map("invalid_rows")
+  createdCount    Int       @default(0) @map("created_count")
+  updatedCount    Int       @default(0) @map("updated_count")
+  unchangedCount  Int       @default(0) @map("unchanged_count")
+  failedCount     Int       @default(0) @map("failed_count")
+  error           String?
+  attempt         Int       @default(0)
+  leaseUntil      DateTime? @map("lease_until") @db.Timestamptz(3)
+  /// Uploader (kept on commit; security L7)
+  createdBy       String    @map("created_by") @db.Uuid
+  /// Who committed a previewed job (the actor of the import pass); null = the uploader's own COMMIT upload
+  committedBy     String?   @map("committed_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(3)
+  validatedAt     DateTime? @map("validated_at") @db.Timestamptz(3)
+  finishedAt      DateTime? @map("finished_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, kind, createdAt])
+  @@index([status, leaseUntil])
+  @@map("import_jobs")
+}
+
+/// One row of an import file: raw cells, normalized values, outcome and errors [{ column, code, message }].
+model ImportRow {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  jobId     String   @map("job_id") @db.Uuid
+  /// 2 = first data row (1 = header), as in the spreadsheet
+  rowNo     Int      @map("row_no")
+  data      Json
+  /// PENDING | VALID | INVALID | CREATED | UPDATED | UNCHANGED | FAILED
+  status    String   @default("PENDING")
+  errors    Json     @default("[]")
+  /// Natural key of the row (employee code, customer code, …) — idempotent re-import
+  rowKey    String?  @map("row_key")
+  entityId  String?  @map("entity_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, jobId, rowNo])
+  @@index([tenantId, jobId, status])
+  @@map("import_rows")
+}
+
+/// Export jobs (scope-limited, audited): the generated CSV is kept for download.
+model ExportJob {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  kind       String
+  filters    Json      @default("{}")
+  status     String
+  rowCount   Int       @default(0) @map("row_count")
+  fileName   String?   @map("file_name")
+  content    String?
+  error      String?
+  createdBy  String    @map("created_by") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, kind, createdAt])
+  @@map("export_jobs")
+}
+
+// ───────────────────────────── Phase 7: people (RLS) ─────────────────────────────
+
+/// Employee profile (1:1 users; PHASE7_CONTRACT §2): HR attributes as master codes (department, designation, grade,
+/// employment_type), joining date and the profile correction request raised from the mobile confirmation.
+model EmployeeProfile {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  userId             String    @map("user_id") @db.Uuid
+  departmentCode     String?   @map("department_code")
+  designationCode    String?   @map("designation_code")
+  gradeCode          String?   @map("grade_code")
+  employmentTypeCode String?   @map("employment_type_code")
+  joiningDate        DateTime? @map("joining_date") @db.Date
+  /// { fields: string[], note, requestedAt, status: OPEN | RESOLVED, resolvedAt?, resolvedBy?, resolution? }
+  correctionRequest  Json?     @map("correction_request")
+  version            Int       @default(1)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId])
+  @@map("employee_profiles")
+}
+
+/// Status changes of an employee (append-only): ACTIVE / INACTIVE / EXITED with the effective day and reason.
+model EmployeeStatusHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  fromStatus  String?  @map("from_status")
+  toStatus    String   @map("to_status")
+  effectiveOn DateTime @map("effective_on") @db.Date
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+  @@map("employee_status_history")
+}
+
+/// Transfers (append-only): what changed (placement, territories, teams, manager) and what was reassigned.
+model EmployeeTransferHistory {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  /// TRANSFER | EXIT
+  kind          String
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  before        Json
+  after         Json
+  /// [{ group, mode, toUserId?, toNodeId?, count }]
+  reassignments Json     @default("[]")
+  reason        String
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, effectiveFrom])
+  @@map("employee_transfer_history")
+}
+
+/// Teams (PHASE7_CONTRACT §2): a named group with an optional lead and territory node.
+model Team {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  code            String
+  name            String
+  labels          Json      @default("{}")
+  leadUserId      String?   @map("lead_user_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  active          Boolean   @default(true)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@map("teams")
+}
+
+/// Team memberships, effective-dated (no overlap per team + user); one primary team per person at a time.
+model TeamMembership {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  teamId        String    @map("team_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  isPrimary     Boolean   @default(true) @map("is_primary")
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, teamId])
+  @@index([tenantId, userId])
+  @@map("team_memberships")
+}
+
+// ───────────────────────────── Phase 7: territory geo (RLS) ─────────────────────────────
+
+/// Current boundary of a TERRITORY node (PHASE7_CONTRACT §3): a GeoJSON Polygon / MultiPolygon ([lng, lat] order),
+/// validated (closed rings, no self-intersection, ≤ org setting geo.maxVertices). bbox columns prefilter point lookups.
+model TerritoryBoundary {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  nodeId      String    @map("node_id") @db.Uuid
+  geometry    Json
+  /// GEOJSON | KML | DRAWN
+  source      String
+  vertexCount Int       @map("vertex_count")
+  areaKm2     Float     @map("area_km2")
+  minLat      Float     @map("min_lat")
+  minLng      Float     @map("min_lng")
+  maxLat      Float     @map("max_lat")
+  maxLng      Float     @map("max_lng")
+  version     Int       @default(1)
+  updatedBy   String?   @map("updated_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, minLat, maxLat])
+  @@map("territory_boundaries")
+}
+
+/// Every saved / removed boundary (append-only): what the node covered and when.
+model TerritoryBoundaryHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  nodeId      String   @map("node_id") @db.Uuid
+  boundaryId  String   @map("boundary_id") @db.Uuid
+  version     Int
+  /// SAVED | REMOVED
+  action      String
+  geometry    Json?
+  vertexCount Int?     @map("vertex_count")
+  reason      String
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, nodeId, createdAt])
+  @@map("territory_boundary_history")
+}
+
+/// Geofence (PHASE7_CONTRACT §3): circle (center + radius 50–5000 m) or polygon, linked to a customer or a node.
+model Geofence {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  code            String
+  name            String
+  /// CIRCLE | POLYGON
+  shape           String
+  centerLat       Float?    @map("center_lat")
+  centerLng       Float?    @map("center_lng")
+  radiusM         Int?      @map("radius_m")
+  geometry        Json?
+  minLat          Float     @map("min_lat")
+  minLng          Float     @map("min_lng")
+  maxLat          Float     @map("max_lat")
+  maxLng          Float     @map("max_lng")
+  customerId      String?   @map("customer_id") @db.Uuid
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  active          Boolean   @default(true)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  updatedBy       String?   @map("updated_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, minLat, maxLat])
+  @@index([tenantId, customerId])
+  @@index([tenantId, updatedAt, id])
+  @@map("geofences")
+}
+
+// ───────────────────────────── Phase 7: beats (RLS) ─────────────────────────────
+
+/// A beat (PHASE7_CONTRACT §5): a named, ordered list of customers visited together, optionally on preferred weekdays.
+/// preferredDays = ISO weekdays 1 (Mon) … 7 (Sun); frequency / priority = master codes (visit_frequency, priority).
+model Beat {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  code            String
+  name            String
+  labels          Json      @default("{}")
+  description     String?
+  territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  preferredDays   Int[]     @default([]) @map("preferred_days")
+  frequency       String?
+  priority        String?
+  active          Boolean   @default(true)
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  updatedBy       String?   @map("updated_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, territoryNodeId])
+  @@index([tenantId, updatedAt, id])
+  @@map("beats")
+}
+
+/// Current customers of a beat with their visiting order (sequence unique per beat). Changes are kept in beat_history.
+model BeatCustomer {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  beatId     String   @map("beat_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  sequence   Int
+  addedBy    String?  @map("added_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, beatId, customerId])
+  @@index([tenantId, customerId])
+  @@map("beat_customers")
+}
+
+/// Who covers a beat, effective-dated (inclusive days): an employee (USER) or a team (TEAM). Ended, never deleted.
+model BeatAssignment {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  beatId        String    @map("beat_id") @db.Uuid
+  kind          String
+  userId        String?   @map("user_id") @db.Uuid
+  teamId        String?   @map("team_id") @db.Uuid
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  reason        String?
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  endedBy       String?   @map("ended_by") @db.Uuid
+  endedAt       DateTime? @map("ended_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, beatId])
+  @@index([tenantId, userId])
+  @@index([tenantId, teamId])
+  @@map("beat_assignments")
+}
+
+/// Append-only change history of a beat (fields, customer list, assignments).
+model BeatHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  beatId      String   @map("beat_id") @db.Uuid
+  version     Int
+  action      String
+  changes     Json     @default("{}")
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, beatId, createdAt])
+  @@map("beat_history")
 }

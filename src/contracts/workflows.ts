@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { WorkflowDefinition } from './bootstrap.js';
 import { LanguageLabels } from './common.js';
+import { EntityRecord } from './entities.js';
 
 /** PHASE6_CONTRACT §4 / §11.5 — workflow studio and runtime transitions. */
 const Reason = z.string().trim().min(1).max(500);
@@ -167,6 +168,7 @@ export const TransitionResult = z
     /** Replay of an earlier operationId */
     replayed: z.boolean(),
     log: TransitionLogEntry,
-    record: z.unknown(),
+    /** The record after the transition (unchanged while PENDING_APPROVAL) */
+    record: EntityRecord,
   })
   .meta({ id: 'TransitionResult' });

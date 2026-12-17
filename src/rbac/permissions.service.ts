@@ -11,9 +11,13 @@ export class PermissionsService {
     private readonly entitlements: EntitlementService,
   ) {}
 
-  /** Enabled entitlement modules of the organization (empty while the subscription is inactive). */
+  /**
+   * Modules of the organization's subscription (empty while it is inactive). The organization's own module switches
+   * (P7-B2) do not change what a role may hold: a switched-off module's permissions stay selectable and simply grant
+   * nothing until it is on again.
+   */
   async modules(tenantId: string): Promise<ReadonlySet<string>> {
-    return new Set(await this.entitlements.enabledModules(tenantId));
+    return new Set(await this.entitlements.subscriptionModules(tenantId));
   }
 
   async list(tenantId: string): Promise<PermissionCatalogueResponse> {
