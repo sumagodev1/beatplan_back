@@ -1292,7 +1292,8 @@ model Visit {
   customerId      String    @map("customer_id") @db.Uuid
   userId          String    @map("user_id") @db.Uuid
   plannedDate     DateTime  @map("planned_date") @db.Date
-  sequence        Int       @default(0)
+  /// stop number on the planned route; NULL for an unplanned visit / one created without a position (2026-12-17)
+  sequence        Int?
   /// workflow state code (workflow "visit")
   status          String
   workflowVersion Int       @default(1) @map("workflow_version")

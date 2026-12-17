@@ -101,7 +101,7 @@ export const ConfigSchema = z
       ),
     RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
-    /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, discover, forgot / reset, logout). */
+    /** Per-IP limit of the unauthenticated auth endpoints (login, OTP, forgot / reset, logout; discover: ORG_LOOKUP_*). */
     AUTH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
     /**
@@ -110,6 +110,12 @@ export const ConfigSchema = z
      * ceiling still bounds everything one IP sends to the auth endpoints (same TTL).
      */
     AUTH_IP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(200),
+    /**
+     * Organization lookup before sign-in (/auth/discover): per IP + organization code (or e-mail domain), separate from
+     * the sign-in buckets above (2026-12-17).
+     */
+    ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
+    ORG_LOOKUP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
     /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
     REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),

@@ -20,6 +20,7 @@ import {
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
+import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
 import { areaKm2, bboxOf } from '../src/geo/geo.js';
@@ -108,7 +109,68 @@ async function liveRoleId(prisma: PrismaClient, tenantId: string, key: string, s
   return live?.id ?? seedId;
 }
 
+/**
+ * Rows whose synced content the seed changed (2026-12-17). Phones pull customers / beats by (updated_at, id), so a
+ * re-seed that adds a contact, sets a priority, … to an EXISTING row must bump its version + updated_at or devices keep
+ * the stale copy. Rows the seed created in this run are new anyway and are not bumped.
+ */
+type SeedTable = 'customers' | 'beats';
+export class SeedChanges {
+  private readonly created = new Set<string>();
+  private readonly changed: Record<SeedTable, Set<string>> = { customers: new Set(), beats: new Set() };
+  markCreated(id: string) {
+    this.created.add(id);
+  }
+  touch(table: SeedTable, id: string) {
+    if (!this.created.has(id)) this.changed[table].add(id);
+  }
+  /**
+   * Bumps every changed row once. Also heals rows an EARLIER seed run changed without a bump (devices that synced
+   * mid-development held stale rows): a customer with a contact, or a beat with a member, written more than a second
+   * after the row's own last change.
+   */
+  async flush(prisma: PrismaClient, tenantId: string) {
+    const stale = {
+      customers: await prisma.$queryRaw<{ id: string }[]>`
+        SELECT c.id::text FROM customers c WHERE c.tenant_id = ${tenantId}::uuid AND EXISTS (
+          SELECT 1 FROM customer_contacts cc WHERE cc.tenant_id = c.tenant_id AND cc.customer_id = c.id
+             AND greatest(cc.created_at, cc.updated_at) > c.updated_at + interval '1 second')`,
+      beats: await prisma.$queryRaw<{ id: string }[]>`
+        SELECT b.id::text FROM beats b WHERE b.tenant_id = ${tenantId}::uuid AND EXISTS (
+          SELECT 1 FROM beat_customers bc WHERE bc.tenant_id = b.tenant_id AND bc.beat_id = b.id
+             AND bc.created_at > b.updated_at + interval '1 second')`,
+    };
+    for (const table of ['customers', 'beats'] as const) {
+      // stale rows are bumped even when created in this run (contacts added later in the same run): next run is a no-op
+      for (const r of stale[table]) this.changed[table].add(r.id);
+      const ids = [...this.changed[table]];
+      if (!ids.length) continue;
+      const data = { version: { increment: 1 }, updatedAt: new Date() };
+      if (table === 'customers') await prisma.customer.updateMany({ where: { tenantId, id: { in: ids } }, data });
+      else await prisma.beat.updateMany({ where: { tenantId, id: { in: ids } }, data });
+      this.changed[table].clear();
+    }
+  }
+}
+
+/** Create-only customer by natural key (tenant + code); a new row is recorded in `ch` (no version bump). */
+async function ensureCustomer(
+  prisma: PrismaClient,
+  ch: SeedChanges,
+  data: Prisma.CustomerUncheckedCreateInput & { tenantId: string; code: string },
+): Promise<{ id: string; created: boolean }> {
+  const existing = await prisma.customer.findUnique({
+    where: { tenantId_code: { tenantId: data.tenantId, code: data.code } },
+    select: { id: true },
+  });
+  if (existing) return { id: existing.id, created: false };
+  const c = await prisma.customer.create({ data, select: { id: true } });
+  ch.markCreated(c.id);
+  return { id: c.id, created: true };
+}
+
 export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
+  const ch = new SeedChanges();
   const k = (s: string) => seedUuid(`${input.code}:${s}`);
   const tenantId = k('tenant');
   const tz = 'Asia/Kolkata';
@@ -357,17 +419,13 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       territoryNodeId: cityNodeId ?? null,
       source: 'SYSTEM',
     };
-    const c = await prisma.customer.upsert({
-      where: { tenantId_code: { tenantId, code: data.code } },
-      create: { id, ...data },
-      update: {},
-      select: { id: true },
-    });
+    const c = await ensureCustomer(prisma, ch, { id, ...data });
     customerIds.push(c.id);
   }
-  if (input.hierarchy === 'demo') await seedDemoCustomers(prisma, tenantId, k, userId, nodeIds.TERRITORY ?? {});
+  if (input.hierarchy === 'demo') await seedDemoCustomers(prisma, ch, tenantId, k, userId, nodeIds.TERRITORY ?? {});
   await seedOpenAssignments(prisma, tenantId);
   if (input.hierarchy === 'demo') await seedDemoBeats(prisma, tenantId, k, userId, nodeIds.TERRITORY?.nsk ?? null);
+  await ch.flush(prisma, tenantId);
 
   const today = todayInTz(tz);
   const visitIds: string[] = [];
@@ -561,6 +619,7 @@ const DEMO_TYPES = ['RETAILER', 'RETAILER', 'WHOLESALER', 'MODERN_TRADE', 'RETAI
 
 async function seedDemoCustomers(
   prisma: PrismaClient,
+  ch: SeedChanges,
   tenantId: string,
   k: (s: string) => string,
   rahul: string,
@@ -598,15 +657,11 @@ async function seedDemoCustomers(
         assignedUserId: c.user,
         source: 'SYSTEM',
       };
-      await prisma.customer.upsert({
-        where: { tenantId_code: { tenantId, code } },
-        create: { id: k(`customer:${code}`), ...data },
-        update: {},
-      });
       // every DEMO customer has a primary contact (owner); every fourth one a second (manager)
-      const id = k(`customer:${code}`);
+      const { id } = await ensureCustomer(prisma, ch, { id: k(`customer:${code}`), ...data });
       const has = await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } });
       if (!has) {
+        ch.touch('customers', id);
         const owner = DEMO_OWNERS[i % DEMO_OWNERS.length]!;
         await prisma.customerContact.create({
           data: { tenantId, customerId: id, name: owner, designation: 'Owner', phone, isPrimary: true, sortOrder: 0 },
@@ -626,7 +681,7 @@ async function seedDemoCustomers(
       }
     }
   }
-  await seedDemoReviewData(prisma, tenantId, k, rahul, territory);
+  await seedDemoReviewData(prisma, ch, tenantId, k, rahul, territory);
 }
 
 const DEMO_OWNERS = [
@@ -644,6 +699,7 @@ const DEMO_OWNERS = [
  */
 async function seedDemoReviewData(
   prisma: PrismaClient,
+  ch: SeedChanges,
   tenantId: string,
   k: (s: string) => string,
   rahul: string,
@@ -654,41 +710,38 @@ async function seedDemoReviewData(
     { code: 'CUS-NSK-P02', name: 'Laxmi Medical Dwarka', phone: '9730555002', lat: 19.987, lng: 73.799 },
   ];
   for (const p of pending) {
-    await prisma.customer.upsert({
-      where: { tenantId_code: { tenantId, code: p.code } },
-      create: {
-        id: k(`customer:${p.code}`),
-        tenantId,
-        code: p.code,
-        name: p.name,
-        phone: p.phone,
-        phoneNorm: p.phone,
-        type: 'RETAILER',
-        category: 'B',
-        customerClass: 'B',
-        priority: 'MEDIUM',
-        visitFrequency: 'WEEKLY',
-        address: 'Captured in the field',
-        city: 'Nashik',
-        state: 'Maharashtra',
-        pinCode: '422101',
-        lat: p.lat,
-        lng: p.lng,
-        locationAccuracyM: 12,
-        locationCapturedAt: new Date(),
-        territoryNodeId: territory.nsk ?? null,
-        assignedUserId: rahul,
-        verificationStatus: 'PENDING_VERIFICATION',
-        source: 'MOBILE',
-        createdBy: rahul,
-      },
-      update: {},
+    const { id } = await ensureCustomer(prisma, ch, {
+      id: k(`customer:${p.code}`),
+      tenantId,
+      code: p.code,
+      name: p.name,
+      phone: p.phone,
+      phoneNorm: p.phone,
+      type: 'RETAILER',
+      category: 'B',
+      customerClass: 'B',
+      priority: 'MEDIUM',
+      visitFrequency: 'WEEKLY',
+      address: 'Captured in the field',
+      city: 'Nashik',
+      state: 'Maharashtra',
+      pinCode: '422101',
+      lat: p.lat,
+      lng: p.lng,
+      locationAccuracyM: 12,
+      locationCapturedAt: new Date(),
+      territoryNodeId: territory.nsk ?? null,
+      assignedUserId: rahul,
+      verificationStatus: 'PENDING_VERIFICATION',
+      source: 'MOBILE',
+      createdBy: rahul,
     });
-    const id = k(`customer:${p.code}`);
-    if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } })))
+    if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: id } }))) {
+      ch.touch('customers', id);
       await prisma.customerContact.create({
         data: { tenantId, customerId: id, name: 'Shop owner', designation: 'Owner', phone: p.phone, isPrimary: true },
       });
+    }
   }
   // the base outlets (OUT-*) of the DEMO organization get a priority and an owner contact too
   const withContact = new Set(
@@ -704,6 +757,7 @@ async function seedDemoReviewData(
     })
   ).filter((c) => !withContact.has(c.id));
   for (const [i, c] of bare.entries()) {
+    ch.touch('customers', c.id);
     if (!c.priority)
       await prisma.customer.update({ where: { id: c.id }, data: { priority: ['HIGH', 'MEDIUM', 'LOW'][i % 3]! } });
     await prisma.customerContact.create({
@@ -720,32 +774,28 @@ async function seedDemoReviewData(
   const original = await prisma.customer.findFirst({ where: { tenantId, code: 'CUS-NSK-001' } });
   if (!original) return;
   const dupCode = 'CUS-NSK-D01';
-  const dup = await prisma.customer.upsert({
-    where: { tenantId_code: { tenantId, code: dupCode } },
-    create: {
-      id: k(`customer:${dupCode}`),
-      tenantId,
-      code: dupCode,
-      name: `${original.name.split(' ').slice(0, 2).join(' ')} Traders`,
-      phone: original.phone,
-      phoneNorm: original.phoneNorm,
-      type: 'WHOLESALER',
-      category: 'A',
-      customerClass: 'A',
-      priority: 'HIGH',
-      visitFrequency: 'FORTNIGHTLY',
-      address: 'Opposite the original shop',
-      city: 'Nashik',
-      state: 'Maharashtra',
-      pinCode: original.pinCode,
-      lat: original.lat,
-      lng: original.lng === null ? null : Math.round((original.lng + 0.0004) * 1e6) / 1e6,
-      locationAccuracyM: 20,
-      territoryNodeId: original.territoryNodeId,
-      assignedUserId: rahul,
-      source: 'WEB',
-    },
-    update: {},
+  const dup = await ensureCustomer(prisma, ch, {
+    id: k(`customer:${dupCode}`),
+    tenantId,
+    code: dupCode,
+    name: `${original.name.split(' ').slice(0, 2).join(' ')} Traders`,
+    phone: original.phone,
+    phoneNorm: original.phoneNorm,
+    type: 'WHOLESALER',
+    category: 'A',
+    customerClass: 'A',
+    priority: 'HIGH',
+    visitFrequency: 'FORTNIGHTLY',
+    address: 'Opposite the original shop',
+    city: 'Nashik',
+    state: 'Maharashtra',
+    pinCode: original.pinCode,
+    lat: original.lat,
+    lng: original.lng === null ? null : Math.round((original.lng + 0.0004) * 1e6) / 1e6,
+    locationAccuracyM: 20,
+    territoryNodeId: original.territoryNodeId,
+    assignedUserId: rahul,
+    source: 'WEB',
   });
   await prisma.duplicateCandidate.upsert({
     where: { tenantId_customerId_candidateId: { tenantId, customerId: dup.id, candidateId: original.id } },
@@ -762,7 +812,8 @@ async function seedDemoReviewData(
     },
     update: {},
   });
-  if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: dup.id } })))
+  if (!(await prisma.customerContact.findFirst({ where: { tenantId, customerId: dup.id } }))) {
+    ch.touch('customers', dup.id);
     await prisma.customerContact.create({
       data: {
         tenantId,
@@ -773,6 +824,7 @@ async function seedDemoReviewData(
         isPrimary: true,
       },
     });
+  }
 }
 
 /**
@@ -976,5 +1028,14 @@ export async function seedDemo(prisma: PrismaClient) {
     hierarchy: 'demo',
   });
   await seedDemoRoles(prisma, demo.tenantId);
-  return demo;
+  // DEMO only: databases seeded before NSK-B3 moved to Rahul's team (beats are create-only) — 2026-12-17
+  const nskB3 = await upgradeDemoBeatTeamAssignment(prisma, {
+    tenantId: demo.tenantId,
+    tenantCode: DEMO.orgCode,
+    adminId: demo.adminId,
+    fieldUserId: demo.userId,
+    beatId: seedUuid(`${DEMO.orgCode}:beat:NSK-B3`),
+    teamCode: 'NSK-FIELD-1',
+  });
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 } };
 }

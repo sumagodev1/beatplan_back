@@ -496,7 +496,8 @@ export class SyncPushService {
           customerId: p.customerId,
           userId: actor.userId,
           plannedDate: p.plannedDate,
-          sequence: p.sequence ?? 0,
+          // No position given (unplanned visit) → no stop number, not stop 0
+          sequence: p.sequence ?? null,
           status: initial.code,
           outcome: null,
           notes: p.notes ?? null,

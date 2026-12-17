@@ -19,6 +19,7 @@ try {
       `[seed] demo tenant DEMO ready: ${r.customerIds.length} customers, ${r.visitIds.length} visits for ${r.today}; ` +
         'users 9876543210 (field), 9876543211 (manager), admin@demo.local (org admin); super admin superadmin@beatplan.local',
     );
+    console.log(`[seed] DEMO upgrade NSK-B3 → team NSK-FIELD-1: ${r.upgrades.nskB3TeamAssignment}`);
   }
 } finally {
   await prisma.$disconnect();

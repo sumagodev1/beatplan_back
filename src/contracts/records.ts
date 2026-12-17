@@ -61,7 +61,8 @@ export const VisitRecord = z
     id: z.uuid(),
     customerId: z.uuid(),
     plannedDate: IsoDate,
-    sequence: z.number().int(),
+    /** Stop number on the planned route; null when the visit was created without one (unplanned visit) */
+    sequence: z.number().int().nullable(),
     status: z.string(),
     outcome: z.string().nullable(),
     notes: z.string().nullable(),

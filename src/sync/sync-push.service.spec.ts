@@ -248,6 +248,21 @@ describe('SyncPushService', () => {
     expect(missing).toMatchObject({ status: 'REJECTED', error: { code: 'NOT_FOUND' } });
   });
 
+  it('visit CREATE without a sequence stores no stop number (null, 2026-12-17); a given sequence is kept', async () => {
+    const { push, state } = setup();
+    const customerId = state.visits.get(seedVisit(state))!.customerId;
+    const bare = op({ entity: 'visit', op: 'CREATE', payload: { customerId, plannedDate: '2026-12-14' } });
+    const placed = op({
+      entity: 'visit',
+      op: 'CREATE',
+      payload: { customerId, plannedDate: '2026-12-14', sequence: 2 },
+    });
+    const [a, b] = await push([bare, placed]);
+    expect(a).toMatchObject({ status: 'ACCEPTED', serverRecord: { sequence: null } });
+    expect(state.visits.get(bare.entityId as string)!.sequence).toBeNull();
+    expect(b).toMatchObject({ status: 'ACCEPTED', serverRecord: { sequence: 2 } });
+  });
+
   it('CREATE on an existing id is REJECTED as DUPLICATE', async () => {
     const { push, state } = setup();
     const visitId = seedVisit(state);

@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { CommonModule } from './common/common.module.js';
 import {
   authAttemptTracker,
+  orgLookupTracker,
   probeTracker,
   THROTTLE_CLASS,
   type ThrottleClass,
@@ -91,6 +92,14 @@ import { PermissionGuard } from './rbac/permission.guard.js';
             limit: c.AUTH_RATE_LIMIT_MAX,
             skipIf: only('auth'),
             getTracker: authAttemptTracker,
+          },
+          {
+            // Organization lookup (/auth/discover): per IP + org code, never the sign-in buckets
+            name: 'lookup',
+            ttl: c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.ORG_LOOKUP_RATE_LIMIT_MAX,
+            skipIf: only('lookup'),
+            getTracker: orgLookupTracker,
           },
           {
             name: 'refresh',

@@ -27,7 +27,7 @@ export const AllowArchivedWrite = () => SetMetadata(ALLOW_ARCHIVED_WRITE, true);
 export const PlatformRoles = (...roleKeys: string[]) => SetMetadata(PLATFORM_ROLES, roleKeys);
 
 export const THROTTLE_CLASS = 'beatplan:throttleClass';
-export type ThrottleClass = 'auth' | 'refresh' | 'probe';
+export type ThrottleClass = 'auth' | 'refresh' | 'probe' | 'lookup';
 /**
  * Throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_* per IP + org + identifier, plus the
  * AUTH_IP_RATE_LIMIT_MAX per-IP ceiling) for unauthenticated login / OTP / password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
@@ -46,6 +46,20 @@ export function authAttemptTracker(req: Record<string, unknown>): string {
   const org = str(b.orgCode).toUpperCase();
   const who = (str(b.identifier) || str(b.mobile) || str(b.email)).toLowerCase();
   return `${ip}|${org}|${who}`;
+}
+/**
+ * Organization lookup before sign-in (/auth/discover, 2026-12-17): its own bucket per IP + organization code (or e-mail
+ * domain), ORG_LOOKUP_RATE_LIMIT_* — never the `auth` / `authIp` buckets of password / OTP sign-in.
+ */
+export const LookupThrottle = () => SetMetadata(THROTTLE_CLASS, 'lookup' satisfies ThrottleClass);
+/** Tracker of the `lookup` throttle: IP + organization code (upper case) or the e-mail domain (lower case). */
+export function orgLookupTracker(req: Record<string, unknown>): string {
+  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const org = str(b.orgCode).toUpperCase();
+  const domain = org ? '' : (str(b.email).split('@')[1] ?? '').toLowerCase();
+  return `${ip}|${org || `@${domain}`}`;
 }
 export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satisfies ThrottleClass);
 /**
