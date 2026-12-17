@@ -1,7 +1,11 @@
 import { Global, Module } from '@nestjs/common';
 import { PeriodsService } from './periods.service.js';
+import { PlanBuilderController } from './plan-builder.controller.js';
+import { PlanBuilderService } from './plan-builder.service.js';
 import { PlanChangesService } from './plan-changes.service.js';
+import { PlanGenerationService } from './plan-generation.service.js';
 import { PlanStore } from './plan-store.js';
+import { PlanningMaintenanceJob } from './planning-job.js';
 import {
   MobilePlansController,
   PeriodsController,
@@ -13,8 +17,30 @@ import { PlansService } from './plans.service.js';
 /** Phase 8 planning (PHASE8_CONTRACT): periods, plans, change requests, generation, targets, exceptions, closure. */
 @Global()
 @Module({
-  controllers: [PeriodsController, PlansController, PlanChangeRequestsController, MobilePlansController],
-  providers: [PlanStore, PeriodsService, PlansService, PlanChangesService],
-  exports: [PlanStore, PeriodsService, PlansService, PlanChangesService],
+  controllers: [
+    PeriodsController,
+    PlanBuilderController,
+    PlansController,
+    PlanChangeRequestsController,
+    MobilePlansController,
+  ],
+  providers: [
+    PlanStore,
+    PeriodsService,
+    PlansService,
+    PlanChangesService,
+    PlanGenerationService,
+    PlanBuilderService,
+    PlanningMaintenanceJob,
+  ],
+  exports: [
+    PlanStore,
+    PeriodsService,
+    PlansService,
+    PlanChangesService,
+    PlanGenerationService,
+    PlanBuilderService,
+    PlanningMaintenanceJob,
+  ],
 })
 export class PlanningModule {}

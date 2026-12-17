@@ -3,6 +3,7 @@ import { ApprovalsMaintenanceJob } from '../approvals/approvals-job.js';
 import { HierarchyMaintenanceJob } from '../hierarchy/hierarchy-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
 import { JobScheduler, SCHEDULED_JOBS, type ScheduledJob } from '../jobs/scheduled-job.js';
+import { PlanningMaintenanceJob } from '../planning/planning-job.js';
 import { TenantsModule } from '../tenants/tenants.module.js';
 import { NotificationTemplateService } from '../common/notify/notification-templates.service.js';
 import { IdempotencyPurgeJob, RenewalReminderJob, SubscriptionExpiryJob, UsageMeteringJob } from './billing-jobs.js';
@@ -41,6 +42,7 @@ import { SubscriptionsService } from './subscriptions.service.js';
         IdempotencyPurgeJob,
         HierarchyMaintenanceJob,
         ApprovalsMaintenanceJob,
+        PlanningMaintenanceJob,
       ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },

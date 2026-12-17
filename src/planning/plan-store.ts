@@ -74,7 +74,12 @@ export class PlanStore {
     private readonly catalogue: PermissionCatalogueService,
   ) {}
 
-  async ctx(tx: Tx, auth: AuthContext, perms: string | readonly string[], mode: 'all' | 'any' = 'any'): Promise<PlanCtx> {
+  async ctx(
+    tx: Tx,
+    auth: AuthContext,
+    perms: string | readonly string[],
+    mode: 'all' | 'any' = 'any',
+  ): Promise<PlanCtx> {
     const settings = await this.orgSetup.settingsOf(tx, auth.tenantId);
     return {
       auth,
@@ -137,7 +142,11 @@ export class PlanStore {
       // node plans: organization layer only
       const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
       const org = (t?.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
-      return { ...PLANNING_POLICY_FALLBACK, ...(org.planning ?? {}), approvalRequired: org.beat?.approvalRequired !== false };
+      return {
+        ...PLANNING_POLICY_FALLBACK,
+        ...(org.planning ?? {}),
+        approvalRequired: org.beat?.approvalRequired !== false,
+      };
     }
     const r = await this.policy.effectiveFor(tx, tenantId, userId);
     const eff = r.effective as Record<string, Record<string, unknown>>;
@@ -173,7 +182,13 @@ export class PlanStore {
     );
     if (category === 'DONE' || category === 'CANCELLED')
       return { editable: false, locked: true, reason: category === 'DONE' ? 'COMPLETED' : 'CANCELLED', category };
-    if (timed) return { editable: false, locked: true, reason: dateToDay(plan.period.endDate) < c.today ? 'PERIOD_ENDED' : 'LOCK_TIME', category };
+    if (timed)
+      return {
+        editable: false,
+        locked: true,
+        reason: dateToDay(plan.period.endDate) < c.today ? 'PERIOD_ENDED' : 'LOCK_TIME',
+        category,
+      };
     if (plan.approvalRequestId) return { editable: false, locked: true, reason: 'PENDING_APPROVAL', category };
     if (draftLike) return { editable: true, locked: false, reason: null, category };
     return { editable: false, locked: true, reason: category === 'OPEN' ? 'SUBMITTED' : 'APPROVED', category };

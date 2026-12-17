@@ -96,7 +96,10 @@ export class PlanChangesService implements OnModuleInit {
   async list(auth: AuthContext, q: In<typeof PlanChangeRequestsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.planView, PERM.planChangeApprove, PERM.planChangeRequest]);
-      const conds: Prisma.Sql[] = [Prisma.sql`p.deleted_at IS NULL`, Prisma.sql`(${this.store.planSql(c)} OR r.requested_by = ${c.actorId}::uuid)`];
+      const conds: Prisma.Sql[] = [
+        Prisma.sql`p.deleted_at IS NULL`,
+        Prisma.sql`(${this.store.planSql(c)} OR r.requested_by = ${c.actorId}::uuid)`,
+      ];
       if (q.status) conds.push(Prisma.sql`r.status = ${q.status}`);
       if (q.planId) conds.push(Prisma.sql`r.plan_id = ${q.planId}::uuid`);
       const where = Prisma.join(conds, ' AND ');
@@ -121,7 +124,11 @@ export class PlanChangesService implements OnModuleInit {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
-        const c = await this.store.ctx(tx, auth, opts.mobile ? [PERM.planView, PERM.planChangeRequest] : PERM.planChangeRequest);
+        const c = await this.store.ctx(
+          tx,
+          auth,
+          opts.mobile ? [PERM.planView, PERM.planChangeRequest] : PERM.planChangeRequest,
+        );
         const plan = await this.store.load(tx, c, planId, true);
         if (opts.mobile) {
           // field users: only their own plan, and only when the organization allows it
@@ -139,7 +146,10 @@ export class PlanChangesService implements OnModuleInit {
         if (lock.editable)
           throw new AppError('CONFLICT', 'This plan is still a draft: edit it directly', { reason: 'PLAN_EDITABLE' });
         if (['COMPLETED', 'CANCELLED', 'PERIOD_ENDED'].includes(lock.reason ?? ''))
-          throw new AppError('CONFLICT', 'This plan can no longer change', { reason: 'PLAN_CLOSED', lockedReason: lock.reason });
+          throw new AppError('CONFLICT', 'This plan can no longer change', {
+            reason: 'PLAN_CLOSED',
+            lockedReason: lock.reason,
+          });
         if (!input.add.length && !input.remove.length && !input.update.length)
           throw invalid('The change is empty', [{ path: 'add', code: 'EMPTY_CHANGE' }]);
         const sameDay = plan.kind === 'DAY' && dateToDay(plan.period.startDate) === c.today;
@@ -148,7 +158,10 @@ export class PlanChangesService implements OnModuleInit {
           throw new AppError('CONFLICT', 'Same-day changes are not allowed in your organization', {
             reason: 'SAME_DAY_CHANGE_BLOCKED',
           });
-        const pending = await tx.planChangeRequest.findFirst({ where: { planId, status: 'PENDING' }, select: { id: true } });
+        const pending = await tx.planChangeRequest.findFirst({
+          where: { planId, status: 'PENDING' },
+          select: { id: true },
+        });
         if (pending)
           throw new AppError('CONFLICT', 'A change request of this plan is waiting', {
             reason: 'CHANGE_PENDING',
@@ -195,7 +208,11 @@ export class PlanChangesService implements OnModuleInit {
             transition: { from: plan.status, to: plan.status, action: 'request', labels: {} },
             comment: input.reason,
           });
-          if (req) cr = await tx.planChangeRequest.update({ where: { id: cr.id }, data: { approvalRequestId: req.requestId } });
+          if (req)
+            cr = await tx.planChangeRequest.update({
+              where: { id: cr.id },
+              data: { approvalRequestId: req.requestId },
+            });
         }
         return (await this.views(tx, [cr]))[0]!;
       },
@@ -206,7 +223,9 @@ export class PlanChangesService implements OnModuleInit {
   /** Diff checks before it is stored: items exist, new / changed items valid, nothing on a past day. */
   private async validate(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, input: In<typeof PlanChangeRequestCreate>) {
     const ids = [...input.remove, ...input.update.map((u) => u.id)];
-    const rows = ids.length ? await tx.planItem.findMany({ where: { id: { in: ids }, planId: plan.id, deletedAt: null } }) : [];
+    const rows = ids.length
+      ? await tx.planItem.findMany({ where: { id: { in: ids }, planId: plan.id, deletedAt: null } })
+      : [];
     const have = new Map(rows.map((r) => [r.id, r]));
     const issues: FieldIssue[] = [];
     input.remove.forEach((id, i) => {
@@ -296,7 +315,10 @@ export class PlanChangesService implements OnModuleInit {
         const c = await this.store.ctx(tx, auth, PERM.planChangeApprove);
         const cr = await this.loadCr(tx, c, id);
         if (cr.status !== 'PENDING')
-          throw new AppError('CONFLICT', 'This request was already decided', { reason: 'ALREADY_DECIDED', status: cr.status });
+          throw new AppError('CONFLICT', 'This request was already decided', {
+            reason: 'ALREADY_DECIDED',
+            status: cr.status,
+          });
         if (cr.version !== input.version) throw versionConflict(cr.version, 'change request');
         if (cr.approvalRequestId)
           throw new AppError('CONFLICT', 'This change waits in the approvals inbox', {
@@ -324,9 +346,13 @@ export class PlanChangesService implements OnModuleInit {
       if (cr.requestedBy !== c.actorId)
         throw new AppError('FORBIDDEN', 'Only the requester can cancel', { reason: 'NOT_REQUESTER' });
       if (cr.status !== 'PENDING')
-        throw new AppError('CONFLICT', 'This request was already decided', { reason: 'ALREADY_DECIDED', status: cr.status });
+        throw new AppError('CONFLICT', 'This request was already decided', {
+          reason: 'ALREADY_DECIDED',
+          status: cr.status,
+        });
       if (cr.version !== input.version) throw versionConflict(cr.version, 'change request');
-      if (cr.approvalRequestId) await this.approvals.cancelCore(tx, cr.approvalRequestId, c.actorId, input.comment ?? null);
+      if (cr.approvalRequestId)
+        await this.approvals.cancelCore(tx, cr.approvalRequestId, c.actorId, input.comment ?? null);
       const out = await this.close(tx, cr, 'CANCELLED', c.actorId, input.comment ?? null);
       return (await this.views(tx, [out]))[0]!;
     });
@@ -342,11 +368,24 @@ export class PlanChangesService implements OnModuleInit {
     return tx.planChangeRequest.findUniqueOrThrow({ where: { id } });
   }
 
-  private async close(tx: Tx, cr: PlanChangeRequest, status: 'REJECTED' | 'CANCELLED', actor: string | null, comment: string | null) {
+  private async close(
+    tx: Tx,
+    cr: PlanChangeRequest,
+    status: 'REJECTED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ) {
     const plan = await tx.plan.findUniqueOrThrow({ where: { id: cr.planId } });
     const out = await tx.planChangeRequest.update({
       where: { id: cr.id },
-      data: { status, decidedBy: actor, decidedAt: new Date(), decisionComment: comment, version: { increment: 1 }, updatedAt: new Date() },
+      data: {
+        status,
+        decidedBy: actor,
+        decidedAt: new Date(),
+        decisionComment: comment,
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
     });
     await this.store.trail(tx, actor, plan, `CHANGE_${status}`, comment, null, { changeRequestId: cr.id });
     return out;
@@ -359,7 +398,9 @@ export class PlanChangesService implements OnModuleInit {
     actor: string | null,
     comment: string | null,
   ): Promise<void> {
-    const cr = await tx.planChangeRequest.findFirst({ where: { id: req.recordId, approvalRequestId: req.id, status: 'PENDING' } });
+    const cr = await tx.planChangeRequest.findFirst({
+      where: { id: req.recordId, approvalRequestId: req.id, status: 'PENDING' },
+    });
     if (!cr) return;
     const c = await this.plans.systemCtx(tx, cr.tenantId, actor ?? req.requesterUserId);
     if (outcome === 'APPROVED') await this.apply(tx, c, cr, actor, comment);

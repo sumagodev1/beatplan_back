@@ -56,7 +56,9 @@ export class PeriodsController {
   @Post('generate')
   @HttpCode(200)
   @RequireAnyPermission(PERM.planCreate, PERM.periodClose)
-  @ApiOperation({ summary: 'Create missing periods through a day (default: today + the organization planning horizon)' })
+  @ApiOperation({
+    summary: 'Create missing periods through a day (default: today + the organization planning horizon)',
+  })
   @ApiZodBody('PeriodsGenerateRequest')
   @ApiEnvelope('PeriodsGenerateResult')
   generate(@Auth() auth: AuthContext, @Body() body: unknown) {

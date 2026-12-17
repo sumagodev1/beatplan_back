@@ -424,3 +424,232 @@ export const MobilePlansQuery = z.object({ date: IsoDate.optional() });
 export const MobilePlans = z
   .object({ date: z.string(), week: WorkPlanDetail.nullable(), day: WorkPlanDetail.nullable() })
   .meta({ id: 'MobilePlans' });
+
+// ───────────────────────────── module 2: generation, daily publish, builder support (§11.2) ─────────────────────────────
+
+export const GENERATION_SKIP_REASONS = [
+  'CAPACITY',
+  'DUPLICATE',
+  'NON_WORKING',
+  'NOT_DUE',
+  'INACTIVE',
+  'NOT_REACHABLE',
+  'OUTSIDE_PERIOD',
+] as const;
+export const GenerationSkip = z
+  .object({ customerId: z.string(), date: z.string(), reason: z.enum(GENERATION_SKIP_REASONS) })
+  .meta({ id: 'GenerationSkip' });
+
+/** POST /admin/plans/:id/generate — adds the missing generated items to a weekly plan (idempotent). */
+export const PlanGenerateRequest = z.object({ version: Version }).strict().meta({ id: 'PlanGenerateRequest' });
+export const PlanGenerateResult = z
+  .object({ added: z.number().int(), skipped: z.array(GenerationSkip), plan: WorkPlanDetail })
+  .meta({ id: 'PlanGenerateResult' });
+
+export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'NOT_WORKING_DAY'] as const;
+/** GET /admin/plans/:id/impact — read-only checks before submit / publish. */
+export const PlanImpact = z
+  .object({
+    planId: z.string(),
+    ok: z.boolean(),
+    days: z.array(
+      z.object({
+        date: z.string(),
+        working: z.boolean(),
+        reason: z.enum(NON_WORKING_REASONS).nullable(),
+        planned: z.number().int(),
+        capacity: z.number().int(),
+        overCapacity: z.boolean(),
+      }),
+    ),
+    capacity: z.array(z.object({ date: z.string(), planned: z.number().int(), max: z.number().int() })),
+    duplicates: z.array(z.object({ date: z.string(), customerId: z.string(), itemIds: z.array(z.string()) })),
+    nonWorkingConflicts: z.array(
+      z.object({ itemId: z.string(), date: z.string(), reason: z.enum(NON_WORKING_REASONS) }),
+    ),
+    inactiveCustomers: z.array(z.object({ itemId: z.string(), customerId: z.string().nullable() })),
+  })
+  .meta({ id: 'PlanImpact' });
+
+/** POST /admin/planning/daily/generate — DAY plans of `date` from approved / running weekly plans (bulk, idempotent). */
+export const DailyGenerateRequest = z
+  .object({ date: IsoDate, ownerUserIds: z.array(z.uuid()).max(1000).optional() })
+  .strict()
+  .meta({ id: 'DailyGenerateRequest' });
+export const DailyGenerateResult = z
+  .object({ plans: z.number().int(), items: z.number().int(), started: z.number().int() })
+  .meta({ id: 'DailyGenerateResult' });
+/** POST /admin/planning/daily/publish — publishes the DAY plans of `date` in my scope (or the given ones) → visits. */
+export const DailyPublishRequest = z
+  .object({
+    date: IsoDate,
+    planIds: z.array(z.uuid()).max(1000).optional(),
+    ownerUserIds: z.array(z.uuid()).max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'DailyPublishRequest' });
+export const DailyPublishResult = z
+  .object({ plans: z.number().int(), visits: z.number().int(), planIds: z.array(z.string()) })
+  .meta({ id: 'DailyPublishResult' });
+
+/** GET /admin/plans/:id/candidates — customers the plan owner can visit, with due information. */
+export const PlanCandidatesQuery = z.object({
+  /** day the candidate would be planned on (default: first day of the plan period) — due / planned flags use it */
+  date: IsoDate.optional(),
+  q: z.string().trim().max(100).optional(),
+  beatId: z.uuid().optional(),
+  territoryNodeId: z.uuid().optional(),
+  category: MasterCode.optional(),
+  customerClass: MasterCode.optional(),
+  dueOnly: z.enum(['true', 'false']).optional(),
+  /** minLng,minLat,maxLng,maxLat */
+  bbox: z
+    .string()
+    .regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/)
+    .optional(),
+  /** map lasso: lng lat pairs "lng,lat;lng,lat;…" (3–200 points) */
+  polygon: z
+    .string()
+    .regex(/^-?\d+(\.\d+)?,-?\d+(\.\d+)?(;-?\d+(\.\d+)?,-?\d+(\.\d+)?){2,199}$/)
+    .optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
+});
+export const PlanCandidate = z
+  .object({
+    customerId: z.string(),
+    code: z.string().nullable(),
+    name: z.string(),
+    lat: z.number().nullable(),
+    lng: z.number().nullable(),
+    category: z.string().nullable(),
+    customerClass: z.string().nullable(),
+    territoryNodeId: z.string().nullable(),
+    beatIds: z.array(z.string()),
+    everyNDays: z.number().int().nullable(),
+    lastVisitDate: z.string().nullable(),
+    nextDueDate: z.string().nullable(),
+    due: z.boolean(),
+    plannedDates: z.array(z.string()),
+  })
+  .meta({ id: 'PlanCandidate' });
+export const PlanCandidateList = z.array(PlanCandidate).meta({ id: 'PlanCandidateList' });
+
+/** POST /admin/plans/:id/copy — copies the visit items of another weekly plan (other week and / or employee). */
+export const PlanCopyRequest = z
+  .object({ version: Version, sourcePlanId: z.uuid(), reason: Reason.optional() })
+  .strict()
+  .meta({ id: 'PlanCopyRequest' });
+export const PlanBulkResult = z
+  .object({ added: z.number().int(), skipped: z.array(GenerationSkip), plan: WorkPlanDetail })
+  .meta({ id: 'PlanBulkResult' });
+
+export const PlanTemplateItem = z
+  .object({
+    weekday: z.number().int().min(1).max(7),
+    customerId: z.uuid(),
+    sequence: z.number().int().min(1).max(500).nullish(),
+    purposeCode: MasterCode.nullish(),
+    priorityCode: MasterCode.nullish(),
+    timeFrom: HhMm.nullish(),
+    timeTo: HhMm.nullish(),
+    expectedOutcome: z.string().trim().max(500).nullish(),
+  })
+  .strict()
+  .meta({ id: 'PlanTemplateItem' });
+export const PlanTemplate = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    labels: LanguageLabels,
+    kind: z.string(),
+    ownerUserId: z.string().nullable(),
+    items: z.array(PlanTemplateItem),
+    itemCount: z.number().int(),
+    createdBy: z.string().nullable(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'PlanTemplate' });
+export const PlanTemplateList = z.array(PlanTemplate).meta({ id: 'PlanTemplateList' });
+export const PlanTemplatesQuery = z.object({
+  ownerUserId: z.uuid().optional(),
+  q: z.string().trim().max(100).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+/** Either `items` or `fromPlanId` (the visit items of a weekly plan, by weekday). */
+export const PlanTemplateCreateRequest = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    labels: LanguageLabels.optional(),
+    ownerUserId: z.uuid().nullish(),
+    items: z.array(PlanTemplateItem).max(1000).optional(),
+    fromPlanId: z.uuid().optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanTemplateCreateRequest' });
+export const PlanTemplateUpdateRequest = z
+  .object({
+    version: Version,
+    name: z.string().trim().min(1).max(120).optional(),
+    labels: LanguageLabels.optional(),
+    items: z.array(PlanTemplateItem).max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanTemplateUpdateRequest' });
+export const PlanTemplateApplyRequest = z
+  .object({ version: Version, templateId: z.uuid() })
+  .strict()
+  .meta({ id: 'PlanTemplateApplyRequest' });
+
+export const RECURRENCE_PATTERNS = ['WEEKLY', 'EVERY_N_WEEKS', 'MONTHLY_DAY'] as const;
+export const PlanRecurrence = z
+  .object({
+    id: z.string(),
+    ownerUserId: z.string(),
+    ownerName: z.string().nullable(),
+    customerId: z.string(),
+    customerName: z.string().nullable(),
+    pattern: z.enum(RECURRENCE_PATTERNS),
+    weekday: z.number().int().nullable(),
+    intervalWeeks: z.number().int().nullable(),
+    dayOfMonth: z.number().int().nullable(),
+    startDate: z.string(),
+    endDate: z.string().nullable(),
+    purposeCode: z.string().nullable(),
+    priorityCode: z.string().nullable(),
+    timeFrom: z.string().nullable(),
+    timeTo: z.string().nullable(),
+    active: z.boolean(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'PlanRecurrence' });
+export const PlanRecurrenceList = z.array(PlanRecurrence).meta({ id: 'PlanRecurrenceList' });
+export const PlanRecurrencesQuery = z.object({
+  ownerUserId: z.uuid().optional(),
+  customerId: z.uuid().optional(),
+  active: z.enum(['true', 'false']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+const RecurrenceFields = z.object({
+  pattern: z.enum(RECURRENCE_PATTERNS),
+  weekday: z.number().int().min(1).max(7).nullish(),
+  intervalWeeks: z.number().int().min(1).max(12).nullish(),
+  dayOfMonth: z.number().int().min(1).max(31).nullish(),
+  startDate: IsoDate,
+  endDate: IsoDate.nullish(),
+  purposeCode: MasterCode.nullish(),
+  priorityCode: MasterCode.nullish(),
+  timeFrom: HhMm.nullish(),
+  timeTo: HhMm.nullish(),
+});
+export const PlanRecurrenceCreateRequest = RecurrenceFields.extend({ ownerUserId: z.uuid(), customerId: z.uuid() })
+  .strict()
+  .meta({ id: 'PlanRecurrenceCreateRequest' });
+export const PlanRecurrenceUpdateRequest = RecurrenceFields.partial()
+  .extend({ version: Version, active: z.boolean().optional() })
+  .strict()
+  .meta({ id: 'PlanRecurrenceUpdateRequest' });

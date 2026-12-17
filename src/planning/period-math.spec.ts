@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isoWeek, itemShapeIssues, loadIssues, periodBounds, periodLabel, timeLocked, weekStartOf } from './period-math.js';
+import {
+  isoWeek,
+  itemShapeIssues,
+  loadIssues,
+  periodBounds,
+  periodLabel,
+  timeLocked,
+  weekStartOf,
+} from './period-math.js';
 
 describe('period math (PHASE8 §1)', () => {
   it('week start follows the organization setting', () => {

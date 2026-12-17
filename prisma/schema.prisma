@@ -3073,3 +3073,56 @@ model PlanChangeRequest {
   @@index([tenantId, status, createdAt])
   @@map("plan_change_requests")
 }
+
+/// Reusable weekly patterns (plan builder "save as template" / "apply template"): items by weekday.
+model PlanTemplate {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  name        String
+  labels      Json      @default("{}")
+  /// WEEK (technical; daily / monthly templates later)
+  kind        String    @default("WEEK")
+  /// Owner the template was made for (null = shared in the creator's scope)
+  ownerUserId String?   @map("owner_user_id") @db.Uuid
+  /// [{ weekday 1–7, customerId, sequence?, purposeCode?, priorityCode?, timeFrom?, timeTo?, expectedOutcome? }]
+  items       Json      @default("[]")
+  version     Int       @default(1)
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId])
+  @@map("plan_templates")
+}
+
+/// Recurring visits (weekly pattern, every N weeks, a day of the month) added by weekly generation (source RECURRENCE).
+model PlanRecurrence {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  ownerUserId   String    @map("owner_user_id") @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  /// WEEKLY | EVERY_N_WEEKS | MONTHLY_DAY (technical pattern kinds)
+  pattern       String
+  /// ISO weekday 1–7 (WEEKLY / EVERY_N_WEEKS)
+  weekday       Int?
+  intervalWeeks Int?      @map("interval_weeks")
+  dayOfMonth    Int?      @map("day_of_month")
+  startDate     DateTime  @map("start_date") @db.Date
+  endDate       DateTime? @map("end_date") @db.Date
+  purpose       String?
+  priority      String?
+  timeFrom      String?   @map("time_from")
+  timeTo        String?   @map("time_to")
+  active        Boolean   @default(true)
+  version       Int       @default(1)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId])
+  @@map("plan_recurrences")
+}

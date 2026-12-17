@@ -1,0 +1,659 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { z } from 'zod';
+import { AuditService } from '../common/audit/audit.service.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { AppError, invalid } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import type { DailyGenerateRequest, DailyPublishRequest, PlanGenerateRequest } from '../contracts/planning.js';
+import { customerActiveSql } from '../beats/beat-records.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { isoWeekday, OrgSetupService, weeklyOffOn } from '../org-setup/org-setup.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { eachDay, type PeriodKind } from './period-math.js';
+import { PeriodsService } from './periods.service.js';
+import { type Candidate, isDue, placeCandidates, recurrenceDays, type Skip } from './generation-rules.js';
+import { masterValues } from './planning-masters.js';
+import { type Authz, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
+import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
+
+type In<T extends z.ZodType> = z.output<T>;
+
+/** Extra inputs of a weekly plan (carry-forward / pending work, module 4/6). */
+export type WeekInputProvider = (tx: Tx, ownerUserId: string, from: IsoDay, to: IsoDay) => Promise<Candidate[]>;
+/** Days an employee cannot work (manager-marked absence, module 5; approved leave in Phase 9). */
+export type UnavailableProvider = (tx: Tx, userId: string, from: IsoDay, to: IsoDay) => Promise<Set<IsoDay>>;
+
+export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'NOT_WORKING_DAY' };
+
+/**
+ * Plan generation + daily publish (PHASE8_CONTRACT §2 / §11.2):
+ * - weekly: beats assigned on each day whose preferred weekday matches, customers in beat sequence that are active and
+ *   due (visit frequency), recurrences, carry-forward / pending inputs; holidays, weekly offs and absences skipped;
+ *   capacity (policy planning.maxVisitsPerDay) and duplicates applied; idempotent (existing items stay, only missing
+ *   customer-days are added).
+ * - daily: DAY plans of every employee with an approved / running weekly plan, copied from that week's items of the day
+ *   (inactive customers left out) — bulk SQL (job + endpoint).
+ * - publish: DAY plans move by the workflow `publish` transition; every VISIT item gets a visit (visit workflow initial
+ *   state, planned date, sequence), linking an existing unlinked visit of the same employee / customer / day.
+ */
+@Injectable()
+export class PlanGenerationService implements OnModuleInit {
+  private readonly inputs: WeekInputProvider[] = [];
+  private readonly unavailable: UnavailableProvider[] = [];
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly store: PlanStore,
+    private readonly plans: PlansService,
+    private readonly periods: PeriodsService,
+    private readonly orgSetup: OrgSetupService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  onModuleInit(): void {
+    this.plans.setGenerator(async (tx, c, plan) =>
+      plan.kind === 'WEEK' ? (await this.generateWeekIn(tx, c, plan)).added : 0,
+    );
+    this.plans.onState(async (tx, c, plan, action) => {
+      if (plan.kind !== 'DAY') return;
+      if (action === 'publish') await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
+      if (action === 'change_applied' && plan.publishedAt) {
+        await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
+        await this.cancelVisitsOfRemoved(tx, plan.id, c?.actorId ?? null);
+      }
+    });
+  }
+
+  registerInputs(p: WeekInputProvider): void {
+    this.inputs.push(p);
+  }
+  registerUnavailable(p: UnavailableProvider): void {
+    this.unavailable.push(p);
+  }
+
+  // ───────────────────────────── calendar ─────────────────────────────
+
+  /** Working days of an employee in [from, to] + why the others are not (calendar, holidays, absences). */
+  async calendarOf(
+    tx: Tx,
+    tenantId: string,
+    userId: string,
+    from: IsoDay,
+    to: IsoDay,
+  ): Promise<{ working: Set<IsoDay>; nonWorking: NonWorking[] }> {
+    const settings = await this.orgSetup.settingsOf(tx, tenantId);
+    const cal = await this.orgSetup.calendarFor(tx, userId, from);
+    const offs = cal ? await tx.weeklyOff.findMany({ where: { calendarId: cal.calendar.id } }) : [];
+    const [node] = await tx.$queryRaw<{ node_id: string }[]>`
+      SELECT a.node_id::text FROM node_user_assignments a
+       WHERE a.user_id = ${userId}::uuid AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary AND ${validOn('a', from)}
+       LIMIT 1`;
+    const hols = await this.orgSetup.holidaysFor(tx, cal?.calendar.id ?? null, from, to, node?.node_id ?? null);
+    const holidayDays = new Set(hols.filter((h) => !h.optional).map((h) => dateToDay(h.date)));
+    const absent = new Set<IsoDay>();
+    for (const p of this.unavailable) for (const d of await p(tx, userId, from, to)) absent.add(d);
+    const working = new Set<IsoDay>();
+    const nonWorking: NonWorking[] = [];
+    for (const d of eachDay(from, to)) {
+      if (absent.has(d)) nonWorking.push({ date: d, reason: 'ABSENCE' });
+      else if (holidayDays.has(d)) nonWorking.push({ date: d, reason: 'HOLIDAY' });
+      else if (offs.length ? weeklyOffOn(offs, d) === 'FULL' : !settings.workingDays.includes(isoWeekday(d)))
+        nonWorking.push({ date: d, reason: offs.length ? 'WEEKLY_OFF' : 'NOT_WORKING_DAY' });
+      else working.add(d);
+    }
+    return { working, nonWorking };
+  }
+
+  // ───────────────────────────── weekly generation ─────────────────────────────
+
+  /** Candidates of an employee's week: beats on their preferred days (due customers), recurrences, inputs. */
+  async weekCandidates(
+    tx: Tx,
+    ownerUserId: string,
+    from: IsoDay,
+    to: IsoDay,
+  ): Promise<{ candidates: Candidate[]; notDue: Skip[] }> {
+    const freq = await masterValues(tx, 'visit_frequency');
+    const classes = await masterValues(tx, 'customer_class');
+    const everyOf = (code: string | null | undefined): number | null => {
+      const n = code ? Number(freq.get(code)?.metadata.everyNDays) : NaN;
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const rows = await tx.$queryRaw<
+      {
+        day: Date;
+        beat_id: string;
+        beat_frequency: string | null;
+        customer_id: string;
+        sequence: number;
+        every_days: number | null;
+        visit_frequency: string | null;
+        customer_class: string | null;
+        last_done: Date | null;
+        last_planned: Date | null;
+      }[]
+    >`
+      WITH days AS (SELECT d::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') d),
+      mine AS (
+        SELECT DISTINCT days.day, b.id AS beat_id, b.frequency AS beat_frequency
+          FROM days
+          JOIN beat_assignments ba ON ba.effective_to IS DISTINCT FROM ba.effective_from - 1
+               AND ba.effective_from <= days.day AND (ba.effective_to IS NULL OR ba.effective_to >= days.day)
+          JOIN beats b ON b.id = ba.beat_id AND b.deleted_at IS NULL AND b.active
+         WHERE EXTRACT(ISODOW FROM days.day)::int = ANY(b.preferred_days)
+           AND (ba.user_id = ${ownerUserId}::uuid
+                OR (ba.kind = 'TEAM' AND EXISTS (
+                      SELECT 1 FROM team_memberships tm WHERE tm.team_id = ba.team_id AND tm.user_id = ${ownerUserId}::uuid
+                         AND tm.effective_from <= days.day AND (tm.effective_to IS NULL OR tm.effective_to >= days.day)))))
+      SELECT m.day, m.beat_id::text, m.beat_frequency, c.id::text AS customer_id, bc.sequence,
+             c.visit_every_days AS every_days, c.visit_frequency, c.customer_class,
+             (SELECT max(v.planned_date) FROM visits v WHERE v.customer_id = c.id AND v.deleted_at IS NULL
+                 AND v.completed_at IS NOT NULL AND v.planned_date < m.day) AS last_done,
+             (SELECT max(i.date) FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
+               WHERE i.customer_id = c.id AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+                 AND i.state = ANY(${LIVE_ITEM_STATES}::text[]) AND p.kind = 'WEEK' AND i.date < ${from}::date) AS last_planned
+        FROM mine m
+        JOIN beat_customers bc ON bc.beat_id = m.beat_id
+        JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL
+       WHERE ${customerActiveSql(Prisma.sql`c`)}
+       ORDER BY m.day, bc.sequence`;
+    const notDue: Skip[] = [];
+    const filtered: Candidate[] = [];
+    // last visit / plan per customer, moved forward as this week's days are placed (rows come in day order), so a
+    // customer on several beat days of the week is planned again only when its frequency makes it due again
+    const lastOf = new Map<string, IsoDay | null>();
+    for (const r of rows) {
+      const day = dateToDay(r.day);
+      const classFreq = r.customer_class
+        ? (classes.get(r.customer_class)?.metadata.visitFrequency as string | undefined)
+        : undefined;
+      const every =
+        (r.every_days && r.every_days > 0 ? r.every_days : null) ??
+        everyOf(r.visit_frequency) ??
+        everyOf(classFreq) ??
+        everyOf(r.beat_frequency) ??
+        7;
+      if (!lastOf.has(r.customer_id)) {
+        const lastDone = r.last_done ? dateToDay(r.last_done) : null;
+        const lastPlanned = r.last_planned ? dateToDay(r.last_planned) : null;
+        lastOf.set(
+          r.customer_id,
+          [lastDone, lastPlanned]
+            .filter((x): x is string => !!x)
+            .sort()
+            .pop() ?? null,
+        );
+      }
+      if (!isDue(lastOf.get(r.customer_id) ?? null, day, every)) {
+        notDue.push({ customerId: r.customer_id, date: day, reason: 'NOT_DUE' });
+        continue;
+      }
+      lastOf.set(r.customer_id, day);
+      filtered.push({
+        customerId: r.customer_id,
+        date: day,
+        rank: 2,
+        sequence: r.sequence,
+        source: 'GENERATED',
+        beatId: r.beat_id,
+      });
+    }
+    // recurrences
+    const recs = await tx.planRecurrence.findMany({
+      where: {
+        ownerUserId,
+        active: true,
+        deletedAt: null,
+        startDate: { lte: dayToDate(to) },
+        OR: [{ endDate: null }, { endDate: { gte: dayToDate(from) } }],
+      },
+    });
+    for (const r of recs) {
+      for (const d of recurrenceDays(
+        {
+          pattern: r.pattern as 'WEEKLY',
+          weekday: r.weekday,
+          intervalWeeks: r.intervalWeeks,
+          dayOfMonth: r.dayOfMonth,
+          startDate: dateToDay(r.startDate),
+          endDate: r.endDate ? dateToDay(r.endDate) : null,
+        },
+        from,
+        to,
+      ))
+        filtered.push({
+          customerId: r.customerId,
+          date: d,
+          rank: 1,
+          sequence: 0,
+          source: 'RECURRENCE',
+          beatId: null,
+          purpose: r.purpose,
+          priority: r.priority,
+          timeFrom: r.timeFrom,
+          timeTo: r.timeTo,
+        });
+    }
+    for (const p of this.inputs) filtered.push(...(await p(tx, ownerUserId, from, to)));
+    return { candidates: filtered, notDue };
+  }
+
+  /** Adds the missing generated items to a weekly plan (inside the caller's transaction). */
+  async generateWeekIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod): Promise<{ added: number; skipped: Skip[] }> {
+    if (plan.kind !== 'WEEK' || !plan.ownerUserId) return { added: 0, skipped: [] };
+    const from = dateToDay(plan.period.startDate);
+    const to = dateToDay(plan.period.endDate);
+    const start = from < c.today ? c.today : from;
+    if (start > to) return { added: 0, skipped: [] };
+    const [{ candidates, notDue }, cal, pol, existing] = await Promise.all([
+      this.weekCandidates(tx, plan.ownerUserId, start, to),
+      this.calendarOf(tx, c.tenantId, plan.ownerUserId, start, to),
+      this.store.policyOf(tx, c.tenantId, plan.ownerUserId),
+      tx.planItem.findMany({
+        where: { planId: plan.id, deletedAt: null, itemType: 'VISIT', state: { in: LIVE_ITEM_STATES } },
+        select: { customerId: true, date: true, originItemId: true },
+      }),
+    ]);
+    // inputs already carried into this plan are not added twice
+    const carried = new Set(existing.map((e) => e.originItemId).filter(Boolean));
+    const { placed, skipped } = placeCandidates(
+      candidates.filter((x) => !x.originItemId || !carried.has(x.originItemId)),
+      {
+        workingDays: cal.working,
+        maxPerDay: Number(pol.maxVisitsPerDay),
+        allowDuplicates: !!pol.allowDuplicateVisits,
+        existing: existing
+          .filter((e) => e.customerId && e.date)
+          .map((e) => ({ customerId: e.customerId!, date: dateToDay(e.date!) })),
+      },
+    );
+    if (placed.length) {
+      // sequence after the day's existing items
+      const maxSeq = new Map<IsoDay, number>();
+      const seqRows = await tx.$queryRaw<{ date: Date; m: number }[]>`
+        SELECT date, max(sequence)::int AS m FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
+           AND item_type = 'VISIT' AND date IS NOT NULL GROUP BY date`;
+      for (const r of seqRows) maxSeq.set(dateToDay(r.date), r.m ?? 0);
+      const data = placed.map((p) => {
+        const s = (maxSeq.get(p.date) ?? 0) + 1;
+        maxSeq.set(p.date, s);
+        return {
+          tenantId: c.tenantId,
+          planId: plan.id,
+          itemType: 'VISIT',
+          userId: plan.ownerUserId,
+          customerId: p.customerId,
+          beatId: p.beatId,
+          date: dayToDate(p.date),
+          sequence: s,
+          purpose: p.purpose ?? null,
+          priority: p.priority ?? null,
+          timeFrom: p.timeFrom ?? null,
+          timeTo: p.timeTo ?? null,
+          source: p.source,
+          originItemId: p.originItemId ?? null,
+          createdBy: c.actorId,
+        };
+      });
+      await tx.planItem.createMany({ data });
+    }
+    return { added: placed.length, skipped: [...skipped, ...notDue] };
+  }
+
+  async generate(auth: AuthContext, authz: Authz, planId: string, input: In<typeof PlanGenerateRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planEdit);
+        const plan = await this.store.load(tx, c, planId, true);
+        if (plan.version !== input.version) throw versionConflict(plan.version);
+        if (plan.kind !== 'WEEK')
+          throw invalid('Only weekly plans are generated', [{ path: 'planId', code: 'NOT_WEEKLY' }]);
+        await this.plans.assertEditable(tx, c, plan);
+        const r = await this.generateWeekIn(tx, c, plan);
+        const saved = await this.store.bump(tx, plan, input.version, { updatedBy: c.actorId });
+        await this.store.trail(tx, c.actorId, saved, 'GENERATED', null, null, {
+          added: r.added,
+          skipped: r.skipped.length,
+        });
+        return {
+          added: r.added,
+          skipped: r.skipped,
+          plan: await this.plans.detailOf(tx, c, authz, { ...saved, period: plan.period }),
+        };
+      },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  // ───────────────────────────── impact preview ─────────────────────────────
+
+  /** Read-only checks before submit / publish: capacity, duplicates, non-working days, inactive customers. */
+  async impact(auth: AuthContext, planId: string) {
+    return this.prisma
+      .withTenant(auth.tenantId, async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planView);
+        const plan = await this.store.load(tx, c, planId);
+        const from = dateToDay(plan.period.startDate);
+        const to = dateToDay(plan.period.endDate);
+        const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+        const items = await tx.$queryRaw<
+          { id: string; date: Date | null; customer_id: string | null; active: boolean | null }[]
+        >`
+        SELECT i.id::text, i.date, i.customer_id::text,
+               CASE WHEN c.id IS NULL THEN NULL ELSE ${customerActiveSql(Prisma.sql`c`)} END AS active
+          FROM plan_items i LEFT JOIN customers c ON c.id = i.customer_id AND c.deleted_at IS NULL
+         WHERE i.plan_id = ${plan.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+           AND i.state = ANY(${LIVE_ITEM_STATES}::text[])`;
+        const cal = plan.ownerUserId
+          ? await this.calendarOf(tx, c.tenantId, plan.ownerUserId, from, to)
+          : { working: new Set(eachDay(from, to)), nonWorking: [] as NonWorking[] };
+        const perDay = new Map<IsoDay, number>();
+        const seen = new Map<string, string[]>();
+        for (const i of items) {
+          if (!i.date) continue;
+          const d = dateToDay(i.date);
+          perDay.set(d, (perDay.get(d) ?? 0) + 1);
+          const k = `${d}|${i.customer_id}`;
+          seen.set(k, [...(seen.get(k) ?? []), i.id]);
+        }
+        const max = Number(pol.maxVisitsPerDay);
+        return {
+          planId: plan.id,
+          days: eachDay(from, to).map((d) => ({
+            date: d,
+            working: cal.working.has(d),
+            reason: cal.nonWorking.find((n) => n.date === d)?.reason ?? null,
+            planned: perDay.get(d) ?? 0,
+            capacity: max,
+            overCapacity: (perDay.get(d) ?? 0) > max,
+          })),
+          capacity: [...perDay.entries()].filter(([, n]) => n > max).map(([date, planned]) => ({ date, planned, max })),
+          duplicates: pol.allowDuplicateVisits
+            ? []
+            : [...seen.entries()]
+                .filter(([, ids]) => ids.length > 1)
+                .map(([k, ids]) => ({ date: k.split('|')[0]!, customerId: k.split('|')[1]!, itemIds: ids })),
+          nonWorkingConflicts: items
+            .filter((i) => i.date && !cal.working.has(dateToDay(i.date)))
+            .map((i) => ({
+              itemId: i.id,
+              date: dateToDay(i.date!),
+              reason: cal.nonWorking.find((n) => n.date === dateToDay(i.date!))?.reason ?? 'NOT_WORKING_DAY',
+            })),
+          inactiveCustomers: items
+            .filter((i) => i.active === false || (i.customer_id && i.active === null))
+            .map((i) => ({
+              itemId: i.id,
+              customerId: i.customer_id,
+            })),
+          ok: false,
+        };
+      })
+      .then((r) => ({
+        ...r,
+        ok: !r.capacity.length && !r.duplicates.length && !r.nonWorkingConflicts.length && !r.inactiveCustomers.length,
+      }));
+  }
+
+  // ───────────────────────────── daily generation / publish (bulk) ─────────────────────────────
+
+  /** SQL "plan `alias` is in a state of the given workflow category" (states are data). */
+  private categorySql(alias: string, category: string): Prisma.Sql {
+    const p = Prisma.raw(alias);
+    return Prisma.sql`EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+       WHERE wd.key = 'plan' AND wd.version = ${p}.workflow_version AND s ->> 'code' = ${p}.status
+         AND s ->> 'category' = ${category})`;
+  }
+
+  /**
+   * Creates the DAY plans of `day` (draft, initial state) for every employee (or `ownerIds`) with an approved / running
+   * weekly plan of that week and no live daily plan yet; items = that week's live VISIT / ACTIVITY items of the day
+   * whose customer is still active. Weekly plans with a `start` action whose week has begun are started.
+   */
+  async generateDailyIn(
+    tx: Tx,
+    tenantId: string,
+    day: IsoDay,
+    ownerIds: string[] | null,
+    actorId: string | null,
+  ): Promise<{ plans: number; items: number; started: number }> {
+    const settings = await this.orgSetup.settingsOf(tx, tenantId);
+    const period = await this.periods.ensure(tx, tenantId, 'DAY', day, settings.weekStart);
+    const { version, spec } = await this.store.spec(tx, tenantId);
+    const initial = (spec.states.find((s) => s.initial) ?? spec.states[0]!).code;
+    const owners = ownerIds ? Prisma.sql`AND w.owner_user_id = ANY(${ownerIds}::uuid[])` : Prisma.empty;
+    // start weekly plans whose week began (APPROVED → IN_PROGRESS by the workflow's `start` action)
+    let started = 0;
+    for (const t of spec.transitions.filter((x) => x.action === 'start')) {
+      started += await tx.$executeRaw`
+        UPDATE plans w SET status = ${t.to}, version = w.version + 1, updated_at = now()
+          FROM planning_periods pp
+         WHERE pp.id = w.period_id AND w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.status = ${t.from}
+           AND w.workflow_version = ${version} AND pp.start_date <= ${day}::date ${owners}`;
+    }
+    const created = await tx.$queryRaw<{ id: string; owner_user_id: string; parent: string }[]>`
+      INSERT INTO plans (id, tenant_id, period_id, kind, owner_user_id, parent_plan_id, title, status, workflow_version,
+                         created_by, updated_by)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'DAY', w.owner_user_id, w.id, '', ${initial},
+             ${version}, ${actorId}::uuid, ${actorId}::uuid
+        FROM plans w JOIN planning_periods pp ON pp.id = w.period_id
+       WHERE w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.owner_user_id IS NOT NULL
+         AND pp.start_date <= ${day}::date AND pp.end_date >= ${day}::date
+         AND ${this.categorySql('w', 'IN_PROGRESS')} ${owners}
+         AND EXISTS (SELECT 1 FROM plan_items wi WHERE wi.plan_id = w.id AND wi.deleted_at IS NULL AND wi.state = 'PLANNED'
+                       AND wi.item_type IN ('VISIT', 'ACTIVITY') AND wi.date <= ${day}::date
+                       AND COALESCE(wi.end_date, wi.date) >= ${day}::date)
+         AND NOT EXISTS (SELECT 1 FROM plans d WHERE d.period_id = ${period.id}::uuid AND d.owner_user_id = w.owner_user_id
+                           AND d.kind = 'DAY' AND d.deleted_at IS NULL AND NOT ${this.categorySql('d', 'CANCELLED')})
+      RETURNING id::text, owner_user_id::text, parent_plan_id::text AS parent`;
+    if (!created.length) return { plans: 0, items: 0, started };
+    const ids = created.map((r) => r.id);
+    const items = await tx.$executeRaw`
+      INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, end_date, sequence,
+                              time_from, time_to, purpose, priority, expected_outcome, task_ref, target_ref, title,
+                              source, origin_item_id, source_item_id, created_by)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, d.id, i.item_type, i.user_id, i.customer_id, i.beat_id, i.date, i.end_date,
+             i.sequence, i.time_from, i.time_to, i.purpose, i.priority, i.expected_outcome, i.task_ref, i.target_ref, i.title,
+             i.source, i.origin_item_id, i.id, ${actorId}::uuid
+        FROM plans d JOIN plan_items i ON i.plan_id = d.parent_plan_id
+        LEFT JOIN customers c ON c.id = i.customer_id
+       WHERE d.id = ANY(${ids}::uuid[]) AND i.deleted_at IS NULL AND i.state = 'PLANNED'
+         AND i.item_type IN ('VISIT', 'ACTIVITY')
+         AND (i.date = ${day}::date OR (i.item_type = 'ACTIVITY' AND i.date <= ${day}::date
+              AND COALESCE(i.end_date, i.date) >= ${day}::date))
+         AND (i.customer_id IS NULL OR (c.deleted_at IS NULL AND ${customerActiveSql(Prisma.sql`c`)}))`;
+    await this.bulkTrail(tx, tenantId, ids, 'GENERATED', actorId, 'Daily plan generated from the weekly plan');
+    await this.audit.record(tx, {
+      tenantId,
+      actorUserId: actorId,
+      action: 'plan.daily_generated',
+      entity: 'planning_period',
+      entityId: period.id,
+      after: { date: day, plans: created.length, items, started },
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId,
+      aggregateType: 'planning_period',
+      aggregateId: period.id,
+      eventType: 'plan.daily_generated',
+      payload: { date: day, planIds: ids.length <= 500 ? ids : undefined, plans: created.length, items },
+    });
+    return { plans: created.length, items, started };
+  }
+
+  /** plan_versions rows for many plans at once (snapshot built in SQL). */
+  private async bulkTrail(
+    tx: Tx,
+    tenantId: string,
+    ids: string[],
+    action: string,
+    actorId: string | null,
+    reason: string,
+  ) {
+    await tx.$executeRaw`
+      INSERT INTO plan_versions (id, tenant_id, plan_id, version, action, status, snapshot, reason, actor_user_id)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, p.id, p.version, ${action}, p.status,
+             jsonb_build_object('status', p.status, 'title', p.title, 'notes', p.notes, 'ownerUserId', p.owner_user_id,
+               'nodeId', p.node_id, 'items', COALESCE((
+                 SELECT jsonb_agg(jsonb_build_object('id', i.id, 'itemType', i.item_type, 'customerId', i.customer_id,
+                          'date', i.date, 'sequence', i.sequence, 'source', i.source, 'state', i.state,
+                          'originItemId', i.origin_item_id, 'visitId', i.visit_id) ORDER BY i.date, i.sequence)
+                   FROM plan_items i WHERE i.plan_id = p.id AND i.deleted_at IS NULL), '[]'::jsonb)),
+             ${reason}, ${actorId}::uuid
+        FROM plans p WHERE p.id = ANY(${ids}::uuid[])`;
+  }
+
+  /**
+   * Publishes DAY plans of `day` (all in my scope, or `planIds` / `ownerIds`) that have a `publish` action from their
+   * state; creates their visits. Returns how many plans / visits.
+   */
+  async publishDailyIn(
+    tx: Tx,
+    tenantId: string,
+    day: IsoDay,
+    filter: { planIds?: string[]; ownerIds?: string[]; scope?: Prisma.Sql },
+    actorId: string | null,
+  ): Promise<{ plans: number; visits: number; planIds: string[] }> {
+    const { version, spec } = await this.store.spec(tx, tenantId);
+    const moves = spec.transitions.filter((t) => t.action === 'publish');
+    const conds: Prisma.Sql[] = [
+      Prisma.sql`p.kind = 'DAY'`,
+      Prisma.sql`p.deleted_at IS NULL`,
+      Prisma.sql`p.approval_request_id IS NULL`,
+      Prisma.sql`pp.start_date = ${day}::date`,
+      Prisma.sql`p.workflow_version = ${version}`,
+    ];
+    if (filter.planIds) conds.push(Prisma.sql`p.id = ANY(${filter.planIds}::uuid[])`);
+    if (filter.ownerIds) conds.push(Prisma.sql`p.owner_user_id = ANY(${filter.ownerIds}::uuid[])`);
+    if (filter.scope) conds.push(filter.scope);
+    const ids: string[] = [];
+    for (const t of moves) {
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        UPDATE plans p SET status = ${t.to}, version = p.version + 1, published_by = ${actorId}::uuid,
+               published_at = now(), locked_at = now(), updated_by = ${actorId}::uuid, updated_at = now()
+          FROM planning_periods pp
+         WHERE pp.id = p.period_id AND p.status = ${t.from} AND ${Prisma.join(conds, ' AND ')}
+        RETURNING p.id::text`;
+      ids.push(...rows.map((r) => r.id));
+    }
+    if (!ids.length) return { plans: 0, visits: 0, planIds: [] };
+    const visits = await this.createVisitsFor(tx, tenantId, ids, actorId);
+    await this.bulkTrail(tx, tenantId, ids, 'PUBLISH', actorId, 'Published');
+    await tx.$executeRaw`
+      INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+      SELECT gen_random_uuid(), p.tenant_id, 'plan', p.id::text, 'plan.publish',
+             jsonb_build_object('planId', p.id, 'kind', p.kind, 'status', p.status, 'version', p.version,
+                                'ownerUserId', p.owner_user_id, 'periodId', p.period_id, 'date', ${day}::text)
+        FROM plans p WHERE p.id = ANY(${ids}::uuid[])`;
+    await this.audit.record(tx, {
+      tenantId,
+      actorUserId: actorId,
+      action: 'plan.daily_published',
+      entity: 'plan',
+      entityId: ids.length === 1 ? ids[0]! : `bulk:${day}`,
+      after: { date: day, plans: ids.length, visits },
+    });
+    return { plans: ids.length, visits, planIds: ids };
+  }
+
+  /**
+   * Visits for the live VISIT items of the plans that have none: an existing unlinked visit of the same employee,
+   * customer and day is linked; otherwise a visit is created in the visit workflow's initial state.
+   */
+  async createVisitsFor(tx: Tx, tenantId: string, planIds: string[], actorId: string | null): Promise<number> {
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    if (!wf) throw new AppError('CONFLICT', 'The visit workflow is not published', { reason: 'WORKFLOW_MISSING' });
+    const initial = (wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!).code;
+    const open = wf.definition.states.filter((s) => s.category === 'OPEN').map((s) => s.code);
+    await tx.$executeRaw`
+      UPDATE plan_items i SET visit_id = v.id, updated_at = now()
+        FROM visits v
+       WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
+         AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
+         AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
+         AND v.status = ANY(${open}::text[])
+         AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)`;
+    const n = await tx.$executeRaw`
+      WITH src AS (
+        SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence
+          FROM plan_items i
+         WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
+           AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.customer_id IS NOT NULL AND i.date IS NOT NULL
+           AND i.user_id IS NOT NULL),
+      ins AS (
+        INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, sequence, status, workflow_version,
+                            created_by, updated_by)
+        SELECT vid, ${tenantId}::uuid, customer_id, user_id, date, sequence, ${initial}, ${wf.version},
+               ${actorId}::uuid, ${actorId}::uuid FROM src
+        RETURNING id)
+      UPDATE plan_items i SET visit_id = src.vid, updated_at = now()
+        FROM src WHERE i.id = src.item_id AND src.vid IN (SELECT id FROM ins)`;
+    return n;
+  }
+
+  /** Removed / cancelled items of a published plan: their still-open visits are cancelled (visit workflow `cancel`). */
+  async cancelVisitsOfRemoved(tx: Tx, planId: string, actorId: string | null): Promise<void> {
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    if (!wf) return;
+    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel')) {
+      await tx.$executeRaw`
+        UPDATE visits v SET status = ${t.to}, notes = COALESCE(v.notes, 'Removed from the published plan'),
+               version = v.version + 1, updated_by = ${actorId}::uuid, updated_at = now()
+          FROM plan_items i
+         WHERE i.plan_id = ${planId}::uuid AND i.visit_id = v.id AND i.deleted_at IS NOT NULL AND v.status = ${t.from}
+           AND v.check_in_at IS NULL`;
+    }
+  }
+
+  async generateDaily(auth: AuthContext, input: In<typeof DailyGenerateRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planCreate);
+        const owners = await this.ownersInScope(tx, c, input.ownerUserIds);
+        return this.generateDailyIn(tx, c.tenantId, input.date, owners, c.actorId);
+      },
+      { timeoutMs: 300_000 },
+    );
+  }
+
+  async publishDaily(auth: AuthContext, input: In<typeof DailyPublishRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planPublish);
+        const owners = input.ownerUserIds ? await this.ownersInScope(tx, c, input.ownerUserIds) : undefined;
+        if (input.date < c.today) throw invalid('Past days cannot be published', [{ path: 'date', code: 'PAST_DAY' }]);
+        return this.publishDailyIn(
+          tx,
+          c.tenantId,
+          input.date,
+          { planIds: input.planIds, ownerIds: owners ?? undefined, scope: this.store.planSql(c, 'p') },
+          c.actorId,
+        );
+      },
+      { timeoutMs: 300_000 },
+    );
+  }
+
+  /** Requested owners must all be in scope (404 otherwise); null request = everyone in scope (null = ORG). */
+  private async ownersInScope(tx: Tx, c: PlanCtx, ids: string[] | undefined): Promise<string[] | null> {
+    if (ids?.length) {
+      for (const id of ids) await this.store.scope.assertVisible(tx, c.visible, id, 'Employee');
+      return ids;
+    }
+    if (c.visible.scope === 'ORG') return null;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u WHERE ${this.store.scope.sql(c.visible, Prisma.sql`u.id`)}`;
+    return rows.map((r) => r.id);
+  }
+
+  kindOf = (k: string) => k as PeriodKind;
+  nextDay = (d: IsoDay) => addDays(d, 1);
+}

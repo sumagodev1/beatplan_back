@@ -118,14 +118,23 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
       mgr,
     ).expect(200);
     weekPlan = r.body.data;
-    expect(weekPlan).toMatchObject({ kind: 'WEEK', status: 'DRAFT', editable: true, locked: false, ownerUserId: A.userId });
+    expect(weekPlan).toMatchObject({
+      kind: 'WEEK',
+      status: 'DRAFT',
+      editable: true,
+      locked: false,
+      ownerUserId: A.userId,
+    });
     expect(weekPlan.items.map((i) => i.sequence)).toEqual([1, 2, 1]);
     expect(weekPlan.actions.map((a) => a.action)).toContain('submit');
     expect(weekPlan.versions[0]).toMatchObject({ version: 1, action: 'CREATED' });
     // one live plan per owner + week
-    const dup = await send('post', '/admin/plans', { kind: 'WEEK', date: nextWeekDay, ownerUserId: A.userId }, mgr).expect(
-      409,
-    );
+    const dup = await send(
+      'post',
+      '/admin/plans',
+      { kind: 'WEEK', date: nextWeekDay, ownerUserId: A.userId },
+      mgr,
+    ).expect(409);
     expect(dup.body.error).toMatchObject({ code: 'DUPLICATE', details: { existingId: weekPlan.id } });
     // duplicate customer on a day refused (policy planning.allowDuplicateVisits = false)
     const d2 = await send(
@@ -154,8 +163,14 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
   });
 
   it('edit, sequence, remove; versions are append-only snapshots', async () => {
-    let p = (await send('patch', `/admin/plans/${weekPlan.id}`, { version: weekPlan.version, notes: 'Focus ORDER' }, mgr).expect(200))
-      .body.data as Plan;
+    let p = (
+      await send(
+        'patch',
+        `/admin/plans/${weekPlan.id}`,
+        { version: weekPlan.version, notes: 'Focus ORDER' },
+        mgr,
+      ).expect(200)
+    ).body.data as Plan;
     const day1 = p.items.filter((i) => i.date === nextWeekDay);
     p = (
       await send(
@@ -184,31 +199,43 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
     ).expect(200);
     p = extra.body.data;
     const victim = p.items.find((i) => i.customerId === A.customerIds[3])!;
-    p = (await send('post', `/admin/plans/${p.id}/items/remove`, { version: p.version, itemIds: [victim.id] }, mgr).expect(200))
-      .body.data;
+    p = (
+      await send('post', `/admin/plans/${p.id}/items/remove`, { version: p.version, itemIds: [victim.id] }, mgr).expect(
+        200,
+      )
+    ).body.data;
     expect(p.items.some((i) => i.id === victim.id)).toBe(false);
-    const versions = (await get(`/admin/plans/${p.id}/versions`, mgr).expect(200)).body.data as { version: number; action: string }[];
+    const versions = (await get(`/admin/plans/${p.id}/versions`, mgr).expect(200)).body.data as {
+      version: number;
+      action: string;
+    }[];
     expect(versions.map((v) => v.action)).toEqual(['ITEMS_REMOVED', 'ITEMS_ADDED', 'SEQUENCED', 'EDITED', 'CREATED']);
     const v3 = (await get(`/admin/plans/${p.id}/versions/3`, mgr).expect(200)).body.data;
     expect(v3.snapshot.items).toHaveLength(3);
     // history rows cannot be changed by the API role
     await expect(
-      h.app.get((await import('../../src/prisma/prisma.service.js')).PrismaService).withTenant(A.tenantId, (tx) =>
-        tx.$executeRaw`UPDATE plan_versions SET action = 'X'`,
-      ),
+      h.app
+        .get((await import('../../src/prisma/prisma.service.js')).PrismaService)
+        .withTenant(A.tenantId, (tx) => tx.$executeRaw`UPDATE plan_versions SET action = 'X'`),
     ).rejects.toThrow();
     weekPlan = p;
   });
 
   it('submit → approval engine routes 1 level up → approve in the inbox → APPROVED (locked)', async () => {
-    const s = await send('post', `/admin/plans/${weekPlan.id}/transitions`, { action: 'submit', version: weekPlan.version }, mgr).expect(
-      200,
-    );
+    const s = await send(
+      'post',
+      `/admin/plans/${weekPlan.id}/transitions`,
+      { action: 'submit', version: weekPlan.version },
+      mgr,
+    ).expect(200);
     const p = s.body.data as Plan;
     expect(p).toMatchObject({ status: 'SUBMITTED', locked: true, lockedReason: 'PENDING_APPROVAL' });
     expect(p.approvalRequestId).toBeTruthy();
     // manual approve refused while the request waits in the inbox
-    const manual = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'approve', version: p.version }).expect(409);
+    const manual = await send('post', `/admin/plans/${p.id}/transitions`, {
+      action: 'approve',
+      version: p.version,
+    }).expect(409);
     expect(manual.body.error.details.reason).toBe('APPROVAL_PENDING');
     // the manager (requester) cannot decide; the admin (1 level up) can
     const inbox = await get('/approvals/inbox', admin).expect(200);
@@ -278,42 +305,83 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
 
   it('manual approval path without a rule; reject requires a reason → REJECTED → reopen; self-approval refused', async () => {
     // deactivate the weekly rule: plans wait for a manual decision by a plan.record.approve holder
-    await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId, key: 'plan_weekly_manager' }, data: { status: 'INACTIVE' } });
+    await h.owner.approvalRule.updateMany({
+      where: { tenantId: A.tenantId, key: 'plan_weekly_manager' },
+      data: { status: 'INACTIVE' },
+    });
     const owner2 = A.managerId;
     const created = await send(
       'post',
       '/admin/plans',
-      { kind: 'WEEK', date: nextWeekDay, ownerUserId: owner2, items: [{ customerId: A.customerIds[4], date: nextWeekDay }] },
+      {
+        kind: 'WEEK',
+        date: nextWeekDay,
+        ownerUserId: owner2,
+        items: [{ customerId: A.customerIds[4], date: nextWeekDay }],
+      },
       admin,
     ).expect(200);
     let p = created.body.data as Plan;
-    p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200)).body.data;
+    p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200))
+      .body.data;
     expect(p).toMatchObject({ status: 'SUBMITTED', approvalRequestId: null });
-    const self = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'approve', version: p.version }).expect(403);
+    const self = await send('post', `/admin/plans/${p.id}/transitions`, {
+      action: 'approve',
+      version: p.version,
+    }).expect(403);
     expect(self.body.error.details.reason).toBe('SELF_APPROVAL_FORBIDDEN');
-    const noReason = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'reject', version: p.version }, mgr).expect(400);
+    const noReason = await send(
+      'post',
+      `/admin/plans/${p.id}/transitions`,
+      { action: 'reject', version: p.version },
+      mgr,
+    ).expect(400);
     expect(noReason.body.error.details[0]).toMatchObject({ path: 'comment', code: 'REQUIRED' });
     p = (
-      await send('post', `/admin/plans/${p.id}/transitions`, { action: 'reject', version: p.version, comment: 'Too many visits' }, mgr).expect(200)
+      await send(
+        'post',
+        `/admin/plans/${p.id}/transitions`,
+        { action: 'reject', version: p.version, comment: 'Too many visits' },
+        mgr,
+      ).expect(200)
     ).body.data;
     expect(p.status).toBe('REJECTED');
-    p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'reopen', version: p.version }).expect(200)).body.data;
+    p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'reopen', version: p.version }).expect(200))
+      .body.data;
     expect(p).toMatchObject({ status: 'DRAFT', editable: true });
-    await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId, key: 'plan_weekly_manager' }, data: { status: 'ACTIVE' } });
-    const bad = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'complete', version: p.version }).expect(409);
+    await h.owner.approvalRule.updateMany({
+      where: { tenantId: A.tenantId, key: 'plan_weekly_manager' },
+      data: { status: 'ACTIVE' },
+    });
+    const bad = await send('post', `/admin/plans/${p.id}/transitions`, {
+      action: 'complete',
+      version: p.version,
+    }).expect(409);
     expect(bad.body.error.code).toBe('INVALID_TRANSITION');
     // policy beat.approvalRequired = false and no rule → submit approves at once
-    await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId, key: 'plan_weekly_manager' }, data: { status: 'INACTIVE' } });
-    await h.owner.tenant.update({ where: { id: A.tenantId }, data: { policyDefaults: { beat: { approvalRequired: false } } } });
-    const auto = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200);
+    await h.owner.approvalRule.updateMany({
+      where: { tenantId: A.tenantId, key: 'plan_weekly_manager' },
+      data: { status: 'INACTIVE' },
+    });
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { beat: { approvalRequired: false } } },
+    });
+    const auto = await send('post', `/admin/plans/${p.id}/transitions`, {
+      action: 'submit',
+      version: p.version,
+    }).expect(200);
     expect(auto.body.data.status).toBe('APPROVED');
     await h.owner.tenant.update({ where: { id: A.tenantId }, data: { policyDefaults: {} } });
-    await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId, key: 'plan_weekly_manager' }, data: { status: 'ACTIVE' } });
-    const cancelled = await send(
-      'post',
-      `/admin/plans/${auto.body.data.id}/transitions`,
-      { action: 'cancel', version: auto.body.data.version, comment: 'Not needed' },
-    ).expect(200);
+    await h.owner.approvalRule.updateMany({
+      where: { tenantId: A.tenantId, key: 'plan_weekly_manager' },
+      data: { status: 'ACTIVE' },
+    });
+    const cancelled = await send('post', `/admin/plans/${auto.body.data.id}/transitions`, {
+      action: 'cancel',
+      version: auto.body.data.version,
+      comment: 'Not needed',
+    }).expect(200);
     expect(cancelled.body.data.status).toBe('CANCELLED');
   });
 
@@ -321,12 +389,22 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
     const d = await send(
       'post',
       '/admin/plans',
-      { kind: 'DAY', date: nextWeekDay, ownerUserId: A.userId, items: [{ customerId: A.customerIds[0], date: nextWeekDay }] },
+      {
+        kind: 'DAY',
+        date: nextWeekDay,
+        ownerUserId: A.userId,
+        items: [{ customerId: A.customerIds[0], date: nextWeekDay }],
+      },
       mgr,
     ).expect(200);
     const day = d.body.data as Plan & { parentPlanId: string };
     expect(day.parentPlanId).toBe(weekPlan.id);
-    const pub = await send('post', `/admin/plans/${day.id}/transitions`, { action: 'publish', version: day.version }, mgr).expect(200);
+    const pub = await send(
+      'post',
+      `/admin/plans/${day.id}/transitions`,
+      { action: 'publish', version: day.version },
+      mgr,
+    ).expect(200);
     expect(pub.body.data).toMatchObject({ status: 'IN_PROGRESS', locked: true });
     const mine = await get(`/mobile/plans?date=${nextWeekDay}`, field).expect(200);
     expect(mine.body.data.week.id).toBe(weekPlan.id);
@@ -362,7 +440,12 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
     await get('/mobile/plans', admin).expect(403);
     // cross-tenant: 404
     await get(`/admin/plans/${weekPlan.id}`, adminB).expect(404);
-    await send('post', `/admin/plans/${weekPlan.id}/transitions`, { action: 'complete', version: weekPlan.version }, adminB).expect(404);
+    await send(
+      'post',
+      `/admin/plans/${weekPlan.id}/transitions`,
+      { action: 'complete', version: weekPlan.version },
+      adminB,
+    ).expect(404);
     // out of scope: the field user cannot open the manager's admin plans (no web channel) and mobile only shows own
     const list = await get('/admin/plans?kind=WEEK', mgr).expect(200);
     expect(list.body.data.some((p: { id: string }) => p.id === weekPlan.id)).toBe(true);

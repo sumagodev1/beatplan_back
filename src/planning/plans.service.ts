@@ -127,7 +127,10 @@ export class PlansService implements OnModuleInit {
         SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id WHERE ${where}
          ORDER BY pp.start_date DESC, p.kind, p.created_at DESC, p.id
          LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
-      const plans = await this.withPeriods(tx, ids.map((r) => r.id));
+      const plans = await this.withPeriods(
+        tx,
+        ids.map((r) => r.id),
+      );
       return { items: await this.rows(tx, c, plans), total: Number(count?.n ?? 0) };
     });
   }
@@ -142,7 +145,9 @@ export class PlansService implements OnModuleInit {
   async withPeriods(tx: Tx, ids: string[]): Promise<PlanWithPeriod[]> {
     if (!ids.length) return [];
     const plans = await tx.plan.findMany({ where: { id: { in: ids } } });
-    const periods = await tx.planningPeriod.findMany({ where: { id: { in: [...new Set(plans.map((p) => p.periodId))] } } });
+    const periods = await tx.planningPeriod.findMany({
+      where: { id: { in: [...new Set(plans.map((p) => p.periodId))] } },
+    });
     const per = new Map(periods.map((p) => [p.id, p]));
     const byId = new Map(plans.map((p) => [p.id, { ...p, period: per.get(p.periodId)! }]));
     return ids.map((i) => byId.get(i)!).filter(Boolean);
@@ -348,7 +353,10 @@ export class PlansService implements OnModuleInit {
   /** GET /mobile/plans — the caller's weekly and daily plan covering `date` (default today), items with history. */
   async mine(auth: AuthContext, date?: IsoDay) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = { ...(await this.store.ctx(tx, auth, PERM.planView)), visible: { scope: 'OWN' as const, actorId: auth.userId } };
+      const c = {
+        ...(await this.store.ctx(tx, auth, PERM.planView)),
+        visible: { scope: 'OWN' as const, actorId: auth.userId },
+      };
       const d = date ?? c.today;
       const [week, dayPlan] = await Promise.all([
         this.planOf(tx, auth.userId, 'WEEK', d),
@@ -385,8 +393,7 @@ export class PlansService implements OnModuleInit {
   ): Promise<PlanWithPeriod> {
     const kind = input.kind;
     const issues: FieldIssue[] = [];
-    if (kind === 'MONTH' && !input.nodeId && !input.ownerUserId)
-      issues.push({ path: 'nodeId', code: 'REQUIRED' });
+    if (kind === 'MONTH' && !input.nodeId && !input.ownerUserId) issues.push({ path: 'nodeId', code: 'REQUIRED' });
     if (kind !== 'MONTH' && !input.ownerUserId) issues.push({ path: 'ownerUserId', code: 'REQUIRED' });
     if (input.nodeId && input.ownerUserId) issues.push({ path: 'nodeId', code: 'EITHER_NODE_OR_OWNER' });
     if (!input.periodId && !input.date) issues.push({ path: 'date', code: 'REQUIRED' });
@@ -400,7 +407,8 @@ export class PlansService implements OnModuleInit {
     } else {
       period = await this.periods.ensure(tx, c.tenantId, kind, input.date!, c.settings.weekStart);
     }
-    if (period.status === 'CLOSED') throw new AppError('CONFLICT', 'This period is closed', { reason: 'PERIOD_CLOSED' });
+    if (period.status === 'CLOSED')
+      throw new AppError('CONFLICT', 'This period is closed', { reason: 'PERIOD_CLOSED' });
     if (dateToDay(period.endDate) < c.today)
       throw invalid('The period has ended', [{ path: input.periodId ? 'periodId' : 'date', code: 'PAST_PERIOD' }]);
     // Owner / node in scope
@@ -418,7 +426,10 @@ export class PlansService implements OnModuleInit {
       }
     }
     if (input.nodeId) {
-      const n = await tx.hierarchyNode.findFirst({ where: { id: input.nodeId, deletedAt: null }, select: { treeKey: true } });
+      const n = await tx.hierarchyNode.findFirst({
+        where: { id: input.nodeId, deletedAt: null },
+        select: { treeKey: true },
+      });
       if (!n || n.treeKey !== REPORTING_TREE) throw new AppError('NOT_FOUND', 'Node not found');
       await this.store.scope.assertNodeVisible(tx, c.visible, REPORTING_TREE, input.nodeId);
     }
@@ -436,7 +447,8 @@ export class PlansService implements OnModuleInit {
       },
       select: { id: true },
     });
-    if (dup) throw new AppError('DUPLICATE', 'A plan for this period exists', { existingId: dup.id, reason: 'PLAN_EXISTS' });
+    if (dup)
+      throw new AppError('DUPLICATE', 'A plan for this period exists', { existingId: dup.id, reason: 'PLAN_EXISTS' });
     // Daily plans hang under the owner's weekly plan of that week
     let parentPlanId: string | null = null;
     if (kind === 'DAY' && input.ownerUserId) {
@@ -743,7 +755,10 @@ export class PlansService implements OnModuleInit {
         'Unknown plan items',
         missing.map(({ i }) => ({ path: `items.${i}.id`, code: 'NOT_FOUND' })),
       );
-    const merged = updates.map((u, i) => ({ input: this.mergeItem(byId.get(u.id)!, u.patch), path: `items.${i}.patch` }));
+    const merged = updates.map((u, i) => ({
+      input: this.mergeItem(byId.get(u.id)!, u.patch),
+      path: `items.${i}.patch`,
+    }));
     for (const m of merged) {
       const it = m.input;
       await tx.planItem.update({
@@ -874,8 +889,7 @@ export class PlansService implements OnModuleInit {
       if ((action === 'approve' || action === 'reject') && plan.submittedBy === c.actorId)
         throw new AppError('FORBIDDEN', 'You cannot decide your own plan', { reason: 'SELF_APPROVAL_FORBIDDEN' });
     }
-    if (t.reasonRequired && !comment)
-      throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);
+    if (t.reasonRequired && !comment) throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);
     const now = new Date();
     const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: c.actorId };
     if (action === 'submit') {
@@ -970,9 +984,15 @@ export class PlansService implements OnModuleInit {
       return;
     }
     const fresh = { ...(await tx.plan.update({ where: { id: plan.id }, data: { approvalRequestId: null } })), period };
-    const moved = await this.transitionIn(tx, c, null, fresh, action, comment ?? (outcome === 'RETURNED' ? 'RETURNED' : null));
-    if (outcome === 'APPROVED' && actor)
-      await tx.plan.update({ where: { id: moved.id }, data: { approvedBy: actor } });
+    const moved = await this.transitionIn(
+      tx,
+      c,
+      null,
+      fresh,
+      action,
+      comment ?? (outcome === 'RETURNED' ? 'RETURNED' : null),
+    );
+    if (outcome === 'APPROVED' && actor) await tx.plan.update({ where: { id: moved.id }, data: { approvedBy: actor } });
   }
 
   /** Context for system work (approval outcomes, jobs): ORG visibility, actor = the deciding person or null. */
