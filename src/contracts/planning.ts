@@ -1196,6 +1196,8 @@ export const WeekClosureRow = z
     carriedForward: z.number().int(),
     plansCompleted: z.number().int(),
     totals: z.record(z.string(), z.number()),
+    /** duration of each closure step in ms (pending, freeze, carryForward, completePlans) */
+    timings: z.record(z.string(), z.number()),
   })
   .meta({ id: 'WeekClosureRow' });
 export const WeekClosureList = z.array(WeekClosureRow).meta({ id: 'WeekClosureList' });

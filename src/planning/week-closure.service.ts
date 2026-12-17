@@ -173,14 +173,24 @@ export class WeekClosureService implements OnModuleInit {
       data: { tenantId, periodId, status: 'RUNNING', closedBy: actorId },
     });
 
+    // step timings (ms), kept with the closure for operations
+    const timings: Record<string, number> = {};
+    const step = async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+      const t0 = Date.now();
+      const out = await fn();
+      timings[key] = Date.now() - t0;
+      return out;
+    };
     // 1. still planned → PENDING exceptions (bulk)
-    const pending = await this.exceptions.flagPendingBulk(tx, tenantId, from, to);
+    const pending = await step('pending', () => this.exceptions.flagPendingBulk(tx, tenantId, from, to));
     // 2. frozen summary per employee + KPI snapshots (week-end state; open work counts as carried forward)
-    const employees = await this.freeze(tx, tenantId, closure.id, period);
+    const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period));
     // 3. open missed / pending / absence work of the week → next week (system carry-forward)
-    const carried = await this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today);
+    const carried = await step('carryForward', () =>
+      this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today),
+    );
     // 4. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
-    const completed = await this.completePlans(tx, tenantId, periodId, from, to, actorId);
+    const completed = await step('completePlans', () => this.completePlans(tx, tenantId, periodId, from, to, actorId));
     // 5. period CLOSED
     await tx.planningPeriod.update({
       where: { id: periodId },
@@ -192,7 +202,7 @@ export class WeekClosureService implements OnModuleInit {
              COALESCE(sum(carried_forward), 0) AS carried_forward, COALESCE(sum(sales), 0) AS sales,
              COALESCE(sum(collection), 0) AS collection
         FROM week_summaries WHERE closure_id = ${closure.id}::uuid`;
-    const totals = Object.fromEntries(Object.entries(t ?? {}).map(([k, v]) => [k, num(v)]));
+    const totals = { ...Object.fromEntries(Object.entries(t ?? {}).map(([k, v]) => [k, num(v)])), timings };
     const done = await tx.weekClosure.update({
       where: { id: closure.id },
       data: {
@@ -402,7 +412,12 @@ export class WeekClosureService implements OnModuleInit {
       pendingFlagged: w.pendingFlagged,
       carriedForward: w.carriedForward,
       plansCompleted: w.plansCompleted,
-      totals: (w.totals ?? {}) as Record<string, number>,
+      totals: Object.fromEntries(
+        Object.entries((w.totals ?? {}) as Record<string, unknown>).filter(
+          (e): e is [string, number] => typeof e[1] === 'number',
+        ),
+      ),
+      timings: ((w.totals as { timings?: Record<string, number> } | null)?.timings ?? {}),
     };
   }
 

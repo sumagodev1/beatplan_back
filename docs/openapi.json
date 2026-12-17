@@ -62732,6 +62732,12 @@
             "additionalProperties": {
               "type": "number"
             }
+          },
+          "timings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
           }
         },
         "required": [
@@ -62750,7 +62756,8 @@
           "pendingFlagged",
           "carriedForward",
           "plansCompleted",
-          "totals"
+          "totals",
+          "timings"
         ]
       },
       "WeekClosureList": {

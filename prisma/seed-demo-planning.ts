@@ -63,7 +63,7 @@ export async function seedDemoPlanning(prisma: PrismaClient, demo: Demo, k: (s: 
     const rows = await prisma.beatCustomer.findMany({ where: { beatId: b.id }, orderBy: { sequence: 'asc' } });
     stops.set(b.id, rows.map((r) => r.customerId).slice(0, 6));
   }
-  const beatOn = (d: IsoDay) => beats.find((b) => (b.preferredDays).includes(isoWeekday(d)));
+  const beatOn = (d: IsoDay) => beats.find((b) => b.preferredDays.includes(isoWeekday(d)));
   const visitWf = 1;
 
   type ItemSeed = {
