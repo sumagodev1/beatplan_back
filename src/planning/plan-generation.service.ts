@@ -494,14 +494,7 @@ export class PlanGenerationService implements OnModuleInit {
   }
 
   /** plan_versions rows for many plans at once (snapshot built in SQL). */
-  private async bulkTrail(
-    tx: Tx,
-    tenantId: string,
-    ids: string[],
-    action: string,
-    actorId: string | null,
-    reason: string,
-  ) {
+  async bulkTrail(tx: Tx, tenantId: string, ids: string[], action: string, actorId: string | null, reason: string) {
     await tx.$executeRaw`
       INSERT INTO plan_versions (id, tenant_id, plan_id, version, action, status, snapshot, reason, actor_user_id)
       SELECT gen_random_uuid(), ${tenantId}::uuid, p.id, p.version, ${action}, p.status,

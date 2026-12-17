@@ -19,6 +19,8 @@ import { IssuesService } from './issues.service.js';
 import { KpiEngine } from './kpi-engine.js';
 import { IssuesController, MobileIssuesController, ReplanningController } from './replanning-issues.controller.js';
 import { ReplanningService } from './replanning.service.js';
+import { MobileWeekSummaryController, WeekClosureController } from './week-closure.controller.js';
+import { WeekClosureService } from './week-closure.service.js';
 import { MobileTargetsController, TargetsController } from './targets.controller.js';
 import { TargetsService } from './targets.service.js';
 
@@ -38,6 +40,8 @@ import { TargetsService } from './targets.service.js';
     ReplanningController,
     IssuesController,
     MobileIssuesController,
+    WeekClosureController,
+    MobileWeekSummaryController,
   ],
   providers: [
     PlanStore,
@@ -52,6 +56,7 @@ import { TargetsService } from './targets.service.js';
     ExceptionsService,
     ReplanningService,
     IssuesService,
+    WeekClosureService,
   ],
   exports: [
     PlanStore,
@@ -66,6 +71,7 @@ import { TargetsService } from './targets.service.js';
     ExceptionsService,
     ReplanningService,
     IssuesService,
+    WeekClosureService,
   ],
 })
 export class PlanningModule {}

@@ -231,41 +231,188 @@ export class ExceptionsService implements OnModuleInit {
    * PLANNED (not executed, missed or moved) → PENDING exception + item state PENDING (canonical = the weekly item).
    */
   async flagPending(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
-    const rows = await tx.$queryRaw<
-      { id: string; user_id: string; customer_id: string | null; date: Date; visit_id: string | null }[]
-    >`
-      SELECT i.id::text, i.user_id::text, i.customer_id::text, i.date,
-             (SELECT d.visit_id::text FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
-                 AND d.visit_id IS NOT NULL LIMIT 1) AS visit_id
-        FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL AND p.kind = 'WEEK'
-       WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
-         AND i.date < ${day}::date AND i.date >= ${day}::date - 7
-         AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-                      WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
-                        AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
-         AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id
-                          AND (e.kind = 'PENDING' OR e.status = 'OPEN'))
-       ORDER BY i.date, i.user_id
-       LIMIT 50000`;
-    let n = 0;
-    for (const r of rows) {
-      await tx.planItem.updateMany({
-        where: { OR: [{ id: r.id }, { sourceItemId: r.id }], state: 'PLANNED', deletedAt: null },
-        data: { state: 'PENDING', version: { increment: 1 }, updatedAt: new Date() },
-      });
-      const ex = await this.raise(tx, {
+    return this.flagPendingBulk(tx, tenantId, addDays(day, -7), addDays(day, -1));
+  }
+
+  /**
+   * Bulk PENDING exceptions for still-PLANNED weekly VISIT items dated `from`..`to` (approved / running / done plans),
+   * skipping work that already has a PENDING or an OPEN exception. One statement: exceptions, item states (weekly item
+   * and its daily copies), one notification per manager. Idempotent (unique per item + kind).
+   */
+  async flagPendingBulk(tx: Tx, tenantId: string, from: IsoDay, to: IsoDay): Promise<number> {
+    const [r] = await tx.$queryRaw<{ n: number }[]>`
+      WITH cand AS (
+        SELECT i.id, i.user_id, i.customer_id, i.date,
+               (SELECT d.visit_id FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
+                   AND d.visit_id IS NOT NULL LIMIT 1) AS visit_id
+          FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL AND p.kind = 'WEEK'
+         WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
+           AND i.date BETWEEN ${from}::date AND ${to}::date
+           AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                        WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                          AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+           AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id
+                            AND (e.kind = 'PENDING' OR e.status = 'OPEN'))),
+      ins AS (
+        INSERT INTO exception_events (id, tenant_id, kind, user_id, customer_id, visit_id, plan_item_id, date,
+                                      owner_user_id, source)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, 'PENDING', c.user_id, c.customer_id, c.visit_id, c.id, c.date,
+               u.reports_to_user_id, 'JOB'
+          FROM cand c JOIN users u ON u.id = c.user_id
+        ON CONFLICT DO NOTHING
+        RETURNING id, plan_item_id, owner_user_id),
+      upd AS (
+        UPDATE plan_items x SET state = 'PENDING', version = x.version + 1, updated_at = now()
+         WHERE x.deleted_at IS NULL AND x.state = 'PLANNED'
+           AND (x.id IN (SELECT plan_item_id FROM ins) OR x.source_item_id IN (SELECT plan_item_id FROM ins))
+        RETURNING x.id),
+      notif AS (
+        INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, 'notification', ins.owner_user_id::text, 'planning.notification',
+               jsonb_build_object('template', 'exception.pending', 'recipients', jsonb_build_array(ins.owner_user_id),
+                                  'data', jsonb_build_object('count', count(*), 'from', ${from}::text, 'to', ${to}::text))
+          FROM ins WHERE ins.owner_user_id IS NOT NULL GROUP BY ins.owner_user_id
+        RETURNING id)
+      SELECT (SELECT count(*) FROM ins)::int AS n, (SELECT count(*) FROM upd)::int AS u, (SELECT count(*) FROM notif)::int AS m`;
+    const n = r?.n ?? 0;
+    if (n)
+      await this.audit.record(tx, {
         tenantId,
-        kind: 'PENDING',
-        userId: r.user_id,
-        customerId: r.customer_id,
-        visitId: r.visit_id,
-        planItemId: r.id,
-        date: dateToDay(r.date),
-        source: 'JOB',
-        createdBy: null,
+        actorUserId: null,
+        action: 'exception.pending_flagged',
+        entity: 'exception_event',
+        entityId: tenantId,
+        after: { from, to, count: n },
       });
-      if (ex) n++;
+    return n;
+  }
+
+  /**
+   * Week closure (P.2 step 8): open MISSED / PENDING / ABSENCE work dated `from`..`to` (no approval waiting) is carried
+   * forward by the system to the same weekday `shift` days later (not before `today`), same employee: carry-forward
+   * records (chain count), exception ACTIONED + action CARRY_FORWARD (`params.auto`), original items CARRIED_FORWARD;
+   * the work is added at once to the employee's live weekly plan of that week when it exists, else it waits as that
+   * week's generation input. Chains reaching the organization's `carryForwardEscalateAfter` escalate. Bulk SQL.
+   */
+  async carryForwardBulk(
+    tx: Tx,
+    tenantId: string,
+    from: IsoDay,
+    to: IsoDay,
+    actorId: string | null,
+    shift: number,
+    today: IsoDay,
+  ): Promise<number> {
+    // the target weeks must exist as periods (same weekday + shift, or today)
+    const targetDays = await tx.$queryRaw<{ d: Date }[]>`
+      SELECT DISTINCT GREATEST(e.date + ${shift}::int, ${today}::date) AS d FROM exception_events e
+       WHERE e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.plan_item_id IS NOT NULL
+         AND e.approval_request_id IS NULL AND e.date BETWEEN ${from}::date AND ${to}::date`;
+    if (!targetDays.length) return 0;
+    const org = await this.plans.systemCtx(tx, tenantId, actorId);
+    for (const t of targetDays) await this.periods.ensure(tx, tenantId, 'WEEK', dateToDay(t.d), org.settings.weekStart);
+    const remark = 'Week closure';
+    const [r] = await tx.$queryRaw<{ n: number }[]>`
+      WITH ex AS (
+        SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code,
+               COALESCE(i.origin_item_id, i.id) AS root, p.period_id,
+               GREATEST(e.date + ${shift}::int, ${today}::date) AS new_date
+          FROM exception_events e JOIN plan_items i ON i.id = e.plan_item_id JOIN plans p ON p.id = i.plan_id
+         WHERE e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.plan_item_id IS NOT NULL
+           AND e.approval_request_id IS NULL AND e.date BETWEEN ${from}::date AND ${to}::date
+         FOR UPDATE OF e),
+      prior AS (
+        SELECT r.origin_item_id, count(*) AS n FROM carry_forward_records r
+         WHERE r.origin_item_id IN (SELECT root FROM ex) GROUP BY r.origin_item_id),
+      recs AS (
+        INSERT INTO carry_forward_records (id, tenant_id, origin_item_id, from_item_id, to_item_id, exception_id, decision,
+                                           customer_id, original_user_id, original_date, original_period_id, new_user_id,
+                                           new_date, new_period_id, reason_code, remark, chain_count, actor_user_id)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, ex.root, ex.plan_item_id, NULL, ex.id, 'CARRY_FORWARD', ex.customer_id,
+               ex.user_id, ex.date, ex.period_id, ex.user_id, ex.new_date,
+               (SELECT pp.id FROM planning_periods pp WHERE pp.kind = 'WEEK' AND pp.start_date <= ex.new_date
+                   AND pp.end_date >= ex.new_date LIMIT 1),
+               ex.reason_code, ${remark}, COALESCE(prior.n, 0) + 1, ${actorId}::uuid
+          FROM ex LEFT JOIN prior ON prior.origin_item_id = ex.root
+        RETURNING id, exception_id, new_date, new_user_id, chain_count),
+      items AS (
+        UPDATE plan_items x SET state = 'CARRIED_FORWARD', version = x.version + 1, updated_at = now()
+         WHERE x.deleted_at IS NULL AND x.state IN ('PLANNED', 'MISSED', 'PENDING')
+           AND (x.id IN (SELECT plan_item_id FROM ex) OR x.source_item_id IN (SELECT plan_item_id FROM ex))
+        RETURNING x.id),
+      exu AS (
+        UPDATE exception_events e SET status = 'ACTIONED', actioned_at = now(), version = e.version + 1, updated_at = now()
+         WHERE e.id IN (SELECT id FROM ex) RETURNING e.id),
+      acts AS (
+        INSERT INTO exception_actions (id, tenant_id, exception_id, action, params, new_user_id, new_date, remark,
+                                       actor_user_id)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, recs.exception_id, 'CARRY_FORWARD',
+               jsonb_build_object('auto', true, 'weekClosure', true, 'carryForwardRecordId', recs.id,
+                                  'chainCount', recs.chain_count),
+               recs.new_user_id, recs.new_date, ${remark}, ${actorId}::uuid
+          FROM recs RETURNING id)
+      SELECT (SELECT count(*) FROM recs)::int AS n, (SELECT count(*) FROM items)::int AS i,
+             (SELECT count(*) FROM exu)::int AS e, (SELECT count(*) FROM acts)::int AS a`;
+    const n = r?.n ?? 0;
+    if (!n) return 0;
+    // add the waiting work to live weekly plans of the target weeks (sequence appended per day)
+    await tx.$executeRaw`
+      WITH w AS (
+        SELECT r.id AS rec_id, r.origin_item_id, r.new_user_id, r.new_date, r.customer_id, f.beat_id, f.purpose, f.priority,
+               f.time_from, f.time_to, f.expected_outcome, p.id AS plan_id,
+               row_number() OVER (PARTITION BY p.id, r.new_date ORDER BY r.created_at, r.id) AS rn
+          FROM carry_forward_records r JOIN plan_items f ON f.id = r.from_item_id
+          JOIN plans p ON p.owner_user_id = r.new_user_id AND p.kind = 'WEEK' AND p.period_id = r.new_period_id
+                      AND p.deleted_at IS NULL
+         WHERE r.to_item_id IS NULL AND r.remark = ${remark} AND r.original_date BETWEEN ${from}::date AND ${to}::date
+           AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                            WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                              AND s ->> 'category' IN ('CANCELLED', 'DONE')))
+      INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence, time_from,
+                              time_to, purpose, priority, expected_outcome, source, origin_item_id, created_by)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, w.plan_id, 'VISIT', w.new_user_id, w.customer_id, w.beat_id, w.new_date,
+             COALESCE((SELECT max(sequence) FROM plan_items s WHERE s.plan_id = w.plan_id AND s.date = w.new_date
+                         AND s.deleted_at IS NULL), 0) + w.rn,
+             w.time_from, w.time_to, w.purpose, w.priority, w.expected_outcome, 'CARRY_FORWARD', w.origin_item_id,
+             ${actorId}::uuid
+        FROM w`;
+    await tx.$executeRaw`
+      UPDATE carry_forward_records r SET to_item_id = i.id
+        FROM plan_items i
+       WHERE r.to_item_id IS NULL AND r.remark = ${remark} AND r.original_date BETWEEN ${from}::date AND ${to}::date
+         AND i.origin_item_id = r.origin_item_id AND i.date = r.new_date AND i.user_id = r.new_user_id
+         AND i.source = 'CARRY_FORWARD' AND i.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM carry_forward_records o WHERE o.to_item_id = i.id)`;
+    // grouped notifications to the employees; escalation of chains at the organization limit
+    await tx.$executeRaw`
+      INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, 'notification', r.new_user_id::text, 'planning.notification',
+             jsonb_build_object('template', 'planning.carry_forward', 'recipients', jsonb_build_array(r.new_user_id),
+                                'data', jsonb_build_object('count', count(*), 'auto', true))
+        FROM carry_forward_records r
+       WHERE r.remark = ${remark} AND r.original_date BETWEEN ${from}::date AND ${to}::date AND r.created_at >= now()
+       GROUP BY r.new_user_id`;
+    const pol = await this.store.policyOf(tx, tenantId, null);
+    const limit = Number(pol.carryForwardEscalateAfter);
+    if (limit > 0) {
+      const hot = await tx.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT r.exception_id::text AS id FROM carry_forward_records r
+         WHERE r.remark = ${remark} AND r.original_date BETWEEN ${from}::date AND ${to}::date AND r.created_at >= now()
+           AND (SELECT count(*) FROM carry_forward_records c WHERE c.origin_item_id = r.origin_item_id
+                  AND c.decision = 'CARRY_FORWARD') >= ${limit}`;
+      for (const h of hot) {
+        const ex = await tx.exceptionEvent.findUniqueOrThrow({ where: { id: h.id } });
+        await this.escalate(tx, tenantId, ex, actorId, 'CARRY_FORWARD_LIMIT', 'Week closure', true);
+      }
     }
+    await this.audit.record(tx, {
+      tenantId,
+      actorUserId: actorId,
+      action: 'exception.carry_forward_bulk',
+      entity: 'exception_event',
+      entityId: tenantId,
+      after: { from, to, count: n, shift },
+    });
     return n;
   }
 

@@ -1166,3 +1166,96 @@ export const IssueEscalateRequest = z
   .object({ version: Version, comment: z.string().trim().max(4000).optional() })
   .strict()
   .meta({ id: 'IssueEscalateRequest' });
+
+// ───────────────────────────── module 6: week closure + summary (§11.6) ─────────────────────────────
+
+export const WeekCloseRequest = z
+  .object({
+    /** the WEEK period; or `date` (any day of the week); default: last week */
+    periodId: z.uuid().optional(),
+    date: IsoDate.optional(),
+  })
+  .strict()
+  .meta({ id: 'WeekCloseRequest' });
+export const WeekClosureRow = z
+  .object({
+    id: z.string(),
+    periodId: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    periodLabel: z.string(),
+    status: z.enum(['RUNNING', 'DONE']),
+    /** null = closed by the planning.maintenance job */
+    closedBy: z.string().nullable(),
+    closedByName: z.string().nullable(),
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    durationMs: z.number().int().nullable(),
+    employees: z.number().int(),
+    pendingFlagged: z.number().int(),
+    carriedForward: z.number().int(),
+    plansCompleted: z.number().int(),
+    totals: z.record(z.string(), z.number()),
+  })
+  .meta({ id: 'WeekClosureRow' });
+export const WeekClosureList = z.array(WeekClosureRow).meta({ id: 'WeekClosureList' });
+export const WeekClosuresQuery = z.object({
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+const WeekFigures = z.object({
+  employees: z.number().int(),
+  planned: z.number().int(),
+  completed: z.number().int(),
+  missed: z.number().int(),
+  pending: z.number().int(),
+  carriedForward: z.number().int(),
+  rescheduled: z.number().int(),
+  reassigned: z.number().int(),
+  unplanned: z.number().int(),
+  sales: z.number(),
+  collection: z.number(),
+  coveragePct: z.number().nullable(),
+  productivePct: z.number().nullable(),
+  adherencePct: z.number().nullable(),
+  /** week visit target (published WEEK targets of a completed_visits type, people's shares) */
+  target: z.number().nullable(),
+  achievementPct: z.number().nullable(),
+  gap: z.number().nullable(),
+});
+export const WeekSummary = z
+  .object({
+    periodId: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    periodLabel: z.string(),
+    /** true: frozen at closure; false: live preview of an open week */
+    frozen: z.boolean(),
+    closure: WeekClosureRow.nullable(),
+    totals: WeekFigures,
+    /** child nodes of `nodeId` (default: the reporting root) */
+    nodes: z.array(WeekFigures.extend({ nodeId: z.string(), nodeName: z.string() })),
+    employees: z.array(
+      WeekFigures.extend({
+        userId: z.string(),
+        userName: z.string(),
+        nodeId: z.string().nullable(),
+        nodeName: z.string().nullable(),
+      }),
+    ),
+    total: z.number().int(),
+    page: z.number().int(),
+    pageSize: z.number().int(),
+  })
+  .meta({ id: 'WeekSummary' });
+export const WeekSummaryQuery = z.object({
+  periodId: z.uuid().optional(),
+  /** any day of the week (default today) */
+  date: IsoDate.optional(),
+  nodeId: z.uuid().optional(),
+  userId: z.uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
+});

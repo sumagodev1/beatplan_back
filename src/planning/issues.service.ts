@@ -83,7 +83,7 @@ export class IssuesService implements OnModuleInit {
       title: i.title,
       description: i.description,
       status: i.status,
-      statusLabels: (states.get(i.status)?.labels ?? null),
+      statusLabels: states.get(i.status)?.labels ?? null,
       statusCategory: states.get(i.status)?.category ?? null,
       raisedBy: person(i.raisedByUserId),
       owner: person(i.ownerUserId),
@@ -118,7 +118,7 @@ export class IssuesService implements OnModuleInit {
       .map((t) => ({
         action: t.action,
         to: t.to,
-        labels: (t.labels ?? null),
+        labels: t.labels ?? null,
         reasonRequired: !!t.reasonRequired,
       }));
     return {

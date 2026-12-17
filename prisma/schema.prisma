@@ -3045,6 +3045,7 @@ model PlanItem {
   @@index([tenantId, userId, date])
   @@index([tenantId, visitId])
   @@index([tenantId, originItemId])
+  @@index([tenantId, sourceItemId])
   @@map("plan_items")
 }
 
@@ -3412,4 +3413,64 @@ model IssueComment {
 
   @@index([tenantId, issueId, createdAt])
   @@map("issue_comments")
+}
+
+/// Week closure run (PHASE8_CONTRACT §6 / §11.6): one per WEEK period.
+model WeekClosure {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  periodId       String    @map("period_id") @db.Uuid
+  /// RUNNING | DONE
+  status         String
+  /// null = the planning.maintenance job
+  closedBy       String?   @map("closed_by") @db.Uuid
+  startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
+  durationMs     Int?      @map("duration_ms")
+  employees      Int       @default(0)
+  pendingFlagged Int       @default(0) @map("pending_flagged")
+  carriedForward Int       @default(0) @map("carried_forward")
+  plansCompleted Int       @default(0) @map("plans_completed")
+  totals         Json      @default("{}")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, periodId])
+  @@map("week_closures")
+}
+
+/// Frozen per-employee week summary (append-only).
+model WeekSummary {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  closureId        String   @map("closure_id") @db.Uuid
+  periodId         String   @map("period_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  /// primary reporting node during the week
+  nodeId           String?  @map("node_id") @db.Uuid
+  planned          Int      @default(0)
+  completed        Int      @default(0)
+  missed           Int      @default(0)
+  pending          Int      @default(0)
+  carriedForward   Int      @default(0) @map("carried_forward")
+  rescheduled      Int      @default(0)
+  reassigned       Int      @default(0)
+  cancelled        Int      @default(0)
+  unplanned        Int      @default(0)
+  productive       Int      @default(0)
+  sales            Decimal  @default(0) @db.Decimal(18, 2)
+  collection       Decimal  @default(0) @db.Decimal(18, 2)
+  customers        Int      @default(0)
+  customersVisited Int      @default(0) @map("customers_visited")
+  coveragePct      Decimal? @map("coverage_pct") @db.Decimal(9, 2)
+  productivePct    Decimal? @map("productive_pct") @db.Decimal(9, 2)
+  adherencePct     Decimal? @map("adherence_pct") @db.Decimal(9, 2)
+  target           Decimal? @db.Decimal(18, 2)
+  achievementPct   Decimal? @map("achievement_pct") @db.Decimal(9, 2)
+  gap              Decimal? @db.Decimal(18, 2)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, periodId, userId])
+  @@index([tenantId, closureId])
+  @@index([tenantId, periodId, nodeId])
+  @@map("week_summaries")
 }
