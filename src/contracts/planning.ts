@@ -653,3 +653,203 @@ export const PlanRecurrenceUpdateRequest = RecurrenceFields.partial()
   .extend({ version: Version, active: z.boolean().optional() })
   .strict()
   .meta({ id: 'PlanRecurrenceUpdateRequest' });
+
+// ───────────────────────────── module 3: targets, allocations, KPI (§11.3) ─────────────────────────────
+
+export const TARGET_STATUSES = ['DRAFT', 'PENDING_APPROVAL', 'PUBLISHED'] as const;
+const Money = z.number().min(0).max(1e15);
+
+export const TargetTypeInfo = z
+  .object({
+    code: z.string(),
+    labels: LanguageLabels,
+    unit: z.string(),
+    aggregation: z.string(),
+    kpiKey: z.string().nullable(),
+  })
+  .meta({ id: 'TargetTypeInfo' });
+
+/** Achievement of one subject for one target type: Target / Planned / Actual / Gap / Achievement %. */
+export const TargetAchievement = z
+  .object({
+    typeCode: z.string(),
+    type: TargetTypeInfo,
+    target: z.number().nullable(),
+    planned: z.number().nullable(),
+    actual: z.number().nullable(),
+    gap: z.number().nullable(),
+    achievementPct: z.number().nullable(),
+  })
+  .meta({ id: 'TargetAchievement' });
+
+export const TargetAllocation = z
+  .object({
+    id: z.string(),
+    parentAllocationId: z.string().nullable(),
+    nodeId: z.string().nullable(),
+    nodeName: z.string().nullable(),
+    levelKey: z.string().nullable(),
+    userId: z.string().nullable(),
+    userName: z.string().nullable(),
+    value: z.number(),
+    /** value − sum of this allocation's own children (SUM types); null for AVG types */
+    remaining: z.number().nullable(),
+    childCount: z.number().int(),
+    version: z.number().int(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'TargetAllocation' });
+
+export const TargetRow = z
+  .object({
+    id: z.string(),
+    periodId: z.string(),
+    periodKind: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    periodLabel: z.string(),
+    nodeId: z.string(),
+    nodeName: z.string().nullable(),
+    typeCode: z.string(),
+    type: TargetTypeInfo,
+    value: z.number(),
+    allocated: z.number(),
+    remaining: z.number().nullable(),
+    status: z.enum(TARGET_STATUSES),
+    notes: z.string().nullable(),
+    approvalRequestId: z.string().nullable(),
+    publishedAt: z.string().nullable(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'TargetRow' });
+export const TargetList = z.array(TargetRow).meta({ id: 'TargetList' });
+export const TargetDetail = TargetRow.extend({
+  allocations: z.array(TargetAllocation),
+  achievement: TargetAchievement,
+}).meta({ id: 'TargetDetail' });
+
+export const TargetsQuery = z.object({
+  periodId: z.uuid().optional(),
+  periodKind: z.enum(['MONTH', 'WEEK']).optional(),
+  /** targets whose period contains this day */
+  date: IsoDate.optional(),
+  nodeId: z.uuid().optional(),
+  typeCode: MasterCode.optional(),
+  status: z.enum(TARGET_STATUSES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+export const TargetCreateRequest = z
+  .object({
+    periodKind: z.enum(['MONTH', 'WEEK']),
+    /** a day of the period (default today) */
+    date: IsoDate.optional(),
+    periodId: z.uuid().optional(),
+    /** reporting-tree node (default: the root of the reporting tree) */
+    nodeId: z.uuid().optional(),
+    typeCode: MasterCode,
+    value: Money,
+    notes: z.string().trim().max(1000).nullish(),
+  })
+  .strict()
+  .meta({ id: 'TargetCreateRequest' });
+export const TargetUpdateRequest = z
+  .object({ version: Version, value: Money.optional(), notes: z.string().trim().max(1000).nullish(), reason: Reason })
+  .strict()
+  .meta({ id: 'TargetUpdateRequest' });
+/** Replaces the children of one parent (the target itself or one allocation) in one step. */
+export const TargetAllocateRequest = z
+  .object({
+    version: Version,
+    parentAllocationId: z.uuid().nullish(),
+    allocations: z
+      .array(
+        z
+          .object({ nodeId: z.uuid().optional(), userId: z.uuid().optional(), value: Money })
+          .strict()
+          .refine((a) => !!a.nodeId !== !!a.userId, { message: 'nodeId or userId' }),
+      )
+      .max(500),
+    reason: Reason.optional(),
+  })
+  .strict()
+  .meta({ id: 'TargetAllocateRequest' });
+export const TargetTransitionRequest = z
+  .object({ action: z.enum(['publish', 'unpublish']), version: Version, comment: Reason.optional() })
+  .strict()
+  .meta({ id: 'TargetTransitionRequest' });
+export const TargetHistoryEntry = z
+  .object({
+    id: z.string(),
+    action: z.string(),
+    allocationId: z.string().nullable(),
+    before: z.unknown().nullable(),
+    after: z.unknown().nullable(),
+    reason: z.string().nullable(),
+    actorUserId: z.string().nullable(),
+    actorName: z.string().nullable(),
+    at: z.string(),
+  })
+  .meta({ id: 'TargetHistoryEntry' });
+export const TargetHistoryList = z.array(TargetHistoryEntry).meta({ id: 'TargetHistoryList' });
+
+/** GET /admin/targets/achievement — a node subtree or a person for a period. */
+export const AchievementQuery = z
+  .object({
+    periodId: z.uuid().optional(),
+    periodKind: z.enum(['MONTH', 'WEEK']).default('MONTH'),
+    date: IsoDate.optional(),
+    nodeId: z.uuid().optional(),
+    userId: z.uuid().optional(),
+  })
+  .refine((q) => !(q.nodeId && q.userId), { message: 'nodeId or userId' });
+export const AchievementResult = z
+  .object({
+    periodId: z.string(),
+    periodKind: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    periodLabel: z.string(),
+    subjectKind: z.enum(['NODE', 'USER']),
+    subjectId: z.string(),
+    subjectName: z.string().nullable(),
+    items: z.array(TargetAchievement),
+    kpis: z.array(
+      z.object({ code: z.string(), labels: LanguageLabels, unit: z.string(), value: z.number().nullable() }),
+    ),
+    asOf: z.string(),
+  })
+  .meta({ id: 'AchievementResult' });
+
+/** GET /mobile/targets/me — my published targets of the current period of the kind. */
+export const MobileTargetsQuery = z.object({
+  periodKind: z.enum(['MONTH', 'WEEK']).default('MONTH'),
+  date: IsoDate.optional(),
+});
+export const MobileTargets = z
+  .object({
+    periodKind: z.string(),
+    periodId: z.string().nullable(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    periodLabel: z.string(),
+    items: z.array(TargetAchievement),
+    asOf: z.string(),
+  })
+  .meta({ id: 'MobileTargets' });
+
+export const KpiDefinitionRow = z
+  .object({
+    id: z.string(),
+    code: z.string(),
+    labels: LanguageLabels,
+    unit: z.string(),
+    aggregation: z.string(),
+    definition: z.record(z.string(), z.unknown()),
+    active: z.boolean(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'KpiDefinitionRow' });
+export const KpiDefinitionList = z.array(KpiDefinitionRow).meta({ id: 'KpiDefinitionList' });

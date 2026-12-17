@@ -3126,3 +3126,128 @@ model PlanRecurrence {
   @@index([tenantId, ownerUserId])
   @@map("plan_recurrences")
 }
+
+/// Target of a reporting-tree node for one target type (master target_type) and period (MONTH / WEEK), cascaded down
+/// the tree by target_allocations (PHASE8_CONTRACT §4 / §11.3).
+model Target {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  nodeId            String    @map("node_id") @db.Uuid
+  /// master target_type code
+  typeCode          String    @map("type_code")
+  value             Decimal   @db.Decimal(18, 2)
+  /// DRAFT | PENDING_APPROVAL | PUBLISHED (technical lifecycle)
+  status            String    @default("DRAFT")
+  notes             String?
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  publishedBy       String?   @map("published_by") @db.Uuid
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, periodId])
+  @@map("targets")
+}
+
+/// One share of a target: to a child node of the parent's node, or to a person placed at the parent's node.
+model TargetAllocation {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  targetId           String    @map("target_id") @db.Uuid
+  /// null = allocated from the target itself
+  parentAllocationId String?   @map("parent_allocation_id") @db.Uuid
+  nodeId             String?   @map("node_id") @db.Uuid
+  userId             String?   @map("user_id") @db.Uuid
+  value              Decimal   @db.Decimal(18, 2)
+  version            Int       @default(1)
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, targetId])
+  @@index([tenantId, userId])
+  @@map("target_allocations")
+}
+
+/// Append-only history of targets and allocations (values before / after, who, why).
+model TargetHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  targetId     String   @map("target_id") @db.Uuid
+  allocationId String?  @map("allocation_id") @db.Uuid
+  action       String
+  before       Json?
+  after        Json?
+  reason       String?
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, targetId, createdAt])
+  @@map("target_history")
+}
+
+/// Organization KPI definitions (BUILD_GUIDE I.7.1 catalogue as seed; edited in Phase 11).
+model KpiDefinition {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  code        String
+  labels      Json     @default("{}")
+  /// CURRENCY | COUNT | PERCENT | DURATION | DISTANCE
+  unit        String
+  /// SUM | AVG | RATIO
+  aggregation String
+  /// { source, field?, numerator?, denominator?, phase? } — how the value is computed
+  definition  Json     @default("{}")
+  active      Boolean  @default(true)
+  version     Int      @default(1)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@map("kpi_definitions")
+}
+
+/// Append-only versions of a KPI definition.
+model KpiVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  kpiId       String   @map("kpi_id") @db.Uuid
+  version     Int
+  definition  Json
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, kpiId, version])
+  @@map("kpi_versions")
+}
+
+/// Computed KPI values per period and subject (node subtree or person); recomputed idempotently.
+model KpiSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  periodId       String   @map("period_id") @db.Uuid
+  /// NODE | USER
+  subjectKind    String   @map("subject_kind")
+  subjectId      String   @map("subject_id") @db.Uuid
+  kpiCode        String   @map("kpi_code")
+  targetValue    Decimal? @map("target_value") @db.Decimal(18, 2)
+  plannedValue   Decimal? @map("planned_value") @db.Decimal(18, 2)
+  actualValue    Decimal? @map("actual_value") @db.Decimal(18, 2)
+  gap            Decimal? @db.Decimal(18, 2)
+  achievementPct Decimal? @map("achievement_pct") @db.Decimal(9, 2)
+  computedAt     DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, periodId, subjectKind, subjectId, kpiCode])
+  @@map("kpi_snapshots")
+}

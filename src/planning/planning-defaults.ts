@@ -34,7 +34,15 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       condition: { '==': [{ var: 'kind' }, 'WEEK'] },
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 24, reminderHours: [12], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },
@@ -52,7 +60,15 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       condition: { '==': [{ var: 'kind' }, 'MONTH'] },
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },
@@ -69,14 +85,22 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       triggerActions: ['request'],
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 8, reminderHours: [4], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 8,
+          reminderHours: [4],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },
   },
 ];
 
-type Db = Pick<Prisma.TransactionClient, 'approvalRule' | 'approvalRuleVersion'>;
+type Db = Pick<Prisma.TransactionClient, 'approvalRule' | 'approvalRuleVersion' | 'kpiDefinition' | 'kpiVersion'>;
 
 /** Creates the default plan approval rules (ACTIVE, version 1) when the organization has no rule with the key. */
 export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<void> {
@@ -97,7 +121,211 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
       },
     });
     await db.approvalRuleVersion.create({
-      data: { tenantId, ruleId: rule.id, ruleKey: r.key, version: 1, definition: def, reason: 'Sumago default (Phase 8)' },
+      data: {
+        tenantId,
+        ruleId: rule.id,
+        ruleKey: r.key,
+        version: 1,
+        definition: def,
+        reason: 'Sumago default (Phase 8)',
+      },
+    });
+  }
+  for (const [i, k] of KPI_CATALOGUE.entries()) {
+    const existing = await db.kpiDefinition.findFirst({ where: { tenantId, code: k.code }, select: { id: true } });
+    if (existing) continue;
+    const row = await db.kpiDefinition.create({
+      data: {
+        tenantId,
+        code: k.code,
+        labels: k.labels,
+        unit: k.unit,
+        aggregation: k.aggregation,
+        definition: k.definition as Prisma.InputJsonValue,
+        sortOrder: (i + 1) * 10,
+      },
+    });
+    await db.kpiVersion.create({
+      data: {
+        tenantId,
+        kpiId: row.id,
+        version: 1,
+        definition: { unit: k.unit, aggregation: k.aggregation, ...k.definition },
+      },
     });
   }
 }
+
+/**
+ * Standard KPI catalogue (BUILD_GUIDE I.7.1) as organization data. `definition.source` says how the KPI engine computes
+ * it; `phase` marks KPIs whose data arrives in a later phase (value null until then). Target types point at a KPI
+ * through master `target_type.metadata.kpiKey`.
+ */
+export type KpiSeed = {
+  code: string;
+  labels: L3;
+  unit: 'CURRENCY' | 'COUNT' | 'PERCENT' | 'DURATION' | 'DISTANCE';
+  aggregation: 'SUM' | 'AVG' | 'RATIO';
+  definition: Record<string, unknown>;
+};
+export const KPI_CATALOGUE: KpiSeed[] = [
+  {
+    code: 'attendance_pct',
+    labels: L('Attendance %', 'उपस्थिति %', 'उपस्थिती %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'ATTENDANCE', numerator: 'present_days', denominator: 'working_days', phase: 9 },
+  },
+  {
+    code: 'planned_visits',
+    labels: L('Planned visits', 'नियोजित विज़िट', 'नियोजित भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'PLAN_ITEMS', itemType: 'VISIT', planStates: 'APPROVED_OR_RUNNING' },
+  },
+  {
+    code: 'completed_visits',
+    labels: L('Completed visits', 'पूर्ण विज़िट', 'पूर्ण भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'VISITS', category: 'DONE' },
+  },
+  {
+    code: 'visit_adherence_pct',
+    labels: L('Visit adherence %', 'विज़िट अनुपालन %', 'भेट अनुपालन %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'RATIO', numerator: 'completed_planned_visits', denominator: 'planned_visits' },
+  },
+  {
+    code: 'productive_visit_pct',
+    labels: L('Productive visit %', 'उत्पादक विज़िट %', 'उत्पादक भेटी %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: {
+      source: 'RATIO',
+      numerator: 'productive_visits',
+      denominator: 'completed_visits',
+      productive: 'visit_outcome.metadata.productive',
+    },
+  },
+  {
+    code: 'coverage_pct',
+    labels: L('Coverage %', 'कवरेज %', 'कव्हरेज %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'RATIO', numerator: 'customers_visited', denominator: 'customers_in_scope' },
+  },
+  {
+    code: 'missed_visits',
+    labels: L('Missed visits', 'छूटी विज़िट', 'चुकलेल्या भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'PLAN_ITEMS', state: 'MISSED' },
+  },
+  {
+    code: 'pending_visits',
+    labels: L('Pending visits', 'लंबित विज़िट', 'प्रलंबित भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'PLAN_ITEMS', state: 'PENDING' },
+  },
+  {
+    code: 'carry_forward_count',
+    labels: L('Carry-forward count', 'आगे बढ़ाई गई विज़िट', 'पुढे ढकललेल्या भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'PLAN_ITEMS', state: 'CARRIED_FORWARD' },
+  },
+  {
+    code: 'unplanned_visits',
+    labels: L('Unplanned visits', 'अनियोजित विज़िट', 'अनियोजित भेटी'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'VISITS', category: 'DONE', planned: false },
+  },
+  {
+    code: 'sales_value',
+    labels: L('Sales value', 'बिक्री मूल्य', 'विक्री मूल्य'),
+    unit: 'CURRENCY',
+    aggregation: 'SUM',
+    definition: { source: 'VISIT_FORM_FIELD', field: 'orderValue', laterSource: 'orders (Phase 13)' },
+  },
+  {
+    code: 'order_count',
+    labels: L('Order count', 'ऑर्डर संख्या', 'ऑर्डर संख्या'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'VISIT_OUTCOME', outcome: 'ORDER' },
+  },
+  {
+    code: 'collection_value',
+    labels: L('Collection value', 'वसूली राशि', 'वसुली रक्कम'),
+    unit: 'CURRENCY',
+    aggregation: 'SUM',
+    definition: { source: 'VISIT_FORM_FIELD', field: 'collectionAmount', laterSource: 'collections (Phase 13)' },
+  },
+  {
+    code: 'new_customers',
+    labels: L('New customers', 'नए ग्राहक', 'नवीन ग्राहक'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'CUSTOMERS', verified: true },
+  },
+  {
+    code: 'activities_done',
+    labels: L('Activities done', 'पूर्ण गतिविधियाँ', 'पूर्ण उपक्रम'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'PLAN_ITEMS', itemType: 'ACTIVITY', state: 'EXECUTED' },
+  },
+  {
+    code: 'target_achievement_pct',
+    labels: L('Target achievement %', 'लक्ष्य उपलब्धि %', 'लक्ष्य साध्य %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'TARGET', numerator: 'actual', denominator: 'target' },
+  },
+  {
+    code: 'gap',
+    labels: L('Gap', 'अंतर', 'तफावत'),
+    unit: 'COUNT',
+    aggregation: 'SUM',
+    definition: { source: 'TARGET', formula: 'target - actual' },
+  },
+  {
+    code: 'task_completion_pct',
+    labels: L('Task completion %', 'कार्य पूर्णता %', 'कार्य पूर्णता %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'TASKS', phase: 9 },
+  },
+  {
+    code: 'approval_turnaround',
+    labels: L('Approval turnaround', 'स्वीकृति समय', 'मंजुरी वेळ'),
+    unit: 'DURATION',
+    aggregation: 'AVG',
+    definition: { source: 'APPROVALS', phase: 11 },
+  },
+  {
+    code: 'distance_travelled',
+    labels: L('Distance travelled', 'तय दूरी', 'प्रवास अंतर'),
+    unit: 'DISTANCE',
+    aggregation: 'SUM',
+    definition: { source: 'TRACKING', phase: 9 },
+  },
+  {
+    code: 'tracking_compliance_pct',
+    labels: L('Tracking compliance %', 'ट्रैकिंग अनुपालन %', 'ट्रॅकिंग अनुपालन %'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: { source: 'TRACKING', phase: 9 },
+  },
+  {
+    code: 'expense_per_visit',
+    labels: L('Expense per visit', 'प्रति विज़िट खर्च', 'प्रति भेट खर्च'),
+    unit: 'CURRENCY',
+    aggregation: 'RATIO',
+    definition: { source: 'CLAIMS', phase: 9 },
+  },
+];

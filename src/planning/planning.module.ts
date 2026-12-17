@@ -13,6 +13,9 @@ import {
   PlansController,
 } from './plans.controller.js';
 import { PlansService } from './plans.service.js';
+import { KpiEngine } from './kpi-engine.js';
+import { MobileTargetsController, TargetsController } from './targets.controller.js';
+import { TargetsService } from './targets.service.js';
 
 /** Phase 8 planning (PHASE8_CONTRACT): periods, plans, change requests, generation, targets, exceptions, closure. */
 @Global()
@@ -23,6 +26,8 @@ import { PlansService } from './plans.service.js';
     PlansController,
     PlanChangeRequestsController,
     MobilePlansController,
+    TargetsController,
+    MobileTargetsController,
   ],
   providers: [
     PlanStore,
@@ -32,6 +37,8 @@ import { PlansService } from './plans.service.js';
     PlanGenerationService,
     PlanBuilderService,
     PlanningMaintenanceJob,
+    KpiEngine,
+    TargetsService,
   ],
   exports: [
     PlanStore,
@@ -41,6 +48,8 @@ import { PlansService } from './plans.service.js';
     PlanGenerationService,
     PlanBuilderService,
     PlanningMaintenanceJob,
+    KpiEngine,
+    TargetsService,
   ],
 })
 export class PlanningModule {}

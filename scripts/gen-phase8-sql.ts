@@ -5,13 +5,14 @@
  *   npx tsx scripts/gen-phase8-sql.ts --part rules
  *   npx tsx scripts/gen-phase8-sql.ts --part legacy-map
  *   npx tsx scripts/gen-phase8-sql.ts --part masters --lists target_type,visit_outcome
+ *   npx tsx scripts/gen-phase8-sql.ts --part kpis
  * Every statement is idempotent (existing organization rows are never overwritten).
  */
 import { MASTER_DEFAULTS } from '../prisma/seed-masters.js';
 import { POLICY_FIELDS, policyFieldRow } from '../prisma/seed-policy.js';
 import { LEGACY_PLAN_PERMISSION_MAP } from '../prisma/seed-rbac.js';
 import { DEFAULT_WORKFLOWS } from '../prisma/seed-workflows.js';
-import { DEFAULT_PLAN_APPROVAL_RULES } from '../src/planning/planning-defaults.js';
+import { DEFAULT_PLAN_APPROVAL_RULES, KPI_CATALOGUE } from '../src/planning/planning-defaults.js';
 
 const q = (s: string | null | undefined) => (s == null ? 'NULL' : `'${s.replace(/'/g, "''")}'`);
 const j = (v: unknown) => `${q(JSON.stringify(v))}::jsonb`;
@@ -51,13 +52,39 @@ if (part === 'policy') {
   );
 }
 
+if (part === 'kpis') {
+  // KPI catalogue for every organization without it (version 1 + its version row)
+  out.push(
+    'CREATE TEMP TABLE "_p8_kpis" ("code" TEXT PRIMARY KEY, "labels" JSONB, "unit" TEXT, "aggregation" TEXT, "definition" JSONB, "sort_order" INT);',
+  );
+  out.push('INSERT INTO "_p8_kpis" VALUES');
+  out.push(
+    KPI_CATALOGUE.map(
+      (k, i) =>
+        `  (${q(k.code)}, ${j(k.labels)}, ${q(k.unit)}, ${q(k.aggregation)}, ${j(k.definition)}, ${(i + 1) * 10})`,
+    ).join(',\n') + ';',
+  );
+  out.push(`INSERT INTO "kpi_definitions" ("id", "tenant_id", "code", "labels", "unit", "aggregation", "definition", "sort_order")
+SELECT gen_random_uuid(), t."id", k."code", k."labels", k."unit", k."aggregation", k."definition", k."sort_order"
+  FROM "tenants" t CROSS JOIN "_p8_kpis" k
+ WHERE NOT EXISTS (SELECT 1 FROM "kpi_definitions" d WHERE d."tenant_id" = t."id" AND d."code" = k."code");
+INSERT INTO "kpi_versions" ("id", "tenant_id", "kpi_id", "version", "definition")
+SELECT gen_random_uuid(), d."tenant_id", d."id", 1,
+       jsonb_build_object('unit', d."unit", 'aggregation', d."aggregation") || d."definition"
+  FROM "kpi_definitions" d
+ WHERE NOT EXISTS (SELECT 1 FROM "kpi_versions" v WHERE v."kpi_id" = d."id");
+DROP TABLE "_p8_kpis";`);
+}
+
 if (part === 'rules') {
-  out.push('CREATE TEMP TABLE "_p8_rules" ("key" TEXT PRIMARY KEY, "labels" JSONB, "entity_key" TEXT, "definition" JSONB);');
+  out.push(
+    'CREATE TEMP TABLE "_p8_rules" ("key" TEXT PRIMARY KEY, "labels" JSONB, "entity_key" TEXT, "definition" JSONB);',
+  );
   out.push('INSERT INTO "_p8_rules" VALUES');
   out.push(
-    DEFAULT_PLAN_APPROVAL_RULES.map((r) => `  (${q(r.key)}, ${j(r.labels)}, ${q(r.entityKey)}, ${j(r.definition)})`).join(
-      ',\n',
-    ) + ';',
+    DEFAULT_PLAN_APPROVAL_RULES.map(
+      (r) => `  (${q(r.key)}, ${j(r.labels)}, ${q(r.entityKey)}, ${j(r.definition)})`,
+    ).join(',\n') + ';',
   );
 }
 

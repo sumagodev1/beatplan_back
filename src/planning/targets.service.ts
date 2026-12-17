@@ -1,0 +1,965 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { z } from 'zod';
+import { AuditService } from '../common/audit/audit.service.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { dateToDay, type IsoDay } from '../common/dates.js';
+import { AppError, invalid } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import type {
+  AchievementQuery,
+  MobileTargetsQuery,
+  TargetAllocateRequest,
+  TargetCreateRequest,
+  TargetsQuery,
+  TargetTransitionRequest,
+  TargetUpdateRequest,
+} from '../contracts/planning.js';
+import {
+  type ApprovalRequest,
+  Prisma,
+  type PlanningPeriod,
+  type Target,
+  type TargetAllocation,
+} from '../generated/prisma/client.js';
+import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { ApprovalsService } from '../approvals/approvals.service.js';
+import { KpiEngine, type KpiDef, type Subject } from './kpi-engine.js';
+import { periodBounds, periodLabel, type PeriodKind } from './period-math.js';
+import { PeriodsService } from './periods.service.js';
+import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import { masterValues } from './planning-masters.js';
+import { PlanningMaintenanceJob } from './planning-job.js';
+import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
+
+type In<T extends z.ZodType> = z.output<T>;
+type TypeInfo = {
+  code: string;
+  labels: Record<string, string>;
+  unit: string;
+  aggregation: string;
+  kpiKey: string | null;
+};
+type TargetWithPeriod = Target & { period: PlanningPeriod };
+
+const num = (d: Prisma.Decimal | number | null | undefined): number => (d == null ? 0 : Number(d));
+const targetNotFound = () => new AppError('NOT_FOUND', 'Target not found');
+
+/**
+ * Targets (PHASE8_CONTRACT §4 / §11.3): one target per period (MONTH / WEEK), reporting-tree node and target type
+ * (master `target_type`, metadata unit / aggregation / kpiKey), cascaded down the reporting tree by allocations (child
+ * nodes, or people placed at the node). SUM types: children ≤ parent (409 EXCEEDS_PARENT); PERCENT ≤ 100. Every change
+ * is versioned, kept in append-only target_history, audited and published to the outbox. Publishing goes through the
+ * approval engine when a rule on entity `target`, action `publish`, matches. Achievement = Target / Planned / Actual /
+ * Gap / % from the KPI engine.
+ */
+@Injectable()
+export class TargetsService implements OnModuleInit {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly store: PlanStore,
+    private readonly periods: PeriodsService,
+    private readonly kpi: KpiEngine,
+    private readonly approvals: ApprovalsService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly job: PlanningMaintenanceJob,
+  ) {}
+
+  onModuleInit(): void {
+    this.job.addStep({ key: 'kpi', run: async (tx, _t, day) => ({ kpiSubjects: await this.recomputeIn(tx, day) }) });
+    this.approvals.registerCore('target', {
+      decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
+    });
+  }
+
+  // ───────────────────────────── helpers ─────────────────────────────
+
+  async types(tx: Tx): Promise<Map<string, TypeInfo>> {
+    const m = await masterValues(tx, 'target_type');
+    return new Map(
+      [...m.values()].map((v) => [
+        v.code,
+        {
+          code: v.code,
+          labels: v.labels,
+          unit: typeof v.metadata.unit === 'string' ? v.metadata.unit : 'COUNT',
+          aggregation: v.metadata.aggregation === 'AVG' ? 'AVG' : 'SUM',
+          kpiKey: typeof v.metadata.kpiKey === 'string' ? v.metadata.kpiKey : null,
+        },
+      ]),
+    );
+  }
+
+  private typeOf(types: Map<string, TypeInfo>, code: string): TypeInfo {
+    return types.get(code) ?? { code, labels: { en: code }, unit: 'COUNT', aggregation: 'SUM', kpiKey: null };
+  }
+
+  /** SQL "target `alias` is visible": its node, or one of its allocations' nodes / people, is in my scope. */
+  private targetSql(c: PlanCtx, alias = 't'): Prisma.Sql {
+    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    const a = Prisma.raw(alias);
+    return Prisma.sql`(${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`${a}.node_id`)}
+      OR EXISTS (SELECT 1 FROM target_allocations x WHERE x.target_id = ${a}.id AND x.deleted_at IS NULL
+                   AND ((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`x.node_id`)})
+                     OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(c.visible, Prisma.sql`x.user_id`)}))))`;
+  }
+
+  private async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<TargetWithPeriod> {
+    const [row] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT t.id::text FROM targets t WHERE t.id = ${id}::uuid AND t.deleted_at IS NULL AND ${this.targetSql(c)}
+      ${lock ? Prisma.sql`FOR UPDATE` : Prisma.empty}`;
+    if (!row) throw targetNotFound();
+    const t = await tx.target.findUniqueOrThrow({ where: { id } });
+    return { ...t, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: t.periodId } }) };
+  }
+
+  private async nodeVisible(c: PlanCtx, tx: Tx, nodeId: string): Promise<boolean> {
+    if (c.visible.scope === 'ORG') return true;
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`${nodeId}::uuid`)} AS ok`;
+    return !!r?.ok;
+  }
+
+  private async history(
+    tx: Tx,
+    c: { tenantId: string; actorId: string | null },
+    t: Target,
+    action: string,
+    before: unknown,
+    after: unknown,
+    reason: string | null,
+    allocationId: string | null = null,
+  ) {
+    await tx.targetHistory.create({
+      data: {
+        tenantId: c.tenantId,
+        targetId: t.id,
+        allocationId,
+        action,
+        before: before == null ? Prisma.JsonNull : (before as Prisma.InputJsonValue),
+        after: after == null ? Prisma.JsonNull : (after as Prisma.InputJsonValue),
+        reason,
+        actorUserId: c.actorId,
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: c.tenantId,
+      actorUserId: c.actorId,
+      action: `target.${action.toLowerCase()}`,
+      entity: 'target',
+      entityId: t.id,
+      before: (before ?? undefined),
+      after: (after ?? undefined),
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: c.tenantId,
+      aggregateType: 'target',
+      aggregateId: t.id,
+      eventType: `target.${action.toLowerCase()}`,
+      payload: { targetId: t.id, periodId: t.periodId, typeCode: t.typeCode, status: t.status, allocationId },
+    });
+  }
+
+  private async bump(
+    tx: Tx,
+    t: Target,
+    expected: number,
+    data: Prisma.TargetUncheckedUpdateInput = {},
+  ): Promise<Target> {
+    const r = await tx.target.updateMany({
+      where: { id: t.id, version: expected },
+      data: { ...data, version: { increment: 1 }, updatedAt: new Date() },
+    });
+    if (!r.count) throw versionConflict(t.version, 'target');
+    return tx.target.findUniqueOrThrow({ where: { id: t.id } });
+  }
+
+  // ───────────────────────────── views ─────────────────────────────
+
+  private async rows(tx: Tx, list: TargetWithPeriod[]) {
+    if (!list.length) return [];
+    const types = await this.types(tx);
+    const nodes = await tx.hierarchyNode.findMany({
+      where: { id: { in: [...new Set(list.map((t) => t.nodeId))] } },
+      select: { id: true, name: true },
+    });
+    const nn = new Map(nodes.map((n) => [n.id, n.name]));
+    const sums = await tx.$queryRaw<{ target_id: string; s: Prisma.Decimal }[]>`
+      SELECT target_id::text, sum(value) AS s FROM target_allocations
+       WHERE target_id = ANY(${list.map((t) => t.id)}::uuid[]) AND deleted_at IS NULL AND parent_allocation_id IS NULL
+       GROUP BY target_id`;
+    const sm = new Map(sums.map((r) => [r.target_id, num(r.s)]));
+    return list.map((t) => {
+      const type = this.typeOf(types, t.typeCode);
+      const allocated = sm.get(t.id) ?? 0;
+      const start = dateToDay(t.period.startDate);
+      return {
+        id: t.id,
+        periodId: t.periodId,
+        periodKind: t.period.kind,
+        periodStart: start,
+        periodEnd: dateToDay(t.period.endDate),
+        periodLabel: periodLabel(t.period.kind as PeriodKind, start),
+        nodeId: t.nodeId,
+        nodeName: nn.get(t.nodeId) ?? null,
+        typeCode: t.typeCode,
+        type,
+        value: num(t.value),
+        allocated,
+        remaining: type.aggregation === 'SUM' ? Math.round((num(t.value) - allocated) * 100) / 100 : null,
+        status: t.status as 'DRAFT',
+        notes: t.notes,
+        approvalRequestId: t.approvalRequestId,
+        publishedAt: t.publishedAt?.toISOString() ?? null,
+        version: t.version,
+        createdAt: t.createdAt.toISOString(),
+        updatedAt: t.updatedAt.toISOString(),
+      };
+    });
+  }
+
+  private async allocationViews(tx: Tx, c: PlanCtx, t: Target, type: TypeInfo) {
+    const all = await tx.targetAllocation.findMany({
+      where: { targetId: t.id, deletedAt: null },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    let visible = all;
+    if (c.visible.scope !== 'ORG' && all.length) {
+      const ok = await tx.$queryRaw<{ id: string }[]>`
+        SELECT x.id::text FROM target_allocations x WHERE x.id = ANY(${all.map((a) => a.id)}::uuid[])
+           AND ((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`x.node_id`)})
+             OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(c.visible, Prisma.sql`x.user_id`)}))`;
+      const set = new Set(ok.map((r) => r.id));
+      visible = all.filter((a) => set.has(a.id));
+    }
+    const nodes = await tx.$queryRaw<{ id: string; name: string; level: string | null }[]>`
+      SELECT n.id::text, n.name, l.key AS level FROM hierarchy_nodes n LEFT JOIN hierarchy_levels l ON l.id = n.level_id
+       WHERE n.id = ANY(${visible.map((a) => a.nodeId).filter((x): x is string => !!x)}::uuid[])`;
+    const users = await tx.user.findMany({
+      where: { id: { in: visible.map((a) => a.userId).filter((x): x is string => !!x) } },
+      select: { id: true, name: true },
+    });
+    const nm = new Map(nodes.map((n) => [n.id, n]));
+    const um = new Map(users.map((u) => [u.id, u.name]));
+    const childSum = new Map<string, { s: number; n: number }>();
+    for (const a of all)
+      if (a.parentAllocationId) {
+        const e = childSum.get(a.parentAllocationId) ?? { s: 0, n: 0 };
+        childSum.set(a.parentAllocationId, { s: e.s + num(a.value), n: e.n + 1 });
+      }
+    return visible.map((a) => {
+      const cs = childSum.get(a.id) ?? { s: 0, n: 0 };
+      return {
+        id: a.id,
+        parentAllocationId: a.parentAllocationId,
+        nodeId: a.nodeId,
+        nodeName: a.nodeId ? (nm.get(a.nodeId)?.name ?? null) : null,
+        levelKey: a.nodeId ? (nm.get(a.nodeId)?.level ?? null) : null,
+        userId: a.userId,
+        userName: a.userId ? (um.get(a.userId) ?? null) : null,
+        value: num(a.value),
+        remaining: type.aggregation === 'SUM' && a.nodeId ? Math.round((num(a.value) - cs.s) * 100) / 100 : null,
+        childCount: cs.n,
+        version: a.version,
+        updatedAt: a.updatedAt.toISOString(),
+      };
+    });
+  }
+
+  private async detailOf(tx: Tx, c: PlanCtx, t: TargetWithPeriod) {
+    const [row] = await this.rows(tx, [t]);
+    const types = await this.types(tx);
+    const type = this.typeOf(types, t.typeCode);
+    const defs = await this.kpi.definitions(tx);
+    const ach = await this.achievementFor(
+      tx,
+      { kind: 'NODE', id: t.nodeId },
+      t.period,
+      [{ typeCode: t.typeCode, value: num(t.value) }],
+      types,
+      defs,
+    );
+    return { ...row!, allocations: await this.allocationViews(tx, c, t, type), achievement: ach.items[0]! };
+  }
+
+  // ───────────────────────────── reads ─────────────────────────────
+
+  async list(auth: AuthContext, q: In<typeof TargetsQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetView);
+      const conds = [Prisma.sql`t.deleted_at IS NULL`, this.targetSql(c)];
+      if (q.periodId) conds.push(Prisma.sql`t.period_id = ${q.periodId}::uuid`);
+      if (q.periodKind) conds.push(Prisma.sql`pp.kind = ${q.periodKind}`);
+      if (q.date) conds.push(Prisma.sql`pp.start_date <= ${q.date}::date AND pp.end_date >= ${q.date}::date`);
+      if (q.nodeId) conds.push(Prisma.sql`t.node_id = ${q.nodeId}::uuid`);
+      if (q.typeCode) conds.push(Prisma.sql`t.type_code = ${q.typeCode}`);
+      if (q.status) conds.push(Prisma.sql`t.status = ${q.status}`);
+      const where = Prisma.join(conds, ' AND ');
+      const [n] = await tx.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM targets t JOIN planning_periods pp ON pp.id = t.period_id WHERE ${where}`;
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT t.id::text FROM targets t JOIN planning_periods pp ON pp.id = t.period_id WHERE ${where}
+         ORDER BY pp.start_date DESC, t.type_code, t.id LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+      const list = await tx.target.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
+      const periods = await tx.planningPeriod.findMany({
+        where: { id: { in: [...new Set(list.map((t) => t.periodId))] } },
+      });
+      const pm = new Map(periods.map((p) => [p.id, p]));
+      const by = new Map(list.map((t) => [t.id, { ...t, period: pm.get(t.periodId)! }]));
+      return {
+        items: await this.rows(
+          tx,
+          ids.map((r) => by.get(r.id)!),
+        ),
+        total: Number(n?.n ?? 0),
+      };
+    });
+  }
+
+  async detail(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetView);
+      return this.detailOf(tx, c, await this.load(tx, c, id));
+    });
+  }
+
+  async historyList(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetView);
+      const t = await this.load(tx, c, id);
+      const rows = await tx.targetHistory.findMany({
+        where: { targetId: t.id },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 500,
+      });
+      const users = await tx.user.findMany({
+        where: { id: { in: rows.map((r) => r.actorUserId).filter((x): x is string => !!x) } },
+        select: { id: true, name: true },
+      });
+      const un = new Map(users.map((u) => [u.id, u.name]));
+      return rows.map((r) => ({
+        id: r.id,
+        action: r.action,
+        allocationId: r.allocationId,
+        before: r.before ?? null,
+        after: r.after ?? null,
+        reason: r.reason,
+        actorUserId: r.actorUserId,
+        actorName: r.actorUserId ? (un.get(r.actorUserId) ?? null) : null,
+        at: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  // ───────────────────────────── writes ─────────────────────────────
+
+  async create(auth: AuthContext, input: In<typeof TargetCreateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetEdit);
+      const types = await this.types(tx);
+      if (!types.has(input.typeCode))
+        throw invalid('Unknown target type', [
+          { path: 'typeCode', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
+        ]);
+      const type = this.typeOf(types, input.typeCode);
+      if (type.unit === 'PERCENT' && input.value > 100)
+        throw invalid('A percentage target is at most 100', [
+          { path: 'value', code: 'OUT_OF_RANGE', params: { max: 100 } },
+        ]);
+      let period: PlanningPeriod;
+      if (input.periodId) {
+        const p = await tx.planningPeriod.findUnique({ where: { id: input.periodId } });
+        if (!p || p.kind !== input.periodKind) throw new AppError('NOT_FOUND', 'Period not found');
+        period = p;
+      } else period = await this.periods.ensure(tx, c.tenantId, input.periodKind, input.date ?? c.today);
+      if (period.status === 'CLOSED')
+        throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: period.id });
+      let nodeId = input.nodeId;
+      if (!nodeId) {
+        const [root] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id::text FROM hierarchy_nodes WHERE tree_key = ${REPORTING_TREE} AND parent_id IS NULL AND deleted_at IS NULL
+           ORDER BY created_at, id LIMIT 1`;
+        if (!root) throw invalid('The reporting tree has no root', [{ path: 'nodeId', code: 'REQUIRED' }]);
+        nodeId = root.id;
+      }
+      const node = await tx.hierarchyNode.findFirst({
+        where: { id: nodeId, treeKey: REPORTING_TREE, deletedAt: null },
+      });
+      if (!node || !(await this.nodeVisible(c, tx, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
+      const dup = await tx.target.findFirst({
+        where: { periodId: period.id, nodeId, typeCode: input.typeCode, deletedAt: null },
+        select: { id: true },
+      });
+      if (dup)
+        throw new AppError('DUPLICATE', 'This node already has a target of this type for the period', {
+          existingId: dup.id,
+        });
+      const t = await tx.target.create({
+        data: {
+          tenantId: c.tenantId,
+          periodId: period.id,
+          nodeId,
+          typeCode: input.typeCode,
+          value: input.value,
+          notes: input.notes ?? null,
+          createdBy: c.actorId,
+          updatedBy: c.actorId,
+        },
+      });
+      await this.history(tx, c, t, 'CREATED', null, { value: input.value, typeCode: t.typeCode, nodeId }, null);
+      return this.detailOf(tx, c, { ...t, period });
+    });
+  }
+
+  async update(auth: AuthContext, id: string, input: In<typeof TargetUpdateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetEdit);
+      const t = await this.load(tx, c, id, true);
+      if (t.version !== input.version) throw versionConflict(t.version, 'target');
+      if (!(await this.nodeVisible(c, tx, t.nodeId))) throw targetNotFound();
+      if (t.status === 'PENDING_APPROVAL')
+        throw new AppError('CONFLICT', 'The target is waiting for approval', {
+          reason: 'APPROVAL_PENDING',
+          approvalRequestId: t.approvalRequestId,
+        });
+      const type = this.typeOf(await this.types(tx), t.typeCode);
+      if (input.value !== undefined) {
+        const kids = await tx.targetAllocation.findMany({
+          where: { targetId: t.id, parentAllocationId: null, deletedAt: null },
+          select: { value: true },
+        });
+        const issues = cascadeIssues(
+          type.aggregation as 'SUM',
+          type.unit,
+          input.value,
+          kids.map((k, i) => ({ key: String(i), value: num(k.value), ownAllocated: 0 })),
+        );
+        if (type.unit === 'PERCENT' && input.value > 100)
+          throw invalid('A percentage target is at most 100', [
+            { path: 'value', code: 'OUT_OF_RANGE', params: { max: 100 } },
+          ]);
+        const ex = issues.find((i) => i.code === 'EXCEEDS_PARENT');
+        if (ex)
+          throw new AppError('EXCEEDS_PARENT', 'The target is below what is already allocated', {
+            reason: 'BELOW_ALLOCATED',
+            ...ex,
+          });
+      }
+      const saved = await this.bump(tx, t, input.version, {
+        ...(input.value !== undefined ? { value: input.value } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        updatedBy: c.actorId,
+      });
+      await this.history(
+        tx,
+        c,
+        saved,
+        'VALUE_CHANGED',
+        { value: num(t.value), notes: t.notes },
+        { value: num(saved.value), notes: saved.notes },
+        input.reason,
+      );
+      return this.detailOf(tx, c, { ...saved, period: t.period });
+    });
+  }
+
+  /** Replaces the children of one parent (target or allocation) in one step, validating the cascade. */
+  async allocate(auth: AuthContext, id: string, input: In<typeof TargetAllocateRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.targetAllocate);
+        const t = await this.load(tx, c, id, true);
+        if (t.version !== input.version) throw versionConflict(t.version, 'target');
+        if (t.status === 'PENDING_APPROVAL')
+          throw new AppError('CONFLICT', 'The target is waiting for approval', {
+            reason: 'APPROVAL_PENDING',
+            approvalRequestId: t.approvalRequestId,
+          });
+        if (t.period.status === 'CLOSED')
+          throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: t.periodId });
+        const type = this.typeOf(await this.types(tx), t.typeCode);
+        let parentNode: string;
+        let parentValue: number;
+        let parent: TargetAllocation | null = null;
+        if (input.parentAllocationId) {
+          parent = await tx.targetAllocation.findFirst({
+            where: { id: input.parentAllocationId, targetId: t.id, deletedAt: null },
+          });
+          if (!parent) throw new AppError('NOT_FOUND', 'Allocation not found');
+          if (!parent.nodeId)
+            throw invalid('A person’s share cannot be split further', [{ path: 'parentAllocationId', code: 'LEAF' }]);
+          parentNode = parent.nodeId;
+          parentValue = num(parent.value);
+        } else {
+          parentNode = t.nodeId;
+          parentValue = num(t.value);
+        }
+        // the parent's node must be in my scope (a manager splits what was allocated to their own node)
+        if (!(await this.nodeVisible(c, tx, parentNode))) throw new AppError('NOT_FOUND', 'Allocation not found');
+        const from = dateToDay(t.period.startDate);
+        const to = dateToDay(t.period.endDate);
+        const issues: { path: string; code: string; params?: Record<string, unknown> }[] = [];
+        const childNodes = new Set(
+          (
+            await tx.hierarchyNode.findMany({
+              where: { parentId: parentNode, treeKey: REPORTING_TREE, deletedAt: null },
+              select: { id: true },
+            })
+          ).map((n) => n.id),
+        );
+        const placed = new Set(
+          (
+            await tx.$queryRaw<{ user_id: string }[]>`
+              SELECT DISTINCT a.user_id::text FROM node_user_assignments a
+               WHERE a.node_id = ${parentNode}::uuid AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+                 AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+                 AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`
+          ).map((r) => r.user_id),
+        );
+        input.allocations.forEach((a, i) => {
+          if (a.nodeId && !childNodes.has(a.nodeId))
+            issues.push({ path: `allocations.${i}.nodeId`, code: 'NOT_CHILD', params: { parentNodeId: parentNode } });
+          if (a.userId && !placed.has(a.userId))
+            issues.push({ path: `allocations.${i}.userId`, code: 'NOT_PLACED', params: { nodeId: parentNode } });
+        });
+        if (issues.length) throw invalid('Some allocations are invalid', issues);
+        const existing = await tx.targetAllocation.findMany({
+          where: { targetId: t.id, parentAllocationId: parent?.id ?? null, deletedAt: null },
+        });
+        const keyOf = (a: { nodeId?: string | null; userId?: string | null }) =>
+          a.nodeId ? `n:${a.nodeId}` : `u:${a.userId}`;
+        const byKey = new Map(existing.map((e) => [keyOf(e), e]));
+        const ownSums = new Map<string, number>();
+        if (existing.length) {
+          const rows = await tx.$queryRaw<{ p: string; s: Prisma.Decimal }[]>`
+            SELECT parent_allocation_id::text AS p, sum(value) AS s FROM target_allocations
+             WHERE parent_allocation_id = ANY(${existing.map((e) => e.id)}::uuid[]) AND deleted_at IS NULL
+             GROUP BY parent_allocation_id`;
+          for (const r of rows) ownSums.set(r.p, num(r.s));
+        }
+        const children: ChildIn[] = input.allocations.map((a) => {
+          const e = byKey.get(keyOf(a));
+          return { key: keyOf(a), value: a.value, ownAllocated: e ? (ownSums.get(e.id) ?? 0) : 0 };
+        });
+        const cascade = cascadeIssues(type.aggregation as 'SUM', type.unit, parentValue, children);
+        const fieldIssues = cascade
+          .filter((x) => x.code !== 'EXCEEDS_PARENT')
+          .map((x) => {
+            const i = children.findIndex((ch) => 'key' in x && ch.key === x.key);
+            return { path: `allocations.${i}.value`, code: x.code, params: x };
+          });
+        const ex = cascade.find((x) => x.code === 'EXCEEDS_PARENT');
+        if (ex)
+          throw new AppError('EXCEEDS_PARENT', 'The allocations add up to more than the parent', {
+            ...ex,
+            parentAllocationId: parent?.id ?? null,
+            nodeId: parentNode,
+          });
+        if (fieldIssues.length) throw invalid('Some allocations are invalid', fieldIssues);
+        // removed children must not have allocations of their own
+        const keep = new Set(children.map((ch) => ch.key));
+        const removed = existing.filter((e) => !keep.has(keyOf(e)));
+        const blocked = removed.filter((e) => (ownSums.get(e.id) ?? 0) > 0);
+        if (blocked.length)
+          throw new AppError('CONFLICT', 'Remove the allocations below first', {
+            reason: 'HAS_ALLOCATIONS',
+            allocationIds: blocked.map((b) => b.id),
+          });
+        const now = new Date();
+        for (const e of removed) {
+          await tx.targetAllocation.update({
+            where: { id: e.id },
+            data: { deletedAt: now, version: { increment: 1 }, updatedBy: c.actorId },
+          });
+          await this.history(
+            tx,
+            c,
+            t,
+            'ALLOCATION_REMOVED',
+            { subject: keyOf(e), value: num(e.value) },
+            null,
+            input.reason ?? null,
+            e.id,
+          );
+        }
+        for (const a of input.allocations) {
+          const e = byKey.get(keyOf(a));
+          if (e && num(e.value) === a.value) continue;
+          if (e) {
+            await tx.targetAllocation.update({
+              where: { id: e.id },
+              data: { value: a.value, version: { increment: 1 }, updatedBy: c.actorId, updatedAt: now },
+            });
+            await this.history(
+              tx,
+              c,
+              t,
+              'ALLOCATION_CHANGED',
+              { subject: keyOf(e), value: num(e.value) },
+              { subject: keyOf(e), value: a.value },
+              input.reason ?? null,
+              e.id,
+            );
+          } else {
+            const created = await tx.targetAllocation.create({
+              data: {
+                tenantId: c.tenantId,
+                targetId: t.id,
+                parentAllocationId: parent?.id ?? null,
+                nodeId: a.nodeId ?? null,
+                userId: a.userId ?? null,
+                value: a.value,
+                createdBy: c.actorId,
+                updatedBy: c.actorId,
+              },
+            });
+            await this.history(
+              tx,
+              c,
+              t,
+              'ALLOCATED',
+              null,
+              { subject: keyOf(a), value: a.value },
+              input.reason ?? null,
+              created.id,
+            );
+          }
+        }
+        const saved = await this.bump(tx, t, input.version, { updatedBy: c.actorId });
+        return this.detailOf(tx, c, { ...saved, period: t.period });
+      },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  async transition(auth: AuthContext, id: string, input: In<typeof TargetTransitionRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetPublish);
+      const t = await this.load(tx, c, id, true);
+      if (t.version !== input.version) throw versionConflict(t.version, 'target');
+      if (!(await this.nodeVisible(c, tx, t.nodeId))) throw targetNotFound();
+      const allowed = t.status === 'DRAFT' ? ['publish'] : t.status === 'PUBLISHED' ? ['unpublish'] : [];
+      if (!allowed.includes(input.action))
+        throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
+          from: t.status,
+          action: input.action,
+          allowed,
+          ...(t.status === 'PENDING_APPROVAL' ? { approvalRequestId: t.approvalRequestId } : {}),
+        });
+      let saved: Target;
+      if (input.action === 'publish') {
+        const req = await this.approvals.requestCore(tx, {
+          auth,
+          entityKey: 'target',
+          record: {
+            id: t.id,
+            version: 0,
+            title: `${t.typeCode} ${periodLabel(t.period.kind as PeriodKind, dateToDay(t.period.startDate))}`,
+            stateKey: t.status,
+            data: { typeCode: t.typeCode, value: num(t.value), periodKind: t.period.kind, nodeId: t.nodeId },
+            ownerUserId: null,
+            nodeId: t.nodeId,
+            entityVersion: 0,
+          } as never,
+          workflowKey: 'target',
+          workflowVersion: 1,
+          transition: { from: 'DRAFT', to: 'PUBLISHED', action: 'publish', labels: {} },
+          comment: input.comment ?? null,
+        });
+        saved = req
+          ? await this.bump(tx, t, input.version, {
+              status: 'PENDING_APPROVAL',
+              approvalRequestId: req.requestId,
+              updatedBy: c.actorId,
+            })
+          : await this.bump(tx, t, input.version, {
+              status: 'PUBLISHED',
+              publishedAt: new Date(),
+              publishedBy: c.actorId,
+              updatedBy: c.actorId,
+            });
+        await this.history(
+          tx,
+          c,
+          saved,
+          req ? 'PUBLISH_REQUESTED' : 'PUBLISHED',
+          { status: t.status },
+          { status: saved.status },
+          input.comment ?? null,
+        );
+      } else {
+        saved = await this.bump(tx, t, input.version, {
+          status: 'DRAFT',
+          publishedAt: null,
+          publishedBy: null,
+          updatedBy: c.actorId,
+        });
+        await this.history(
+          tx,
+          c,
+          saved,
+          'UNPUBLISHED',
+          { status: t.status },
+          { status: 'DRAFT' },
+          input.comment ?? null,
+        );
+      }
+      return this.detailOf(tx, c, { ...saved, period: t.period });
+    });
+  }
+
+  private async approvalDecided(
+    tx: Tx,
+    req: ApprovalRequest,
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ): Promise<void> {
+    const t = await tx.target.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
+    if (!t || t.status !== 'PENDING_APPROVAL') return;
+    const ok = outcome === 'APPROVED';
+    const saved = await tx.target.update({
+      where: { id: t.id },
+      data: {
+        status: ok ? 'PUBLISHED' : 'DRAFT',
+        approvalRequestId: null,
+        ...(ok ? { publishedAt: new Date(), publishedBy: actor } : {}),
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
+    });
+    await this.history(
+      tx,
+      { tenantId: t.tenantId, actorId: actor },
+      saved,
+      ok ? 'PUBLISHED' : 'PUBLISH_REJECTED',
+      { status: t.status },
+      { status: saved.status, outcome },
+      comment,
+    );
+  }
+
+  // ───────────────────────────── achievement ─────────────────────────────
+
+  /** Target / Planned / Actual / Gap / % for the given target values of one subject and period. */
+  async achievementFor(
+    tx: Tx,
+    s: Subject,
+    period: PlanningPeriod,
+    targets: { typeCode: string; value: number | null }[],
+    types: Map<string, TypeInfo>,
+    defs: KpiDef[],
+  ) {
+    const from = dateToDay(period.startDate);
+    const to = dateToDay(period.endDate);
+    const m = await this.kpi.measures(tx, s, from, to, defs);
+    const dm = new Map(defs.map((d) => [d.code, d]));
+    // planned commitments of the subject's monthly plans (node subjects), by metric
+    const commits = new Map<string, number>();
+    if (s.kind === 'NODE') {
+      const rows = await tx.$queryRaw<{ metric_code: string; v: Prisma.Decimal }[]>`
+        SELECT i.metric_code, sum(i.value) AS v FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
+         JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.kind = 'MONTH' AND p.node_id = ${s.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+           AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date AND i.metric_code IS NOT NULL
+         GROUP BY i.metric_code`;
+      for (const r of rows) commits.set(r.metric_code, num(r.v));
+    }
+    const items = targets.map((tg) => {
+      const type = this.typeOf(types, tg.typeCode);
+      const def = type.kpiKey ? dm.get(type.kpiKey) : undefined;
+      const actual = def ? this.kpi.value(def, m) : null;
+      const planned = this.kpi.planned(def, m) ?? commits.get(tg.typeCode) ?? null;
+      return { typeCode: tg.typeCode, type, target: tg.value, planned, actual, ...achievementOf(tg.value, actual) };
+    });
+    const kpis = defs.map((d) => ({ code: d.code, labels: d.labels, unit: d.unit, value: this.kpi.value(d, m) }));
+    return { items, kpis };
+  }
+
+  /** Target values of a subject in a period: the node's own targets or allocations to it / to the person. */
+  private async targetsOf(tx: Tx, s: Subject, periodId: string, publishedOnly: boolean) {
+    const rows = await tx.$queryRaw<{ type_code: string; v: Prisma.Decimal }[]>`
+      SELECT t.type_code, COALESCE(
+               (SELECT x.value FROM target_allocations x WHERE x.target_id = t.id AND x.deleted_at IS NULL
+                  AND ${s.kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`} = ${s.id}::uuid LIMIT 1),
+               CASE WHEN ${s.kind === 'NODE'} AND t.node_id = ${s.id}::uuid THEN t.value END) AS v
+        FROM targets t
+       WHERE t.period_id = ${periodId}::uuid AND t.deleted_at IS NULL
+         ${publishedOnly ? Prisma.sql`AND t.status = 'PUBLISHED'` : Prisma.empty}
+       ORDER BY t.type_code`;
+    return rows.filter((r) => r.v != null).map((r) => ({ typeCode: r.type_code, value: num(r.v) }));
+  }
+
+  async achievement(auth: AuthContext, q: In<typeof AchievementQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetView);
+      let s: Subject;
+      let name: string | null = null;
+      if (q.userId) {
+        await this.store.scope.assertVisible(tx, c.visible, q.userId, 'Employee');
+        s = { kind: 'USER', id: q.userId };
+        name = (await tx.user.findUnique({ where: { id: q.userId }, select: { name: true } }))?.name ?? null;
+      } else {
+        let nodeId = q.nodeId;
+        if (!nodeId) {
+          const [root] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id::text FROM hierarchy_nodes WHERE tree_key = ${REPORTING_TREE} AND parent_id IS NULL
+               AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1`;
+          nodeId = root?.id;
+        }
+        if (!nodeId || !(await this.nodeVisible(c, tx, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
+        s = { kind: 'NODE', id: nodeId };
+        name = (await tx.hierarchyNode.findUnique({ where: { id: nodeId }, select: { name: true } }))?.name ?? null;
+      }
+      const period = q.periodId
+        ? await tx.planningPeriod.findUnique({ where: { id: q.periodId } })
+        : await this.periods.ensure(tx, c.tenantId, q.periodKind, q.date ?? c.today);
+      if (!period) throw new AppError('NOT_FOUND', 'Period not found');
+      return this.subjectAchievement(tx, s, name, period, false);
+    });
+  }
+
+  private async subjectAchievement(
+    tx: Tx,
+    s: Subject,
+    name: string | null,
+    period: PlanningPeriod,
+    publishedOnly: boolean,
+  ) {
+    const types = await this.types(tx);
+    const defs = await this.kpi.definitions(tx);
+    const targets = await this.targetsOf(tx, s, period.id, publishedOnly);
+    const r = await this.achievementFor(tx, s, period, targets, types, defs);
+    await this.snapshot(tx, period.id, s, r.items, r.kpis);
+    const start = dateToDay(period.startDate);
+    return {
+      periodId: period.id,
+      periodKind: period.kind,
+      periodStart: start,
+      periodEnd: dateToDay(period.endDate),
+      periodLabel: periodLabel(period.kind as PeriodKind, start),
+      subjectKind: s.kind,
+      subjectId: s.id,
+      subjectName: name,
+      items: r.items,
+      kpis: r.kpis,
+      asOf: new Date().toISOString(),
+    };
+  }
+
+  /** Upserts kpi_snapshots (one row per KPI; target types add target / planned / gap / %). Idempotent. */
+  async snapshot(
+    tx: Tx,
+    periodId: string,
+    s: Subject,
+    items: {
+      type: TypeInfo;
+      target: number | null;
+      planned: number | null;
+      actual: number | null;
+      gap: number | null;
+      achievementPct: number | null;
+    }[],
+    kpis: { code: string; value: number | null }[],
+  ) {
+    const rows = new Map<
+      string,
+      { t: number | null; p: number | null; a: number | null; g: number | null; pct: number | null }
+    >();
+    for (const k of kpis) rows.set(k.code, { t: null, p: null, a: k.value, g: null, pct: null });
+    for (const i of items)
+      if (i.type.kpiKey)
+        rows.set(i.type.kpiKey, { t: i.target, p: i.planned, a: i.actual, g: i.gap, pct: i.achievementPct });
+    if (!rows.size) return;
+    const values = [...rows.entries()].map(
+      ([code, r]) =>
+        Prisma.sql`(gen_random_uuid(), current_setting('app.current_tenant_id')::uuid, ${periodId}::uuid, ${s.kind},
+                    ${s.id}::uuid, ${code}, ${r.t}::numeric, ${r.p}::numeric, ${r.a}::numeric, ${r.g}::numeric, ${r.pct}::numeric, now())`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, target_value, planned_value,
+                                 actual_value, gap, achievement_pct, computed_at)
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
+        SET target_value = EXCLUDED.target_value, planned_value = EXCLUDED.planned_value,
+            actual_value = EXCLUDED.actual_value, gap = EXCLUDED.gap, achievement_pct = EXCLUDED.achievement_pct,
+            computed_at = EXCLUDED.computed_at`;
+  }
+
+  /** My published targets of the current period of the kind (phone). */
+  async mine(auth: AuthContext, q: In<typeof MobileTargetsQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.targetView);
+      const day = q.date ?? c.today;
+      const b = periodBounds(q.periodKind, day, c.settings.weekStart);
+      const period = await tx.planningPeriod.findFirst({
+        where: { kind: q.periodKind, startDate: new Date(`${b.start}T00:00:00Z`) },
+      });
+      if (!period)
+        return {
+          periodKind: q.periodKind,
+          periodId: null,
+          periodStart: b.start,
+          periodEnd: b.end,
+          periodLabel: periodLabel(q.periodKind, b.start),
+          items: [],
+          asOf: new Date().toISOString(),
+        };
+      const r = await this.subjectAchievement(tx, { kind: 'USER', id: auth.userId }, null, period, true);
+      return {
+        periodKind: q.periodKind,
+        periodId: period.id,
+        periodStart: r.periodStart,
+        periodEnd: r.periodEnd,
+        periodLabel: r.periodLabel,
+        items: r.items,
+        asOf: r.asOf,
+      };
+    });
+  }
+
+  /** Job step: snapshots of every subject of the published targets of the periods running on `day`. */
+  async recomputeIn(tx: Tx, day: IsoDay): Promise<number> {
+    const periods = await tx.planningPeriod.findMany({
+      where: {
+        kind: { in: ['MONTH', 'WEEK'] },
+        startDate: { lte: new Date(`${day}T00:00:00Z`) },
+        endDate: { gte: new Date(`${day}T00:00:00Z`) },
+      },
+    });
+    let n = 0;
+    for (const p of periods) {
+      const subjects = await tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string }[]>`
+        SELECT DISTINCT 'NODE' AS kind, t.node_id::text AS id FROM targets t
+         WHERE t.period_id = ${p.id}::uuid AND t.deleted_at IS NULL AND t.status = 'PUBLISHED'
+        UNION
+        SELECT DISTINCT CASE WHEN x.node_id IS NULL THEN 'USER' ELSE 'NODE' END, COALESCE(x.node_id, x.user_id)::text
+          FROM target_allocations x JOIN targets t ON t.id = x.target_id
+         WHERE t.period_id = ${p.id}::uuid AND t.deleted_at IS NULL AND t.status = 'PUBLISHED' AND x.deleted_at IS NULL`;
+      for (const s of subjects) {
+        await this.subjectAchievement(tx, s, null, p, true);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  async kpiDefinitions(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const rows = await tx.kpiDefinition.findMany({ orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }] });
+      return rows.map((r) => ({
+        id: r.id,
+        code: r.code,
+        labels: (r.labels ?? {}) as Record<string, string>,
+        unit: r.unit,
+        aggregation: r.aggregation,
+        definition: (r.definition ?? {}) as Record<string, unknown>,
+        active: r.active,
+        version: r.version,
+      }));
+    });
+  }
+}
