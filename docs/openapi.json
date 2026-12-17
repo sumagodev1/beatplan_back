@@ -11919,7 +11919,7 @@
             "bearer": []
           }
         ],
-        "summary": "Dated role grants of the person (who gave / took away each role, when, why), newest first",
+        "summary": "Dated role grants of the person, newest first; who gave / took away each role and why only with role.record.view or employee.record.edit (else null)",
         "tags": [
           "admin"
         ]
@@ -50698,6 +50698,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "keptVisits": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "planItems": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -50739,6 +50744,7 @@
         "required": [
           "futureVisits",
           "cancellableVisits",
+          "keptVisits",
           "planItems",
           "beats",
           "customers",
@@ -51181,6 +51187,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "keptVisits": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "planItems": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -51232,6 +51243,7 @@
         "required": [
           "futureVisits",
           "cancellableVisits",
+          "keptVisits",
           "planItems",
           "beats",
           "customers",
