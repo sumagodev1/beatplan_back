@@ -134,9 +134,16 @@ export class ScopeService {
     }
   }
 
-  /** One EXISTS query (no list). */
+  /**
+   * One EXISTS query (no list). ORG = any user of the organization of `tx` (RLS): an unknown or other-organization id
+   * is not visible (TE7-2), so callers answer 404 instead of acting on nothing.
+   */
   async isVisible(tx: Tx, v: Visible, userId: string): Promise<boolean> {
-    if (v.scope === 'ORG') return true;
+    if (v.scope === 'ORG') {
+      const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = ${userId}::uuid) AS ok`;
+      return row?.ok === true;
+    }
     if (v.scope === 'OWN') return userId === v.actorId;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (${this.users(v)}) s WHERE s.id = ${userId}::uuid) AS ok`;
