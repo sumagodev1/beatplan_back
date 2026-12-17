@@ -14,6 +14,7 @@ import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { beatsOfUser } from '../beats/beat-records.js';
 import { todayIn } from '../common/dates.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import { PullProviders } from './visit-events.js';
 
 type Page = { changes: (PullChange & { _ts: Date })[] };
 
@@ -36,6 +37,7 @@ export class SyncPullService {
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly scope: ScopeService,
+    private readonly providers: PullProviders,
   ) {}
 
   /**
@@ -161,7 +163,7 @@ export class SyncPullService {
     pos: CursorPosition,
     upTo: Date,
     take: number,
-    auth: Pick<AuthContext, 'tenantId' | 'userId'>,
+    auth: AuthContext,
   ): Promise<Page> {
     const orderBy = [{ updatedAt: 'asc' as const }, { id: 'asc' as const }];
     const where = this.after(pos, upTo);
@@ -293,6 +295,14 @@ export class SyncPullService {
             _ts: r.updatedAt,
             ...(r.record ? { record: r.record } : {}),
           })),
+        };
+      }
+      case 'plans': {
+        const provider = this.providers.get(dataset);
+        if (!provider) return { changes: [] };
+        const rows = await provider(tx, auth, pos, upTo, take);
+        return {
+          changes: rows.map(({ ts, record, ...r }) => ({ ...r, _ts: ts, ...(r.deleted ? {} : { record }) })),
         };
       }
       case 'terminology': {

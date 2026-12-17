@@ -19801,6 +19801,18 @@
             }
           },
           {
+            "name": "active",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "verificationStatus",
             "required": false,
             "in": "query",
@@ -29866,7 +29878,8 @@
                 "attendance",
                 "masters",
                 "terminology",
-                "beats"
+                "beats",
+                "plans"
               ],
               "type": "string"
             }
@@ -51637,7 +51650,8 @@
               "attendance",
               "masters",
               "terminology",
-              "beats"
+              "beats",
+              "plans"
             ]
           },
           "cursor": {

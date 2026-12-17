@@ -235,10 +235,7 @@ describeDb('Phase 3 edges — read-only roles, support access, cross-tenant isol
         .set(admin.headers)
         .send({ employeeCode: 'RLS-1', name: 'RLS user', mobile: '9100000001', roleKeys: ['FIELD_EMPLOYEE'] })
         .expect(200);
-      // interim_user_levels is read-only history since Phase 5 (the API no longer writes it): a row per tenant.
-      await h.owner.interimUserLevel.create({
-        data: { tenantId: T.id, userId: rlsUser.body.data.id, treeKey: 'ORG_REPORTING', levelOrder: 2 },
-      });
+      expect(rlsUser.body.data.id).toBeTruthy(); // interim_user_levels was dropped in Phase 8
       await h.owner.usageDaily.create({
         data: {
           tenantId: T.id,
@@ -278,7 +275,6 @@ describeDb('Phase 3 edges — read-only roles, support access, cross-tenant isol
       'renewal_reminders',
       'usage_daily',
       'support_access_grants',
-      'interim_user_levels',
     ];
     const forced = await h.owner.$queryRawUnsafe<{ relname: string }[]>(
       `SELECT relname FROM pg_class WHERE relname = ANY($1) AND relrowsecurity AND relforcerowsecurity`,

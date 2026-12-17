@@ -143,7 +143,6 @@ describeDb('Phase 3 edges — configuration rollback round trip', () => {
       },
       users: await h.owner.user.findMany({ ...w, ...ord }),
       userRoles: await h.owner.userRole.findMany({ ...w, ...ord }),
-      levels: await h.owner.interimUserLevel.findMany({ ...w, ...ord }),
       customers: await h.owner.customer.findMany({ ...w, ...ord }),
       subscriptions: await h.owner.tenantSubscription.findMany({ ...w, ...ord }),
       overrides: await h.owner.tenantEntitlementOverride.findMany({ ...w, ...ord }),

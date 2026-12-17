@@ -22,6 +22,7 @@ import { Prisma, type ApprovalRequest, type Plan, type PlanItem } from '../gener
 import { REPORTING_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
+import { PullProviders } from '../sync/visit-events.js';
 import { itemShapeIssues, loadIssues, periodBounds, type DayLoad, type PeriodKind } from './period-math.js';
 import { PeriodsService, periodView } from './periods.service.js';
 import { masterIssues } from './planning-masters.js';
@@ -80,9 +81,13 @@ export class PlansService implements OnModuleInit {
     private readonly periods: PeriodsService,
     private readonly approvals: ApprovalsService,
     private readonly customFields: CustomFieldsService,
+    private readonly pullProviders: PullProviders,
   ) {}
 
   onModuleInit(): void {
+    this.pullProviders.provide('plans', async (tx, auth, pos, upTo, take) =>
+      (await this.pullOwn(tx, auth, pos, upTo, take)).map((r) => ({ entity: 'plan', ...r })),
+    );
     this.approvals.registerCore('plan', {
       decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
     });
@@ -1064,6 +1069,59 @@ export class PlansService implements OnModuleInit {
        ORDER BY p.created_at DESC LIMIT 1`;
     if (!rows[0]) return null;
     return (await this.withPeriods(tx, [rows[0].id]))[0] ?? null;
+  }
+
+  /**
+   * Sync pull dataset `plans` (PHASE8_CONTRACT §3 / §11.7): my weekly and daily plans whose period ends no earlier
+   * than 35 days ago, ordered by the later of the plan's and its items' last change. Record = the `/mobile/plans`
+   * plan detail (items with source, state, visit link and origin); CANCELLED or deleted plans → tombstones.
+   */
+  async pullOwn(
+    tx: Tx,
+    auth: AuthContext,
+    pos: { ts: string; id: string } | null,
+    upTo: Date,
+    take: number,
+  ): Promise<{ id: string; version: number; deleted: boolean; ts: Date; record?: Record<string, unknown> }[]> {
+    const c = {
+      ...(await this.store.ctx(tx, auth, PERM.planView)),
+      visible: { scope: 'OWN' as const, actorId: auth.userId },
+    };
+    const after = pos
+      ? Prisma.sql`AND (x.ts > ${new Date(pos.ts)} OR (x.ts = ${new Date(pos.ts)} AND x.id > ${pos.id}::uuid))`
+      : Prisma.empty;
+    const rows = await tx.$queryRaw<{ id: string; ts: Date; cancelled: boolean; deleted: boolean }[]>`
+      SELECT x.id::text, x.ts, x.cancelled, x.deleted FROM (
+        SELECT p.id, GREATEST(p.updated_at, COALESCE((SELECT max(i.updated_at) FROM plan_items i WHERE i.plan_id = p.id),
+                                                      p.updated_at)) AS ts,
+               EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                        WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                          AND s ->> 'category' = 'CANCELLED') AS cancelled,
+               p.deleted_at IS NOT NULL AS deleted
+          FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.owner_user_id = ${auth.userId}::uuid AND p.kind IN ('WEEK', 'DAY')
+           AND pp.end_date >= ${c.today}::date - 35) x
+       WHERE x.ts <= ${upTo} ${after}
+       ORDER BY x.ts, x.id LIMIT ${take}`;
+    const live = rows.filter((r) => !r.cancelled && !r.deleted).map((r) => r.id);
+    const plans = new Map((await this.withPeriods(tx, live)).map((p) => [p.id, p]));
+    const out: { id: string; version: number; deleted: boolean; ts: Date; record?: Record<string, unknown> }[] = [];
+    for (const r of rows) {
+      const p = plans.get(r.id);
+      if (!p) {
+        const v = await tx.plan.findUnique({ where: { id: r.id }, select: { version: true } });
+        out.push({ id: r.id, version: v?.version ?? 0, deleted: true, ts: r.ts });
+        continue;
+      }
+      out.push({
+        id: r.id,
+        version: p.version,
+        deleted: false,
+        ts: r.ts,
+        record: await this.detailOf(tx, c, null, p),
+      });
+    }
+    return out;
   }
 
   periodBoundsFor(c: PlanCtx, kind: PeriodKind, d: IsoDay) {

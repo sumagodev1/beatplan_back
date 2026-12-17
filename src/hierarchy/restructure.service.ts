@@ -862,6 +862,16 @@ export class RestructureService {
               params: { customers: rule, count: work.customers, beats: work.beats },
             });
         }
+        // Phase 8: node-level month plans, targets and target shares of removed nodes follow the open-items rule (PARENT).
+        const planning = await movePlanningWork(tx, auth, [...removed], (id) => parentOf.get(id) ?? null, req.reason);
+        if (planning.plans || planning.targets || planning.kept)
+          impact.warnings.push({
+            code: planning.kept ? 'PLANNING_WORK_KEPT' : 'PLANNING_WORK_MOVED',
+            message: planning.kept
+              ? 'Some plans or targets of the removed nodes could not move (the parent already has them): re-allocate them'
+              : 'Plans and targets of the removed nodes move to the parent node',
+            params: { openItems: 'PARENT', ...planning },
+          });
         await tx.$executeRaw`
           UPDATE hierarchy_nodes SET deleted_at = now(), version = version + 1
            WHERE level_id = ${level.id}::uuid AND deleted_at IS NULL`;
@@ -980,4 +990,60 @@ async function moveTerritoryWork(
               ${JSON.stringify({ territoryNodeId: { from: b.old, to: b.neu }, restructure: true })}::jsonb, ${reason},
               ${auth.userId}::uuid)`;
   return { customers: customers.length, beats: beats.length };
+}
+
+/**
+ * Phase 8 (GAPS "plans, targets and open tasks in restructure impact"): node-level month plans and targets of removed
+ * nodes move to `target(node)` (the open-items rule PARENT), with history. A target whose new node already holds a live
+ * target of the same period and type, and every target share (allocation) given TO a removed node (its value returns to
+ * the parent's share), stay where they are and are counted in `kept` — the manager re-allocates them (warning
+ * PLANNING_WORK_KEPT); nothing is merged silently. People's own plans and shares follow the people, not the nodes.
+ */
+async function movePlanningWork(
+  tx: Tx,
+  auth: AuthContext,
+  nodeIds: string[],
+  target: (nodeId: string) => string | null,
+  reason: string,
+): Promise<{ plans: number; targets: number; kept: number }> {
+  const pairs = nodeIds.map((id) => [id, target(id)] as const).filter((p): p is readonly [string, string] => !!p[1]);
+  if (!nodeIds.length) return { plans: 0, targets: 0, kept: 0 };
+  const olds = pairs.map((p) => p[0]);
+  const neus = pairs.map((p) => p[1]);
+  const plans = await tx.$queryRaw<{ id: string; version: number; status: string; old: string; neu: string }[]>`
+    UPDATE plans p SET node_id = m.neu, version = p.version + 1, updated_by = ${auth.userId}::uuid, updated_at = now()
+      FROM unnest(${olds}::uuid[], ${neus}::uuid[]) AS m(old, neu)
+     WHERE p.node_id = m.old AND p.deleted_at IS NULL
+    RETURNING p.id::text, p.version, p.status, m.old::text, m.neu::text`;
+  if (plans.length)
+    await tx.$executeRaw`
+      INSERT INTO plan_versions (id, tenant_id, plan_id, version, action, status, snapshot, reason, actor_user_id)
+      SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, m.v, 'NODE_MOVED', m.s,
+             jsonb_build_object('nodeId', jsonb_build_object('from', m.old, 'to', m.neu), 'restructure', true),
+             ${reason}, ${auth.userId}::uuid
+        FROM unnest(${plans.map((p) => p.id)}::uuid[], ${plans.map((p) => p.version)}::int[],
+                    ${plans.map((p) => p.status)}::text[], ${plans.map((p) => p.old)}::text[],
+                    ${plans.map((p) => p.neu)}::text[]) AS m(id, v, s, old, neu)`;
+  const targets = await tx.$queryRaw<{ id: string; old: string; neu: string }[]>`
+    UPDATE targets t SET node_id = m.neu, version = t.version + 1, updated_by = ${auth.userId}::uuid, updated_at = now()
+      FROM unnest(${olds}::uuid[], ${neus}::uuid[]) AS m(old, neu)
+     WHERE t.node_id = m.old AND t.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM targets x WHERE x.node_id = m.neu AND x.period_id = t.period_id
+                          AND x.type_code = t.type_code AND x.deleted_at IS NULL)
+    RETURNING t.id::text, m.old::text, m.neu::text`;
+  const history = [
+    ...targets.map((t) => ({ targetId: t.id, allocationId: null as string | null, old: t.old, neu: t.neu })),
+  ];
+  if (history.length)
+    await tx.$executeRaw`
+      INSERT INTO target_history (id, tenant_id, target_id, allocation_id, action, before, after, reason, actor_user_id)
+      SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.t, m.a, 'NODE_MOVED', jsonb_build_object('nodeId', m.old),
+             jsonb_build_object('nodeId', m.neu, 'restructure', true), ${reason}, ${auth.userId}::uuid
+        FROM unnest(${history.map((x) => x.targetId)}::uuid[], ${history.map((x) => x.allocationId)}::uuid[],
+                    ${history.map((x) => x.old)}::text[], ${history.map((x) => x.neu)}::text[]) AS m(t, a, old, neu)`;
+  const [left] = await tx.$queryRaw<{ n: number }[]>`
+    SELECT ((SELECT count(*) FROM targets WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL)
+          + (SELECT count(*) FROM target_allocations WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL)
+          + (SELECT count(*) FROM plans WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL))::int AS n`;
+  return { plans: plans.length, targets: targets.length, kept: left?.n ?? 0 };
 }

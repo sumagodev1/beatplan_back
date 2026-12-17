@@ -23,6 +23,7 @@ import { EntityRecordsService } from '../entities/entity-records.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import { customerActiveSql } from '../beats/beat-records.js';
 import { runParse } from '../common/parse-worker/run-parse.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
@@ -250,6 +251,10 @@ export class CustomersService implements OnModuleInit {
       );
     }
     if (q.status) parts.push(Prisma.sql`c.status = ${q.status}`);
+    if (q.active)
+      parts.push(
+        q.active === 'true' ? customerActiveSql(Prisma.sql`c`) : Prisma.sql`NOT ${customerActiveSql(Prisma.sql`c`)}`,
+      );
     if (q.verificationStatus)
       parts.push(
         q.verificationStatus === 'NONE'

@@ -1462,20 +1462,6 @@ model PlatformJobRun {
   @@map("platform_job_runs")
 }
 
-/// TEMPORARY hierarchy level of a user (until Phase 5 node-user assignments): used for per-level user quotas. RLS.
-model InterimUserLevel {
-  id         String   @id @default(uuid()) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  userId     String   @map("user_id") @db.Uuid
-  treeKey    String   @map("tree_key")
-  levelOrder Int      @map("level_order")
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-
-  @@unique([tenantId, userId, treeKey])
-  @@index([tenantId, treeKey, levelOrder])
-  @@map("interim_user_levels")
-}
-
 /// Daily usage per organization (usage-metering job; C.2 #6 billable active users). RLS + platform_access.
 model UsageDaily {
   id                String   @id @default(uuid()) @db.Uuid
