@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { RequestContext } from '../common/context/request-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import { Prisma, type Customer } from '../generated/prisma/client.js';
@@ -550,6 +551,21 @@ export class CustomerImportHandler implements ImportHandler<State> {
         result.set(r.rowNo, { rowNo: r.rowNo, status: 'UNCHANGED', entityId: id });
         continue;
       }
+      // Security SEC2-M1: an import may switch a customer between active and inactive (which cancels open visits) only
+      // with customer.record.deactivate covering that customer — the same rule as the deactivate / activate API.
+      if (
+        patch.status !== undefined &&
+        patch.status !== null &&
+        this.writer.isActiveStatus(w, before.status) !== this.writer.isActiveStatus(w, patch.status) &&
+        !(await this.mayDeactivate(ctx, id))
+      ) {
+        result.set(r.rowNo, {
+          rowNo: r.rowNo,
+          status: 'FAILED',
+          errors: [err('status', 'FORBIDDEN', 'You may not activate or deactivate this customer')],
+        });
+        continue;
+      }
       const sp = `cust_upd${j++}`;
       await tx.$executeRawUnsafe(`SAVEPOINT ${sp}`);
       try {
@@ -581,6 +597,12 @@ export class CustomerImportHandler implements ImportHandler<State> {
       }
     }
     return norms.map(({ r }) => result.get(r.rowNo)).filter((x): x is AppliedRow => !!x);
+  }
+
+  /** The uploader holds customer.record.deactivate and the customer is inside that permission's scope (SEC2-M1). */
+  private async mayDeactivate(ctx: ImportCtx, customerId: string): Promise<boolean> {
+    if (!RequestContext.get()?.scopes?.has(PERM.customerDeactivate)) return false;
+    return this.scope.isCustomerVisible(ctx.tx, this.scope.visible(ctx.actor, PERM.customerDeactivate), customerId);
   }
 
   /** Duplicate messages name a candidate only inside the uploader's scope; rows of this file are the uploader's. */
