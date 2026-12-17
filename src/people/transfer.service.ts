@@ -1,6 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
+import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, startOfDayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
@@ -232,7 +233,12 @@ export class TransferService {
     return this.hierarchy.run(auth, async (ctx) => {
       await this.person(ctx, userId, PERM.employeeView);
       const rows = await roleHistoryOf(ctx.tx, userId);
-      const ids = [...new Set(rows.flatMap((r) => [r.actorUserId, r.endedByUserId]).filter((x): x is string => !!x))];
+      // Security SEC2-L1: who changed the role and the HR free text are for role / employee administrators only
+      const held = RequestContext.get()?.scopes;
+      const detail = !!held && (held.has(PERM.roleView) || held.has(PERM.employeeEdit));
+      const ids = detail
+        ? [...new Set(rows.flatMap((r) => [r.actorUserId, r.endedByUserId]).filter((x): x is string => !!x))]
+        : [];
       const names = new Map(
         (await ctx.tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((u) => [
           u.id,
@@ -248,11 +254,11 @@ export class TransferService {
         validFrom: r.validFrom.toISOString(),
         validTo: r.validTo ? r.validTo.toISOString() : null,
         source: r.source,
-        reason: r.reason,
-        actor: ref(r.actorUserId),
+        reason: detail ? r.reason : null,
+        actor: detail ? ref(r.actorUserId) : null,
         endedSource: r.endedSource,
-        endedReason: r.endedReason,
-        endedBy: ref(r.endedByUserId),
+        endedReason: detail ? r.endedReason : null,
+        endedBy: detail ? ref(r.endedByUserId) : null,
       }));
     });
   }
@@ -681,15 +687,17 @@ export class TransferService {
             });
             for (const teamId of new Set(ms.map((m) => m.teamId)))
               await this.teams.applyMembers(tx, auth, teamId, [], [userId], from);
-            // P7-B1: every role grant ends with the last working day (the dated history; user_roles stay)
-            await endRoleGrants(tx, userId, startOfDayIn(addDays(last, 1), ctx.tenant.timezone), {
-              actorUserId: auth.userId,
-              reason: input.reason,
-            });
           }
           await keepRoleManagers(tx, auth.userId, () =>
             tx.user.update({ where: { id: userId }, data: { status: to, version: { increment: 1 } } }),
           );
+          // P7-B1: every role grant ends with the last working day (the dated history; user_roles stay). After the
+          // status change: the database function closes periods of EXITED people only (SEC2-L2).
+          if (input.kind === 'EXIT')
+            await endRoleGrants(tx, userId, startOfDayIn(addDays(last, 1), ctx.tenant.timezone), {
+              actorUserId: auth.userId,
+              reason: input.reason,
+            });
           await tx.employeeStatusHistory.create({
             data: {
               tenantId: auth.tenantId,

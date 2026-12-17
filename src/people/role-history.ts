@@ -19,7 +19,9 @@ export async function roleChangeContext(
 
 /**
  * Exit (P7-B1): every open grant of the person ends at `at` (the end of the last working day); the user_roles rows stay
- * (an EXITED account signs in nowhere) so the history is the only dated record. Returns the number of periods closed.
+ * (an EXITED account signs in nowhere) so the history is the only dated record. Security SEC2-L2: the API role cannot
+ * write the history table; the periods are closed by the SECURITY DEFINER function `role_assignment_history_end`,
+ * which accepts only a person already EXITED in the transaction's organization. Returns the number of periods closed.
  */
 export async function endRoleGrants(
   tx: Tx,
@@ -27,11 +29,9 @@ export async function endRoleGrants(
   at: Date,
   c: { actorUserId: string | null; reason: string | null },
 ): Promise<number> {
-  return tx.$executeRaw`
-    UPDATE role_assignment_history
-       SET valid_to = greatest(valid_from, ${at}), ended_source = 'EXIT', ended_reason = ${c.reason},
-           ended_by_user_id = ${c.actorUserId}::uuid
-     WHERE user_id = ${userId}::uuid AND valid_to IS NULL`;
+  const [row] = await tx.$queryRaw<{ n: number }[]>`
+    SELECT role_assignment_history_end(${userId}::uuid, ${at}::timestamptz, ${c.actorUserId}::uuid, ${c.reason}) AS n`;
+  return Number(row?.n ?? 0);
 }
 
 export type RoleGrantRow = {

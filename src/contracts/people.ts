@@ -429,6 +429,10 @@ export const RoleAssignmentHistoryEntry = z
     validTo: z.string().nullable(),
     /** USER_ROLES | USER_CREATE | IMPORT | ROLE_REASSIGN | ONBOARDING | BACKFILL | SYSTEM */
     source: z.string(),
+    /**
+     * Who changed the role and why (`reason`, `actor`, `endedReason`, `endedBy`): only for callers holding
+     * role.record.view or employee.record.edit — null for everyone else (security SEC2-L1)
+     */
     reason: z.string().nullable(),
     actor: Ref.nullable(),
     /** USER_ROLES | ROLE_REASSIGN | EXIT | SYSTEM (null while held) */

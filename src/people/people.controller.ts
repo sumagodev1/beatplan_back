@@ -247,7 +247,9 @@ export class PeopleController {
   @Get('employees/:id/role-history')
   @RequirePermissions(PERM.employeeView)
   @ApiOperation({
-    summary: 'Dated role grants of the person (who gave / took away each role, when, why), newest first',
+    summary:
+      'Dated role grants of the person, newest first; who gave / took away each role and why only with ' +
+      'role.record.view or employee.record.edit (else null)',
   })
   @ApiEnvelope('EmployeeRoleHistory')
   roleHistory(@Auth() auth: AuthContext, @Param('id') id: string) {
