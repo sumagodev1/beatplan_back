@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SetMetadata } from '@nestjs/common';
+import { normalizeIp } from '@nestjs/throttler';
 
 export const IS_PUBLIC = 'beatplan:isPublic';
 export const SKIP_DEVICE = 'beatplan:skipDevice';
@@ -32,6 +33,16 @@ export type ThrottleClass = 'auth' | 'refresh' | 'probe' | 'lookup';
  * Throttle class on top of the global default: `auth` (AUTH_RATE_LIMIT_* per IP + org + identifier, plus the
  * AUTH_IP_RATE_LIMIT_MAX per-IP ceiling) for unauthenticated login / OTP / password endpoints, `refresh` (REFRESH_RATE_LIMIT_*, looser) for token refresh. Limits are validated config.
  */
+/**
+ * Client address of a custom throttle key, normalized like the throttler's default tracker (security SEC2-M3): IPv6
+ * grouped by its /64 subnet (one host cannot rotate through its own subnet), IPv4-mapped IPv6 as IPv4.
+ */
+export function trackerIp(req: Record<string, unknown>): string {
+  return typeof req.ip === 'string' && req.ip ? normalizeIp(req.ip, 64) : 'unknown';
+}
+/** Longest organization code / e-mail domain part of a throttle key (SEC2-M3: bounded keys). */
+export const TRACKER_PART_MAX = 64;
+
 export const AuthThrottle = () => SetMetadata(THROTTLE_CLASS, 'auth' satisfies ThrottleClass);
 
 /**
@@ -40,7 +51,7 @@ export const AuthThrottle = () => SetMetadata(THROTTLE_CLASS, 'auth' satisfies T
  * an identifier (logout, discover by domain) share the per-IP bucket `ip||`.
  */
 export function authAttemptTracker(req: Record<string, unknown>): string {
-  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const ip = trackerIp(req);
   const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const org = str(b.orgCode).toUpperCase();
@@ -49,16 +60,21 @@ export function authAttemptTracker(req: Record<string, unknown>): string {
 }
 /**
  * Organization lookup before sign-in (/auth/discover, 2026-12-17): its own bucket per IP + organization code (or e-mail
- * domain), ORG_LOOKUP_RATE_LIMIT_* — never the `auth` / `authIp` buckets of password / OTP sign-in.
+ * domain), ORG_LOOKUP_RATE_LIMIT_* — never the `auth` / `authIp` buckets of password / OTP sign-in — under a per-IP
+ * ceiling over all lookups (`lookupIp`, ORG_LOOKUP_IP_RATE_LIMIT_MAX; security SEC2-M3: no enumeration of codes by
+ * rotating them).
  */
 export const LookupThrottle = () => SetMetadata(THROTTLE_CLASS, 'lookup' satisfies ThrottleClass);
-/** Tracker of the `lookup` throttle: IP + organization code (upper case) or the e-mail domain (lower case). */
+/**
+ * Tracker of the `lookup` throttle: IP (IPv6 /64) + organization code (upper case) or the e-mail domain (lower case),
+ * each cut to {@link TRACKER_PART_MAX} characters.
+ */
 export function orgLookupTracker(req: Record<string, unknown>): string {
-  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const ip = trackerIp(req);
   const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const org = str(b.orgCode).toUpperCase();
-  const domain = org ? '' : (str(b.email).split('@')[1] ?? '').toLowerCase();
+  const org = str(b.orgCode).slice(0, TRACKER_PART_MAX).toUpperCase();
+  const domain = org ? '' : (str(b.email).split('@')[1] ?? '').slice(0, TRACKER_PART_MAX).toLowerCase();
   return `${ip}|${org || `@${domain}`}`;
 }
 export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satisfies ThrottleClass);
@@ -69,7 +85,7 @@ export const RefreshThrottle = () => SetMetadata(THROTTLE_CLASS, 'refresh' satis
 export const ProbeThrottle = () => SetMetadata(THROTTLE_CLASS, 'probe' satisfies ThrottleClass);
 /** Tracker of the `probe` throttle: IP + a hash of the bearer token (one session's probes). */
 export function probeTracker(req: Record<string, unknown>): string {
-  const ip = typeof req.ip === 'string' ? req.ip : 'unknown';
+  const ip = trackerIp(req);
   const h = (req.headers ?? {}) as Record<string, unknown>;
   const auth = typeof h.authorization === 'string' ? h.authorization : '';
   return `${ip}|${createHash('sha256').update(auth).digest('base64url').slice(0, 22)}`;

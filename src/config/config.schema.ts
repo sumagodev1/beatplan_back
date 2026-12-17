@@ -116,6 +116,8 @@ export const ConfigSchema = z
      */
     ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     ORG_LOOKUP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+    /** Per-IP ceiling over all organization lookups in the same TTL, whatever the code / domain (SEC2-M3). */
+    ORG_LOOKUP_IP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
     /** Looser per-IP limit for /auth/refresh and /platform/auth/refresh (many users behind one NAT refresh often). */
     REFRESH_RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
     REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),

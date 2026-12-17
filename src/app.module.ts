@@ -94,6 +94,13 @@ import { PermissionGuard } from './rbac/permission.guard.js';
             getTracker: authAttemptTracker,
           },
           {
+            // Per-IP ceiling over all organization lookups (checked first; default tracker = IPv6 /64), SEC2-M3
+            name: 'lookupIp',
+            ttl: c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS * 1000,
+            limit: c.ORG_LOOKUP_IP_RATE_LIMIT_MAX,
+            skipIf: only('lookup'),
+          },
+          {
             // Organization lookup (/auth/discover): per IP + org code, never the sign-in buckets
             name: 'lookup',
             ttl: c.ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS * 1000,
