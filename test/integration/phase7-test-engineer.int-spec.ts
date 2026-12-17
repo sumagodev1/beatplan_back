@@ -540,7 +540,7 @@ describeDb('Phase 7 test-engineer gaps', () => {
     }
     expect(crossed).toEqual([]);
     // correction/resolve: B gets the same answer for A's employee as for an id that exists nowhere (no oracle);
-    // the status itself is BUG TE7-2 below
+    // the status itself is TE7-2 below
     const cr = (id: string) => call('post', `/employees/${id}/correction/resolve`, adminB, { resolution: 'x', reason: 'x' });
     expect((await cr(A.userId)).status).toBe((await cr(randomUUID())).status);
 
@@ -563,11 +563,9 @@ describeDb('Phase 7 test-engineer gaps', () => {
     expect(hols.map((x: { name: string }) => x.name)).toEqual(['A Day']);
   });
 
-  // BUG TE7-2 (open, low): POST /admin/employees/:id/correction/resolve with an unknown / other-organization id answers
-  // 409 INVALID_TRANSITION instead of 404 NOT_FOUND for an ORG-scope caller: ScopeService.isVisible returns true for
-  // ORG without checking that the user exists (src/rbac/scope.service.ts:139), then employees.service.ts:633 throws
-  // "no open correction request". Remove `.fails` once fixed.
-  it.fails('BUG TE7-2: correction/resolve on an unknown or other-organization employee is 404', async () => {
+  // TE7-2 (fixed): ORG-scope ScopeService.isVisible checks that the user exists in the organization, so
+  // correction/resolve with an unknown / other-organization id is 404 (was 409 INVALID_TRANSITION).
+  it('TE7-2: correction/resolve on an unknown or other-organization employee is 404', async () => {
     const r1 = await call('post', `/employees/${randomUUID()}/correction/resolve`, admin, { resolution: 'x', reason: 'x' });
     expect(r1.status).toBe(404);
     const r2 = await call('post', `/employees/${A.userId}/correction/resolve`, adminB, { resolution: 'x', reason: 'x' });
@@ -732,11 +730,9 @@ describeDb('Phase 7 test-engineer gaps', () => {
     expect(ended.version).toBe(a.version + 1);
   });
 
-  // BUG TE7-1 (open): src/beats/beats.service.ts unassign() only treats `effectiveTo < today` as ENDED, so a cancelled
-  // future assignment (effectiveTo = effectiveFrom − 1 ≥ today) can be "ended" again: 200, beat version bumped and a
-  // second UNASSIGNED history row. Contract §11.6: already ended → 409 details.reason = 'ENDED'.
-  // `it.fails` keeps the suite green while the bug is open; remove `.fails` once fixed (the test then passes).
-  it.fails('BUG TE7-1: ending an already cancelled (not-started) beat assignment again is 409 ENDED, no new history', async () => {
+  // TE7-1 (fixed): a cancelled future assignment (effectiveTo = effectiveFrom − 1) counts as ended, so ending it again
+  // is 409 details.reason = 'ENDED' (contract §11.6): no version bump, no second UNASSIGNED history row.
+  it('TE7-1: ending an already cancelled (not-started) beat assignment again is 409 ENDED, no new history', async () => {
     const beat = (await send('post', '/beats', { name: 'Cancel twice', reason: 'x' }).expect(200)).body.data;
     const a = (
       await send('post', `/beats/${beat.id}/assignments`, {

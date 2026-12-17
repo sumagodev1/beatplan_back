@@ -830,7 +830,8 @@ export class BeatsService implements OnModuleInit {
       if (!a) throw new AppError('NOT_FOUND', 'Assignment not found');
       const from = dateToDay(a.effectiveFrom);
       const curEnd = day(a.effectiveTo);
-      if (curEnd !== null && curEnd < c.today)
+      // Ended = its end is in the past, or it was cancelled before it started (end = start − 1, TE7-1)
+      if (curEnd !== null && (curEnd < c.today || curEnd < from))
         throw new AppError('CONFLICT', 'This assignment has already ended', { reason: 'ENDED' });
       const wanted = body.effectiveTo ?? c.today;
       if (wanted < addDays(c.today, -1))
