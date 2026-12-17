@@ -360,7 +360,7 @@ export class UsageMeteringJob implements ScheduledJob {
   async measure(tenant: Tenant, day: IsoDay) {
     const tz = tenant.timezone;
     const pointInTime = day >= addDays(todayIn(tz), -1);
-    const modules = pointInTime ? await this.entitlements.enabledModules(tenant) : null;
+    const modules = pointInTime ? await this.entitlements.subscriptionModules(tenant) : null;
     const next = addDays(day, 1);
     await this.prisma.withTenant(tenant.id, async (tx) => {
       const sub = await tx.tenantSubscription.findFirst({
