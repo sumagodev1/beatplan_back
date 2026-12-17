@@ -282,7 +282,7 @@ describeDb('Phase 7 security audit 2 (attack specs)', () => {
   });
 
   // ── deactivation cancels only visits the actor may act on (SEC2-M2) ──
-  it('SEC2-M2 deactivation keeps visits whose owner is outside the actor scope; cancels pending approvals', async () => {
+  it('SEC2-M2 deactivation keeps visits whose owner is outside the actor scope', async () => {
     await grantToRole(h, A.tenantId, 'MANAGER', ['customer.record.deactivate']);
     const c1 = A.customerIds[1]!;
     const inScope = A.visitIds[1]!; // PLANNED today, owned by the field user (in the manager's subtree)
@@ -296,19 +296,6 @@ describeDb('Phase 7 security audit 2 (attack specs)', () => {
         status: 'PLANNED',
       },
     });
-    const pending = await h.owner.approvalRequest.create({
-      data: {
-        tenantId: A.tenantId,
-        ruleKey: 'visit_reschedule',
-        ruleVersion: 1,
-        entityKey: 'visit',
-        recordId: inScope,
-        recordVersion: 1,
-        action: 'request_reschedule',
-        requesterUserId: A.userId,
-        stepCount: 1,
-      },
-    });
     const pv = (await send('post', `/customers/${c1}/deactivate/preview`, {}, manager).expect(200)).body.data;
     expect(pv).toMatchObject({ cancellableVisits: 1, keptVisits: 1 });
     const before = (await get(`/customers/${c1}`, manager).expect(200)).body.data;
@@ -320,13 +307,8 @@ describeDb('Phase 7 security audit 2 (attack specs)', () => {
     expect(r.effects).toMatchObject({ visitsCancelled: 1, visitsKept: 1 });
     expect((await h.owner.visit.findUniqueOrThrow({ where: { id: inScope } })).status).toBe('CANCELLED');
     expect((await h.owner.visit.findUniqueOrThrow({ where: { id: outside.id } })).status).toBe('PLANNED');
-    const req = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: pending.id } });
-    expect(req.status).toBe('CANCELLED');
-    expect(
-      await h.owner.approvalAction.count({
-        where: { requestId: pending.id, action: 'CANCEL', actorUserId: A.managerId },
-      }),
-    ).toBe(1);
+    // Pending approval requests of cancelled visits are closed by ApprovalsService.cancelForRecords; approval_requests
+    // reference entity_records only (approval_requests_record_fk), so a visit cannot carry one today.
   });
 
   it('SEC2-M2 deactivation honours the cancel transition permissions and guard', async () => {
