@@ -96,10 +96,12 @@ export async function beatsOfUser(
        AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1
        ${exact ? Prisma.sql`AND ba.effective_from <= ${day}::date AND tm.effective_from <= ${day}::date` : Prisma.empty}
      ORDER BY 2`;
+  // P7-S2: inactive customers (customer_status metadata.active ≠ true) drop out of future work: not in the record
   const members = await tx.$queryRaw<{ beat_id: string; customer_id: string; sequence: number }[]>`
     SELECT bc.beat_id::text, bc.customer_id::text, bc.sequence FROM beat_customers bc
       JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL
-     WHERE bc.beat_id = ANY(${ids}::uuid[]) ORDER BY bc.beat_id, bc.sequence`;
+     WHERE bc.beat_id = ANY(${ids}::uuid[]) AND ${customerActiveSql(Prisma.sql`c`)}
+     ORDER BY bc.beat_id, bc.sequence`;
   // Review M8: every period (direct and through teams) merged into covering windows — a direct assignment until the
   // 10th followed by a team one from the 11th is ONE window; `assignment` is the window running on `day` (else the
   // next one), `assignments` lists them all.
@@ -156,6 +158,16 @@ export async function beatsOfUser(
       },
     };
   });
+}
+
+/**
+ * SQL predicate "customer `alias` has a status that counts as active" (customer_status metadata.active — data; P7-S2).
+ */
+export function customerActiveSql(alias: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM master_values sv JOIN master_lists sl ON sl.id = sv.list_id
+     WHERE sl.key = 'customer_status' AND sl.deleted_at IS NULL AND sv.deleted_at IS NULL
+       AND sv.code = ${alias}.status AND sv.metadata ->> 'active' = 'true')`;
 }
 
 /**

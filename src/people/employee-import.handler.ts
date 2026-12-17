@@ -368,7 +368,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
         ...(n.calendarId ? { calendarId: n.calendarId } : {}),
         reason: 'Employee import',
       },
-      { actor: s.actor, listCache: s.lists },
+      { actor: s.actor, listCache: s.lists, roleSource: 'IMPORT' },
     );
     s.mobiles.set(n.mobile, n.code.toLowerCase());
     return { status: 'CREATED', entityId: user.id };

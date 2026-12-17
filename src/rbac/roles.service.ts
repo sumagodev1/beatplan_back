@@ -34,6 +34,7 @@ import { PermissionsService } from './permissions.service.js';
 import { RolePolicyReader } from './role-policy.reader.js';
 import { keepRoleManagers } from './role-managers.js';
 import type { RevokeTarget } from './revocation.js';
+import { roleChangeContext } from '../people/role-history.js';
 
 type Ctx = { cat: Catalogue; modules: ReadonlySet<string> };
 
@@ -612,6 +613,8 @@ export class RolesService {
       // Reassignment + deactivation must leave someone (and the actor, if they had it) able to manage roles.
       const updated = await keepRoleManagers(tx, auth.userId, async () => {
         if (target) {
+          // P7-B1: the dated role history records the move (trigger on user_roles) with this actor / reason
+          await roleChangeContext(tx, { actorUserId: auth.userId, reason: input.reason, source: 'ROLE_REASSIGN' });
           // Set-based move (no per-holder list in memory): holders get the target role, then lose this one.
           await tx.$executeRaw`
             INSERT INTO user_roles (id, tenant_id, user_id, role_id, created_at)

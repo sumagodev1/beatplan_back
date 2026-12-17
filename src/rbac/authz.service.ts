@@ -72,8 +72,13 @@ export class AuthzService {
    */
   async modules(tenant: TenantRef): Promise<{ plan: ReadonlySet<string>; active: ReadonlySet<string>; on: boolean }> {
     const s = await this.entitlements.snapshot(tenant);
-    const plan = new Set(enabledModules(s.entitlements));
-    return { plan, active: s.subscriptionActive ? plan : new Set(), on: s.subscriptionActive };
+    // P7-B2: channels follow the subscription's modules (an organization switching a module off never forces a role
+    // reconfirmation); permissions follow the modules in effect (subscription minus the organization's switches).
+    const plan = new Set(
+      enabledModules({ ...s.entitlements, modules: s.subscriptionModules ?? s.entitlements.modules }),
+    );
+    const active = new Set(enabledModules(s.entitlements));
+    return { plan, active: s.subscriptionActive ? active : new Set(), on: s.subscriptionActive };
   }
 
   /** Cached effective authorization (request path). `userVersion` comes from the user row the guard already read. */

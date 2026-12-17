@@ -114,17 +114,40 @@ export const FEATURE_CATALOGUE: {
   unit?: string;
   /** MODULE: stored-record metric telling the module holds data (downgrade preflight) */
   usageMetric?: 'visits' | 'attendance' | 'customers';
+  /** MODULE: policy sections that are this module's settings on the organization's module settings screen (OA-25) */
+  policySections?: string[];
 }[] = [
-  { key: 'beat_planning', kind: 'MODULE', category: 'CORE', en: 'Beat planning', usageMetric: 'visits' },
-  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits' },
-  { key: 'attendance', kind: 'MODULE', category: 'CORE', en: 'Attendance', usageMetric: 'attendance' },
-  { key: 'customers', kind: 'MODULE', category: 'CORE', en: 'Customers', usageMetric: 'customers' },
-  { key: 'gps_tracking', kind: 'MODULE', category: 'CORE', en: 'GPS tracking' },
+  {
+    key: 'beat_planning',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Beat planning',
+    usageMetric: 'visits',
+    policySections: ['beat'],
+  },
+  { key: 'visits', kind: 'MODULE', category: 'CORE', en: 'Visits', usageMetric: 'visits', policySections: ['visit'] },
+  {
+    key: 'attendance',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Attendance',
+    usageMetric: 'attendance',
+    policySections: ['attendance'],
+  },
+  {
+    key: 'customers',
+    kind: 'MODULE',
+    category: 'CORE',
+    en: 'Customers',
+    usageMetric: 'customers',
+    policySections: ['customer'],
+  },
+  { key: 'gps_tracking', kind: 'MODULE', category: 'CORE', en: 'GPS tracking', policySections: ['gps'] },
   { key: 'targets', kind: 'MODULE', category: 'CORE', en: 'Targets' },
   { key: 'tasks', kind: 'MODULE', category: 'CORE', en: 'Tasks' },
   { key: 'expenses', kind: 'MODULE', category: 'CORE', en: 'Expenses & claims' },
   { key: 'approvals', kind: 'MODULE', category: 'CORE', en: 'Approvals' },
-  { key: 'notifications', kind: 'MODULE', category: 'CORE', en: 'Notifications' },
+  { key: 'notifications', kind: 'MODULE', category: 'CORE', en: 'Notifications', policySections: ['notification'] },
   { key: 'reports', kind: 'MODULE', category: 'CORE', en: 'Reports' },
   { key: 'report_builder', kind: 'MODULE', category: 'CORE', en: 'Report builder' },
   { key: 'integrations', kind: 'MODULE', category: 'CORE', en: 'Integrations hub (webhooks / API)' },
@@ -372,6 +395,12 @@ export async function seedPlatformCatalogue(prisma: PrismaClient) {
       await prisma.featureCatalogue.updateMany({
         where: { key: f.key, usageMetric: null },
         data: { usageMetric: f.usageMetric },
+      });
+    }
+    if (f.policySections?.length) {
+      await prisma.featureCatalogue.updateMany({
+        where: { key: f.key, policySections: { isEmpty: true } },
+        data: { policySections: f.policySections },
       });
     }
   }

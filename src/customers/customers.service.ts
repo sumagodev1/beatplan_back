@@ -1,12 +1,14 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
+import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import type { IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type {
   CustomerCreateRequest,
   CustomerExportQuery,
+  CustomerNoteCreateRequest,
   CustomerReassignRequest,
   CustomerRow as CustomerRowT,
   CustomersQuery,
@@ -32,6 +34,7 @@ import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import {
   CustomerWriter,
   type ContactInput,
+  type CustomerStatusListener,
   type CustomerFields,
   type WriteSource,
   type WriterContext,
@@ -40,6 +43,7 @@ import {
 type In<T extends z.ZodType> = z.output<T>;
 type Impact = {
   futureVisits: number;
+  cancellableVisits: number;
   planItems: number;
   beats: number;
   customers: number;
@@ -115,6 +119,10 @@ export class CustomersService implements OnModuleInit {
   }
   registerBeats(p: CustomerBeatsProvider) {
     this.beatsProvider = p;
+  }
+  /** Told when customers become inactive / active again (P7-S2); returns how many of its records changed. */
+  registerStatusListener(l: CustomerStatusListener) {
+    this.writer.onStatusChange(l);
   }
 
   private ctx(tx: Tx, auth: AuthContext, perm: string, source: WriteSource = 'WEB', visible?: Visible) {
@@ -354,6 +362,7 @@ export class CustomersService implements OnModuleInit {
       : [{ n: 0n }];
     const out: Impact = {
       futureVisits: Number(visits?.n ?? 0),
+      cancellableVisits: (await this.writer.cancelPlan(tx, ids, today)).cancel.length,
       planItems: 0,
       beats: 0,
       customers: ids.length,
@@ -395,7 +404,75 @@ export class CustomersService implements OnModuleInit {
         { reason: body.reason, action: active ? 'ACTIVATED' : 'DEACTIVATED' },
       );
       if (!after) throw conflict(before.version + 1);
-      return this.detailOf(tx, ctx, after);
+      return {
+        ...(await this.detailOf(tx, ctx, after)),
+        effects: ctx.effects ?? { visitsCancelled: 0, visitsKept: 0, beatsUpdated: 0 },
+      };
+    });
+  }
+
+  // ───────────────────────────── notes (P7-S5) ─────────────────────────────
+
+  private async noteViews(
+    tx: Tx,
+    rows: { id: string; customerId: string; text: string; authorUserId: string; createdAt: Date }[],
+  ) {
+    const users = new Map(
+      (
+        await tx.user.findMany({
+          where: { id: { in: [...new Set(rows.map((r) => r.authorUserId))] } },
+          select: { id: true, name: true },
+        })
+      ).map((u) => [u.id, u.name]),
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      customerId: r.customerId,
+      text: r.text,
+      author: { id: r.authorUserId, name: users.get(r.authorUserId) ?? '' },
+      createdAt: r.createdAt.toISOString(),
+    }));
+  }
+
+  /** Notes of a customer the caller can see (customer.record.view scope), newest first. */
+  async notes(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await this.load(tx, auth, id, PERM.customerView);
+      const rows = await tx.customerNote.findMany({
+        where: { customerId: id },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 500,
+      });
+      return this.noteViews(tx, rows);
+    });
+  }
+
+  /**
+   * Adds a note (append-only): the customer must be visible (view scope) AND inside the scope of the permission used —
+   * customer.note.create, else customer.record.edit. Audited.
+   */
+  async addNote(auth: AuthContext, id: string, body: In<typeof CustomerNoteCreateRequest>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await this.load(tx, auth, id, PERM.customerView);
+      const held = RequestContext.get()?.scopes;
+      const perm = held?.has(PERM.customerNoteCreate) ? PERM.customerNoteCreate : PERM.customerEdit;
+      if (!(await this.scope.isCustomerVisible(tx, this.scope.visible(auth, perm), id)))
+        throw new AppError('FORBIDDEN', 'This customer is outside your data scope', {
+          permission: perm,
+          reason: 'OUT_OF_SCOPE',
+        });
+      const note = await tx.customerNote.create({
+        data: { tenantId: auth.tenantId, customerId: id, authorUserId: auth.userId, text: body.text },
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'customer.note_added',
+        entity: 'customer',
+        entityId: id,
+        after: { noteId: note.id, length: body.text.length },
+      });
+      return (await this.noteViews(tx, [note]))[0]!;
     });
   }
 
@@ -507,6 +584,12 @@ export class CustomersService implements OnModuleInit {
         tx.customerHistory.findMany({ where: { customerId: id }, orderBy: { createdAt: 'desc' }, take: 50 }),
         tx.entityRelation.findMany({ where: { toId: id, target: 'customer', deletedAt: null }, take: 200 }),
       ]);
+      const noteRows = await tx.customerNote.findMany({
+        where: { customerId: id },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 20,
+      });
+      const notes = await this.noteViews(tx, noteRows);
       const userIds = new Set<string>();
       [...recent, ...upcoming].forEach((v) => userIds.add(v.userId));
       assignments.forEach((a) => a.userId && userIds.add(a.userId));
@@ -562,6 +645,14 @@ export class CustomersService implements OnModuleInit {
           actorName: uname.get(v.userId) ?? null,
           detail: v.outcome ?? v.notes,
         })),
+        ...notes.map((n) => ({
+          id: `n:${n.id}`,
+          at: n.createdAt,
+          kind: 'NOTE' as const,
+          title: 'NOTE',
+          actorName: n.author.name,
+          detail: n.text,
+        })),
       ]
         .sort((a, b) => b.at.localeCompare(a.at))
         .slice(0, 50);
@@ -582,6 +673,7 @@ export class CustomersService implements OnModuleInit {
           validTo: iso(a.validTo),
           reason: a.reason,
         })),
+        notes,
         timeline,
         modules: { orders: false, collections: false },
       };

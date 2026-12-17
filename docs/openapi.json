@@ -8713,6 +8713,193 @@
         ]
       }
     },
+    "/api/v1/admin/org-settings/next-codes": {
+      "get": {
+        "operationId": "OrgSetupController_nextCodes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OrgNextCodes"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Next employee / customer / beat codes from the saved patterns (preview, nothing used)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/modules": {
+      "get": {
+        "operationId": "OrgSetupController_modules",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OrgModules"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Modules of the catalogue with the subscription flag, the organization switch, the effect and the module-specific settings (organization policy of the module sections)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/modules/{key}": {
+      "patch": {
+        "operationId": "OrgSetupController_updateModule",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrgModuleUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OrgModule"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Switch a module of the subscription on / off (data kept; audit with reason; bumps config_version) and / or change its settings (+ org.policy.manage). 403 MODULE_NOT_ENABLED outside the subscription; 409 VERSION_CONFLICT",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/org-profile": {
       "get": {
         "operationId": "OrgSetupController_profile",
@@ -11668,6 +11855,71 @@
           }
         ],
         "summary": "Reporting position, territories, team and manager of the person on a given day (past reads)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/employees/{id}/role-history": {
+      "get": {
+        "operationId": "PeopleController_roleHistory",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/EmployeeRoleHistory"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Dated role grants of the person (who gave / took away each role, when, why), newest first",
         "tags": [
           "admin"
         ]
@@ -20584,6 +20836,144 @@
         ]
       }
     },
+    "/api/v1/admin/customers/{id}/notes": {
+      "get": {
+        "operationId": "CustomersController_notes",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CustomerNotes"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Customer notes (append-only), newest first",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "CustomersController_addNote",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerNoteCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CustomerNote"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add a note (customer.note.create or customer.record.edit, customer inside that scope)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/customers/{id}/deactivate": {
       "post": {
         "operationId": "CustomersController_deactivate",
@@ -20627,7 +21017,7 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/CustomerDetail"
+                      "$ref": "#/components/schemas/CustomerStatusResult"
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -20653,7 +21043,7 @@
             "bearer": []
           }
         ],
-        "summary": "Deactivate (history kept; drops out of beats / plans / duplicate checks)",
+        "summary": "Deactivate (history kept; open planned visits closed through the visit workflow cancel action; left out of beat records / plans / duplicate checks)",
         "tags": [
           "admin"
         ]
@@ -20702,7 +21092,7 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/CustomerDetail"
+                      "$ref": "#/components/schemas/CustomerStatusResult"
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -26689,6 +27079,39 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "roleId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "validFrom": {
+                  "type": "string"
+                },
+                "validTo": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "roleId",
+                "key",
+                "name",
+                "validFrom",
+                "validTo"
+              ]
+            }
           }
         },
         "required": [
@@ -26697,8 +27120,108 @@
           "reporting",
           "territories",
           "team",
-          "managerUserId"
+          "managerUserId",
+          "roles"
         ]
+      },
+      "RoleAssignmentHistoryEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "roleId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "validFrom": {
+            "type": "string"
+          },
+          "validTo": {
+            "nullable": true,
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actor": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "endedSource": {
+            "nullable": true,
+            "type": "string"
+          },
+          "endedReason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "endedBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "roleId",
+          "key",
+          "name",
+          "validFrom",
+          "validTo",
+          "source",
+          "reason",
+          "actor",
+          "endedSource",
+          "endedReason",
+          "endedBy"
+        ]
+      },
+      "EmployeeRoleHistory": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/RoleAssignmentHistoryEntry"
+        }
       },
       "HierarchyLevelSettings": {
         "type": "object",
@@ -32761,6 +33284,237 @@
           "reason"
         ],
         "additionalProperties": false
+      },
+      "OrgModule": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": "string"
+          },
+          "inSubscription": {
+            "type": "boolean"
+          },
+          "orgEnabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updatedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updatedBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "sections": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "section": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "min": {
+                      "nullable": true,
+                      "type": "number"
+                    },
+                    "max": {
+                      "nullable": true,
+                      "type": "number"
+                    },
+                    "integer": {
+                      "type": "boolean"
+                    },
+                    "unit": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "default": {},
+                    "labels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "section",
+                    "kind",
+                    "options",
+                    "min",
+                    "max",
+                    "integer",
+                    "unit",
+                    "default",
+                    "labels"
+                  ]
+                }
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              }
+            },
+            "required": [
+              "sections",
+              "fields",
+              "values"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "labels",
+          "category",
+          "inSubscription",
+          "orgEnabled",
+          "enabled",
+          "version",
+          "reason",
+          "updatedAt",
+          "updatedBy",
+          "settings"
+        ]
+      },
+      "OrgModules": {
+        "type": "object",
+        "properties": {
+          "subscriptionActive": {
+            "type": "boolean"
+          },
+          "policyVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgModule"
+            }
+          }
+        },
+        "required": [
+          "subscriptionActive",
+          "policyVersion",
+          "modules"
+        ]
+      },
+      "OrgModuleUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "policyVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "OrgNextCodes": {
+        "type": "object",
+        "properties": {
+          "employeeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "customerCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "beatCode": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "employeeCode",
+          "customerCode",
+          "beatCode"
+        ]
       },
       "PermissionItem": {
         "type": "object",
@@ -43702,6 +44456,10 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
+          "active": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "outOfScope": {
             "type": "boolean"
           }
@@ -43715,6 +44473,7 @@
           "lat",
           "lng",
           "assignedUserId",
+          "active",
           "outOfScope"
         ]
       },
@@ -49933,6 +50692,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "cancellableVisits": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "planItems": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -49973,11 +50737,367 @@
         },
         "required": [
           "futureVisits",
+          "cancellableVisits",
           "planItems",
           "beats",
           "customers",
           "affected"
         ]
+      },
+      "CustomerStatusResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "code": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "customerClass": {
+            "nullable": true,
+            "type": "string"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "visitFrequency": {
+            "nullable": true,
+            "type": "string"
+          },
+          "visitEveryDays": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "parentCustomerId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "territoryNodeId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "territoryName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "assignedUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "assignedUserName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "statusLabels": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LanguageLabels"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "verificationStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "verificationLabels": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LanguageLabels"
+              }
+            ]
+          },
+          "verificationCategory": {
+            "nullable": true,
+            "type": "string"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "taxId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "address": {
+            "nullable": true,
+            "type": "string"
+          },
+          "addressLine2": {
+            "nullable": true,
+            "type": "string"
+          },
+          "city": {
+            "nullable": true,
+            "type": "string"
+          },
+          "district": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pinCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pincode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "locationAccuracyM": {
+            "nullable": true,
+            "type": "number"
+          },
+          "locationCapturedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "source": {
+            "nullable": true,
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "parentName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "contacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerContact"
+            }
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "beats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "code",
+                "name",
+                "sequence"
+              ]
+            }
+          },
+          "openDuplicates": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effects": {
+            "type": "object",
+            "properties": {
+              "visitsCancelled": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "visitsKept": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "beatsUpdated": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "visitsCancelled",
+              "visitsKept",
+              "beatsUpdated"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "name",
+          "type",
+          "category",
+          "customerClass",
+          "priority",
+          "visitFrequency",
+          "visitEveryDays",
+          "parentCustomerId",
+          "territoryNodeId",
+          "territoryName",
+          "assignedUserId",
+          "assignedUserName",
+          "status",
+          "statusLabels",
+          "active",
+          "verificationStatus",
+          "verificationLabels",
+          "verificationCategory",
+          "phone",
+          "email",
+          "taxId",
+          "address",
+          "addressLine2",
+          "city",
+          "district",
+          "state",
+          "pinCode",
+          "pincode",
+          "lat",
+          "lng",
+          "locationAccuracyM",
+          "locationCapturedAt",
+          "source",
+          "version",
+          "createdAt",
+          "updatedAt",
+          "parentName",
+          "contacts",
+          "customData",
+          "beats",
+          "openDuplicates",
+          "effects"
+        ]
+      },
+      "CustomerNote": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "text": {
+            "type": "string"
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "customerId",
+          "text",
+          "author",
+          "createdAt"
+        ]
+      },
+      "CustomerNotes": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/CustomerNote"
+        }
+      },
+      "CustomerNoteCreateRequest": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
       },
       "CustomerVerifyRequest": {
         "type": "object",
@@ -50055,6 +51175,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "cancellableVisits": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "planItems": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -50105,6 +51230,7 @@
         },
         "required": [
           "futureVisits",
+          "cancellableVisits",
           "planItems",
           "beats",
           "customers",
@@ -50392,6 +51518,12 @@
               "$ref": "#/components/schemas/CustomerAssignmentEntry"
             }
           },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerNote"
+            }
+          },
           "timeline": {
             "type": "array",
             "items": {
@@ -50407,7 +51539,8 @@
                   "type": "string",
                   "enum": [
                     "HISTORY",
-                    "VISIT"
+                    "VISIT",
+                    "NOTE"
                   ]
                 },
                 "title": {
@@ -50453,6 +51586,7 @@
           "visits",
           "records",
           "assignments",
+          "notes",
           "timeline",
           "modules"
         ]

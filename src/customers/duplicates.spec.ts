@@ -112,4 +112,32 @@ describe('customer duplicate detection (same rules as the mobile pre-check)', ()
     idx.add({ id: 'new', name: 'Brand New Traders', code: null, lat: 20, lng: 74 });
     expect(idx.find({ name: 'Brand New Trader', lat: 20.0005, lng: 74 }, DEFAULT_DUPLICATE_RULES)[0]?.id).toBe('new');
   });
+
+  it('low-accuracy points skip the name-within-radius rule (§11.8.1 R-M3); exact matches still flag (P7-B7)', () => {
+    const near = north(20, 73.79, 50);
+    const rows = [{ id: 'a', name: 'Shree Ganesh Kirana', code: 'C-1', phone: '9876543210', lat: 20, lng: 73.79 }];
+    // geocoded probe (PIN / city centroid, 2 000 m) with a similar name 50 m away → not flagged
+    expect(findDuplicates({ name: 'Shri Ganesh Kirana', ...near, locationAccuracyM: 2000 }, rows)).toEqual([]);
+    // ... but the same phone is flagged at any accuracy (exact match)
+    expect(
+      findDuplicates({ name: 'Shri Ganesh Kirana', phone: '+91 98765 43210', ...near, locationAccuracyM: 2000 }, rows),
+    ).toMatchObject([{ id: 'a', matchedOn: ['phone'] }]);
+    // the stored row is the coarse one → skipped as well
+    expect(
+      findDuplicates({ name: 'Shri Ganesh Kirana', ...near }, [{ ...rows[0]!, phone: null, locationAccuracyM: 2000 }]),
+    ).toEqual([]);
+    // accuracy exactly at the radius still counts as precise; unknown accuracy (null) is precise
+    expect(findDuplicates({ name: 'Shri Ganesh Kirana', ...near, locationAccuracyM: 200 }, rows)[0]?.matchedOn).toEqual(
+      ['name'],
+    );
+    expect(
+      findDuplicates({ name: 'Shri Ganesh Kirana', ...near, locationAccuracyM: null }, rows)[0]?.matchedOn,
+    ).toEqual(['name']);
+    // the index answers the same
+    const idx = new DuplicateIndex(200);
+    rows.forEach((r) => idx.add(r));
+    expect(idx.find({ name: 'Shri Ganesh Kirana', ...near, locationAccuracyM: 2000 }, DEFAULT_DUPLICATE_RULES)).toEqual(
+      [],
+    );
+  });
 });

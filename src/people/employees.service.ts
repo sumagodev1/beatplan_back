@@ -1,3 +1,4 @@
+import type { RoleChangeSource } from './role-history.js';
 import { Injectable } from '@nestjs/common';
 import { correctionView } from './employee-profile.js';
 import type { z } from 'zod';
@@ -15,7 +16,7 @@ import type {
   EmployeeTerritoriesPutRequest,
   EmployeeUpdateRequest,
 } from '../contracts/people.js';
-import { nextSequenceCode, peekSequenceCode } from '../org-setup/code-sequence.js';
+import { CODE_COUNTERS, nextSequenceCode, peekSequenceCode } from '../org-setup/code-sequence.js';
 import { Prisma, type User } from '../generated/prisma/client.js';
 import { HierarchyService, type Ctx } from '../hierarchy/hierarchy.service.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -31,7 +32,7 @@ type In<T extends z.ZodType> = z.output<T>;
 type ProfileInput = Partial<z.output<typeof EmployeeProfileFields>>;
 
 /** Counter row key of employee codes in entity_number_counters (not an entity key: double underscore). */
-export const EMPLOYEE_COUNTER = '__employee__';
+export const EMPLOYEE_COUNTER = CODE_COUNTERS.employee;
 /** Profile fields → master list. */
 export const PROFILE_LISTS = {
   departmentCode: 'department',
@@ -378,7 +379,7 @@ export class EmployeesService {
     ctx: Ctx,
     tenantRef: { id: string; authzVersion: number; entitlementVersion: number; timezone: string },
     input: In<typeof EmployeeCreateRequest>,
-    opts: { actor?: EffectiveAuthz; listCache?: Map<string, Set<string>> } = {},
+    opts: { actor?: EffectiveAuthz; listCache?: Map<string, Set<string>>; roleSource?: RoleChangeSource } = {},
   ) {
     const { tx, auth } = ctx;
     const issues = await this.profileIssues(tx, input.profile ?? {}, 'profile', opts.listCache);
@@ -421,7 +422,7 @@ export class EmployeesService {
         ...(input.placement ? { placement: input.placement } : {}),
         ...(input.customData ? { customData: input.customData } : {}),
       },
-      { actor: opts.actor },
+      { actor: opts.actor, roleSource: opts.roleSource, reason: input.reason ?? null },
     );
     await this.upsertProfile(tx, auth.tenantId, user.id, input.profile ?? {});
     await tx.employeeStatusHistory.create({

@@ -162,18 +162,23 @@ export const PHASE7_MASTERS: MasterListSeed[] = [
     ],
   },
   {
-    // A2.1 customer class (A / B / C), PHASE7_CONTRACT §0 — metadata.visitsPerMonth is a planning hint (Phase 8)
+    // A2.1 customer class (A / B / C), PHASE7_CONTRACT §0 — metadata.visitsPerMonth is a planning hint (Phase 8);
+    // metadata.visitFrequency (a visit_frequency code) is the customer's default frequency when none is given
+    // (A2.1 "A = weekly, B = fortnightly, C = monthly", P7-S1)
     key: 'customer_class',
     labels: L('Customer class', 'ग्राहक वर्ग', 'ग्राहक वर्ग'),
     values: [
       v('A', 1, L('A — key account', 'A — प्रमुख ग्राहक', 'A — प्रमुख ग्राहक'), {
         color: '#16A34A',
-        metadata: { visitsPerMonth: 4 },
+        metadata: { visitsPerMonth: 4, visitFrequency: 'WEEKLY' },
       }),
-      v('B', 2, L('B — regular', 'B — नियमित', 'B — नियमित'), { color: '#2563EB', metadata: { visitsPerMonth: 2 } }),
+      v('B', 2, L('B — regular', 'B — नियमित', 'B — नियमित'), {
+        color: '#2563EB',
+        metadata: { visitsPerMonth: 2, visitFrequency: 'FORTNIGHTLY' },
+      }),
       v('C', 3, L('C — occasional', 'C — कभी-कभी', 'C — अधूनमधून'), {
         color: '#6B7280',
-        metadata: { visitsPerMonth: 1 },
+        metadata: { visitsPerMonth: 1, visitFrequency: 'MONTHLY' },
       }),
     ],
   },

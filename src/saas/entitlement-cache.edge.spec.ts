@@ -16,6 +16,8 @@ type World = {
   overrides: { featureKey: string; enabled: boolean | null; limitValue: number | null; unlimited: boolean }[];
   sub: { id: string; status: string; planId: string; endDate: Date; trialEndsOn: Date | null } | null;
   policy: unknown;
+  /** Organization module switches that are off (P7-B2) */
+  moduleOff: string[];
 };
 
 function setup(w: Partial<World> = {}) {
@@ -39,6 +41,7 @@ function setup(w: Partial<World> = {}) {
     overrides: [],
     sub: { id: 's', status: 'ACTIVE', planId: 'p', endDate: day('2027-01-31'), trialEndsOn: null },
     policy: { renewalReminderDays: [30], graceDays: 0 },
+    moduleOff: [],
     ...w,
   };
   const loads = { n: 0 };
@@ -48,6 +51,7 @@ function setup(w: Partial<World> = {}) {
     tenantEntitlementOverride: { findMany: async () => world.overrides },
     planEntitlement: { findMany: async () => world.plan },
     tenantSubscriptionAddon: { findMany: async () => world.addons },
+    tenantModuleSetting: { findMany: async () => world.moduleOff.map((moduleKey) => ({ moduleKey })) },
   };
   const prisma = {
     withTenant: async (_id: string, fn: (t: unknown) => unknown) => {
@@ -253,5 +257,29 @@ describe('checkEntitlement / assertEnabled / assertWithinLimit codes', () => {
     await expect(e.svc.assertWithinLimit(ref(1), 'max_users', 0)).rejects.toMatchObject({
       code: 'SUBSCRIPTION_EXPIRED',
     });
+  });
+});
+
+describe('organization module switches (P7-B2)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-10T06:00:00.000Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('a switched-off module of the plan answers MODULE_NOT_ENABLED; subscription modules keep it', async () => {
+    const { svc } = setup({ moduleOff: ['visits'] });
+    expect(await svc.checkEntitlement(ref(1), 'visits')).toMatchObject({ allowed: false, code: 'MODULE_NOT_ENABLED' });
+    expect(await svc.enabledModules(ref(1))).toEqual([]);
+    expect(await svc.subscriptionModules(ref(1))).toEqual(['visits']);
+    const snap = await svc.snapshot(ref(1));
+    expect(snap.orgDisabled).toEqual(['visits']);
+    expect(snap.subscriptionModules).toMatchObject({ visits: true, customers: false });
+  });
+
+  it('a switch never turns on a module outside the plan', async () => {
+    const { svc } = setup({ moduleOff: ['customers'] });
+    expect((await svc.snapshot(ref(1))).orgDisabled).toEqual([]);
+    expect(await svc.enabledModules(ref(1))).toEqual(['visits']);
   });
 });

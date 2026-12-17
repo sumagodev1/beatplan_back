@@ -116,7 +116,7 @@ describe('PermissionsService.list (GET /admin/permissions)', () => {
   it('groups in catalogue order; PLATFORM / inactive never listed; empty groups dropped; module keys unselectable', async () => {
     const svc = new PermissionsService(
       { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
-      { enabledModules: () => Promise.resolve(['visits']) } as unknown as EntitlementService,
+      { subscriptionModules: () => Promise.resolve(['visits']) } as unknown as EntitlementService,
     );
     const r = await svc.list('t');
     expect(r.catalogueVersion).toBe(3);
@@ -139,7 +139,7 @@ describe('PermissionsService.list (GET /admin/permissions)', () => {
   it('inactive subscription (no enabled module): every module permission is unselectable', async () => {
     const svc = new PermissionsService(
       { load: () => Promise.resolve(CAT), loadTx: () => Promise.resolve(CAT) } as unknown as PermissionCatalogueService,
-      { enabledModules: () => Promise.resolve([]) } as unknown as EntitlementService,
+      { subscriptionModules: () => Promise.resolve([]) } as unknown as EntitlementService,
     );
     const all = (await svc.list('t')).groups.flatMap((g) => g.permissions);
     expect(all.filter((p) => p.moduleKey).every((p) => !p.selectable)).toBe(true);

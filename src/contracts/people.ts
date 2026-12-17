@@ -400,5 +400,41 @@ export const EmployeeAsOf = z
     territories: z.array(NodeRef.extend({ isPrimary: z.boolean() })),
     team: Ref.nullable(),
     managerUserId: z.uuid().nullable(),
+    /**
+     * Roles held at any time that organization-local day (dated role history, P7-B1); a role given or taken away
+     * during the day is listed with its period.
+     */
+    roles: z.array(
+      z.object({
+        roleId: z.uuid(),
+        key: z.string(),
+        name: z.string(),
+        validFrom: z.string(),
+        /** null = still held */
+        validTo: z.string().nullable(),
+      }),
+    ),
   })
   .meta({ id: 'EmployeeAsOf' });
+
+/** One dated role grant (A2.8 role_assignment_history, P7-B1). */
+export const RoleAssignmentHistoryEntry = z
+  .object({
+    id: z.uuid(),
+    roleId: z.uuid(),
+    key: z.string(),
+    name: z.string(),
+    validFrom: z.string(),
+    /** null = still held */
+    validTo: z.string().nullable(),
+    /** USER_ROLES | USER_CREATE | IMPORT | ROLE_REASSIGN | ONBOARDING | BACKFILL | SYSTEM */
+    source: z.string(),
+    reason: z.string().nullable(),
+    actor: Ref.nullable(),
+    /** USER_ROLES | ROLE_REASSIGN | EXIT | SYSTEM (null while held) */
+    endedSource: z.string().nullable(),
+    endedReason: z.string().nullable(),
+    endedBy: Ref.nullable(),
+  })
+  .meta({ id: 'RoleAssignmentHistoryEntry' });
+export const EmployeeRoleHistory = z.array(RoleAssignmentHistoryEntry).meta({ id: 'EmployeeRoleHistory' });

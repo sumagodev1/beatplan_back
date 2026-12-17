@@ -11,6 +11,7 @@ import {
   HolidayCreateRequest,
   HolidaysQuery,
   HolidayUpdateRequest,
+  OrgModuleUpdateRequest,
   OrgProfileUpdateRequest,
   OrgSettingsUpdateRequest,
   ShiftCreateRequest,
@@ -24,8 +25,15 @@ import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { ACTIVE_SUBSCRIPTION } from '../saas/module-keys.js';
 import { OrgSetupService } from './org-setup.service.js';
+import { OrgModulesService } from './org-modules.service.js';
+import { AppError } from '../common/errors/app-error.js';
 
 const CAL_READ = [PERM.calendarView, PERM.calendarManage] as const;
+/** A module key path parameter (catalogue keys: lower-case letters, digits, _) → 404 otherwise. */
+const moduleKeyParam = (key: string) => {
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(key)) throw new AppError('NOT_FOUND', 'Module not found');
+  return key;
+};
 
 /** PHASE7_CONTRACT §1 / §11.1 — organization settings, calendars, shifts, weekly offs, holidays (core, no module). */
 @ApiTags('admin')
@@ -34,7 +42,10 @@ const CAL_READ = [PERM.calendarView, PERM.calendarManage] as const;
 @SkipDevice()
 @RequiresModule(ACTIVE_SUBSCRIPTION)
 export class OrgSetupController {
-  constructor(private readonly s: OrgSetupService) {}
+  constructor(
+    private readonly s: OrgSetupService,
+    private readonly modulesSvc: OrgModulesService,
+  ) {}
 
   @Get('org-settings')
   @RequireAnyPermission(PERM.orgProfileView, PERM.orgProfileManage)
@@ -51,6 +62,40 @@ export class OrgSetupController {
   @ApiEnvelope('OrgSettings')
   updateSettings(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.s.updateSettings(auth, parseOrThrow(OrgSettingsUpdateRequest, body));
+  }
+
+  @Get('org-settings/next-codes')
+  @RequireAnyPermission(PERM.orgProfileView, PERM.orgProfileManage)
+  @ApiOperation({ summary: 'Next employee / customer / beat codes from the saved patterns (preview, nothing used)' })
+  @ApiEnvelope('OrgNextCodes')
+  nextCodes(@Auth() auth: AuthContext) {
+    return this.s.nextCodes(auth);
+  }
+
+  // ── module settings (I.2, OA-25) ──
+  @Get('modules')
+  @RequireAnyPermission(PERM.orgModuleManage, PERM.orgProfileView)
+  @ApiOperation({
+    summary:
+      'Modules of the catalogue with the subscription flag, the organization switch, the effect and the ' +
+      'module-specific settings (organization policy of the module sections)',
+  })
+  @ApiEnvelope('OrgModules')
+  modules(@Auth() auth: AuthContext) {
+    return this.modulesSvc.list(auth);
+  }
+
+  @Patch('modules/:key')
+  @RequirePermissions(PERM.orgModuleManage)
+  @ApiOperation({
+    summary:
+      'Switch a module of the subscription on / off (data kept; audit with reason; bumps config_version) and / or ' +
+      'change its settings (+ org.policy.manage). 403 MODULE_NOT_ENABLED outside the subscription; 409 VERSION_CONFLICT',
+  })
+  @ApiZodBody('OrgModuleUpdateRequest')
+  @ApiEnvelope('OrgModule')
+  updateModule(@Auth() auth: AuthContext, @Param('key') key: string, @Body() body: unknown) {
+    return this.modulesSvc.update(auth, moduleKeyParam(key), parseOrThrow(OrgModuleUpdateRequest, body));
   }
 
   @Get('org-profile')

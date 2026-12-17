@@ -660,6 +660,20 @@ export const PERMISSIONS: PermRow[] = [
     L('Create & edit beats', 'बीट बनाएँ और संपादित करें', 'बीट तयार व संपादित करणे'),
   ),
   P('bpl', 'beat.assignment.manage', 'WEB', 'beat_planning', L('Assign beats', 'बीट सौंपें', 'बीट सोपवणे')),
+  // Phase 7 audit close-out: organization module settings (OA-25, P7-B2) and Customer 360 notes (P7-S5)
+  P(
+    'org',
+    'org.module.manage',
+    'WEB',
+    null,
+    L(
+      'Switch modules on / off within the subscription',
+      'सदस्यता के भीतर मॉड्यूल चालू / बंद करें',
+      'सदस्यतेमधील मॉड्यूल चालू / बंद करणे',
+    ),
+    true,
+  ),
+  P('customer', 'customer.note.create', 'WEB', 'customers', L('Add customer notes', 'ग्राहक नोट जोड़ें', 'ग्राहक टीप जोडणे')),
 ];
 
 /**
@@ -1561,6 +1575,12 @@ export const NAVIGATION: NavSeed[] = [
     icon: 'Settings',
     route: '/org/settings',
     perms: ['org.profile.view', 'org.profile.manage', 'org.policy.manage'],
+  }),
+  N('WEB_ORG', 'org-modules', L('Module settings', 'मॉड्यूल सेटिंग', 'मॉड्यूल सेटिंग्ज'), {
+    parent: 'org.admin',
+    icon: 'ToggleRight',
+    route: '/org/settings/modules',
+    perms: ['org.module.manage'],
   }),
   N('WEB_ORG', 'org-integrations', L('Webhooks & API', 'वेबहुक और API', 'वेबहुक आणि API'), {
     parent: 'org.admin',

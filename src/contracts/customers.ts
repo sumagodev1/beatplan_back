@@ -239,6 +239,11 @@ export const CustomerImpact = z
   .object({
     /** Planned visits from today on that are not finished */
     futureVisits: z.number().int(),
+    /**
+     * Of those, the open (not started) visits that deactivating closes through the visit workflow's `cancel` action
+     * (P7-S2); in-progress visits and visits the workflow cannot cancel stay with the person
+     */
+    cancellableVisits: z.number().int(),
     /** Plan items (Phase 8; 0 until then) */
     planItems: z.number().int(),
     /** Beats that list the customer(s) */
@@ -247,6 +252,34 @@ export const CustomerImpact = z
     affected: z.array(z.object({ kind: z.string(), id: z.string(), label: z.string() })),
   })
   .meta({ id: 'CustomerImpact' });
+
+/** Deactivate / activate result (P7-S2): the customer + what the change did to other work. */
+export const CustomerStatusResult = CustomerDetail.extend({
+  effects: z.object({
+    /** Open planned visits closed through the visit workflow's cancel action (system reason) */
+    visitsCancelled: z.number().int(),
+    /** Open planned visits left as they were (the workflow has no cancel action from their state / changed meanwhile) */
+    visitsKept: z.number().int(),
+    /** Beats listing the customer whose phone record changed (inactive customers are left out of beat records) */
+    beatsUpdated: z.number().int(),
+  }),
+}).meta({ id: 'CustomerStatusResult' });
+
+/** Customer 360 note (P7-S5): append-only free text with author and time. */
+export const CustomerNote = z
+  .object({
+    id: z.uuid(),
+    customerId: z.uuid(),
+    text: z.string(),
+    author: z.object({ id: z.uuid(), name: z.string() }),
+    createdAt: z.string(),
+  })
+  .meta({ id: 'CustomerNote' });
+export const CustomerNotes = z.array(CustomerNote).meta({ id: 'CustomerNotes' });
+export const CustomerNoteCreateRequest = z
+  .object({ text: z.string().trim().min(1).max(2000) })
+  .strict()
+  .meta({ id: 'CustomerNoteCreateRequest' });
 
 export const CustomerVerifyRequest = z
   .object({
@@ -326,12 +359,14 @@ export const Customer360 = z
       z.object({ entityKey: z.string(), id: z.uuid(), title: z.string(), state: z.string().nullable() }),
     ),
     assignments: z.array(CustomerAssignmentEntry),
-    /** customer history + visits, newest first (50) */
+    /** Latest notes (20, newest first; all via GET /admin/customers/:id/notes) — P7-S5 */
+    notes: z.array(CustomerNote),
+    /** customer history + visits + notes, newest first (50) */
     timeline: z.array(
       z.object({
         id: z.string(),
         at: z.string(),
-        kind: z.enum(['HISTORY', 'VISIT']),
+        kind: z.enum(['HISTORY', 'VISIT', 'NOTE']),
         title: z.string(),
         actorName: z.string().nullable(),
         detail: z.string().nullable(),

@@ -16,9 +16,10 @@ import {
 } from '../contracts/beats.js';
 import { CustomersService } from '../customers/customers.service.js';
 import { Prisma, type Beat, type BeatAssignment } from '../generated/prisma/client.js';
+import { customerActiveSql } from './beat-records.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
-import { nextSequenceCode } from '../org-setup/code-sequence.js';
+import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { TransferService } from '../people/transfer.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -60,7 +61,7 @@ type Ctx = {
 };
 
 /** Beat code sequence counter (the pattern is the org setting `beatCode`, review M15). */
-const BEAT_COUNTER = '__beat__';
+const BEAT_COUNTER = CODE_COUNTERS.beat;
 const LISTS = { frequency: 'visit_frequency', priority: 'priority' } as const;
 
 const notFound = () => new AppError('NOT_FOUND', 'Beat not found');
@@ -138,6 +139,14 @@ export class BeatsService implements OnModuleInit {
         affected: rows.map((b) => ({ kind: 'beat', id: b.id, label: `${b.code} ${b.name}` })),
       };
     });
+    // P7-S2: an inactive customer is left out of the phone's beat record (beat-records.ts); the beats listing it move
+    // their updatedAt so the next beats pull carries the new record (like team-membership changes, decision L13)
+    this.customers.registerStatusListener(
+      async (tx, ids) =>
+        tx.$executeRaw`
+        UPDATE beats SET updated_at = now()
+         WHERE deleted_at IS NULL AND id IN (SELECT bc.beat_id FROM beat_customers bc WHERE bc.customer_id = ANY(${ids}::uuid[]))`,
+    );
     this.transfer.register(beatsTransferGroup);
   }
 
@@ -315,9 +324,11 @@ export class BeatsService implements OnModuleInit {
           lng: number | null;
           assigned_user_id: string | null;
           visible: boolean;
+          active: boolean;
         }[]
       >`SELECT bc.customer_id::text, bc.sequence, cu.code, cu.name, cu.status, cu.lat, cu.lng,
-               cu.assigned_user_id::text, ${this.scope.customerSql(c.customers, 'cu')} AS visible
+               cu.assigned_user_id::text, ${this.scope.customerSql(c.customers, 'cu')} AS visible,
+               ${customerActiveSql(Prisma.sql`cu`)} AS active
           FROM beat_customers bc JOIN customers cu ON cu.id = bc.customer_id AND cu.deleted_at IS NULL
          WHERE bc.beat_id = ${b.id}::uuid ORDER BY bc.sequence`,
       tx.beatAssignment.findMany({
@@ -345,6 +356,7 @@ export class BeatsService implements OnModuleInit {
               lat: m.lat,
               lng: m.lng,
               assignedUserId: m.assigned_user_id,
+              active: m.active,
               outOfScope: false,
             }
           : {
@@ -356,6 +368,7 @@ export class BeatsService implements OnModuleInit {
               lat: null,
               lng: null,
               assignedUserId: null,
+              active: null,
               outOfScope: true,
             },
       ),

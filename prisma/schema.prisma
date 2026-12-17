@@ -119,6 +119,9 @@ model FeatureCatalogue {
   /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
   /// used by the downgrade preflight. Data, not code (C-L6).
   usageMetric String?  @map("usage_metric")
+  /// MODULE only: policy sections (policy_fields.section) that are this module's settings on the organization's
+  /// module settings screen (OA-25). Data, not code.
+  policySections String[] @default([]) @map("policy_sections")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -779,6 +782,50 @@ model UserRole {
   @@map("user_roles")
 }
 
+/// Dated role grants (A2.8 role_assignment_history, P7-B1). Written ONLY by the trigger on user_roles (insert opens a
+/// period, delete closes it) and by the exit wizard (closes every open period at the end of the last working day).
+/// Append-only: a period is only ever closed once (valid_to); FORCE RLS.
+model RoleAssignmentHistory {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  roleId        String    @map("role_id") @db.Uuid
+  validFrom     DateTime  @map("valid_from") @db.Timestamptz(3)
+  /// null = still held
+  validTo       DateTime? @map("valid_to") @db.Timestamptz(3)
+  /// USER_ROLES | USER_CREATE | IMPORT | ROLE_REASSIGN | ONBOARDING | BACKFILL | SYSTEM
+  source        String
+  reason        String?
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  /// USER_ROLES | ROLE_REASSIGN | EXIT | SYSTEM
+  endedSource   String?   @map("ended_source")
+  endedReason   String?   @map("ended_reason")
+  endedByUserId String?   @map("ended_by_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, validFrom])
+  @@map("role_assignment_history")
+}
+
+/// Organization module switches (I.2 module settings, OA-25, P7-B2): a module the subscription includes can be switched
+/// off by the organization (never deletes data). No row = on.
+model TenantModuleSetting {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  moduleKey String   @map("module_key")
+  enabled   Boolean  @default(true)
+  reason    String?
+  version   Int      @default(1)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, moduleKey])
+  @@unique([tenantId, id])
+  @@map("tenant_module_settings")
+}
+
 model OtpChallenge {
   id         String    @id @default(uuid()) @db.Uuid
   tenantId   String    @map("tenant_id") @db.Uuid
@@ -1193,6 +1240,20 @@ model CustomerHistory {
 }
 
 /// A suspected duplicate pair kept for review (created when a user overrides the duplicate warning).
+/// Customer 360 free notes (P7-S5): append-only, author + time; read with customer.record.view scope.
+model CustomerNote {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  authorUserId String   @map("author_user_id") @db.Uuid
+  text         String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, customerId, createdAt])
+  @@map("customer_notes")
+}
+
 model DuplicateCandidate {
   id                 String    @id @default(uuid()) @db.Uuid
   tenantId           String    @map("tenant_id") @db.Uuid

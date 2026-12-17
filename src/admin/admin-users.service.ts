@@ -27,6 +27,7 @@ import { compareGrants, grantOf, OWN_GRANT, type ScopeGrant, scopesView } from '
 import { keepRoleManagers } from '../rbac/role-managers.js';
 import { PERM } from '../rbac/permission-keys.js';
 import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
+import { roleChangeContext, type RoleChangeSource } from '../people/role-history.js';
 import type { Role, Tenant } from '../generated/prisma/client.js';
 
 /** Masks digit runs of a free-text search before it is written to the audit trail (a phone number, review L-8). */
@@ -401,6 +402,7 @@ export class AdminUsersService {
       await this.assertMayManage(tx, tenant, auth, actor, user.id, { roles: true });
       this.assertGrantable(actor, roles);
       const before = await this.detailOf(tx, tenant, user, auth);
+      await roleChangeContext(tx, { actorUserId: auth.userId, reason: input.reason, source: 'USER_ROLES' });
       const updated = await keepRoleManagers(tx, auth.userId, async () => {
         await tx.userRole.deleteMany({ where: { userId: user.id, roleId: { notIn: roleIds } } });
         await tx.userRole.createMany({
@@ -572,7 +574,7 @@ export class AdminUsersService {
     tenant: TenantRef,
     placementTenant: Tenant | null,
     input: z.infer<typeof AdminUserCreateRequest>,
-    opts: { actor?: EffectiveAuthz; skipAudit?: boolean } = {},
+    opts: { actor?: EffectiveAuthz; skipAudit?: boolean; roleSource?: RoleChangeSource; reason?: string | null } = {},
   ): Promise<{ user: User; row: Awaited<ReturnType<AdminUsersService['rows']>>[number] }> {
     // Serialize user creation per organization so two parallel requests cannot both take the last seat.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`user-quota:${auth.tenantId}`}, 0))`;
@@ -604,6 +606,12 @@ export class AdminUsersService {
         email: input.email ?? null,
         ...(customData !== undefined ? { customData } : {}),
       },
+    });
+    // P7-B1: the grants open dated periods (role_assignment_history trigger) with this actor / reason / source
+    await roleChangeContext(tx, {
+      actorUserId: auth.userId,
+      reason: opts.reason ?? `Created (${input.employeeCode})`,
+      source: opts.roleSource ?? 'USER_CREATE',
     });
     await tx.userRole.createMany({
       data: roles.map((r) => ({ tenantId: auth.tenantId, userId: user.id, roleId: r.id })),

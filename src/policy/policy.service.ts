@@ -142,39 +142,63 @@ export class PolicyService {
   async putOrg(auth: AuthContext, input: Input) {
     const fields = await this.fields();
     const policy = parsed(fields, input.policy);
-    const sections = new Set(fields.map((f) => f.section));
-    await this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${auth.tenantId}::uuid FOR UPDATE`;
-      const t = await tx.tenant.findUniqueOrThrow({
-        where: { id: auth.tenantId },
-        select: { policyDefaults: true, policyVersion: true },
-      });
-      if (t.policyVersion !== input.version) throw conflict(t.policyVersion);
-      const before = orgLayer(fields, t.policyDefaults);
-      const raw = (t.policyDefaults && typeof t.policyDefaults === 'object' ? t.policyDefaults : {}) as Record<
-        string,
-        unknown
-      >;
-      // Keep non-policy keys (auth, locale, …) and the non-policy fields inside shared sections (device.maxPerUser).
-      const base: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(raw)) {
-        if (!sections.has(k)) base[k] = v;
-        else if (v && typeof v === 'object') {
-          const kept = Object.fromEntries(
-            Object.entries(v as Record<string, unknown>).filter(([f]) => !fields.some((x) => x.path === `${k}.${f}`)),
-          );
-          if (Object.keys(kept).length) base[k] = kept;
-        }
-      }
-      for (const [s, vals] of Object.entries(policy)) base[s] = { ...(base[s] ?? {}), ...vals };
-      const next = withLegacyKeys(fields, base, policy);
-      await tx.tenant.update({
-        where: { id: auth.tenantId },
-        data: { policyDefaults: next as Prisma.InputJsonValue, policyVersion: { increment: 1 } },
-      });
-      await this.record(tx, auth, 'policy.org_updated', 'tenant', auth.tenantId, before, policy, input.reason);
-    });
+    await this.prisma.withTenant(auth.tenantId, (tx) => this.putOrgIn(tx, auth, fields, policy, input));
     return this.getOrg(auth);
+  }
+
+  /**
+   * Organization-level policy of some sections only (module settings, P7-B2): `patch` = `{section: {field: value}}`
+   * merged over the organization's current values (other sections untouched), then the PUT path (validation, version,
+   * audit, config bump) inside the caller's transaction. Returns the new policy version.
+   */
+  async patchOrgIn(
+    tx: Tx,
+    auth: AuthContext,
+    patch: Record<string, Record<string, unknown>>,
+    input: { reason: string; version: number },
+  ): Promise<number> {
+    const fields = await this.fields();
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { policyDefaults: true } });
+    const current = orgLayer(fields, t.policyDefaults) as Record<string, Record<string, unknown>>;
+    const merged: Record<string, Record<string, unknown>> = { ...current };
+    for (const [section, vals] of Object.entries(patch)) merged[section] = { ...(current[section] ?? {}), ...vals };
+    const policy = parsed(fields, merged);
+    await this.putOrgIn(tx, auth, fields, policy, { ...input, policy: merged });
+    return (await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { policyVersion: true } }))
+      .policyVersion;
+  }
+
+  private async putOrgIn(tx: Tx, auth: AuthContext, fields: FieldView[], policy: PolicyDoc, input: Input) {
+    const sections = new Set(fields.map((f) => f.section));
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${auth.tenantId}::uuid FOR UPDATE`;
+    const t = await tx.tenant.findUniqueOrThrow({
+      where: { id: auth.tenantId },
+      select: { policyDefaults: true, policyVersion: true },
+    });
+    if (t.policyVersion !== input.version) throw conflict(t.policyVersion);
+    const before = orgLayer(fields, t.policyDefaults);
+    const raw = (t.policyDefaults && typeof t.policyDefaults === 'object' ? t.policyDefaults : {}) as Record<
+      string,
+      unknown
+    >;
+    // Keep non-policy keys (auth, locale, …) and the non-policy fields inside shared sections (device.maxPerUser).
+    const base: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (!sections.has(k)) base[k] = v;
+      else if (v && typeof v === 'object') {
+        const kept = Object.fromEntries(
+          Object.entries(v as Record<string, unknown>).filter(([f]) => !fields.some((x) => x.path === `${k}.${f}`)),
+        );
+        if (Object.keys(kept).length) base[k] = kept;
+      }
+    }
+    for (const [s, vals] of Object.entries(policy)) base[s] = { ...(base[s] ?? {}), ...vals };
+    const next = withLegacyKeys(fields, base, policy);
+    await tx.tenant.update({
+      where: { id: auth.tenantId },
+      data: { policyDefaults: next as Prisma.InputJsonValue, policyVersion: { increment: 1 } },
+    });
+    await this.record(tx, auth, 'policy.org_updated', 'tenant', auth.tenantId, before, policy, input.reason);
   }
 
   /**

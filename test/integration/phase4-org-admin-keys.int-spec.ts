@@ -46,6 +46,9 @@ const LATER_KEYS = new Set([
   'beat.record.view',
   'beat.record.manage',
   'beat.assignment.manage',
+  // Phase 7 audit close-out (migration 20270102100000)
+  'org.module.manage',
+  'customer.note.create',
 ]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),

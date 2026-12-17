@@ -33,6 +33,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { ORG_SETTINGS_DEFAULTS } from './org-defaults.js';
+import { CODE_COUNTERS, peekSequenceCode } from './code-sequence.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -179,6 +180,20 @@ export class OrgSetupService {
 
   async getSettings(auth: AuthContext) {
     return this.prisma.withTenant(auth.tenantId, (tx) => this.settingsOf(tx, auth.tenantId));
+  }
+
+  /** Next employee / customer / beat codes from the saved patterns (nothing consumed; P7-S7 settings preview). */
+  async nextCodes(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const s = await this.settingsOf(tx, auth.tenantId);
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const today = todayIn(t.timezone);
+      return {
+        employeeCode: await peekSequenceCode(tx, CODE_COUNTERS.employee, s.employeeId, today),
+        customerCode: await peekSequenceCode(tx, CODE_COUNTERS.customer, s.customerCode, today),
+        beatCode: await peekSequenceCode(tx, CODE_COUNTERS.beat, s.beatCode, today),
+      };
+    });
   }
 
   async updateSettings(auth: AuthContext, input: In<typeof OrgSettingsUpdateRequest>) {

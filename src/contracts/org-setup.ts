@@ -569,3 +569,80 @@ export const OrgProfileUpdateRequest = z
   })
   .strict()
   .meta({ id: 'OrgProfileUpdateRequest' });
+
+// ───────────────────────────── module settings (I.2, OA-25, P7-B2) ─────────────────────────────
+
+/** One module of the catalogue as the organization sees it. */
+export const OrgModule = z
+  .object({
+    key: z.string(),
+    labels: z.record(z.string(), z.string()),
+    category: z.string(),
+    /** The subscription (plan + add-ons + Super Admin overrides) includes the module */
+    inSubscription: z.boolean(),
+    /** The organization's own switch (true when never switched) */
+    orgEnabled: z.boolean(),
+    /** In effect = subscription active AND inSubscription AND orgEnabled */
+    enabled: z.boolean(),
+    /** Version of the organization's switch row (0 = never switched); send it back on PATCH */
+    version: z.number().int(),
+    reason: z.string().nullable(),
+    updatedAt: z.string().nullable(),
+    updatedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+    /**
+     * Module-specific settings = the organization-level policy fields of the module's policy sections
+     * (feature_catalogue.policy_sections, data): definitions + the organization's effective values `{section: {field}}`.
+     */
+    settings: z.object({
+      sections: z.array(z.string()),
+      fields: z.array(
+        z.object({
+          path: z.string(),
+          section: z.string(),
+          kind: z.string(),
+          options: z.array(z.string()),
+          min: z.number().nullable(),
+          max: z.number().nullable(),
+          integer: z.boolean(),
+          unit: z.string().nullable(),
+          default: z.unknown(),
+          labels: z.record(z.string(), z.string()),
+        }),
+      ),
+      values: z.record(z.string(), z.record(z.string(), z.unknown())),
+    }),
+  })
+  .meta({ id: 'OrgModule' });
+
+export const OrgModules = z
+  .object({
+    subscriptionActive: z.boolean(),
+    /** tenants.policy_version — send it back as `policyVersion` when PATCH carries `settings` */
+    policyVersion: z.number().int(),
+    modules: z.array(OrgModule),
+  })
+  .meta({ id: 'OrgModules' });
+
+export const OrgModuleUpdateRequest = z
+  .object({
+    /** Switch the module on / off (only a module the subscription includes; data is never deleted) */
+    enabled: z.boolean().optional(),
+    /** Partial organization policy of the module's sections `{section: {field: value}}` (needs org.policy.manage) */
+    settings: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    /** The module row version from GET (0 = never switched) */
+    version: z.number().int().min(0),
+    /** Required with `settings`: policyVersion from GET */
+    policyVersion: z.number().int().min(0).optional(),
+    reason: Reason,
+  })
+  .strict()
+  .meta({ id: 'OrgModuleUpdateRequest' });
+
+/** Preview of the next generated codes from the saved patterns (null = generation switched off). P7-S7 */
+export const OrgNextCodes = z
+  .object({
+    employeeCode: z.string().nullable(),
+    customerCode: z.string().nullable(),
+    beatCode: z.string().nullable(),
+  })
+  .meta({ id: 'OrgNextCodes' });

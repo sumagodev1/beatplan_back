@@ -10,7 +10,7 @@ import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
 import { TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
-import { nextSequenceCode } from '../org-setup/code-sequence.js';
+import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -39,7 +39,7 @@ export const redacted = (c: Pick<DuplicateCandidate, 'matchedOn'>): PublicCandid
   outOfScope: true,
 });
 
-export const CUSTOMER_COUNTER = '__customer__';
+export const CUSTOMER_COUNTER = CODE_COUNTERS.customer;
 export const VERIFICATION_WORKFLOW = 'customer_verification';
 export type WriteSource = 'WEB' | 'MOBILE' | 'IMPORT' | 'SYSTEM';
 
@@ -120,7 +120,19 @@ export type WriterContext = {
   quiet?: boolean;
   nodeOk: Map<string, boolean>;
   userOk: Map<string, boolean>;
+  /** What status changes did to other work in this context (P7-S2): deactivation closes open planned visits */
+  effects?: CustomerStatusEffects;
 };
+export type CustomerStatusEffects = { visitsCancelled: number; visitsKept: number; beatsUpdated: number };
+/** Other modules told about a customer becoming active / inactive (beats: the phone's beat record changes). */
+export type CustomerStatusListener = (tx: Tx, customerIds: string[], active: boolean) => Promise<number>;
+
+/**
+ * The workflow action the system uses to close a deactivated customer's open visits (P7-S2): the transition with this
+ * action key out of the visit's state, into a CANCELLED-category state. Action keys are the workflow's technical keys
+ * (like state categories); a workflow without it keeps the visits open (counted as `visitsKept`).
+ */
+export const SYSTEM_CANCEL_ACTION = 'cancel';
 
 const TRACKED: (keyof Customer)[] = [
   'code',
@@ -180,6 +192,13 @@ const statusConfigMissing = () =>
 
 @Injectable()
 export class CustomerWriter {
+  private readonly statusListeners: CustomerStatusListener[] = [];
+
+  /** Beats (module 6) and later plans (Phase 8) react when customers become inactive / active again. */
+  onStatusChange(l: CustomerStatusListener) {
+    this.statusListeners.push(l);
+  }
+
   constructor(
     private readonly scope: ScopeService,
     private readonly orgSetup: OrgSetupService,
@@ -268,6 +287,16 @@ export class CustomerWriter {
   /** Whether a status code counts as active (customer_status metadata.active — data, no fallback). */
   isActiveStatus(ctx: WriterContext, code: string): boolean {
     return ctx.lists.get(CUSTOMER_LISTS.status)?.get(code)?.metadata.active === true;
+  }
+
+  /**
+   * A2.1 default visit frequency of a customer class (P7-S1): customer_class metadata.visitFrequency when it is a live
+   * visit_frequency code (data), else null.
+   */
+  classFrequency(ctx: WriterContext, customerClass: string | null | undefined): string | null {
+    if (!customerClass) return null;
+    const f = ctx.lists.get(CUSTOMER_LISTS.customerClass)?.get(customerClass)?.metadata.visitFrequency;
+    return typeof f === 'string' && this.listOk(ctx, CUSTOMER_LISTS.visitFrequency, f) ? f : null;
   }
 
   statusLabels(ctx: WriterContext, code: string) {
@@ -654,6 +683,10 @@ export class CustomerWriter {
   ): Promise<Customer> {
     const f: CustomerFields & { name: string } = { ...input };
     if (f.status === undefined) f.status = this.requiredStatus(ctx);
+    if (f.visitFrequency == null && f.customerClass) {
+      const d = this.classFrequency(ctx, f.customerClass);
+      if (d) f.visitFrequency = d;
+    }
     if (f.assignedUserId && f.territoryNodeId === undefined)
       f.territoryNodeId = await this.primaryTerritory(tx, ctx, f.assignedUserId);
     const issues = [...(await this.issues(tx, ctx, f, null)), ...this.contactIssues(opts.contacts)];
@@ -812,6 +845,11 @@ export class CustomerWriter {
         opts.reason ?? null,
       );
     await this.recordCandidates(tx, ctx, after.id, found, opts.override);
+    if (before.status !== after.status) {
+      const was = this.isActiveStatus(ctx, before.status);
+      const now = this.isActiveStatus(ctx, after.status);
+      if (was !== now) await this.statusChanged(tx, ctx, after, now, opts.reason ?? null);
+    }
     const changes = diffCustomer(before, after);
     const action = opts.action ?? 'UPDATED';
     await this.history(tx, ctx, after, action, changes, opts.reason ?? null);
@@ -871,6 +909,12 @@ export class CustomerWriter {
         ? { ...it, fields: { ...it.fields, territoryNodeId: primary.get(it.fields.assignedUserId) ?? null } }
         : it,
     );
+    // P7-S1: no frequency given → the class's default (import rows)
+    items = items.map((it) => {
+      if (it.fields.visitFrequency != null || !it.fields.customerClass) return it;
+      const d = this.classFrequency(ctx, it.fields.customerClass);
+      return d ? { ...it, fields: { ...it.fields, visitFrequency: d } } : it;
+    });
     const rows = items.map((it) => {
       const custom =
         ctx.lists.get(CUSTOMER_LISTS.visitFrequency)?.get(it.fields.visitFrequency ?? '')?.metadata.custom === true;
@@ -957,6 +1001,85 @@ export class CustomerWriter {
     await this.history(tx, ctx, after, 'DELETED', [], null);
     await this.trail(tx, ctx, 'customer.deleted', before, after, null, 'customer.deleted');
     return after;
+  }
+
+  // ───────────────────────────── active / inactive (P7-S2) ─────────────────────────────
+
+  /**
+   * A customer became inactive (or active again). Inactive: its OPEN-category visits planned from today on are closed
+   * through the visit workflow's cancel transition ({@link SYSTEM_CANCEL_ACTION}) with a system reason (in-progress
+   * visits finish normally); listeners (beats) drop it from future work. History is never touched.
+   */
+  private async statusChanged(tx: Tx, ctx: WriterContext, c: Customer, active: boolean, reason: string | null) {
+    const effects = (ctx.effects ??= { visitsCancelled: 0, visitsKept: 0, beatsUpdated: 0 });
+    for (const l of this.statusListeners) effects.beatsUpdated += await l(tx, [c.id], active);
+    if (active) return;
+    const plan = await this.cancelPlan(tx, [c.id], ctx.today);
+    effects.visitsKept += plan.kept.length;
+    if (!plan.cancel.length) return;
+    const now = new Date();
+    const note = `Customer deactivated${reason ? `: ${reason}` : ''}`;
+    for (const v of plan.cancel) {
+      const n = await tx.visit.updateMany({
+        where: { id: v.id, version: v.version, deletedAt: null },
+        data: { status: v.to, version: { increment: 1 }, updatedBy: ctx.actorId, updatedAt: now },
+      });
+      if (n.count !== 1) {
+        effects.visitsKept += 1;
+        continue;
+      }
+      effects.visitsCancelled += 1;
+      await this.audit.record(tx, {
+        tenantId: ctx.tenantId,
+        actorUserId: ctx.actorId,
+        action: `visit.${SYSTEM_CANCEL_ACTION}`,
+        entity: 'visit',
+        entityId: v.id,
+        before: { status: v.status, version: v.version },
+        after: { status: v.to, version: v.version + 1 },
+        reason: note,
+        metadata: { system: true, cause: 'CUSTOMER_DEACTIVATED', customerId: c.id },
+      });
+      await this.outbox.enqueue(tx, {
+        tenantId: ctx.tenantId,
+        aggregateType: 'visit',
+        aggregateId: v.id,
+        eventType: `visit.${SYSTEM_CANCEL_ACTION}`,
+        payload: { visitId: v.id, customerId: c.id, version: v.version + 1, cause: 'CUSTOMER_DEACTIVATED' },
+      });
+    }
+  }
+
+  /**
+   * Open planned visits of the customers from `today` on, split into those the visit workflow can cancel (with the
+   * target state) and those it cannot (kept). Also used by the deactivation impact preview.
+   */
+  async cancelPlan(tx: Tx, customerIds: string[], today: IsoDay) {
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    const states = wf?.definition.states ?? [];
+    const cat = new Map(states.map((s) => [s.code, s.category]));
+    const open = states.filter((s) => s.category === 'OPEN').map((s) => s.code);
+    const cancel: { id: string; version: number; status: string; to: string }[] = [];
+    const kept: string[] = [];
+    if (!open.length) return { cancel, kept };
+    const visits = await tx.visit.findMany({
+      where: {
+        customerId: { in: customerIds },
+        deletedAt: null,
+        plannedDate: { gte: new Date(`${today}T00:00:00.000Z`) },
+        status: { in: open },
+      },
+      select: { id: true, version: true, status: true },
+      orderBy: [{ plannedDate: 'asc' }, { id: 'asc' }],
+    });
+    for (const v of visits) {
+      const t = wf!.definition.transitions.find(
+        (x) => x.from === v.status && x.action === SYSTEM_CANCEL_ACTION && cat.get(x.to) === 'CANCELLED',
+      );
+      if (t) cancel.push({ ...v, to: t.to });
+      else kept.push(v.id);
+    }
+    return { cancel, kept };
   }
 
   // ───────────────────────────── verification ─────────────────────────────

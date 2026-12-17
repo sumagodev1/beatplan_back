@@ -87,6 +87,11 @@ export const BeatCustomer = z
     lng: z.number().nullable(),
     assignedUserId: z.uuid().nullable(),
     /**
+     * The customer's status counts as active (customer_status metadata.active). Inactive members stay in the beat
+     * (history) but are left out of the phone's beat record and of future plans (P7-S2). null when `outOfScope`.
+     */
+    active: z.boolean().nullable(),
+    /**
      * The member is outside the caller's customer.record.view scope: only its id + sequence are sent (keep it when
      * saving the sequence; show "a customer you cannot see").
      */

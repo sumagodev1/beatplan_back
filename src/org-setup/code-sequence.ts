@@ -3,6 +3,9 @@ import { AppError } from '../common/errors/app-error.js';
 import { formatNumber, periodKey } from '../entities/auto-number.js';
 import type { Tx } from '../prisma/prisma.service.js';
 
+/** Counter keys (entity_number_counters.entity_key) of the organization code sequences. */
+export const CODE_COUNTERS = { employee: '__employee__', customer: '__customer__', beat: '__beat__' } as const;
+
 /** Org-setting shape of a generated code (employee ID, customer code): tokens as entity auto-numbering. */
 export type CodeSequenceSettings = {
   enabled: boolean;

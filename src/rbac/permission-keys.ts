@@ -54,6 +54,9 @@ export const PERM = {
   // Phase 7
   calendarView: 'org.calendar.view',
   calendarManage: 'org.calendar.manage',
+  // Phase 7 audit close-out
+  orgModuleManage: 'org.module.manage',
+  customerNoteCreate: 'customer.note.create',
   employeeImport: 'employee.record.import',
   employeeTransfer: 'employee.record.transfer',
   teamView: 'team.record.view',

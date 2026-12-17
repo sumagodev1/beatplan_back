@@ -244,6 +244,16 @@ export class PeopleController {
     return this.moves.asOf(auth, uuidParam(id), parseOrThrow(IsoDate, date));
   }
 
+  @Get('employees/:id/role-history')
+  @RequirePermissions(PERM.employeeView)
+  @ApiOperation({
+    summary: 'Dated role grants of the person (who gave / took away each role, when, why), newest first',
+  })
+  @ApiEnvelope('EmployeeRoleHistory')
+  roleHistory(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.moves.roleHistory(auth, uuidParam(id));
+  }
+
   // ── teams ──
   @Get('teams')
   @RequireAnyPermission(PERM.teamView, PERM.teamManage)

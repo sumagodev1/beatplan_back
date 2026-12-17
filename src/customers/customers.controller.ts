@@ -8,6 +8,7 @@ import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
   CustomerCreateRequest,
   CustomerExportQuery,
+  CustomerNoteCreateRequest,
   CustomerReassignRequest,
   CustomersQuery,
   CustomerStatusRequest,
@@ -188,12 +189,34 @@ export class CustomersController {
     return this.s.setActive(auth, uuidParam(id), false, null, true);
   }
 
+  @Get(':id/notes')
+  @RequirePermissions(PERM.customerView)
+  @ApiOperation({ summary: 'Customer notes (append-only), newest first' })
+  @ApiEnvelope('CustomerNotes')
+  notes(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.s.notes(auth, uuidParam(id));
+  }
+
+  @Post(':id/notes')
+  @HttpCode(200)
+  @RequireAnyPermission(PERM.customerNoteCreate, PERM.customerEdit)
+  @ApiOperation({ summary: 'Add a note (customer.note.create or customer.record.edit, customer inside that scope)' })
+  @ApiZodBody('CustomerNoteCreateRequest')
+  @ApiEnvelope('CustomerNote')
+  addNote(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.s.addNote(auth, uuidParam(id), parseOrThrow(CustomerNoteCreateRequest, body));
+  }
+
   @Post(':id/deactivate')
   @HttpCode(200)
   @RequirePermissions(PERM.customerDeactivate)
-  @ApiOperation({ summary: 'Deactivate (history kept; drops out of beats / plans / duplicate checks)' })
+  @ApiOperation({
+    summary:
+      'Deactivate (history kept; open planned visits closed through the visit workflow cancel action; left out of ' +
+      'beat records / plans / duplicate checks)',
+  })
   @ApiZodBody('CustomerStatusRequest')
-  @ApiEnvelope('CustomerDetail')
+  @ApiEnvelope('CustomerStatusResult')
   deactivate(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.s.setActive(auth, uuidParam(id), false, parseOrThrow(CustomerStatusRequest, body), false);
   }
@@ -202,7 +225,7 @@ export class CustomersController {
   @HttpCode(200)
   @RequirePermissions(PERM.customerDeactivate)
   @ApiZodBody('CustomerStatusRequest')
-  @ApiEnvelope('CustomerDetail')
+  @ApiEnvelope('CustomerStatusResult')
   activate(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.s.setActive(auth, uuidParam(id), true, parseOrThrow(CustomerStatusRequest, body), false);
   }

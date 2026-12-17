@@ -1332,6 +1332,30 @@
         "hi": "बीट सौंपें",
         "mr": "बीट सोपवणे"
       }
+    },
+    {
+      "key": "org.module.manage",
+      "groupKey": "org",
+      "moduleKey": null,
+      "channel": "WEB",
+      "sensitive": true,
+      "labels": {
+        "en": "Switch modules on / off within the subscription",
+        "hi": "सदस्यता के भीतर मॉड्यूल चालू / बंद करें",
+        "mr": "सदस्यतेमधील मॉड्यूल चालू / बंद करणे"
+      }
+    },
+    {
+      "key": "customer.note.create",
+      "groupKey": "customer",
+      "moduleKey": "customers",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Add customer notes",
+        "hi": "ग्राहक नोट जोड़ें",
+        "mr": "ग्राहक टीप जोडणे"
+      }
     }
   ],
   "groups": [
@@ -2508,6 +2532,24 @@
       "moduleKey": null
     },
     {
+      "key": "org-modules",
+      "surface": "WEB_ORG",
+      "parentKey": "org.admin",
+      "labels": {
+        "en": "Module settings",
+        "hi": "मॉड्यूल सेटिंग",
+        "mr": "मॉड्यूल सेटिंग्ज"
+      },
+      "icon": "ToggleRight",
+      "route": "/org/settings/modules",
+      "order": 50,
+      "permissionKeys": [
+        "org.module.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
       "key": "org-integrations",
       "surface": "WEB_ORG",
       "parentKey": "org.admin",
@@ -2518,7 +2560,7 @@
       },
       "icon": "Plug",
       "route": "/org/integrations",
-      "order": 50,
+      "order": 60,
       "permissionKeys": [
         "integration.webhook.manage",
         "integration.apikey.manage"
@@ -2537,7 +2579,7 @@
       },
       "icon": "ScrollText",
       "route": "/org/audit",
-      "order": 60,
+      "order": 70,
       "permissionKeys": [
         "audit.log.view"
       ],
@@ -2555,7 +2597,7 @@
       },
       "icon": "FileClock",
       "route": "/org/config-history",
-      "order": 70,
+      "order": 80,
       "permissionKeys": [
         "config.version.view"
       ],
@@ -4062,7 +4104,9 @@
         "geofence.record.manage",
         "beat.record.view",
         "beat.record.manage",
-        "beat.assignment.manage"
+        "beat.assignment.manage",
+        "org.module.manage",
+        "customer.note.create"
       ],
       "calculatedChannel": "BOTH",
       "platformOnly": false,
@@ -4542,7 +4586,9 @@
         "geofence.record.manage",
         "beat.record.view",
         "beat.record.manage",
-        "beat.assignment.manage"
+        "beat.assignment.manage",
+        "org.module.manage",
+        "customer.note.create"
       ]
     }
   ],

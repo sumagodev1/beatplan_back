@@ -22,6 +22,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { TeamsService } from './teams.service.js';
+import { endRoleGrants, roleHistoryOf, rolesBetween } from './role-history.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 export type Mode = 'KEEP' | 'REASSIGN' | 'UNASSIGN';
@@ -208,7 +209,51 @@ export class TransferService {
   asOf(auth: AuthContext, userId: string, day: IsoDay) {
     return this.hierarchy.run(auth, async (ctx) => {
       await this.person(ctx, userId, PERM.employeeView);
-      return { userId, asOf: day, ...(await this.snapshotOn(ctx.tx, userId, day)) };
+      const tz = ctx.tenant.timezone;
+      // P7-B1: roles held at any time that (organization-local) day, from the dated role history
+      const roles = await rolesBetween(ctx.tx, userId, startOfDayIn(day, tz), startOfDayIn(addDays(day, 1), tz));
+      return {
+        userId,
+        asOf: day,
+        ...(await this.snapshotOn(ctx.tx, userId, day)),
+        roles: roles.map((r) => ({
+          roleId: r.roleId,
+          key: r.key,
+          name: r.name,
+          validFrom: r.validFrom.toISOString(),
+          validTo: r.validTo ? r.validTo.toISOString() : null,
+        })),
+      };
+    });
+  }
+
+  /** Dated role grants of a person (P7-B1), newest first. */
+  roleHistory(auth: AuthContext, userId: string) {
+    return this.hierarchy.run(auth, async (ctx) => {
+      await this.person(ctx, userId, PERM.employeeView);
+      const rows = await roleHistoryOf(ctx.tx, userId);
+      const ids = [...new Set(rows.flatMap((r) => [r.actorUserId, r.endedByUserId]).filter((x): x is string => !!x))];
+      const names = new Map(
+        (await ctx.tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((u) => [
+          u.id,
+          u.name,
+        ]),
+      );
+      const ref = (id: string | null) => (id ? { id, name: names.get(id) ?? '' } : null);
+      return rows.map((r) => ({
+        id: r.id,
+        roleId: r.roleId,
+        key: r.key,
+        name: r.name,
+        validFrom: r.validFrom.toISOString(),
+        validTo: r.validTo ? r.validTo.toISOString() : null,
+        source: r.source,
+        reason: r.reason,
+        actor: ref(r.actorUserId),
+        endedSource: r.endedSource,
+        endedReason: r.endedReason,
+        endedBy: ref(r.endedByUserId),
+      }));
     });
   }
 
@@ -636,6 +681,11 @@ export class TransferService {
             });
             for (const teamId of new Set(ms.map((m) => m.teamId)))
               await this.teams.applyMembers(tx, auth, teamId, [], [userId], from);
+            // P7-B1: every role grant ends with the last working day (the dated history; user_roles stay)
+            await endRoleGrants(tx, userId, startOfDayIn(addDays(last, 1), ctx.tenant.timezone), {
+              actorUserId: auth.userId,
+              reason: input.reason,
+            });
           }
           await keepRoleManagers(tx, auth.userId, () =>
             tx.user.update({ where: { id: userId }, data: { status: to, version: { increment: 1 } } }),
