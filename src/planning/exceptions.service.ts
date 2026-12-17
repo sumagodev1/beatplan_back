@@ -160,6 +160,8 @@ export class ExceptionsService implements OnModuleInit {
       source: string;
       createdBy: string | null;
       replanningEventId?: string | null;
+      /** default: the employee's reporting manager */
+      ownerUserId?: string | null;
     },
   ): Promise<ExceptionEvent | null> {
     const existing = x.planItemId
@@ -168,7 +170,7 @@ export class ExceptionsService implements OnModuleInit {
         ? await tx.exceptionEvent.findFirst({ where: { kind: x.kind, visitId: x.visitId } })
         : await tx.exceptionEvent.findFirst({ where: { kind: x.kind, userId: x.userId, date: dayToDate(x.date) } });
     if (existing) return null;
-    const [owner] = await this.store.managersOf(tx, x.userId, 1);
+    const owner = x.ownerUserId ?? (await this.store.managersOf(tx, x.userId, 1))[0];
     const ex = await tx.exceptionEvent.create({
       data: {
         tenantId: x.tenantId,
@@ -241,7 +243,8 @@ export class ExceptionsService implements OnModuleInit {
          AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
                       WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
                         AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
-         AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id AND e.kind = 'PENDING')
+         AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id
+                          AND (e.kind = 'PENDING' OR e.status = 'OPEN'))
        ORDER BY i.date, i.user_id
        LIMIT 50000`;
     let n = 0;
@@ -336,31 +339,35 @@ export class ExceptionsService implements OnModuleInit {
   async list(auth: AuthContext, q: In<typeof ExceptionsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign]);
-      const conds = [this.exSql(c)];
-      if (q.kind) conds.push(Prisma.sql`e.kind = ${q.kind}`);
-      if (q.status) conds.push(Prisma.sql`e.status = ${q.status}`);
-      if (q.userId) conds.push(Prisma.sql`e.user_id = ${q.userId}::uuid`);
-      if (q.ownerUserId) conds.push(Prisma.sql`e.owner_user_id = ${q.ownerUserId}::uuid`);
-      if (q.mine === 'true') conds.push(Prisma.sql`e.owner_user_id = ${c.actorId}::uuid`);
-      if (q.from) conds.push(Prisma.sql`e.date >= ${q.from}::date`);
-      if (q.to) conds.push(Prisma.sql`e.date <= ${q.to}::date`);
-      if (q.replanningEventId) conds.push(Prisma.sql`e.replanning_event_id = ${q.replanningEventId}::uuid`);
-      const where = Prisma.join(conds, ' AND ');
-      const [n] = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM exception_events e WHERE ${where}`;
-      const ids = await tx.$queryRaw<{ id: string }[]>`
-        SELECT e.id::text FROM exception_events e WHERE ${where}
-         ORDER BY e.status = 'OPEN' DESC, e.date DESC, e.created_at DESC, e.id
-         LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
-      const list = await tx.exceptionEvent.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
-      const by = new Map(list.map((e) => [e.id, e]));
-      return {
-        items: await this.rows(
-          tx,
-          ids.map((r) => by.get(r.id)!),
-        ),
-        total: Number(n?.n ?? 0),
-      };
+      return this.listIn(tx, c, q);
     });
+  }
+
+  async listIn(tx: Tx, c: PlanCtx, q: Partial<In<typeof ExceptionsQuery>> & { page: number; pageSize: number }) {
+    const conds = [this.exSql(c)];
+    if (q.kind) conds.push(Prisma.sql`e.kind = ${q.kind}`);
+    if (q.status) conds.push(Prisma.sql`e.status = ${q.status}`);
+    if (q.userId) conds.push(Prisma.sql`e.user_id = ${q.userId}::uuid`);
+    if (q.ownerUserId) conds.push(Prisma.sql`e.owner_user_id = ${q.ownerUserId}::uuid`);
+    if (q.mine === 'true') conds.push(Prisma.sql`e.owner_user_id = ${c.actorId}::uuid`);
+    if (q.from) conds.push(Prisma.sql`e.date >= ${q.from}::date`);
+    if (q.to) conds.push(Prisma.sql`e.date <= ${q.to}::date`);
+    if (q.replanningEventId) conds.push(Prisma.sql`e.replanning_event_id = ${q.replanningEventId}::uuid`);
+    const where = Prisma.join(conds, ' AND ');
+    const [n] = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM exception_events e WHERE ${where}`;
+    const ids = await tx.$queryRaw<{ id: string }[]>`
+      SELECT e.id::text FROM exception_events e WHERE ${where}
+       ORDER BY e.status = 'OPEN' DESC, e.date DESC, e.created_at DESC, e.id
+       LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+    const list = await tx.exceptionEvent.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
+    const by = new Map(list.map((e) => [e.id, e]));
+    return {
+      items: await this.rows(
+        tx,
+        ids.map((r) => by.get(r.id)!),
+      ),
+      total: Number(n?.n ?? 0),
+    };
   }
 
   private async detailOf(tx: Tx, ex: ExceptionEvent) {

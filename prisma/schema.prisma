@@ -3339,3 +3339,77 @@ model CarryForwardRecord {
   @@index([tenantId, newUserId, newDate])
   @@map("carry_forward_records")
 }
+
+/// Absence replanning (PHASE8_CONTRACT §5.4): an employee unavailable for a date range → affected planned work.
+model ReplanningEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  fromDate      DateTime  @map("from_date") @db.Date
+  toDate        DateTime  @map("to_date") @db.Date
+  /// MANUAL (manager marks absent) | LEAVE (Phase 9) | NO_CHECK_IN (Phase 9)
+  trigger       String    @default("MANUAL")
+  reason        String?
+  remark        String?
+  /// OPEN | DONE | CANCELLED
+  status        String    @default("OPEN")
+  ownerUserId   String?   @map("owner_user_id") @db.Uuid
+  affectedCount Int       @default(0) @map("affected_count")
+  version       Int       @default(1)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  closedAt      DateTime? @map("closed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, fromDate])
+  @@index([tenantId, status, fromDate])
+  @@map("replanning_events")
+}
+
+/// Coordination issues (PHASE8_CONTRACT §5.5): raised by anyone, routed along the reporting line, workflow `issue`.
+model Issue {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  /// master issue_type
+  typeCode        String?   @map("type_code")
+  title           String
+  description     String?
+  status          String
+  workflowVersion Int       @map("workflow_version")
+  raisedByUserId  String?   @map("raised_by_user_id") @db.Uuid
+  ownerUserId     String?   @map("owner_user_id") @db.Uuid
+  customerId      String?   @map("customer_id") @db.Uuid
+  visitId         String?   @map("visit_id") @db.Uuid
+  exceptionId     String?   @map("exception_id") @db.Uuid
+  escalationLevel Int       @default(0) @map("escalation_level")
+  slaDueAt        DateTime? @map("sla_due_at") @db.Timestamptz(3)
+  remindedAt      DateTime? @map("reminded_at") @db.Timestamptz(3)
+  resolvedAt      DateTime? @map("resolved_at") @db.Timestamptz(3)
+  commentCount    Int       @default(0) @map("comment_count")
+  version         Int       @default(1)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId, status])
+  @@index([tenantId, raisedByUserId, createdAt])
+  @@index([tenantId, status, slaDueAt])
+  @@map("issues")
+}
+
+/// Append-only issue thread: comments, state changes, escalations, re-routing.
+model IssueComment {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  issueId      String   @map("issue_id") @db.Uuid
+  /// COMMENT | TRANSITION | ESCALATION | ROUTED | REMINDER
+  kind         String   @default("COMMENT")
+  authorUserId String?  @map("author_user_id") @db.Uuid
+  body         String
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, issueId, createdAt])
+  @@map("issue_comments")
+}

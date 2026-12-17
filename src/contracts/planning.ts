@@ -995,3 +995,174 @@ export const CarryForwardsQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
+
+// ───────────────────────────── module 5: absence replanning, issues (§11.5) ─────────────────────────────
+
+export const REPLANNING_STATUSES = ['OPEN', 'DONE', 'CANCELLED'] as const;
+export const ReplanningEventRow = z
+  .object({
+    id: z.string(),
+    userId: z.string(),
+    userName: z.string().nullable(),
+    fromDate: z.string(),
+    toDate: z.string(),
+    /** MANUAL (manager); Phase 9: LEAVE, NO_CHECK_IN */
+    trigger: z.string(),
+    reason: z.string().nullable(),
+    remark: z.string().nullable(),
+    status: z.enum(REPLANNING_STATUSES),
+    ownerUserId: z.string().nullable(),
+    ownerName: z.string().nullable(),
+    /** planned visits that got an ABSENCE exception */
+    affectedCount: z.number().int(),
+    /** of those, still OPEN */
+    openCount: z.number().int(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+    closedAt: z.string().nullable(),
+  })
+  .meta({ id: 'ReplanningEventRow' });
+export const ReplanningEventList = z.array(ReplanningEventRow).meta({ id: 'ReplanningEventList' });
+export const ReplanningEventDetail = ReplanningEventRow.extend({
+  affected: z.array(ExceptionRow),
+  /** teammates (same reporting manager) per day from the first affected day to 7 days after the range */
+  availability: z.array(
+    z.object({
+      userId: z.string(),
+      userName: z.string(),
+      days: z.array(
+        z.object({
+          date: z.string(),
+          planned: z.number().int(),
+          capacity: z.number().int(),
+          free: z.number().int(),
+          /** false when the teammate is absent that day */
+          available: z.boolean(),
+        }),
+      ),
+    }),
+  ),
+  /** up to 3 per open exception: same beat that day, then nearest (km to their planned customers), then capacity */
+  suggestions: z.array(
+    z.object({
+      exceptionId: z.string(),
+      userId: z.string(),
+      userName: z.string(),
+      date: z.string(),
+      basis: z.enum(['SAME_BEAT', 'NEAREST', 'CAPACITY']),
+      distanceKm: z.number().nullable(),
+      free: z.number().int(),
+    }),
+  ),
+}).meta({ id: 'ReplanningEventDetail' });
+export const ReplanningEventsQuery = z.object({
+  status: z.enum(REPLANNING_STATUSES).optional(),
+  userId: z.uuid().optional(),
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+export const ReplanningCreateRequest = z
+  .object({
+    userId: z.uuid(),
+    fromDate: IsoDate,
+    toDate: IsoDate,
+    reason: z.string().trim().min(1).max(200).optional(),
+    remark: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'ReplanningCreateRequest' });
+export const ReplanningTransitionRequest = z
+  .object({ action: z.enum(['close', 'cancel']), version: Version, comment: z.string().trim().max(1000).optional() })
+  .strict()
+  .meta({ id: 'ReplanningTransitionRequest' });
+
+const Person = z.object({ id: z.string(), name: z.string() });
+/** Field names match the phone's wire shape (beatplan_mobileapp src/core/issues.ts). */
+export const IssueSummary = z
+  .object({
+    id: z.string(),
+    /** master issue_type */
+    typeCode: z.string().nullable(),
+    title: z.string(),
+    description: z.string().nullable(),
+    status: z.string(),
+    statusLabels: z.record(z.string(), z.string()).nullable(),
+    statusCategory: z.string().nullable(),
+    raisedBy: Person.nullable(),
+    owner: Person.nullable(),
+    customerId: z.string().nullable(),
+    visitId: z.string().nullable(),
+    exceptionId: z.string().nullable(),
+    escalationLevel: z.number().int(),
+    slaDueAt: z.string().nullable(),
+    overdue: z.boolean(),
+    resolvedAt: z.string().nullable(),
+    commentCount: z.number().int(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'IssueSummary' });
+export const IssueList = z.array(IssueSummary).meta({ id: 'IssueList' });
+export const IssueDetail = IssueSummary.extend({
+  /** workflow actions I may run now */
+  actions: z.array(
+    z.object({
+      action: z.string(),
+      to: z.string(),
+      labels: z.record(z.string(), z.string()).nullable(),
+      reasonRequired: z.boolean(),
+    }),
+  ),
+  /** the thread, oldest first: COMMENT | TRANSITION | ESCALATION | REMINDER */
+  comments: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      author: Person.nullable(),
+      body: z.string(),
+      metadata: z.record(z.string(), z.unknown()),
+      createdAt: z.string(),
+    }),
+  ),
+}).meta({ id: 'IssueDetail' });
+export const IssuesQuery = z.object({
+  status: z.string().max(60).optional(),
+  typeCode: z.string().max(60).optional(),
+  ownerUserId: z.uuid().optional(),
+  raisedByUserId: z.uuid().optional(),
+  mine: z.enum(['raised', 'owned']).optional(),
+  open: z.enum(['true', 'false']).optional(),
+  overdue: z.enum(['true', 'false']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+export const IssueCreateRequest = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(4000).nullish(),
+    typeCode: z.string().trim().max(60).optional(),
+    /** default: my reporting manager; up my reporting line, or (issue.record.respond) someone in my scope */
+    toUserId: z.uuid().optional(),
+    customerId: z.uuid().nullish(),
+    visitId: z.uuid().nullish(),
+    /** the phone sends it (also the Idempotency-Key); ignored by the server */
+    operationId: z.string().max(100).optional(),
+  })
+  .strict()
+  .meta({ id: 'IssueCreateRequest' });
+export const IssueCommentRequest = z
+  .object({ body: z.string().trim().min(1).max(4000), operationId: z.string().max(100).optional() })
+  .strict()
+  .meta({ id: 'IssueCommentRequest' });
+export const IssueTransitionRequest = z
+  .object({ action: z.string().min(1).max(60), version: Version, comment: z.string().trim().max(4000).optional() })
+  .strict()
+  .meta({ id: 'IssueTransitionRequest' });
+export const IssueEscalateRequest = z
+  .object({ version: Version, comment: z.string().trim().max(4000).optional() })
+  .strict()
+  .meta({ id: 'IssueEscalateRequest' });
