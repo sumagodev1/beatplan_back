@@ -244,6 +244,12 @@ export const CustomerImpact = z
      * (P7-S2); in-progress visits and visits the workflow cannot cancel stay with the person
      */
     cancellableVisits: z.number().int(),
+    /**
+     * Open planned visits from today on that deactivating would KEEP open (security SEC2-M2): the workflow has no
+     * cancel transition from their state, the caller lacks the transition's permission, its guard fails, or the
+     * visit's owner is outside the caller's scope
+     */
+    keptVisits: z.number().int(),
     /** Plan items (Phase 8; 0 until then) */
     planItems: z.number().int(),
     /** Beats that list the customer(s) */

@@ -1209,6 +1209,36 @@ export class ApprovalsService implements OnModuleInit {
     return tx.approvalRequest.findFirst({ where: { id } });
   }
 
+  /**
+   * Cancels the PENDING requests of records that another module closed (security SEC2-M2: visits cancelled because
+   * their customer was deactivated) — logged, decided CANCELLED, audited and published like any decision. Runs in the
+   * caller's tenant transaction. Returns how many requests were cancelled.
+   */
+  async cancelForRecords(
+    tx: Tx,
+    entityKey: string,
+    recordIds: string[],
+    actorUserId: string | null,
+    cause: string,
+    comment: string | null,
+  ): Promise<number> {
+    if (!recordIds.length) return 0;
+    const pending = await tx.approvalRequest.findMany({
+      where: { entityKey, recordId: { in: recordIds }, status: 'PENDING' },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    let n = 0;
+    for (const { id } of pending) {
+      const req = await this.lockRequest(tx, id);
+      if (!req || req.status !== 'PENDING') continue;
+      await this.log(tx, req, 'CANCEL', actorUserId, comment, null, { reason: cause });
+      await this.finish(tx, req, 'CANCELLED', actorUserId, comment);
+      n++;
+    }
+    return n;
+  }
+
   private async cancelForModuleOff(tenantId: string): Promise<number> {
     const snap = await this.entitlements.snapshot(tenantId);
     if (!snap.subscriptionActive) return 0;

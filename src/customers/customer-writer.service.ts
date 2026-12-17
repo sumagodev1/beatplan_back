@@ -1,15 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
+import { RequestContext } from '../common/context/request-context.js';
 import { todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
-import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
+import { Prisma, type Customer, type CustomerContact, type Visit } from '../generated/prisma/client.js';
 import { TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
+import { applyLogic } from '../form-engine/index.js';
+import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
@@ -209,6 +214,7 @@ export class CustomerWriter {
     private readonly customFields: CustomFieldsService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    @Optional() private readonly approvals?: ApprovalsService,
   ) {}
 
   async context(
@@ -1016,17 +1022,20 @@ export class CustomerWriter {
   /**
    * A customer became inactive (or active again). Inactive: its OPEN-category visits planned from today on are closed
    * through the visit workflow's cancel transition ({@link SYSTEM_CANCEL_ACTION}) with a system reason (in-progress
-   * visits finish normally); listeners (beats) drop it from future work. History is never touched.
+   * visits finish normally) — only those the actor may cancel ({@link cancelPlan}, security SEC2-M2); pending approval
+   * requests of the cancelled visits are cancelled through the approvals service. Listeners (beats) drop it from future
+   * work. History is never touched.
    */
   private async statusChanged(tx: Tx, ctx: WriterContext, c: Customer, active: boolean, reason: string | null) {
     const effects = (ctx.effects ??= { visitsCancelled: 0, visitsKept: 0, beatsUpdated: 0 });
     for (const l of this.statusListeners) effects.beatsUpdated += await l(tx, [c.id], active);
     if (active) return;
-    const plan = await this.cancelPlan(tx, [c.id], ctx.today);
+    const plan = await this.cancelPlan(tx, [c.id], ctx.today, ctx.visible ? { userId: ctx.actorId } : null);
     effects.visitsKept += plan.kept.length;
     if (!plan.cancel.length) return;
     const now = new Date();
     const note = `Customer deactivated${reason ? `: ${reason}` : ''}`;
+    const cancelled: string[] = [];
     for (const v of plan.cancel) {
       const n = await tx.visit.updateMany({
         where: { id: v.id, version: v.version, deletedAt: null },
@@ -1037,6 +1046,7 @@ export class CustomerWriter {
         continue;
       }
       effects.visitsCancelled += 1;
+      cancelled.push(v.id);
       await this.audit.record(tx, {
         tenantId: ctx.tenantId,
         actorUserId: ctx.actorId,
@@ -1056,20 +1066,28 @@ export class CustomerWriter {
         payload: { visitId: v.id, customerId: c.id, version: v.version + 1, cause: 'CUSTOMER_DEACTIVATED' },
       });
     }
+    // A pending request on a cancelled visit (e.g. a reschedule request) has nothing left to decide.
+    if (cancelled.length && this.approvals)
+      await this.approvals.cancelForRecords(tx, 'visit', cancelled, ctx.actorId, 'RECORD_CANCELLED', note);
   }
 
   /**
-   * Open planned visits of the customers from `today` on, split into those the visit workflow can cancel (with the
-   * target state) and those it cannot (kept). Also used by the deactivation impact preview.
+   * Open planned visits of the customers from `today` on, split into those the deactivating actor may cancel through
+   * the visit workflow (with the target state) and those kept. Security SEC2-M2: a visit is cancelled only when the
+   * workflow has a `cancel` transition out of its state into a CANCELLED-category state, the transition's
+   * `permissions` are held by the actor (any-of; none = anyone), its `guard` passes with `actor` = the deactivating
+   * user, it needs no GPS evidence (a system action has none), and the visit's owner is inside the actor's
+   * `visit.record.view` / `customer.record.deactivate` user scope. `actor` null = a system write (no actor checks).
+   * Also used by the deactivation impact preview.
    */
-  async cancelPlan(tx: Tx, customerIds: string[], today: IsoDay) {
+  async cancelPlan(tx: Tx, customerIds: string[], today: IsoDay, actor: { userId: string } | null) {
     const wf = await loadPublishedWorkflow(tx, 'visit');
     const states = wf?.definition.states ?? [];
     const cat = new Map(states.map((s) => [s.code, s.category]));
     const open = states.filter((s) => s.category === 'OPEN').map((s) => s.code);
     const cancel: { id: string; version: number; status: string; to: string }[] = [];
     const kept: string[] = [];
-    if (!open.length) return { cancel, kept };
+    if (!open.length || !customerIds.length) return { cancel, kept };
     const visits = await tx.visit.findMany({
       where: {
         customerId: { in: customerIds },
@@ -1077,17 +1095,77 @@ export class CustomerWriter {
         plannedDate: { gte: new Date(`${today}T00:00:00.000Z`) },
         status: { in: open },
       },
-      select: { id: true, version: true, status: true },
       orderBy: [{ plannedDate: 'asc' }, { id: 'asc' }],
     });
+    if (!visits.length) return { cancel, kept };
+    const scopes = RequestContext.get()?.scopes;
+    const owned = actor
+      ? new Set(
+          (
+            await tx.$queryRaw<{ id: string }[]>`
+              SELECT v.id::text AS id FROM visits v
+               WHERE v.id = ANY(${visits.map((v) => v.id)}::uuid[])
+                 AND ${this.scope.sql(this.scope.visible(actor, [PERM.visitView, PERM.customerDeactivate], 'any'), Prisma.sql`v.user_id`)}`
+          ).map((x) => x.id),
+        )
+      : null;
     for (const v of visits) {
       const t = wf!.definition.transitions.find(
         (x) => x.from === v.status && x.action === SYSTEM_CANCEL_ACTION && cat.get(x.to) === 'CANCELLED',
       );
-      if (t) cancel.push({ ...v, to: t.to });
+      const ok =
+        !!t &&
+        !t.evidence?.gps &&
+        (!actor ||
+          ((!t.permissions?.length || t.permissions.some((k) => !!scopes?.has(k))) &&
+            owned!.has(v.id) &&
+            this.guardPasses(t.guard, v, actor.userId, today)));
+      if (ok) cancel.push({ id: v.id, version: v.version, status: v.status, to: t.to });
       else kept.push(v.id);
     }
     return { cancel, kept };
+  }
+
+  /** The cancel transition's guard (JSONLogic, data) with the deactivating user as `actor` — as the sync ACTION path. */
+  private guardPasses(guard: unknown, v: Visit, actorId: string, today: IsoDay): boolean {
+    if (guard === undefined || guard === null) return true;
+    const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const iso = (d: Date | null) => (d ? d.toISOString() : null);
+    // The visit as the phone sees it (sync visitRow without the owner id / deletedAt)
+    const record = {
+      id: v.id,
+      customerId: v.customerId,
+      plannedDate: day(v.plannedDate),
+      sequence: v.sequence,
+      status: v.status,
+      outcome: v.outcome,
+      notes: v.notes,
+      missedReason: v.missedReason,
+      checkInAt: iso(v.checkInAt),
+      checkInLat: v.checkInLat,
+      checkInLng: v.checkInLng,
+      completedAt: iso(v.completedAt),
+      checkOutAt: iso(v.checkOutAt),
+      checkOutLat: v.checkOutLat,
+      checkOutLng: v.checkOutLng,
+      version: v.version,
+    };
+    try {
+      const r = applyLogic(
+        guard,
+        {
+          record,
+          state: v.status,
+          actor: { id: actorId },
+          today,
+          $ctx: exprContext({ userId: actorId, state: v.status, entityKey: 'visit', recordId: v.id }),
+        },
+        { today },
+      );
+      return !!r && !(Array.isArray(r) && r.length === 0);
+    } catch {
+      return false;
+    }
   }
 
   // ───────────────────────────── verification ─────────────────────────────

@@ -44,6 +44,7 @@ type In<T extends z.ZodType> = z.output<T>;
 type Impact = {
   futureVisits: number;
   cancellableVisits: number;
+  keptVisits: number;
   planItems: number;
   beats: number;
   customers: number;
@@ -349,7 +350,8 @@ export class CustomersService implements OnModuleInit {
 
   // ───────────────────────────── impact ─────────────────────────────
 
-  async impactOf(tx: Tx, ids: string[], today: IsoDay): Promise<Impact> {
+  /** `actor`: whose deactivation is previewed (the visits they may cancel, SEC2-M2); null = no deactivation. */
+  async impactOf(tx: Tx, ids: string[], today: IsoDay, actor: { userId: string } | null): Promise<Impact> {
     const wf = await loadPublishedWorkflow(tx, 'visit');
     const open = (wf?.definition.states ?? [])
       .filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS')
@@ -360,9 +362,11 @@ export class CustomersService implements OnModuleInit {
            WHERE v.customer_id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL
              AND v.planned_date >= ${today}::date AND v.status IN (${Prisma.join(open)})`
       : [{ n: 0n }];
+    const plan = await this.writer.cancelPlan(tx, ids, today, actor);
     const out: Impact = {
       futureVisits: Number(visits?.n ?? 0),
-      cancellableVisits: (await this.writer.cancelPlan(tx, ids, today)).cancel.length,
+      cancellableVisits: plan.cancel.length,
+      keptVisits: plan.kept.length,
       planItems: 0,
       beats: 0,
       customers: ids.length,
@@ -388,7 +392,7 @@ export class CustomersService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const before = await this.load(tx, auth, id, PERM.customerDeactivate, !preview);
       const ctx = await this.ctx(tx, auth, PERM.customerDeactivate);
-      if (preview) return this.impactOf(tx, [id], ctx.today);
+      if (preview) return this.impactOf(tx, [id], ctx.today, { userId: auth.userId });
       if (!body) throw invalid('Missing body', [{ path: 'version', code: 'REQUIRED' }]);
       if (before.version !== body.version) throw conflict(before.version);
       const status = body.status ?? this.writer.defaultStatus(ctx, active);
@@ -862,6 +866,7 @@ export class CustomersService implements OnModuleInit {
           tx,
           changing.map((c) => c.id),
           ctx.today,
+          { userId: auth.userId },
         );
         return { ...impact, changing: changing.length, unchanged: rows.length - changing.length };
       }
