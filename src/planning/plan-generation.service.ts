@@ -44,6 +44,7 @@ export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABS
 export class PlanGenerationService implements OnModuleInit {
   private readonly inputs: WeekInputProvider[] = [];
   private readonly unavailable: UnavailableProvider[] = [];
+  private readonly afterGenerate: ((tx: Tx, planId: string) => Promise<void>)[] = [];
 
   constructor(
     private readonly prisma: PrismaService,
@@ -74,6 +75,10 @@ export class PlanGenerationService implements OnModuleInit {
   }
   registerUnavailable(p: UnavailableProvider): void {
     this.unavailable.push(p);
+  }
+  /** Runs after a weekly generation inserted items (carry-forward records link to the generated items). */
+  registerAfterGenerate(h: (tx: Tx, planId: string) => Promise<void>): void {
+    this.afterGenerate.push(h);
   }
 
   // ───────────────────────────── calendar ─────────────────────────────
@@ -301,6 +306,7 @@ export class PlanGenerationService implements OnModuleInit {
         };
       });
       await tx.planItem.createMany({ data });
+      for (const h of this.afterGenerate) await h(tx, plan.id);
     }
     return { added: placed.length, skipped: [...skipped, ...notDue] };
   }

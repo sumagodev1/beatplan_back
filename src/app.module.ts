@@ -30,6 +30,7 @@ import { PlatformGuard } from './platform/platform.guard.js';
 import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { VisitEventsModule } from './sync/visit-events.js';
 import { TenantsModule } from './tenants/tenants.module.js';
 import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
@@ -132,6 +133,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     AdminModule,
     PlatformModule,
     MobileModule,
+    VisitEventsModule,
     SyncModule,
     TenantsModule,
     BillingModule,

@@ -13,6 +13,8 @@ import {
   PlansController,
 } from './plans.controller.js';
 import { PlansService } from './plans.service.js';
+import { ExceptionsController, MobileExceptionsController } from './exceptions.controller.js';
+import { ExceptionsService } from './exceptions.service.js';
 import { KpiEngine } from './kpi-engine.js';
 import { MobileTargetsController, TargetsController } from './targets.controller.js';
 import { TargetsService } from './targets.service.js';
@@ -28,6 +30,8 @@ import { TargetsService } from './targets.service.js';
     MobilePlansController,
     TargetsController,
     MobileTargetsController,
+    ExceptionsController,
+    MobileExceptionsController,
   ],
   providers: [
     PlanStore,
@@ -39,6 +43,7 @@ import { TargetsService } from './targets.service.js';
     PlanningMaintenanceJob,
     KpiEngine,
     TargetsService,
+    ExceptionsService,
   ],
   exports: [
     PlanStore,
@@ -50,6 +55,7 @@ import { TargetsService } from './targets.service.js';
     PlanningMaintenanceJob,
     KpiEngine,
     TargetsService,
+    ExceptionsService,
   ],
 })
 export class PlanningModule {}

@@ -1,0 +1,1055 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { z } from 'zod';
+import { ApprovalsService } from '../approvals/approvals.service.js';
+import { AuditService } from '../common/audit/audit.service.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { AppError, invalid } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import type {
+  CarryForwardsQuery,
+  ExceptionActionRequest,
+  ExceptionBulkActionRequest,
+  ExceptionsQuery,
+} from '../contracts/planning.js';
+import {
+  type ApprovalRequest,
+  type CarryForwardRecord,
+  type ExceptionEvent,
+  Prisma,
+  type PlanItem,
+} from '../generated/prisma/client.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
+import type { Candidate } from './generation-rules.js';
+import { periodBounds, periodLabel } from './period-math.js';
+import { PeriodsService } from './periods.service.js';
+import { PlanGenerationService } from './plan-generation.service.js';
+import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlansService } from './plans.service.js';
+
+type In<T extends z.ZodType> = z.output<T>;
+type ActionInput = Omit<In<typeof ExceptionActionRequest>, 'version'>;
+/** Escalation hook (module 5: an issue to the next manager up). */
+export type EscalationListener = (
+  tx: Tx,
+  ex: ExceptionEvent,
+  fromOwner: string | null,
+  toOwner: string,
+  reason: string,
+) => Promise<void>;
+
+type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
+const MOVE_STATE: Record<MoveAction, string> = {
+  RESCHEDULE: 'RESCHEDULED',
+  REASSIGN: 'REASSIGNED',
+  CARRY_FORWARD: 'CARRIED_FORWARD',
+};
+const MOVE_SOURCE: Record<MoveAction, string> = {
+  RESCHEDULE: 'RESCHEDULED',
+  REASSIGN: 'REASSIGNED',
+  CARRY_FORWARD: 'CARRY_FORWARD',
+};
+const notFound = () => new AppError('NOT_FOUND', 'Exception not found');
+
+/**
+ * Planning exceptions (PHASE8_CONTRACT §5 / §11.4): missed visits (visit moved to a CANCELLED-category state from the
+ * phone), pending work (planned items of approved / running weekly plans not done by the end of their day — job),
+ * absences and present-without-visits (module 5). Managers act: RESCHEDULE / REASSIGN / CARRY_FORWARD create the
+ * follow-up plan item (and visit when that day is published) linked to the original (origin chain, carry-forward
+ * records), CANCEL ends the work with a reason, ESCALATE moves ownership one level up (back traversal), CLOSE closes an
+ * informational exception. Repeated carry-forward escalates at policy `planning.carryForwardEscalateAfter`.
+ * Carry-forward goes through the approval engine when a rule on entity `carry_forward` matches.
+ */
+@Injectable()
+export class ExceptionsService implements OnModuleInit {
+  private readonly escalations: EscalationListener[] = [];
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly store: PlanStore,
+    private readonly plans: PlansService,
+    private readonly periods: PeriodsService,
+    private readonly generation: PlanGenerationService,
+    private readonly approvals: ApprovalsService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly hub: VisitEventsHub,
+    private readonly job: PlanningMaintenanceJob,
+  ) {}
+
+  onModuleInit(): void {
+    this.hub.onTransition((tx, e) => this.visitTransitioned(tx, e));
+    this.plans.setOriginProvider((tx, items) => this.origins(tx, items));
+    this.generation.registerInputs((tx, owner, from, to) => this.pendingInputs(tx, owner, from, to));
+    this.generation.registerAfterGenerate((tx, planId) => this.linkInputs(tx, planId));
+    this.approvals.registerCore('carry_forward', {
+      decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
+    });
+    this.job.addStep({
+      key: 'exceptions',
+      run: async (tx, tenantId, day) => ({ pendingExceptions: await this.flagPending(tx, tenantId, day) }),
+    });
+  }
+
+  onEscalation(l: EscalationListener): void {
+    this.escalations.push(l);
+  }
+
+  // ───────────────────────────── visit transitions → item states, missed exceptions ─────────────────────────────
+
+  private async visitTransitioned(tx: Tx, e: VisitTransitionEvent): Promise<void> {
+    const items = await tx.planItem.findMany({ where: { visitId: e.visitId, deletedAt: null } });
+    if (!items.length) return;
+    const ids = [...new Set(items.flatMap((i) => [i.id, i.sourceItemId].filter((x): x is string => !!x)))];
+    if (e.category === 'DONE') {
+      await tx.planItem.updateMany({
+        where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING', 'MISSED'] } },
+        data: { state: 'EXECUTED', version: { increment: 1 }, updatedAt: new Date() },
+      });
+      // a pending / missed exception of this work closes by itself (done late)
+      const canonical = items[0]!.sourceItemId ?? items[0]!.id;
+      const open = await tx.exceptionEvent.findMany({ where: { planItemId: canonical, status: 'OPEN' } });
+      for (const ex of open) {
+        await tx.exceptionEvent.update({
+          where: { id: ex.id },
+          data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
+        });
+        await this.logAction(tx, ex, 'CLOSE', {}, { reason: 'VISIT_COMPLETED' }, null);
+      }
+      return;
+    }
+    if (e.category !== 'CANCELLED') return;
+    // planned work that did not happen: MISSED (reason = master missed_reason; pending work never disappears)
+    await tx.planItem.updateMany({
+      where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING'] } },
+      data: { state: 'MISSED', version: { increment: 1 }, updatedAt: new Date() },
+    });
+    const canonical = items[0]!.sourceItemId ?? items[0]!.id;
+    await this.raise(tx, {
+      tenantId: e.tenantId,
+      kind: 'MISSED',
+      userId: e.userId,
+      customerId: e.customerId,
+      visitId: e.visitId,
+      planItemId: canonical,
+      date: e.plannedDate,
+      reasonCode: e.missedReason,
+      remark: e.notes,
+      source: 'SYNC',
+      createdBy: e.actorUserId,
+    });
+  }
+
+  /** Creates an exception unless the same work already has one of that kind (idempotent). */
+  async raise(
+    tx: Tx,
+    x: {
+      tenantId: string;
+      kind: 'MISSED' | 'PENDING' | 'ABSENCE' | 'PRESENT_NO_VISIT';
+      userId: string;
+      customerId?: string | null;
+      visitId?: string | null;
+      planItemId?: string | null;
+      date: IsoDay;
+      reasonCode?: string | null;
+      remark?: string | null;
+      source: string;
+      createdBy: string | null;
+      replanningEventId?: string | null;
+    },
+  ): Promise<ExceptionEvent | null> {
+    const existing = x.planItemId
+      ? await tx.exceptionEvent.findFirst({ where: { kind: x.kind, planItemId: x.planItemId } })
+      : x.visitId
+        ? await tx.exceptionEvent.findFirst({ where: { kind: x.kind, visitId: x.visitId } })
+        : await tx.exceptionEvent.findFirst({ where: { kind: x.kind, userId: x.userId, date: dayToDate(x.date) } });
+    if (existing) return null;
+    const [owner] = await this.store.managersOf(tx, x.userId, 1);
+    const ex = await tx.exceptionEvent.create({
+      data: {
+        tenantId: x.tenantId,
+        kind: x.kind,
+        userId: x.userId,
+        customerId: x.customerId ?? null,
+        visitId: x.visitId ?? null,
+        planItemId: x.planItemId ?? null,
+        date: dayToDate(x.date),
+        reasonCode: x.reasonCode ?? null,
+        remark: x.remark ?? null,
+        ownerUserId: owner ?? null,
+        source: x.source,
+        createdBy: x.createdBy,
+        replanningEventId: x.replanningEventId ?? null,
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: x.tenantId,
+      actorUserId: x.createdBy,
+      action: 'exception.raised',
+      entity: 'exception_event',
+      entityId: ex.id,
+      after: { kind: ex.kind, userId: ex.userId, date: x.date, reasonCode: ex.reasonCode },
+    });
+    await this.notify(
+      tx,
+      x.tenantId,
+      `exception.${x.kind.toLowerCase()}`,
+      [owner].filter((u): u is string => !!u),
+      {
+        exceptionId: ex.id,
+        userId: ex.userId,
+        customerId: ex.customerId,
+        date: x.date,
+      },
+    );
+    return ex;
+  }
+
+  /** In-app notification request (outbox; the push / e-mail adapters consume it). */
+  async notify(tx: Tx, tenantId: string, template: string, recipients: string[], data: Record<string, unknown>) {
+    if (!recipients.length) return;
+    await this.outbox.enqueue(tx, {
+      tenantId,
+      aggregateType: 'notification',
+      aggregateId:
+        [data.exceptionId, data.issueId, data.replanningEventId, data.planId].find(
+          (x): x is string => typeof x === 'string',
+        ) ?? tenantId,
+      eventType: 'planning.notification',
+      payload: { template, recipients: [...new Set(recipients)], data },
+    });
+  }
+
+  /**
+   * Job step: planned VISIT items of approved / running weekly plans dated in the last 7 days before `day`, still
+   * PLANNED (not executed, missed or moved) → PENDING exception + item state PENDING (canonical = the weekly item).
+   */
+  async flagPending(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
+    const rows = await tx.$queryRaw<
+      { id: string; user_id: string; customer_id: string | null; date: Date; visit_id: string | null }[]
+    >`
+      SELECT i.id::text, i.user_id::text, i.customer_id::text, i.date,
+             (SELECT d.visit_id::text FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
+                 AND d.visit_id IS NOT NULL LIMIT 1) AS visit_id
+        FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL AND p.kind = 'WEEK'
+       WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
+         AND i.date < ${day}::date AND i.date >= ${day}::date - 7
+         AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                      WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                        AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+         AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id AND e.kind = 'PENDING')
+       ORDER BY i.date, i.user_id
+       LIMIT 50000`;
+    let n = 0;
+    for (const r of rows) {
+      await tx.planItem.updateMany({
+        where: { OR: [{ id: r.id }, { sourceItemId: r.id }], state: 'PLANNED', deletedAt: null },
+        data: { state: 'PENDING', version: { increment: 1 }, updatedAt: new Date() },
+      });
+      const ex = await this.raise(tx, {
+        tenantId,
+        kind: 'PENDING',
+        userId: r.user_id,
+        customerId: r.customer_id,
+        visitId: r.visit_id,
+        planItemId: r.id,
+        date: dateToDay(r.date),
+        source: 'JOB',
+        createdBy: null,
+      });
+      if (ex) n++;
+    }
+    return n;
+  }
+
+  // ───────────────────────────── reads ─────────────────────────────
+
+  private exSql(c: PlanCtx, alias = 'e'): Prisma.Sql {
+    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    const a = Prisma.raw(alias);
+    return Prisma.sql`(${a}.owner_user_id = ${c.actorId}::uuid OR ${this.store.scope.sql(c.visible, Prisma.sql`${a}.user_id`)})`;
+  }
+
+  private async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<ExceptionEvent> {
+    const [r] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT e.id::text FROM exception_events e WHERE e.id = ${id}::uuid AND ${this.exSql(c)}
+      ${lock ? Prisma.sql`FOR UPDATE` : Prisma.empty}`;
+    if (!r) throw notFound();
+    return tx.exceptionEvent.findUniqueOrThrow({ where: { id } });
+  }
+
+  private async rows(tx: Tx, list: ExceptionEvent[]) {
+    if (!list.length) return [];
+    const uids = [...new Set(list.flatMap((e) => [e.userId, e.ownerUserId].filter((x): x is string => !!x)))];
+    const users = await tx.user.findMany({ where: { id: { in: uids } }, select: { id: true, name: true } });
+    const cust = await tx.customer.findMany({
+      where: { id: { in: list.map((e) => e.customerId).filter((x): x is string => !!x) } },
+      select: { id: true, name: true },
+    });
+    const un = new Map(users.map((u) => [u.id, u.name]));
+    const cn = new Map(cust.map((u) => [u.id, u.name]));
+    const items = await tx.planItem.findMany({
+      where: { id: { in: list.map((e) => e.planItemId).filter((x): x is string => !!x) } },
+      select: { id: true, originItemId: true },
+    });
+    const rootOf = new Map(items.map((i) => [i.id, i.originItemId ?? i.id]));
+    const counts = await tx.$queryRaw<{ o: string; n: bigint }[]>`
+      SELECT origin_item_id::text AS o, count(*) FILTER (WHERE decision = 'CARRY_FORWARD') AS n FROM carry_forward_records
+       WHERE origin_item_id = ANY(${[...new Set(rootOf.values())]}::uuid[]) GROUP BY origin_item_id`;
+    const cm = new Map(counts.map((r) => [r.o, Number(r.n)]));
+    const last = await tx.$queryRaw<{ e: string; action: string }[]>`
+      SELECT DISTINCT ON (exception_id) exception_id::text AS e, action FROM exception_actions
+       WHERE exception_id = ANY(${list.map((e) => e.id)}::uuid[]) ORDER BY exception_id, created_at DESC, id DESC`;
+    const lm = new Map(last.map((r) => [r.e, r.action]));
+    return list.map((e) => ({
+      id: e.id,
+      kind: e.kind as 'MISSED',
+      status: e.status as 'OPEN',
+      userId: e.userId,
+      userName: un.get(e.userId) ?? null,
+      customerId: e.customerId,
+      customerName: e.customerId ? (cn.get(e.customerId) ?? null) : null,
+      visitId: e.visitId,
+      planItemId: e.planItemId,
+      date: dateToDay(e.date),
+      reasonCode: e.reasonCode,
+      remark: e.remark,
+      ownerUserId: e.ownerUserId,
+      ownerName: e.ownerUserId ? (un.get(e.ownerUserId) ?? null) : null,
+      escalationLevel: e.escalationLevel,
+      source: e.source,
+      replanningEventId: e.replanningEventId,
+      carryForwardCount: e.planItemId ? (cm.get(rootOf.get(e.planItemId) ?? '') ?? 0) : 0,
+      pendingAction: (e.pendingAction ?? null) as Record<string, unknown> | null,
+      approvalRequestId: e.approvalRequestId,
+      lastAction: lm.get(e.id) ?? null,
+      version: e.version,
+      createdAt: e.createdAt.toISOString(),
+      updatedAt: e.updatedAt.toISOString(),
+    }));
+  }
+
+  async list(auth: AuthContext, q: In<typeof ExceptionsQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign]);
+      const conds = [this.exSql(c)];
+      if (q.kind) conds.push(Prisma.sql`e.kind = ${q.kind}`);
+      if (q.status) conds.push(Prisma.sql`e.status = ${q.status}`);
+      if (q.userId) conds.push(Prisma.sql`e.user_id = ${q.userId}::uuid`);
+      if (q.ownerUserId) conds.push(Prisma.sql`e.owner_user_id = ${q.ownerUserId}::uuid`);
+      if (q.mine === 'true') conds.push(Prisma.sql`e.owner_user_id = ${c.actorId}::uuid`);
+      if (q.from) conds.push(Prisma.sql`e.date >= ${q.from}::date`);
+      if (q.to) conds.push(Prisma.sql`e.date <= ${q.to}::date`);
+      if (q.replanningEventId) conds.push(Prisma.sql`e.replanning_event_id = ${q.replanningEventId}::uuid`);
+      const where = Prisma.join(conds, ' AND ');
+      const [n] = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM exception_events e WHERE ${where}`;
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT e.id::text FROM exception_events e WHERE ${where}
+         ORDER BY e.status = 'OPEN' DESC, e.date DESC, e.created_at DESC, e.id
+         LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+      const list = await tx.exceptionEvent.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
+      const by = new Map(list.map((e) => [e.id, e]));
+      return {
+        items: await this.rows(
+          tx,
+          ids.map((r) => by.get(r.id)!),
+        ),
+        total: Number(n?.n ?? 0),
+      };
+    });
+  }
+
+  private async detailOf(tx: Tx, ex: ExceptionEvent) {
+    const [row] = await this.rows(tx, [ex]);
+    const acts = await tx.exceptionAction.findMany({
+      where: { exceptionId: ex.id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const users = await tx.user.findMany({
+      where: { id: { in: acts.map((a) => a.actorUserId).filter((x): x is string => !!x) } },
+      select: { id: true, name: true },
+    });
+    const un = new Map(users.map((u) => [u.id, u.name]));
+    let chain: Awaited<ReturnType<ExceptionsService['recordRows']>> = [];
+    if (ex.planItemId) {
+      const item = await tx.planItem.findUnique({
+        where: { id: ex.planItemId },
+        select: { id: true, originItemId: true },
+      });
+      const root = item?.originItemId ?? item?.id;
+      if (root)
+        chain = await this.recordRows(
+          tx,
+          await tx.carryForwardRecord.findMany({
+            where: { originItemId: root },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          }),
+        );
+    }
+    return {
+      ...row!,
+      actions: acts.map((a) => ({
+        id: a.id,
+        action: a.action,
+        params: (a.params ?? {}) as Record<string, unknown>,
+        newPlanItemId: a.newPlanItemId,
+        newVisitId: a.newVisitId,
+        newUserId: a.newUserId,
+        newDate: a.newDate ? dateToDay(a.newDate) : null,
+        reason: a.reason,
+        remark: a.remark,
+        actorUserId: a.actorUserId,
+        actorName: a.actorUserId ? (un.get(a.actorUserId) ?? null) : null,
+        at: a.createdAt.toISOString(),
+      })),
+      chain,
+    };
+  }
+
+  async detail(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign]);
+      return this.detailOf(tx, await this.load(tx, c, id));
+    });
+  }
+
+  async recordRows(tx: Tx, recs: CarryForwardRecord[]) {
+    if (!recs.length) return [];
+    const users = await tx.user.findMany({
+      where: { id: { in: [...new Set(recs.flatMap((r) => [r.originalUserId, r.newUserId]))] } },
+      select: { id: true, name: true },
+    });
+    const cust = await tx.customer.findMany({
+      where: { id: { in: recs.map((r) => r.customerId).filter((x): x is string => !!x) } },
+      select: { id: true, name: true },
+    });
+    const periods = await tx.planningPeriod.findMany({
+      where: { id: { in: recs.flatMap((r) => [r.originalPeriodId, r.newPeriodId]).filter((x): x is string => !!x) } },
+    });
+    const pm = new Map(periods.map((p) => [p.id, periodLabel('WEEK', dateToDay(p.startDate))]));
+    const un = new Map(users.map((u) => [u.id, u.name]));
+    const cn = new Map(cust.map((u) => [u.id, u.name]));
+    return recs.map((r) => ({
+      id: r.id,
+      originItemId: r.originItemId,
+      fromItemId: r.fromItemId,
+      toItemId: r.toItemId,
+      exceptionId: r.exceptionId,
+      decision: r.decision,
+      customerId: r.customerId,
+      customerName: r.customerId ? (cn.get(r.customerId) ?? null) : null,
+      originalUserId: r.originalUserId,
+      originalUserName: un.get(r.originalUserId) ?? null,
+      originalDate: dateToDay(r.originalDate),
+      originalWeek: r.originalPeriodId ? (pm.get(r.originalPeriodId) ?? null) : null,
+      newUserId: r.newUserId,
+      newUserName: un.get(r.newUserId) ?? null,
+      newDate: dateToDay(r.newDate),
+      newWeek: r.newPeriodId ? (pm.get(r.newPeriodId) ?? null) : null,
+      reasonCode: r.reasonCode,
+      remark: r.remark,
+      chainCount: r.chainCount,
+      actorUserId: r.actorUserId,
+      at: r.createdAt.toISOString(),
+    }));
+  }
+
+  async carryForwards(auth: AuthContext, q: In<typeof CarryForwardsQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign, PERM.planView]);
+      const conds = [
+        c.visible.scope === 'ORG'
+          ? Prisma.sql`TRUE`
+          : Prisma.sql`(${this.store.scope.sql(c.visible, Prisma.sql`r.original_user_id`)}
+               OR ${this.store.scope.sql(c.visible, Prisma.sql`r.new_user_id`)})`,
+      ];
+      if (q.userId)
+        conds.push(Prisma.sql`(r.original_user_id = ${q.userId}::uuid OR r.new_user_id = ${q.userId}::uuid)`);
+      if (q.customerId) conds.push(Prisma.sql`r.customer_id = ${q.customerId}::uuid`);
+      if (q.originItemId) conds.push(Prisma.sql`r.origin_item_id = ${q.originItemId}::uuid`);
+      if (q.from) conds.push(Prisma.sql`r.original_date >= ${q.from}::date`);
+      if (q.to) conds.push(Prisma.sql`r.original_date <= ${q.to}::date`);
+      const where = Prisma.join(conds, ' AND ');
+      const [n] = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM carry_forward_records r WHERE ${where}`;
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT r.id::text FROM carry_forward_records r WHERE ${where} ORDER BY r.created_at DESC, r.id
+         LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+      const recs = await tx.carryForwardRecord.findMany({ where: { id: { in: ids.map((r) => r.id) } } });
+      const by = new Map(recs.map((r) => [r.id, r]));
+      return {
+        items: await this.recordRows(
+          tx,
+          ids.map((r) => by.get(r.id)!),
+        ),
+        total: Number(n?.n ?? 0),
+      };
+    });
+  }
+
+  // ───────────────────────────── actions ─────────────────────────────
+
+  async act(auth: AuthContext, id: string, input: In<typeof ExceptionActionRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planReassign);
+        const ex = await this.load(tx, c, id, true);
+        if (ex.version !== input.version) throw versionConflict(ex.version, 'exception');
+        const { version: _v, ...rest } = input;
+        return this.detailOf(tx, await this.actIn(tx, c, ex, rest));
+      },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  /** Bulk actions (absence replanning, exception lists): each item in its own savepoint-free transaction. */
+  async bulk(auth: AuthContext, input: In<typeof ExceptionBulkActionRequest>) {
+    const out: {
+      id: string;
+      ok: boolean;
+      exception: unknown;
+      error: { code: string; message: string; details?: unknown } | null;
+    }[] = [];
+    const { items, ...action } = input;
+    for (const it of items) {
+      try {
+        const ex = await this.prisma.withTenant(
+          auth.tenantId,
+          async (tx) => {
+            const c = await this.store.ctx(tx, auth, PERM.planReassign);
+            const e = await this.load(tx, c, it.id, true);
+            if (e.version !== it.version) throw versionConflict(e.version, 'exception');
+            const saved = await this.actIn(tx, c, e, action);
+            return (await this.rows(tx, [saved]))[0]!;
+          },
+          { timeoutMs: 60_000 },
+        );
+        out.push({ id: it.id, ok: true, exception: ex, error: null });
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err;
+        out.push({
+          id: it.id,
+          ok: false,
+          exception: null,
+          error: { code: err.code, message: err.message, details: err.details },
+        });
+      }
+    }
+    return out;
+  }
+
+  async actIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
+    if (ex.status !== 'OPEN')
+      throw new AppError('INVALID_TRANSITION', 'The exception is not open', { from: ex.status, action: a.action });
+    if (ex.approvalRequestId)
+      throw new AppError('CONFLICT', 'A decision is waiting for approval', {
+        reason: 'APPROVAL_PENDING',
+        approvalRequestId: ex.approvalRequestId,
+      });
+    if (a.action === 'ESCALATE')
+      return this.escalate(tx, c.tenantId, ex, c.actorId, a.reason ?? 'ESCALATED', a.remark ?? null);
+    if (a.action === 'CLOSE' || a.action === 'CANCEL') {
+      if (!a.reason) throw invalid('Give a reason', [{ path: 'reason', code: 'REQUIRED' }]);
+      if (a.action === 'CANCEL') {
+        if (!ex.planItemId) throw invalid('Nothing planned to cancel', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+        await tx.planItem.updateMany({
+          where: {
+            OR: [{ id: ex.planItemId }, { sourceItemId: ex.planItemId }],
+            deletedAt: null,
+            state: { notIn: ['EXECUTED'] },
+          },
+          data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
+        });
+        await this.cancelOpenVisit(tx, ex, c.actorId, `Cancelled: ${a.reason}`);
+      }
+      const saved = await tx.exceptionEvent.update({
+        where: { id: ex.id },
+        data: {
+          status: a.action === 'CANCEL' ? 'ACTIONED' : 'CLOSED',
+          actionedAt: new Date(),
+          version: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      await this.logAction(tx, saved, a.action, {}, { reason: a.reason, remark: a.remark ?? null }, c.actorId);
+      return saved;
+    }
+    // moves: RESCHEDULE / REASSIGN / CARRY_FORWARD
+    const move = a.action;
+    if (!ex.planItemId) throw invalid('Nothing planned to move', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+    const date =
+      a.date ?? (move === 'REASSIGN' ? (dateToDay(ex.date) < c.today ? c.today : dateToDay(ex.date)) : undefined);
+    if (!date) throw invalid('Give the new day', [{ path: 'date', code: 'REQUIRED' }]);
+    if (date < c.today) throw invalid('The new day is in the past', [{ path: 'date', code: 'PAST_DAY' }]);
+    const userId = a.userId ?? (move === 'REASSIGN' ? undefined : ex.userId);
+    if (!userId) throw invalid('Choose the employee', [{ path: 'userId', code: 'REQUIRED' }]);
+    if (move === 'REASSIGN' && userId === ex.userId)
+      throw invalid('Choose another employee', [{ path: 'userId', code: 'SAME_USER' }]);
+    if (move === 'RESCHEDULE' && a.userId && a.userId !== ex.userId)
+      throw invalid('Reschedule keeps the employee; use reassign', [{ path: 'userId', code: 'NOT_ALLOWED' }]);
+    if (userId !== ex.userId) {
+      await this.store.scope.assertVisible(tx, c.visible, userId, 'Employee');
+      const u = await tx.user.findUnique({ where: { id: userId }, select: { status: true } });
+      if (!u || u.status !== 'ACTIVE')
+        throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
+    }
+    const params = { action: move, date, userId, reason: a.reason ?? null, remark: a.remark ?? null };
+    if (move === 'CARRY_FORWARD') {
+      const req = await this.approvals.requestCore(tx, {
+        auth: c.auth,
+        entityKey: 'carry_forward',
+        record: {
+          id: ex.id,
+          version: 0,
+          title: `Carry forward ${dateToDay(ex.date)} → ${date}`,
+          stateKey: ex.status,
+          data: {
+            ...params,
+            fromDate: dateToDay(ex.date),
+            fromUserId: ex.userId,
+            customerId: ex.customerId,
+            kind: ex.kind,
+          },
+          ownerUserId: ex.userId,
+          nodeId: null,
+          entityVersion: 0,
+        } as never,
+        workflowKey: 'carry_forward',
+        workflowVersion: 1,
+        transition: { from: 'OPEN', to: 'ACTIONED', action: 'carry_forward', labels: {} },
+        comment: a.remark ?? a.reason ?? null,
+      });
+      if (req) {
+        const saved = await tx.exceptionEvent.update({
+          where: { id: ex.id },
+          data: {
+            pendingAction: params,
+            approvalRequestId: req.requestId,
+            version: { increment: 1 },
+            updatedAt: new Date(),
+          },
+        });
+        await this.logAction(
+          tx,
+          saved,
+          'APPROVAL_REQUESTED',
+          params,
+          { reason: a.reason ?? null, remark: a.remark ?? null },
+          c.actorId,
+        );
+        return saved;
+      }
+    }
+    return this.applyMove(tx, c, ex, move, date, userId, a.reason ?? null, a.remark ?? null);
+  }
+
+  private async applyMove(
+    tx: Tx,
+    c: PlanCtx,
+    ex: ExceptionEvent,
+    move: MoveAction,
+    date: IsoDay,
+    userId: string,
+    reason: string | null,
+    remark: string | null,
+  ): Promise<ExceptionEvent> {
+    const item = await tx.planItem.findUniqueOrThrow({ where: { id: ex.planItemId! } });
+    const root = item.originItemId ?? item.id;
+    const fromPlan = await tx.plan.findUniqueOrThrow({ where: { id: item.planId } });
+    // the original work ends with the move (history keeps it)
+    await tx.planItem.updateMany({
+      where: {
+        OR: [{ id: item.id }, { sourceItemId: item.id }],
+        deletedAt: null,
+        state: { notIn: ['EXECUTED', 'CANCELLED'] },
+      },
+      data: { state: MOVE_STATE[move], version: { increment: 1 }, updatedAt: new Date() },
+    });
+    await this.cancelOpenVisit(tx, ex, c.actorId, `Moved: ${move}`);
+    // follow-up item in the target employee's weekly plan of that week (+ the daily plan of that day)
+    const placed = await this.placeFollowUp(tx, c, item, root, move, date, userId);
+    const week = await this.periods.ensure(tx, c.tenantId, 'WEEK', date, c.settings.weekStart);
+    const prior = await tx.carryForwardRecord.count({ where: { originItemId: root } });
+    const rec = await tx.carryForwardRecord.create({
+      data: {
+        tenantId: c.tenantId,
+        originItemId: root,
+        fromItemId: item.id,
+        toItemId: placed.weekItemId,
+        exceptionId: ex.id,
+        decision: move,
+        customerId: item.customerId,
+        originalUserId: ex.userId,
+        originalDate: ex.date,
+        originalPeriodId: fromPlan.periodId,
+        newUserId: userId,
+        newDate: dayToDate(date),
+        newPeriodId: week.id,
+        reasonCode: ex.reasonCode ?? reason,
+        remark,
+        chainCount: prior + 1,
+        actorUserId: c.actorId,
+      },
+    });
+    let saved = await tx.exceptionEvent.update({
+      where: { id: ex.id },
+      data: {
+        status: 'ACTIONED',
+        actionedAt: new Date(),
+        pendingAction: Prisma.DbNull,
+        approvalRequestId: null,
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
+    });
+    await tx.exceptionAction.create({
+      data: {
+        tenantId: c.tenantId,
+        exceptionId: ex.id,
+        action: move,
+        params: { date, userId, carryForwardRecordId: rec.id, chainCount: rec.chainCount },
+        newPlanItemId: placed.dayItemId ?? placed.weekItemId,
+        newVisitId: placed.visitId,
+        newUserId: userId,
+        newDate: dayToDate(date),
+        reason,
+        remark,
+        actorUserId: c.actorId,
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: c.tenantId,
+      actorUserId: c.actorId,
+      action: `exception.${move.toLowerCase()}`,
+      entity: 'exception_event',
+      entityId: ex.id,
+      after: { date, userId, chainCount: rec.chainCount, weekItemId: placed.weekItemId },
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: c.tenantId,
+      aggregateType: 'exception_event',
+      aggregateId: ex.id,
+      eventType: `exception.${move.toLowerCase()}`,
+      payload: { exceptionId: ex.id, carryForwardRecordId: rec.id, newUserId: userId, newDate: date },
+    });
+    await this.notify(tx, c.tenantId, `planning.${move.toLowerCase()}`, [userId, ex.userId], {
+      exceptionId: ex.id,
+      customerId: item.customerId,
+      date,
+    });
+    // repeated carry-forward of the same work escalates (policy of the employee who now has it)
+    if (move === 'CARRY_FORWARD') {
+      const pol = await this.store.policyOf(tx, c.tenantId, userId);
+      const carried = await tx.carryForwardRecord.count({ where: { originItemId: root, decision: 'CARRY_FORWARD' } });
+      const limit = Number(pol.carryForwardEscalateAfter);
+      if (limit > 0 && carried >= limit) {
+        saved = await this.escalate(
+          tx,
+          c.tenantId,
+          saved,
+          null,
+          'CARRY_FORWARD_LIMIT',
+          `Carried forward ${carried} times`,
+          true,
+        );
+      }
+    }
+    return saved;
+  }
+
+  /** Adds the moved work to the target plans; returns the new items (week item null = waits as next-week input). */
+  private async placeFollowUp(
+    tx: Tx,
+    c: PlanCtx,
+    item: PlanItem,
+    root: string,
+    move: MoveAction,
+    date: IsoDay,
+    userId: string,
+  ): Promise<{ weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
+    const b = periodBounds('WEEK', date, c.settings.weekStart);
+    const findPlan = async (kind: 'WEEK' | 'DAY', start: IsoDay) => {
+      const [p] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.kind = ${kind} AND p.owner_user_id = ${userId}::uuid AND p.deleted_at IS NULL AND pp.start_date = ${start}::date
+           AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                            WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                              AND s ->> 'category' IN ('CANCELLED', 'DONE'))
+         ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p`;
+      return p ? await tx.plan.findUniqueOrThrow({ where: { id: p.id } }) : null;
+    };
+    const week = await findPlan('WEEK', b.start);
+    if (!week) return { weekItemId: null, dayItemId: null, visitId: null };
+    const base = {
+      itemType: 'VISIT' as const,
+      customerId: item.customerId,
+      beatId: item.beatId,
+      date,
+      sequence: null,
+      purposeCode: item.purpose,
+      priorityCode: item.priority,
+      timeFrom: item.timeFrom,
+      timeTo: item.timeTo,
+      expectedOutcome: item.expectedOutcome,
+      originItemId: root,
+      userId,
+    };
+    const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
+    const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], MOVE_SOURCE[move], { skipCheck: true });
+    await this.plans.checkLoad(tx, c, weekP);
+    const wsaved = await tx.plan.update({
+      where: { id: week.id },
+      data: { version: { increment: 1 }, updatedAt: new Date() },
+    });
+    await this.store.trail(tx, c.actorId, wsaved, 'EXCEPTION_ACTION', move, null, { itemId: wi!.id });
+    let dayItemId: string | null = null;
+    let visitId: string | null = null;
+    const day = await findPlan('DAY', date);
+    if (day) {
+      const dayP = { ...day, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: day.periodId } }) };
+      const [di] = await this.plans.addItemsIn(tx, c, dayP, [{ ...base, sourceItemId: wi!.id }], MOVE_SOURCE[move], {
+        skipCheck: true,
+      });
+      dayItemId = di!.id;
+      const dsaved = await tx.plan.update({
+        where: { id: day.id },
+        data: { version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.store.trail(tx, c.actorId, dsaved, 'EXCEPTION_ACTION', move, null, { itemId: di!.id });
+      if (day.publishedAt) {
+        await this.generation.createVisitsFor(tx, c.tenantId, [day.id], c.actorId);
+        visitId = (await tx.planItem.findUnique({ where: { id: di!.id }, select: { visitId: true } }))?.visitId ?? null;
+      }
+    }
+    return { weekItemId: wi!.id, dayItemId, visitId };
+  }
+
+  /** The original visit, when still open, is cancelled through the visit workflow `cancel` transition. */
+  private async cancelOpenVisit(tx: Tx, ex: ExceptionEvent, actorId: string | null, note: string) {
+    const visitId =
+      ex.visitId ??
+      (ex.planItemId
+        ? (
+            await tx.planItem.findFirst({
+              where: { sourceItemId: ex.planItemId, visitId: { not: null }, deletedAt: null },
+            })
+          )?.visitId
+        : null);
+    if (!visitId) return;
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    if (!wf) return;
+    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel'))
+      await tx.$executeRaw`
+        UPDATE visits SET status = ${t.to}, notes = COALESCE(notes, ${note}), version = version + 1,
+               updated_by = ${actorId}::uuid, updated_at = now()
+         WHERE id = ${visitId}::uuid AND status = ${t.from} AND check_in_at IS NULL`;
+  }
+
+  /** Ownership one level up the reporting line (back traversal); 409 when nobody is above. */
+  async escalate(
+    tx: Tx,
+    tenantId: string,
+    ex: ExceptionEvent,
+    actorId: string | null,
+    reason: string,
+    remark: string | null,
+    auto = false,
+  ): Promise<ExceptionEvent> {
+    const chain = await this.store.managersOf(tx, ex.userId, 10);
+    const idx = ex.ownerUserId ? chain.indexOf(ex.ownerUserId) : -1;
+    const next = chain[idx + 1];
+    if (!next) {
+      if (auto) return ex;
+      throw new AppError('CONFLICT', 'There is nobody above to escalate to', { reason: 'NO_HIGHER_MANAGER' });
+    }
+    const saved = await tx.exceptionEvent.update({
+      where: { id: ex.id },
+      data: {
+        ownerUserId: next,
+        escalationLevel: { increment: 1 },
+        ...(auto ? {} : { status: 'OPEN' }),
+        version: { increment: 1 },
+        updatedAt: new Date(),
+      },
+    });
+    await this.logAction(tx, saved, 'ESCALATE', { from: ex.ownerUserId, to: next, auto }, { reason, remark }, actorId);
+    await this.notify(tx, tenantId, 'exception.escalated', [next], { exceptionId: ex.id, userId: ex.userId, reason });
+    for (const l of this.escalations) await l(tx, saved, ex.ownerUserId, next, reason);
+    return saved;
+  }
+
+  private async logAction(
+    tx: Tx,
+    ex: ExceptionEvent,
+    action: string,
+    params: Record<string, unknown>,
+    t: { reason?: string | null; remark?: string | null },
+    actorId: string | null,
+  ) {
+    await tx.exceptionAction.create({
+      data: {
+        tenantId: ex.tenantId,
+        exceptionId: ex.id,
+        action,
+        params: params as Prisma.InputJsonValue,
+        reason: t.reason ?? null,
+        remark: t.remark ?? null,
+        actorUserId: actorId,
+      },
+    });
+    await this.audit.record(tx, {
+      tenantId: ex.tenantId,
+      actorUserId: actorId,
+      action: `exception.${action.toLowerCase()}`,
+      entity: 'exception_event',
+      entityId: ex.id,
+      after: { ...params, reason: t.reason ?? null, status: ex.status },
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: ex.tenantId,
+      aggregateType: 'exception_event',
+      aggregateId: ex.id,
+      eventType: `exception.${action.toLowerCase()}`,
+      payload: { exceptionId: ex.id, status: ex.status, ownerUserId: ex.ownerUserId },
+    });
+  }
+
+  private async approvalDecided(
+    tx: Tx,
+    req: ApprovalRequest,
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ): Promise<void> {
+    const ex = await tx.exceptionEvent.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
+    if (!ex) return;
+    const p = (ex.pendingAction ?? {}) as {
+      date?: string;
+      userId?: string;
+      reason?: string | null;
+      remark?: string | null;
+    };
+    if (outcome !== 'APPROVED' || !p.date || !p.userId) {
+      const saved = await tx.exceptionEvent.update({
+        where: { id: ex.id },
+        data: {
+          pendingAction: Prisma.DbNull,
+          approvalRequestId: null,
+          version: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      await this.logAction(tx, saved, 'APPROVAL_REJECTED', { outcome }, { reason: comment }, actor);
+      return;
+    }
+    const c = await this.plans.systemCtx(tx, ex.tenantId, actor ?? req.requesterUserId);
+    const date = p.date < c.today ? c.today : p.date;
+    await this.applyMove(
+      tx,
+      c,
+      { ...ex, approvalRequestId: null },
+      'CARRY_FORWARD',
+      date,
+      p.userId,
+      p.reason ?? null,
+      p.remark ?? comment ?? null,
+    );
+  }
+
+  // ───────────────────────────── origin chain (PlanItem.origin), next-week inputs ─────────────────────────────
+
+  private async origins(tx: Tx, items: PlanItem[]): Promise<Map<string, unknown>> {
+    const roots = [...new Set(items.map((i) => i.originItemId).filter((x): x is string => !!x))];
+    const out = new Map<string, unknown>();
+    if (!roots.length) return out;
+    const recs = await tx.carryForwardRecord.findMany({
+      where: { originItemId: { in: roots } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const rootItems = await tx.planItem.findMany({
+      where: { id: { in: roots } },
+      select: { id: true, date: true, userId: true, planId: true },
+    });
+    const users = await tx.user.findMany({
+      where: { id: { in: rootItems.map((r) => r.userId).filter((x): x is string => !!x) } },
+      select: { id: true, name: true },
+    });
+    const un = new Map(users.map((u) => [u.id, u.name]));
+    const ri = new Map(rootItems.map((r) => [r.id, r]));
+    const byRoot = new Map<string, CarryForwardRecord[]>();
+    for (const r of recs) byRoot.set(r.originItemId, [...(byRoot.get(r.originItemId) ?? []), r]);
+    for (const i of items) {
+      if (!i.originItemId) continue;
+      const root = ri.get(i.originItemId);
+      if (!root) continue;
+      const chain = byRoot.get(i.originItemId) ?? [];
+      out.set(i.id, {
+        itemId: root.id,
+        date: root.date ? dateToDay(root.date) : null,
+        userId: root.userId,
+        userName: root.userId ? (un.get(root.userId) ?? null) : null,
+        planId: root.planId,
+        reasonCode: chain.length ? chain[chain.length - 1]!.reasonCode : null,
+        carryForwardCount: chain.filter((r) => r.decision === 'CARRY_FORWARD').length,
+        moves: chain.map((r) => ({
+          action: r.decision,
+          fromDate: dateToDay(r.originalDate),
+          toDate: dateToDay(r.newDate),
+          fromUserId: r.originalUserId,
+          toUserId: r.newUserId,
+          reasonCode: r.reasonCode,
+          remark: r.remark,
+          at: r.createdAt.toISOString(),
+        })),
+      });
+    }
+    return out;
+  }
+
+  /** Moved work waiting for a week without a plan → candidates of that week's generation (ranked first). */
+  private async pendingInputs(tx: Tx, owner: string, from: IsoDay, to: IsoDay): Promise<Candidate[]> {
+    const recs = await tx.carryForwardRecord.findMany({
+      where: { toItemId: null, newUserId: owner, newDate: { gte: dayToDate(from), lte: dayToDate(to) } },
+      orderBy: [{ newDate: 'asc' }, { createdAt: 'asc' }],
+    });
+    const items = await tx.planItem.findMany({
+      where: { id: { in: recs.map((r) => r.fromItemId) } },
+      select: { id: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
+    });
+    const im = new Map(items.map((i) => [i.id, i]));
+    return recs
+      .filter((r) => r.customerId)
+      .map((r, n) => ({
+        customerId: r.customerId!,
+        date: dateToDay(r.newDate),
+        rank: 0,
+        sequence: n,
+        source: MOVE_SOURCE[r.decision as MoveAction] ?? 'CARRY_FORWARD',
+        beatId: null,
+        originItemId: r.originItemId,
+        purpose: im.get(r.fromItemId)?.purpose ?? null,
+        priority: im.get(r.fromItemId)?.priority ?? null,
+        timeFrom: im.get(r.fromItemId)?.timeFrom ?? null,
+        timeTo: im.get(r.fromItemId)?.timeTo ?? null,
+      }));
+  }
+
+  /** After generation: waiting records point at the items generated for them. */
+  private async linkInputs(tx: Tx, planId: string): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE carry_forward_records r SET to_item_id = i.id
+        FROM plan_items i JOIN plans p ON p.id = i.plan_id
+       WHERE r.to_item_id IS NULL AND i.plan_id = ${planId}::uuid AND i.deleted_at IS NULL
+         AND i.origin_item_id = r.origin_item_id AND i.date = r.new_date AND i.customer_id = r.customer_id
+         AND p.owner_user_id = r.new_user_id`;
+  }
+
+  /** Next day helper for callers (week closure, absence). */
+  nextDay(d: IsoDay): IsoDay {
+    return addDays(d, 1);
+  }
+}

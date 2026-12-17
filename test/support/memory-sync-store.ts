@@ -31,8 +31,16 @@ export class MemoryState {
   customers = new Map<string, CustomerRow>();
   visits = new Map<string, VisitRow>();
   attendance = new Map<string, AttendanceRow>();
-  masters = new Set(['customer_category:A', 'customer_category:B', 'visit_outcome:ORDER', 'missed_reason:SHOP_CLOSED']);
+  masters = new Set([
+    'customer_category:A',
+    'customer_category:B',
+    'visit_outcome:ORDER',
+    'missed_reason:SHOP_CLOSED',
+    'missed_reason:OTHER',
+  ]);
+  masterMeta = new Map<string, Record<string, unknown>>([['missed_reason:OTHER', { remarkRequired: true }]]);
   audits: { action: string; entityId: string }[] = [];
+  visitEvents: { from: string; to: string; category: string | null }[] = [];
   outbox: { eventType: string; aggregateId: string }[] = [];
   settings: TenantSyncSettings = {
     policies: { allowOfflineAttendance: true, visitRadiusMeters: 200 },
@@ -121,6 +129,14 @@ export class MemoryStore implements SyncStore {
   }
   masterCodeExists(listKey: string, code: string) {
     return Promise.resolve(this.s.masters.has(`${listKey}:${code}`));
+  }
+  masterMetadata(listKey: string, code: string) {
+    const k = `${listKey}:${code}`;
+    return Promise.resolve(this.s.masters.has(k) ? (this.s.masterMeta.get(k) ?? {}) : null);
+  }
+  visitTransitioned(before: VisitRow, after: VisitRow, category: string | null) {
+    this.s.visitEvents.push({ from: before.status, to: after.status, category });
+    return Promise.resolve();
   }
   loadWorkflow() {
     return Promise.resolve({ version: 1, definition: WF });

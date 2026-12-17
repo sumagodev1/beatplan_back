@@ -150,8 +150,8 @@ export class TargetsService implements OnModuleInit {
       action: `target.${action.toLowerCase()}`,
       entity: 'target',
       entityId: t.id,
-      before: (before ?? undefined),
-      after: (after ?? undefined),
+      before: before ?? undefined,
+      after: after ?? undefined,
     });
     await this.outbox.enqueue(tx, {
       tenantId: c.tenantId,

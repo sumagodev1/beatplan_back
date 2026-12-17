@@ -108,22 +108,22 @@ model TenantTemplate {
 
 /// Catalogue of entitlement keys (data): MODULE (enable/disable), LIMIT (numeric), FEATURE (flag).
 model FeatureCatalogue {
-  key         String   @id
-  kind        String
-  category    String
-  labels      Json
-  description String?
-  unit        String?
-  sortOrder   Int      @default(0) @map("sort_order")
-  isActive    Boolean  @default(true) @map("is_active")
+  key            String   @id
+  kind           String
+  category       String
+  labels         Json
+  description    String?
+  unit           String?
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
   /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
   /// used by the downgrade preflight. Data, not code (C-L6).
-  usageMetric String?  @map("usage_metric")
+  usageMetric    String?  @map("usage_metric")
   /// MODULE only: policy sections (policy_fields.section) that are this module's settings on the organization's
   /// module settings screen (OA-25). Data, not code.
   policySections String[] @default([]) @map("policy_sections")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("feature_catalogue")
 }
@@ -1113,19 +1113,19 @@ model WorkflowDefinition {
 // ───────────────────────────── Field data used by mobile sync (RLS) ─────────────────────────────
 
 model Customer {
-  id             String    @id @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
-  code           String?
-  name           String
-  phone          String?
+  id                 String    @id @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  code               String?
+  name               String
+  phone              String?
   /// master code from list customer_category
-  category       String?
-  address        String?
-  lat            Float?
-  lng            Float?
-  assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  category           String?
+  address            String?
+  lat                Float?
+  lng                Float?
+  assignedUserId     String?   @map("assigned_user_id") @db.Uuid
   /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
-  customData     Json      @default("{}") @map("custom_data")
+  customData         Json      @default("{}") @map("custom_data")
   // ── Phase 7 (PHASE7_CONTRACT §4 / §11.5); every code is a master value ──
   /// master customer_type
   type               String?   @map("customer_type")
@@ -1160,12 +1160,12 @@ model Customer {
   taxIdNorm          String?   @map("tax_id_norm")
   /// WEB | MOBILE | IMPORT | SYSTEM
   source             String?
-  version        Int       @default(1)
-  createdBy      String?   @map("created_by") @db.Uuid
-  updatedBy      String?   @map("updated_by") @db.Uuid
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
+  version            Int       @default(1)
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   visits Visit[]
 
@@ -1255,30 +1255,30 @@ model CustomerNote {
 }
 
 model DuplicateCandidate {
-  id                 String    @id @default(uuid()) @db.Uuid
-  tenantId           String    @map("tenant_id") @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
   /// The customer created / changed despite the warning
-  customerId         String    @map("customer_id") @db.Uuid
+  customerId       String    @map("customer_id") @db.Uuid
   /// The existing customer it resembles
-  candidateId        String    @map("candidate_id") @db.Uuid
-  score              Float?
-  distanceM          Float?    @map("distance_m")
-  matchedOn          String[]  @map("matched_on")
+  candidateId      String    @map("candidate_id") @db.Uuid
+  score            Float?
+  distanceM        Float?    @map("distance_m")
+  matchedOn        String[]  @map("matched_on")
   /// master duplicate_override_reason
-  overrideReason     String?   @map("override_reason")
-  remark             String?
-  source             String
+  overrideReason   String?   @map("override_reason")
+  remark           String?
+  source           String
   /// OPEN | NOT_DUPLICATE | RESOLVED
-  status             String    @default("OPEN")
+  status           String    @default("OPEN")
   /// NOT_DUPLICATE | DEACTIVATE
-  resolution         String?
-  deactivatedId      String?   @map("deactivated_id") @db.Uuid
-  resolutionReason   String?   @map("resolution_reason")
-  resolvedBy         String?   @map("resolved_by") @db.Uuid
-  resolvedAt         DateTime? @map("resolved_at") @db.Timestamptz(3)
-  createdBy          String?   @map("created_by") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  resolution       String?
+  deactivatedId    String?   @map("deactivated_id") @db.Uuid
+  resolutionReason String?   @map("resolution_reason")
+  resolvedBy       String?   @map("resolved_by") @db.Uuid
+  resolvedAt       DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@unique([tenantId, customerId, candidateId])
@@ -2495,16 +2495,16 @@ model Shift {
 
 /// Weekly offs of a calendar: ISO weekday + optional weeks of the month (empty = every week; [2,4] = 2nd and 4th).
 model WeeklyOff {
-  id         String   @id @default(uuid()) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  calendarId String   @map("calendar_id") @db.Uuid
-  weekday    Int
-  weeks      Int[]    @default([])
-  halfDay    Boolean  @default(false) @map("half_day")
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  calendarId    String    @map("calendar_id") @db.Uuid
+  weekday       Int
+  weeks         Int[]     @default([])
+  halfDay       Boolean   @default(false) @map("half_day")
   /// Review M13: a weekly-off set is effective-dated — a change applies from its day on, past days keep their answer
   effectiveFrom DateTime  @default(dbgenerated("'1900-01-01'::date")) @map("effective_from") @db.Date
   effectiveTo   DateTime? @map("effective_to") @db.Date
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, calendarId, weekday, effectiveFrom])
   @@map("weekly_offs")
@@ -3250,4 +3250,92 @@ model KpiSnapshot {
 
   @@unique([tenantId, periodId, subjectKind, subjectId, kpiCode])
   @@map("kpi_snapshots")
+}
+
+/// Planning exceptions (PHASE8_CONTRACT §5 / §11.4): missed / pending visits, absences, present without visits.
+model ExceptionEvent {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  /// MISSED | PENDING | ABSENCE | PRESENT_NO_VISIT
+  kind              String
+  userId            String    @map("user_id") @db.Uuid
+  customerId        String?   @map("customer_id") @db.Uuid
+  visitId           String?   @map("visit_id") @db.Uuid
+  planItemId        String?   @map("plan_item_id") @db.Uuid
+  date              DateTime  @db.Date
+  /// master missed_reason code
+  reasonCode        String?   @map("reason_code")
+  remark            String?
+  /// OPEN | ACTIONED | CLOSED
+  status            String    @default("OPEN")
+  /// manager responsible (back traversal on the reporting tree; moves up on escalation)
+  ownerUserId       String?   @map("owner_user_id") @db.Uuid
+  escalationLevel   Int       @default(0) @map("escalation_level")
+  /// SYNC | JOB | USER | SYSTEM
+  source            String
+  replanningEventId String?   @map("replanning_event_id") @db.Uuid
+  /// action waiting for approval (carry-forward on the approval engine)
+  pendingAction     Json?     @map("pending_action")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  actionedAt        DateTime? @map("actioned_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, date])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, ownerUserId, status])
+  @@map("exception_events")
+}
+
+/// Append-only actions on an exception (reschedule, reassign, carry forward, cancel, escalate, close).
+model ExceptionAction {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  exceptionId   String    @map("exception_id") @db.Uuid
+  action        String
+  params        Json      @default("{}")
+  newPlanItemId String?   @map("new_plan_item_id") @db.Uuid
+  newVisitId    String?   @map("new_visit_id") @db.Uuid
+  newUserId     String?   @map("new_user_id") @db.Uuid
+  newDate       DateTime? @map("new_date") @db.Date
+  reason        String?
+  remark        String?
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, exceptionId, createdAt])
+  @@map("exception_actions")
+}
+
+/// Append-only carry-forward history: one row per move of planned work (original → new day / employee).
+model CarryForwardRecord {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  /// first item of the chain (the original planned visit)
+  originItemId     String   @map("origin_item_id") @db.Uuid
+  fromItemId       String   @map("from_item_id") @db.Uuid
+  /// item the work moved to (null while it waits as input of a week without a plan)
+  toItemId         String?  @map("to_item_id") @db.Uuid
+  exceptionId      String?  @map("exception_id") @db.Uuid
+  /// RESCHEDULE | REASSIGN | CARRY_FORWARD
+  decision         String
+  customerId       String?  @map("customer_id") @db.Uuid
+  originalUserId   String   @map("original_user_id") @db.Uuid
+  originalDate     DateTime @map("original_date") @db.Date
+  originalPeriodId String?  @map("original_period_id") @db.Uuid
+  newUserId        String   @map("new_user_id") @db.Uuid
+  newDate          DateTime @map("new_date") @db.Date
+  newPeriodId      String?  @map("new_period_id") @db.Uuid
+  reasonCode       String?  @map("reason_code")
+  remark           String?
+  chainCount       Int      @map("chain_count")
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, originItemId, createdAt])
+  @@index([tenantId, newUserId, newDate])
+  @@map("carry_forward_records")
 }

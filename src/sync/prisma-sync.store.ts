@@ -1,6 +1,7 @@
 import { legacyView } from '../policy/policy-engine.js';
 import { PolicyService } from '../policy/policy.service.js';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { VisitEventsHub } from './visit-events.js';
 import { TenantPolicies } from '../contracts/bootstrap.js';
 import type { SyncEntity } from '../contracts/sync.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -143,8 +144,26 @@ export class PrismaSyncStore implements SyncStore {
     private readonly customFields?: CustomFieldsService,
     private readonly writer?: CustomerWriter,
     private readonly scope?: ScopeService,
+    private readonly visitEvents?: VisitEventsHub,
   ) {
     if (writer) this.customerRules = this.rules(writer);
+  }
+
+  async visitTransitioned(before: VisitRow, after: VisitRow, category: string | null): Promise<void> {
+    if (!this.visitEvents) return;
+    await this.visitEvents.transitioned(this.tx, {
+      tenantId: this.tenantId,
+      actorUserId: this.actorUserId,
+      visitId: after.id,
+      userId: after.userId,
+      customerId: after.customerId,
+      plannedDate: after.plannedDate,
+      from: before.status,
+      to: after.status,
+      category,
+      missedReason: after.missedReason ?? null,
+      notes: after.notes ?? null,
+    });
   }
 
   async canVisitCustomer(customerId: string, day: string): Promise<boolean> {
@@ -408,6 +427,14 @@ export class PrismaSyncStore implements SyncStore {
     return v !== null;
   }
 
+  async masterMetadata(listKey: string, code: string) {
+    const v = await this.tx.masterValue.findFirst({
+      where: { code, active: true, deletedAt: null, list: { key: listKey, deletedAt: null } },
+      select: { metadata: true },
+    });
+    return v ? ((v.metadata ?? {}) as Record<string, unknown>) : null;
+  }
+
   loadWorkflow(key: string) {
     return loadPublishedWorkflow(this.tx, key);
   }
@@ -441,6 +468,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly customFields: CustomFieldsService,
     private readonly writer: CustomerWriter,
     private readonly scope: ScopeService,
+    @Optional() private readonly visitEvents?: VisitEventsHub,
   ) {
     super();
   }
@@ -458,6 +486,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
           this.customFields,
           this.writer,
           this.scope,
+          this.visitEvents,
         ),
       ),
     );

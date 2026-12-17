@@ -74,6 +74,8 @@ export interface SyncStore {
     actorId: string,
   ): Promise<VisitRow>;
   updateVisit(id: string, expectedVersion: number, patch: VisitPatch, actorId: string): Promise<VisitRow | null>;
+  /** Phase 8: tells the in-transaction visit listeners (plan item states, exceptions) that a visit changed state. */
+  visitTransitioned?(before: VisitRow, after: VisitRow, category: string | null): Promise<void>;
 
   getAttendance(id: string): Promise<AttendanceRow | null>;
   findAttendanceByDate(userId: string, date: string): Promise<AttendanceRow | null>;
@@ -86,6 +88,8 @@ export interface SyncStore {
   ): Promise<AttendanceRow | null>;
 
   masterCodeExists(listKey: string, code: string): Promise<boolean>;
+  /** Metadata of an active master value (e.g. missed_reason `remarkRequired`); absent = not supported here. */
+  masterMetadata?(listKey: string, code: string): Promise<Record<string, unknown> | null>;
   loadWorkflow(key: string): Promise<{ version: number; definition: WorkflowDefinition } | null>;
   getSettings(): Promise<TenantSyncSettings>;
 

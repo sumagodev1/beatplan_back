@@ -237,6 +237,22 @@ describe('SyncPushService', () => {
     expect(ok!.serverRecord).toMatchObject({ status: 'MISSED', missedReason: 'SHOP_CLOSED' });
   });
 
+  it('Phase 8: a missed reason with metadata remarkRequired (OTHER) needs a remark', async () => {
+    const { push, state } = setup();
+    const visitId = seedVisit(state);
+    const mk = (payload: Record<string, unknown>) =>
+      op({ entity: 'visit', entityId: visitId, op: 'ACTION', action: 'mark_missed', baseVersion: 1, payload });
+    const [bad] = await push([mk({ missedReason: 'OTHER' })]);
+    expect(bad!.error).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: { issues: [{ path: 'payload.notes', code: 'REMARK_REQUIRED', params: { reason: 'OTHER' } }] },
+    });
+    const [ok] = await push([mk({ missedReason: 'OTHER', notes: 'Owner travelling' })]);
+    expect(ok!.serverRecord).toMatchObject({ status: 'MISSED', missedReason: 'OTHER', notes: 'Owner travelling' });
+    // the planning listeners hear the transition with the target state's category
+    expect(state.visitEvents).toEqual([{ from: 'PLANNED', to: 'MISSED', category: 'CANCELLED' }]);
+  });
+
   it('rejects records owned by someone else (SCOPE_VIOLATION) and unknown records (NOT_FOUND)', async () => {
     const { push, state } = setup();
     const visitId = seedVisit(state, { userId: randomUUID() });

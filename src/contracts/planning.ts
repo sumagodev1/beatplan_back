@@ -853,3 +853,145 @@ export const KpiDefinitionRow = z
   })
   .meta({ id: 'KpiDefinitionRow' });
 export const KpiDefinitionList = z.array(KpiDefinitionRow).meta({ id: 'KpiDefinitionList' });
+
+// ───────────────────────────── module 4: exceptions, actions, carry-forward (§11.4) ─────────────────────────────
+
+export const EXCEPTION_KINDS = ['MISSED', 'PENDING', 'ABSENCE', 'PRESENT_NO_VISIT'] as const;
+export const EXCEPTION_STATUSES = ['OPEN', 'ACTIONED', 'CLOSED'] as const;
+export const EXCEPTION_ACTIONS = ['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD', 'CANCEL', 'ESCALATE', 'CLOSE'] as const;
+
+export const ExceptionActionEntry = z
+  .object({
+    id: z.string(),
+    action: z.string(),
+    params: z.record(z.string(), z.unknown()),
+    newPlanItemId: z.string().nullable(),
+    newVisitId: z.string().nullable(),
+    newUserId: z.string().nullable(),
+    newDate: z.string().nullable(),
+    reason: z.string().nullable(),
+    remark: z.string().nullable(),
+    actorUserId: z.string().nullable(),
+    actorName: z.string().nullable(),
+    at: z.string(),
+  })
+  .meta({ id: 'ExceptionActionEntry' });
+
+export const CarryForwardRecordRow = z
+  .object({
+    id: z.string(),
+    originItemId: z.string(),
+    fromItemId: z.string(),
+    toItemId: z.string().nullable(),
+    exceptionId: z.string().nullable(),
+    decision: z.string(),
+    customerId: z.string().nullable(),
+    customerName: z.string().nullable(),
+    originalUserId: z.string(),
+    originalUserName: z.string().nullable(),
+    originalDate: z.string(),
+    originalWeek: z.string().nullable(),
+    newUserId: z.string(),
+    newUserName: z.string().nullable(),
+    newDate: z.string(),
+    newWeek: z.string().nullable(),
+    reasonCode: z.string().nullable(),
+    remark: z.string().nullable(),
+    chainCount: z.number().int(),
+    actorUserId: z.string().nullable(),
+    at: z.string(),
+  })
+  .meta({ id: 'CarryForwardRecordRow' });
+export const CarryForwardRecordList = z.array(CarryForwardRecordRow).meta({ id: 'CarryForwardRecordList' });
+
+export const ExceptionRow = z
+  .object({
+    id: z.string(),
+    kind: z.enum(EXCEPTION_KINDS),
+    status: z.enum(EXCEPTION_STATUSES),
+    userId: z.string(),
+    userName: z.string().nullable(),
+    customerId: z.string().nullable(),
+    customerName: z.string().nullable(),
+    visitId: z.string().nullable(),
+    planItemId: z.string().nullable(),
+    date: z.string(),
+    reasonCode: z.string().nullable(),
+    remark: z.string().nullable(),
+    ownerUserId: z.string().nullable(),
+    ownerName: z.string().nullable(),
+    escalationLevel: z.number().int(),
+    source: z.string(),
+    replanningEventId: z.string().nullable(),
+    carryForwardCount: z.number().int(),
+    pendingAction: z.record(z.string(), z.unknown()).nullable(),
+    approvalRequestId: z.string().nullable(),
+    lastAction: z.string().nullable(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'ExceptionRow' });
+export const ExceptionList = z.array(ExceptionRow).meta({ id: 'ExceptionList' });
+export const ExceptionDetail = ExceptionRow.extend({
+  actions: z.array(ExceptionActionEntry),
+  chain: z.array(CarryForwardRecordRow),
+}).meta({ id: 'ExceptionDetail' });
+
+export const ExceptionsQuery = z.object({
+  kind: z.enum(EXCEPTION_KINDS).optional(),
+  status: z.enum(EXCEPTION_STATUSES).optional(),
+  userId: z.uuid().optional(),
+  ownerUserId: z.uuid().optional(),
+  /** exceptions owned by me */
+  mine: z.enum(['true', 'false']).optional(),
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  replanningEventId: z.uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+const ExceptionActionFields = {
+  action: z.enum(EXCEPTION_ACTIONS),
+  /** RESCHEDULE / CARRY_FORWARD / REASSIGN: the new day (REASSIGN default: the same day) */
+  date: IsoDate.optional(),
+  /** REASSIGN / CARRY_FORWARD: the new employee (in scope; CARRY_FORWARD default: the same employee) */
+  userId: z.uuid().optional(),
+  /** CANCEL: reason code (master missed_reason) or text; ESCALATE / CLOSE: free text */
+  reason: z.string().trim().min(1).max(500).optional(),
+  remark: z.string().trim().max(1000).optional(),
+};
+export const ExceptionActionRequest = z
+  .object({ version: Version, ...ExceptionActionFields })
+  .strict()
+  .meta({ id: 'ExceptionActionRequest' });
+export const ExceptionBulkActionRequest = z
+  .object({
+    items: z
+      .array(z.object({ id: z.uuid(), version: Version }).strict())
+      .min(1)
+      .max(500),
+    ...ExceptionActionFields,
+  })
+  .strict()
+  .meta({ id: 'ExceptionBulkActionRequest' });
+export const ExceptionBulkActionResult = z
+  .array(
+    z.object({
+      id: z.string(),
+      ok: z.boolean(),
+      exception: ExceptionRow.nullable(),
+      error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }).nullable(),
+    }),
+  )
+  .meta({ id: 'ExceptionBulkActionResult' });
+export const CarryForwardsQuery = z.object({
+  userId: z.uuid().optional(),
+  customerId: z.uuid().optional(),
+  originItemId: z.uuid().optional(),
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
