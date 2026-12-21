@@ -3,12 +3,43 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–6 done (tag `phase-06`, 2026-12-16). Phase 7 (organization setup, people, territory, customers,
-beats) is done on branch `phase-07-org` (2026-12-17); merge to `main` and tag `phase-07` pending. Next: Phase 8
-(planning, targets, exceptions). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
+Status: Phases 0–7 done (tag `phase-07`, 2026-12-17). Phase 8 (planning, targets, exceptions) is done on branch
+`phase-08-planning` (2026-12-21); merge to `main` and tag `phase-08` pending. Next: Phase 9 (field execution and web
+monitoring). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
 `../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md`,
 `../docs/generated/FORM_ENGINE.md` and `../docs/generated/ORG_SETUP_ENGINE.md`, and the contracts
-`../docs/generated/PHASE2_CONTRACT.md` … `PHASE7_CONTRACT.md`.
+`../docs/generated/PHASE2_CONTRACT.md` … `PHASE8_CONTRACT.md` (plan / target / issue / exception / visit states:
+`../docs/generated/PLAN_AND_VISIT_STATE_MACHINES.md`).
+
+## What Phase 8 added (in plain words)
+
+* **Planning periods and plans** (`src/planning/`): months, weeks and days generated within the organization's planning
+  horizon (`org_settings.planning.daysAhead`, refused beyond it with `BEYOND_HORIZON`). Monthly plans at a node hold
+  commitments (target measure + value, optional `targetRef`) and activities; weekly plans per person are generated from
+  beats, visit frequency, the calendar, absences and capacity, or edited in one transaction (`POST /admin/plans/:id/edit`);
+  daily plans are prepared from the approved week and published into visits. Templates, recurrences, copy, map
+  candidates (bounding box + lasso), impact preview, versions.
+* **Plan workflow on the approval engine**: the `plan` workflow is seed data; approvals start from the plan owner's
+  node; approved plans are locked and changed through change requests (web and phone); lock time, same-day change and
+  re-approval are organization policy. Field users may send their own weekly plan from the phone when their role holds
+  `plan.record.submit`. Level settings `planningResponsibility` / `targetResponsibility` are enforced.
+* **Targets**: target types are a master list; targets cascade by node and person (never above the parent,
+  `EXCEEDS_PARENT`); the `target` workflow (draft → pending approval → published); achievement and gap from the KPI
+  engine; managers see their own share and below.
+* **Exceptions and carry-forward**: missed (reason list, remark for "Other"), pending, absence, present-no-visit and
+  planned moves (`POST /admin/plans/:id/items/move`) are exceptions with actions that are data (`exception_action`):
+  reschedule, reassign, carry forward, cancel, escalate. Every move writes an append-only carry-forward record; repeated
+  carry-forward escalates; later-week moves and same-week reassignments can require approval. Work moved to someone with
+  no weekly plan waits (`GET /admin/carry-forwards?waiting=true`) and joins their next plan.
+* **Absence replanning, issues, week closure**: absence events list affected visits, free colleagues and suggestions;
+  issues with SLA reminders and escalation up the tree; weekly closure freezes the figures and rolls open work into the
+  next week. The `planning.maintenance` job (every 30 min) runs periods, week closure, daily plans, exceptions,
+  present-no-visit, issue SLA and KPI steps, each isolated.
+* **Phone**: `GET /mobile/plans`, the `plans` sync dataset (cursor v2, never skips rows written by long
+  transactions), `/mobile/plans/week-summary`, `/mobile/plans/:id/change-requests`, `/mobile/plans/:id/transitions`,
+  `/mobile/targets/me`, `/mobile/exceptions`, `/mobile/issues`.
+* **Migrations**: `20270105100000_phase8_planning_core` … `20270113120000_phase8_requeue_moved_work` (12). The DEMO seed
+  adds a full planning example (targets cascade, last week with carry-forward, this week approved, today published).
 
 ## What Phase 7 added (in plain words)
 
@@ -206,15 +237,25 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
-npm run test:e2e                # mobile HTTP journey against real PostgreSQL
-npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports (needs PostgreSQL, ~5 min)
+npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example)
+npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports, Phase 8 planning at 10k employees (needs PostgreSQL)
+npm run test:cov                # unit tests with coverage
 npm run gen:engine              # copy packages/form-engine/src/index.ts into src/form-engine/ (also run by `npm run openapi`)
 npm run build                   # compile to dist/
 npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.json and docs/ROLE_PERMISSION_CHANNEL_MATRIX.md,
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 7 (2026-12-17, `d7a8cff`): lint and typecheck clean; **541 unit**, **554 integration**
+Status at the end of Phase 8 (2026-12-21, `2c5ce05`): lint and typecheck clean; **568 unit**, **648 integration**
+(82 files), **14 e2e** (incl. `test/e2e/p2-business-example.e2e-spec.ts`, the BUILD_GUIDE P.2 example: monthly target →
+weekly plans → daily visits → misses → absence → reassign → carry forward → week closure → next week) and **perf 5/5**
+(`test/perf/phase8-planning.perf-spec.ts`, 10,000 employees × 20 visits: week closure 45.6 s, KPI step 15.2 s, daily
+generation 10.3 s, open-week summary 0.7 s); `src/planning` coverage 90.8 % lines / 75.1 % branches / 94.4 %
+functions. `docs/openapi.json` has 347 paths. Phase 8 suites: `test/integration/phase8-*.int-spec.ts` (plans,
+generation, targets, exceptions, replanning / issues, week closure, plans sync, job, review fixes, security audit,
+attack, close-out, simulator fixes, waiting work) and the `M.2-#24` block in `authz-m2.int-spec.ts`.
+
+End of Phase 7 (2026-12-17, `d7a8cff`): **541 unit**, **554 integration**
 (68 files, run twice), **7 e2e** (incl. `test/e2e/phase7-org.e2e-spec.ts`: duplicates at 199 / 201 m, transfer history,
 M.2 rows) and **4 perf** tests pass; build passes. `docs/openapi.json` has 282 paths. Phase 7 suites are
 `test/integration/phase7-*.int-spec.ts` (org setup, people, transfer, geo, customers, beats, carried gaps, review fixes,
@@ -231,8 +272,8 @@ attack regressions, security audit 2, RLS of every Phase 7 table, route auth mat
 | `lint`, `typecheck` | ESLint (type-aware) + Prettier rules, `tsc --noEmit` |
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
-| `test:e2e` | full mobile HTTP journey against real PostgreSQL |
-| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`) and Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) |
+| `test:e2e` | HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example) |
+| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`), Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) and Phase 8 planning (`phase8-planning.perf-spec.ts`: daily generation and publish, week closure, KPI, reads at scale; `PERF_N` sets the employee count, default 10,000) |
 | `gen:engine` | copies the shared form engine (`packages/form-engine/src/index.ts`) into `src/form-engine/index.ts`; a unit test fails when the copy is stale |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
 | `openapi` | runs `gen:engine`, then writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
@@ -366,6 +407,15 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   `duplicates/:id/resolve`, `reassign[/preview]`, `/:id`, `360`, `history`, `notes`, `deactivate[/preview]`,
   `activate`, `verify`), `/admin/beats` (+ `/:id`, `history`, `impact`, `customers`, `assignments`,
   `assignments/:assignmentId/end`), `GET /mobile/beats`
+* Phase 8 (planning, targets, exceptions): `/admin/planning/periods` (+ `generate`), `/admin/plans` (+ `states`, `/:id`,
+  `edit`, `items`, `items/remove`, `items/move`, `sequence`, `generate`, `copy`, `apply-template`, `candidates`,
+  `impact`, `transitions`, `change-requests`, `versions[/:version]`), `/admin/plan-templates`, `/admin/plan-recurrences`,
+  `/admin/plan-change-requests` (+ `decision`, `cancel`), `/admin/planning/daily/generate|publish`,
+  `/admin/targets` (+ `achievement`, `/:id`, `allocations`, `history`, `transitions`), `GET /admin/kpi-definitions`,
+  `/admin/exceptions` (+ `counts`, `bulk-actions`, `/:id`, `actions`), `GET /admin/carry-forwards`,
+  `/admin/replanning-events` (+ `/:id`, `transitions`), `/admin/issues` (+ `comments`, `escalate`, `transitions`),
+  `/admin/planning/week-closures`, `/admin/planning/weeks/close|summary`; phone `/mobile/plans` (+ `week-summary`,
+  `change-requests`, `transitions`), `/mobile/targets/me`, `/mobile/exceptions`, `/mobile/issues`
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /
