@@ -617,10 +617,12 @@ export class PlanGenerationService implements OnModuleInit {
               where: { toItemId: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
             })
           : 0;
+        const overTarget = await this.plans.commitmentOverTarget(tx, plan);
         return {
           planId: plan.id,
           policy: policyView(pol),
           waitingCarryForwards: waiting,
+          targetWarnings: overTarget.map((o) => ({ ...o, blocking: pol.commitmentOverTarget === 'BLOCK' })),
           days: eachDay(from, to).map((d) => ({
             date: d,
             working: cal.working.has(d),
@@ -653,7 +655,12 @@ export class PlanGenerationService implements OnModuleInit {
       })
       .then((r) => ({
         ...r,
-        ok: !r.capacity.length && !r.duplicates.length && !r.nonWorkingConflicts.length && !r.inactiveCustomers.length,
+        ok:
+          !r.capacity.length &&
+          !r.duplicates.length &&
+          !r.nonWorkingConflicts.length &&
+          !r.inactiveCustomers.length &&
+          !r.targetWarnings.length,
       }));
   }
 

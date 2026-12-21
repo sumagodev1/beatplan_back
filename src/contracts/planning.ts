@@ -304,6 +304,10 @@ export const PlanItemInput = z
     priorityCode: MasterCode.nullish(),
     expectedOutcome: z.string().trim().max(500).nullish(),
     taskRef: z.string().trim().max(100).nullish(),
+    /**
+     * MONTH plans (§11.10): the target id (the plan node's whole share) or an allocation directly below that share
+     * (child node or person), same period and metric
+     */
     targetRef: z.uuid().nullish(),
     metricCode: MasterCode.nullish(),
     value: z.number().min(0).max(1e15).nullish(),
@@ -532,6 +536,21 @@ export const PlanImpact = z
       z.object({ itemId: z.string(), date: z.string(), reason: z.enum(NON_WORKING_REASONS) }),
     ),
     inactiveCustomers: z.array(z.object({ itemId: z.string(), customerId: z.string().nullable() })),
+    /**
+     * MONTH plans: commitments above the plan node's share of the target of the same metric (§11.10). `blocking` =
+     * policy planning.commitmentOverTarget is BLOCK (submit / approve answer 409 EXCEEDS_PARENT).
+     */
+    targetWarnings: z.array(
+      z.object({
+        metricCode: z.string(),
+        targetId: z.string(),
+        allocationId: z.string().nullable(),
+        parentValue: z.number(),
+        allocated: z.number(),
+        remaining: z.number(),
+        blocking: z.boolean(),
+      }),
+    ),
   })
   .meta({ id: 'PlanImpact' });
 

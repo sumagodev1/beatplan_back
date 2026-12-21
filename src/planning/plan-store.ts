@@ -39,6 +39,8 @@ export const PLANNING_POLICY_FALLBACK = {
   closureLookbackDays: 35,
   absenceMaxDays: 31,
   replanSuggestions: 3,
+  /** monthly commitments above the node's target: WARN (impact warning) or BLOCK (409 EXCEEDS_PARENT on submit / approve) */
+  commitmentOverTarget: 'WARN' as string,
 };
 /** A positive integer policy value, or its fallback (bad / missing values never disable a window). */
 export function intPolicy(pol: Record<string, unknown>, key: keyof typeof PLANNING_POLICY_FALLBACK): number {

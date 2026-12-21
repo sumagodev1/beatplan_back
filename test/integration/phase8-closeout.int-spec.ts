@@ -712,5 +712,192 @@ describeDb(
       expect(req.actionLabels.en).toBe('Request change');
       expect(req.toStateLabels.en).toBe('Approved');
     });
+
+    it('monthly commitments: targetRef = the node share or an allocation directly below it; over the target warns or blocks', async () => {
+      const t = await seedTestTenant(h, 'P8TR');
+      const t2 = await seedTestTenant(h, 'P8TS');
+      const admin = await webLogin(h, t.code, t.adminEmail, DEMO_PASSWORD);
+      const admin2 = await webLogin(h, t2.code, t2.adminEmail, DEMO_PASSWORD);
+      const mgr = await webLogin(h, t.code, '9876543211');
+      const { root, mgr: mgrNode, team } = t.nodeIds.ORG_REPORTING! as { root: string; mgr: string; team: string };
+      await h.owner.approvalRule.updateMany({ where: { tenantId: t.tenantId }, data: { status: 'INACTIVE' } });
+      const put = (path: string, body: object, s: WebSession = admin) =>
+        h
+          .http()
+          .put(`${api}${path}`)
+          .set({ ...s.headers, 'Idempotency-Key': randomUUID() })
+          .send(body);
+      // a sibling branch of the manager's node
+      const other = (
+        await send(
+          'post',
+          '/admin/hierarchy/nodes',
+          { treeKey: 'ORG_REPORTING', parentId: root, code: 'TR-OTHER', name: 'Other branch', reason: 'test' },
+          admin,
+        ).expect(200)
+      ).body.data.id as string;
+      // VISIT target 100 on the root: 40 to the manager's node (→ 25 to the team), 10 to the other branch
+      const target = (
+        await send(
+          'post',
+          '/admin/targets',
+          { periodKind: 'MONTH', date: t.today, typeCode: 'VISIT', value: 100, nodeId: root },
+          admin,
+        ).expect(200)
+      ).body.data as { id: string; version: number; periodId: string };
+      const lvl1 = (
+        await put(`/admin/targets/${target.id}/allocations`, {
+          version: target.version,
+          allocations: [
+            { nodeId: mgrNode, value: 40 },
+            { nodeId: other, value: 10 },
+          ],
+        }).expect(200)
+      ).body.data as { version: number };
+      const aMgr = await h.owner.targetAllocation.findFirstOrThrow({ where: { targetId: target.id, nodeId: mgrNode } });
+      const aOther = await h.owner.targetAllocation.findFirstOrThrow({ where: { targetId: target.id, nodeId: other } });
+      await put(`/admin/targets/${target.id}/allocations`, {
+        version: lvl1.version,
+        parentAllocationId: aMgr.id,
+        allocations: [{ nodeId: team, value: 25 }],
+      }).expect(200);
+      const aTeam = await h.owner.targetAllocation.findFirstOrThrow({ where: { targetId: target.id, nodeId: team } });
+      const coll = (
+        await send(
+          'post',
+          '/admin/targets',
+          { periodKind: 'MONTH', date: t.today, typeCode: 'COLLECTION', value: 1000, nodeId: root },
+          admin,
+        ).expect(200)
+      ).body.data as { id: string };
+      const foreign = (
+        await send(
+          'post',
+          '/admin/targets',
+          { periodKind: 'MONTH', date: t2.today, typeCode: 'VISIT', value: 5, nodeId: t2.nodeIds.ORG_REPORTING!.root },
+          admin2,
+        ).expect(200)
+      ).body.data as { id: string };
+      const c = (targetRef: string, value = 1) => ({ itemType: 'COMMITMENT', metricCode: 'VISIT', value, targetRef });
+      // invalid references on the manager node's monthly plan
+      const bad = await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'MONTH',
+          date: t.today,
+          nodeId: mgrNode,
+          items: [c(randomUUID()), c(foreign.id), c(coll.id), c(aOther.id)],
+        },
+        admin,
+      ).expect(400);
+      expect(bad.body.error.details.map((d: { path: string; code: string }) => `${d.path}:${d.code}`).sort()).toEqual(
+        [
+          'items.0.targetRef:NOT_FOUND',
+          'items.1.targetRef:NOT_FOUND',
+          'items.2.targetRef:TARGET_MISMATCH',
+          'items.3.targetRef:NOT_IN_SCOPE',
+        ].sort(),
+      );
+      // valid: the whole target (the node's share), the node's own allocation, an allocation directly below it;
+      // 30 + 15 = 45 against a share of 40 → default policy WARN: listed in the impact, submit still approved
+      const plan = (
+        await send(
+          'post',
+          '/admin/plans',
+          { kind: 'MONTH', date: t.today, nodeId: mgrNode, items: [c(target.id, 30), c(aTeam.id, 15)] },
+          admin,
+        ).expect(200)
+      ).body.data as Plan;
+      const imp = (await get(`/admin/plans/${plan.id}/impact`, admin).expect(200)).body.data;
+      expect(imp.ok).toBe(false);
+      expect(imp.targetWarnings).toEqual([
+        {
+          metricCode: 'VISIT',
+          targetId: target.id,
+          allocationId: aMgr.id,
+          parentValue: 40,
+          allocated: 45,
+          remaining: -5,
+          blocking: false,
+        },
+      ]);
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: { policyDefaults: { beat: { approvalRequired: false } } },
+      });
+      const sub = (
+        await send(
+          'post',
+          `/admin/plans/${plan.id}/transitions`,
+          { action: 'submit', version: plan.version },
+          admin,
+        ).expect(200)
+      ).body.data as Plan;
+      expect(sub.status).toBe('APPROVED');
+      // an allocation two levels below the plan's node (the team's share seen from the root plan) is out of reach
+      const deep = await send(
+        'post',
+        '/admin/plans',
+        { kind: 'MONTH', date: t.today, nodeId: root, items: [c(aTeam.id)] },
+        admin,
+      ).expect(400);
+      expect(deep.body.error.details[0]).toMatchObject({ path: 'items.0.targetRef', code: 'NOT_IN_SCOPE' });
+
+      // BLOCK: the team's plan (share 25) committing 30 is refused on submit; on approve when it was submitted under WARN
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: { policyDefaults: { beat: { approvalRequired: true } } },
+      });
+      const tp = (
+        await send(
+          'post',
+          '/admin/plans',
+          { kind: 'MONTH', date: t.today, nodeId: team, items: [c(aTeam.id, 30)] },
+          admin,
+        ).expect(200)
+      ).body.data as Plan;
+      const ts = (
+        await send(
+          'post',
+          `/admin/plans/${tp.id}/transitions`,
+          { action: 'submit', version: tp.version },
+          admin,
+        ).expect(200)
+      ).body.data as Plan;
+      expect(ts.status).toBe('SUBMITTED');
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: { policyDefaults: { beat: { approvalRequired: true }, planning: { commitmentOverTarget: 'BLOCK' } } },
+      });
+      expect((await get(`/admin/plans/${tp.id}/impact`, admin).expect(200)).body.data.targetWarnings[0].blocking).toBe(
+        true,
+      );
+      const ap = await send(
+        'post',
+        `/admin/plans/${tp.id}/transitions`,
+        { action: 'approve', version: ts.version },
+        mgr,
+      ).expect(409);
+      expect(ap.body.error).toMatchObject({
+        code: 'EXCEEDS_PARENT',
+        details: { metricCode: 'VISIT', parentValue: 25, allocated: 30, remaining: -5 },
+      });
+      const wd = (
+        await send(
+          'post',
+          `/admin/plans/${tp.id}/transitions`,
+          { action: 'withdraw', version: ts.version },
+          admin,
+        ).expect(200)
+      ).body.data as Plan;
+      const re = await send(
+        'post',
+        `/admin/plans/${tp.id}/transitions`,
+        { action: 'submit', version: wd.version },
+        admin,
+      ).expect(409);
+      expect(re.body.error.code).toBe('EXCEEDS_PARENT');
+    });
   },
 );

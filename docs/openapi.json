@@ -60423,6 +60423,45 @@
                 "customerId"
               ]
             }
+          },
+          "targetWarnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "metricCode": {
+                  "type": "string"
+                },
+                "targetId": {
+                  "type": "string"
+                },
+                "allocationId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "parentValue": {
+                  "type": "number"
+                },
+                "allocated": {
+                  "type": "number"
+                },
+                "remaining": {
+                  "type": "number"
+                },
+                "blocking": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "metricCode",
+                "targetId",
+                "allocationId",
+                "parentValue",
+                "allocated",
+                "remaining",
+                "blocking"
+              ]
+            }
           }
         },
         "required": [
@@ -60434,7 +60473,8 @@
           "capacity",
           "duplicates",
           "nonWorkingConflicts",
-          "inactiveCustomers"
+          "inactiveCustomers",
+          "targetWarnings"
         ]
       },
       "DailyGenerateRequest": {

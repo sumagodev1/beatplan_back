@@ -415,6 +415,14 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     integer: true,
     orgOnly: true,
   },
+  {
+    path: 'planning.commitmentOverTarget',
+    kind: 'select',
+    default: 'WARN',
+    label: 'Monthly commitments above the target',
+    options: ['WARN', 'BLOCK'],
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

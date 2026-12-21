@@ -39,6 +39,11 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P7A');
+    // this suite checks the organization defaults: undo the harness's wider planning horizon (90 days)
+    await h.owner.orgSettings.update({
+      where: { tenantId: A.tenantId },
+      data: { planning: { daysAhead: 7, lockTime: '09:00', sameDayChange: 'APPROVAL' } },
+    });
     B = await seedTestTenant(h, 'P7B');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     adminB = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);

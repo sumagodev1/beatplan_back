@@ -768,6 +768,7 @@ export class PlansService implements OnModuleInit {
       for (const i of items)
         if (i.input.beatId && !found.has(i.input.beatId)) issues.push({ path: `${i.path}.beatId`, code: 'NOT_FOUND' });
     }
+    if (kind === 'MONTH') issues.push(...(await this.targetRefIssues(tx, plan, items)));
     if (issues.length) throw invalid('Some plan items are invalid', issues);
     if (opts.skipLoad || kind === 'MONTH') return;
     await this.checkLoad(tx, c, plan);
@@ -1109,6 +1110,7 @@ export class PlansService implements OnModuleInit {
     if (t.reasonRequired && !comment) throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);
     const now = new Date();
     const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: c.actorId };
+    if ((action === 'submit' || action === 'approve') && plan.kind === 'MONTH') await this.checkWithinTarget(tx, plan);
     if (action === 'submit') {
       if (plan.kind === 'WEEK') await this.checkWithinCommitments(tx, plan);
       if (plan.kind !== 'MONTH') await this.checkLoad(tx, c, plan);
@@ -1290,6 +1292,147 @@ export class PlansService implements OnModuleInit {
     const auth = { tenantId, tenantCode: '', userId: actorId ?? '00000000-0000-0000-0000-000000000000', sessionId: '' };
     const c = await this.store.ctx(tx, auth, PERM.planView);
     return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
+  }
+
+  /**
+   * The plan's share of each target of its period (monthly commitments, §11.10): per metric (target type), the target
+   * on the plan's node (whole target, `allocationId` null) or the allocation given to the plan's node / owner inside a
+   * target of the same period on a node above. Live targets only (any status).
+   */
+  async targetShares(
+    tx: Tx,
+    plan: Pick<PlanWithPeriod, 'periodId' | 'nodeId' | 'ownerUserId'>,
+  ): Promise<Map<string, { targetId: string; allocationId: string | null; value: number }>> {
+    const out = new Map<string, { targetId: string; allocationId: string | null; value: number }>();
+    if (!plan.nodeId && !plan.ownerUserId) return out;
+    const who = plan.nodeId
+      ? Prisma.sql`a.node_id = ${plan.nodeId}::uuid`
+      : Prisma.sql`a.user_id = ${plan.ownerUserId}::uuid`;
+    const rows = await tx.$queryRaw<
+      { type_code: string; target_id: string; allocation_id: string | null; value: number }[]
+    >`
+      SELECT t.type_code, t.id::text AS target_id, NULL::text AS allocation_id, t.value::float8 AS value, 0 AS o
+        FROM targets t
+       WHERE t.period_id = ${plan.periodId}::uuid AND t.deleted_at IS NULL
+         AND ${plan.nodeId ? Prisma.sql`t.node_id = ${plan.nodeId}::uuid` : Prisma.sql`false`}
+      UNION ALL
+      SELECT t.type_code, t.id::text, a.id::text, a.value::float8, 1
+        FROM target_allocations a JOIN targets t ON t.id = a.target_id AND t.deleted_at IS NULL
+       WHERE t.period_id = ${plan.periodId}::uuid AND a.deleted_at IS NULL AND ${who}
+       ORDER BY 1, 5`;
+    for (const r of rows)
+      if (!out.has(r.type_code))
+        out.set(r.type_code, { targetId: r.target_id, allocationId: r.allocation_id, value: Number(r.value) });
+    return out;
+  }
+
+  /**
+   * `targetRef` of monthly plan items (§11.10): the target id (the plan node's whole share of it) or the id of an
+   * allocation directly below that share (child node or person), of the same period and metric. Unknown id →
+   * NOT_FOUND; another period / metric → TARGET_MISMATCH; outside the plan node's share → NOT_IN_SCOPE.
+   */
+  private async targetRefIssues(
+    tx: Tx,
+    plan: PlanWithPeriod,
+    items: { input: ItemIn; path: string }[],
+  ): Promise<FieldIssue[]> {
+    const withRef = items.filter((i) => i.input.targetRef);
+    if (!withRef.length) return [];
+    const refs = [...new Set(withRef.map((i) => i.input.targetRef!))];
+    const [allocs, shares] = await Promise.all([
+      tx.targetAllocation.findMany({
+        where: { id: { in: refs }, deletedAt: null },
+        select: { id: true, parentAllocationId: true, targetId: true },
+      }),
+      this.targetShares(tx, plan),
+    ]);
+    const targets = await tx.target.findMany({
+      where: { id: { in: [...refs, ...allocs.map((x) => x.targetId)] }, deletedAt: null },
+      select: { id: true, periodId: true, typeCode: true },
+    });
+    const tById = new Map(targets.map((t) => [t.id, t]));
+    const aById = new Map(allocs.filter((x) => tById.has(x.targetId)).map((x) => [x.id, x]));
+    const out: FieldIssue[] = [];
+    for (const i of withRef) {
+      const ref = i.input.targetRef!;
+      const path = `${i.path}.targetRef`;
+      const a = aById.get(ref);
+      const t = a ? undefined : tById.get(ref);
+      const tgt = t ?? (a ? tById.get(a.targetId) : undefined);
+      if (!tgt) {
+        out.push({ path, code: 'NOT_FOUND' });
+        continue;
+      }
+      const metric = i.input.metricCode ?? tgt.typeCode;
+      if (tgt.periodId !== plan.periodId || tgt.typeCode !== metric) {
+        out.push({ path, code: 'TARGET_MISMATCH', params: { periodId: plan.periodId, metricCode: metric } });
+        continue;
+      }
+      const share = shares.get(tgt.typeCode);
+      const ok =
+        !!share &&
+        share.targetId === tgt.id &&
+        (t ? true : a!.id === share.allocationId || a!.parentAllocationId === share.allocationId);
+      if (!ok) out.push({ path, code: 'NOT_IN_SCOPE' });
+    }
+    return out;
+  }
+
+  /**
+   * Monthly commitments against the plan node's share of the target of the same metric (§11.10). Committed above the
+   * share → policy `planning.commitmentOverTarget`: WARN (listed in PlanImpact.targetWarnings) or BLOCK (409
+   * EXCEEDS_PARENT on submit / approve).
+   */
+  async commitmentOverTarget(
+    tx: Tx,
+    plan: PlanWithPeriod,
+  ): Promise<
+    {
+      metricCode: string;
+      targetId: string;
+      allocationId: string | null;
+      parentValue: number;
+      allocated: number;
+      remaining: number;
+    }[]
+  > {
+    if (plan.kind !== 'MONTH') return [];
+    const sums = await tx.$queryRaw<{ metric_code: string; value: number }[]>`
+      SELECT i.metric_code, sum(i.value)::float8 AS value FROM plan_items i
+       WHERE i.plan_id = ${plan.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+         AND i.state <> 'CANCELLED' AND i.metric_code IS NOT NULL
+       GROUP BY i.metric_code ORDER BY i.metric_code`;
+    if (!sums.length) return [];
+    const shares = await this.targetShares(tx, plan);
+    const out = [];
+    for (const s of sums) {
+      const sh = shares.get(s.metric_code);
+      if (!sh || Number(s.value) <= sh.value) continue;
+      const allocated = Number(s.value);
+      out.push({
+        metricCode: s.metric_code,
+        targetId: sh.targetId,
+        allocationId: sh.allocationId,
+        parentValue: sh.value,
+        allocated,
+        remaining: Math.round((sh.value - allocated) * 100) / 100,
+      });
+    }
+    return out;
+  }
+
+  private async checkWithinTarget(tx: Tx, plan: PlanWithPeriod): Promise<void> {
+    const pol = await this.store.policyOf(tx, plan.tenantId, null);
+    if (pol.commitmentOverTarget !== 'BLOCK') return;
+    const over = (await this.commitmentOverTarget(tx, plan))[0];
+    if (over)
+      throw new AppError('EXCEEDS_PARENT', 'The commitments go beyond the target', {
+        metricCode: over.metricCode,
+        nodeId: plan.nodeId,
+        parentValue: over.parentValue,
+        allocated: over.allocated,
+        remaining: over.remaining,
+      });
   }
 
   /**
