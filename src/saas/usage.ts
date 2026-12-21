@@ -71,6 +71,14 @@ async function moduleData(tx: Tx): Promise<Record<string, number>> {
   return Object.fromEntries(modules.map((m) => [m.key, metrics[m.usageMetric!] ?? 0]));
 }
 
+/** Stored file bytes of the organization (Phase 9 files service; quota + usage metering). */
+export async function storedBytes(tx: Tx): Promise<number> {
+  const [r] = await tx.$queryRaw<{ n: bigint | null }[]>`
+    SELECT sum(size_bytes)::bigint AS n FROM file_metadata
+     WHERE status IN ('PENDING_UPLOAD', 'READY', 'QUARANTINED') AND purged_at IS NULL`;
+  return Number(r?.n ?? 0);
+}
+
 export type TenantUsage = {
   activeUsers: number;
   totalUsers: number;
@@ -94,8 +102,8 @@ export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = treeLe
     totalUsers,
     hierarchyDepthUsed: depth,
     maxDevicesOfOneUser: devices.reduce((m, d) => Math.max(m, d._count._all), 0),
-    // File storage (S3) arrives with Phase 6/9 evidence uploads — GAPS.
-    storageGb: 0,
+    // Phase 9 files: stored bytes of READY / QUARANTINED / waiting files (file_metadata, not purged)
+    storageGb: (await storedBytes(tx)) / 1024 ** 3,
     moduleRecords,
   };
 }

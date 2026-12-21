@@ -31,6 +31,9 @@ export const POLICY_SECTION_KEYS = [
   'notification',
   'overrides',
   'planning',
+  'leave',
+  'expense',
+  'files',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -421,6 +424,18 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     default: 'WARN',
     label: 'Monthly commitments above the target',
     options: ['WARN', 'BLOCK'],
+    orgOnly: true,
+  },
+  // ── Added 2026-12-21 (Phase 9, PHASE9_CONTRACT §10.6). Appended (sort order of existing rows unchanged). ──
+  {
+    path: 'files.pendingUploadHours',
+    kind: 'number',
+    default: 72,
+    label: 'Evidence not uploaded after this many hours is marked missing',
+    min: 1,
+    max: 720,
+    unit: 'h',
+    integer: true,
     orgOnly: true,
   },
 ];

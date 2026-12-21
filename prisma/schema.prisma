@@ -3492,3 +3492,60 @@ model WeekSummary {
   @@index([tenantId, periodId, nodeId])
   @@map("week_summaries")
 }
+
+// ───────────────────────────── Phase 9: files (PHASE9_CONTRACT §1) ─────────────────────────────
+
+/// Platform catalogue of upload purposes (Sumago-maintained, seeded by migration 20270114100000): allowed MIME types,
+/// size limit, parent record types, sensitive (download audited), retention rule. Read-only for the API role.
+model FilePurpose {
+  key           String   @id
+  allowedMime   String[] @map("allowed_mime")
+  maxBytes      Int      @map("max_bytes")
+  parentTypes   String[] @map("parent_types")
+  sensitive     Boolean  @default(false)
+  /// Created by the server only (exports): clients cannot presign an upload for it
+  systemOnly    Boolean  @default(false) @map("system_only")
+  /// Days a READY file is kept after its creation (null = the organization's data retention)
+  retentionDays Int?     @map("retention_days")
+  labels        Json     @default("{}")
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("file_purposes")
+}
+
+/// One stored object (or a reference to one not uploaded yet). Access follows the parent record (FileParentResolver).
+model FileMetadata {
+  id          String    @id @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  purpose     String
+  ownerUserId String?   @map("owner_user_id") @db.Uuid
+  parentType  String?   @map("parent_type")
+  parentId    String?   @map("parent_id") @db.Uuid
+  /// random object key t/<tenant>/<yyyy>/<mm>/<uuid>
+  storageKey  String    @map("storage_key")
+  mime        String?
+  sizeBytes   BigInt?   @map("size_bytes")
+  sha256      String?
+  fileName    String?   @map("file_name")
+  /// PENDING_UPLOAD | READY | QUARANTINED | REJECTED | MISSING | DELETED
+  status      String    @default("PENDING_UPLOAD")
+  capturedAt  DateTime? @map("captured_at") @db.Timestamptz(3)
+  captureLat  Float?    @map("capture_lat")
+  captureLng  Float?    @map("capture_lng")
+  exif        Json?
+  flags       String[]  @default([])
+  /// PENDING | CLEAN | INFECTED | ERROR
+  scanStatus  String    @default("PENDING") @map("scan_status")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  retainUntil DateTime? @map("retain_until") @db.Timestamptz(3)
+  /// Object removed from storage by files.maintenance
+  purgedAt    DateTime? @map("purged_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, parentType, parentId])
+  @@index([tenantId, sha256])
+  @@index([tenantId, status, createdAt])
+  @@map("file_metadata")
+}

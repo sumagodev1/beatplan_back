@@ -1,3 +1,4 @@
+import { POLICY_FIELDS } from '../../prisma/seed-policy.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -43,7 +44,7 @@ describeDb('Phase 4 — policy engine: Organization → Role → Employee (§6)'
     expect(o.fields.map((f) => f.path)).toEqual(
       expect.arrayContaining(['attendance.offlineAllowed', 'visit.radiusM', 'device.maxDevicesPerUser', 'gps.mode']),
     );
-    expect(o.fields).toHaveLength(61); // + planning.commitmentOverTarget; + 5 planning.* operational windows (P8-S4); + 9 planning.* (Phase 8); 37 + tracking days / hours / accuracy + override-layer switches + customer.duplicateNameThreshold (2026-12-16) + customer.weakAccuracyM / maxContacts (2026-12-17)
+    expect(o.fields).toHaveLength(POLICY_FIELDS.length); // 61 before Phase 9 (each Phase 9 module adds its fields); + planning.commitmentOverTarget; + 5 planning.* operational windows (P8-S4); + 9 planning.* (Phase 8); 37 + tracking days / hours / accuracy + override-layer switches + customer.duplicateNameThreshold (2026-12-16) + customer.weakAccuracyM / maxContacts (2026-12-17)
     expect(o.policy.attendance).toEqual({ offlineAllowed: false });
     expect(o.sources['attendance.offlineAllowed']).toBe('ORG');
     expect(o.sources['gps.mode']).toBe('DEFAULT');

@@ -15,7 +15,7 @@ import { EntitlementService } from './entitlement.service.js';
 import { QuotaAlertsService } from './quota-alerts.service.js';
 import { remindersDue } from './reminders.js';
 import { SubscriptionsService } from './subscriptions.service.js';
-import { treeLevelSource } from './usage.js';
+import { treeLevelSource, storedBytes } from './usage.js';
 
 const SYSTEM = { type: 'SYSTEM' } as const;
 
@@ -429,6 +429,8 @@ export class UsageMeteringJob implements ScheduledJob {
         totalUsers,
         enabledUsers,
         hierarchyDepth: depth,
+        // Phase 9 files service (closes GAPS "Storage metering", storage part)
+        storageMb: Math.round((await storedBytes(tx)) / 1024 ** 2),
         syncOperations: Number(syncOps[0]?.n ?? 0),
         ...snapshot,
         periodStart: dayToDate(periodStart),

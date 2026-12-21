@@ -153,6 +153,23 @@ export const ConfigSchema = z
      * simulate future period ends. Default off (asOf > today → 400); refused in production.
      */
     JOBS_ALLOW_FUTURE_AS_OF: bool,
+    /**
+     * Phase 9 files (PHASE9_CONTRACT §1): `local` (default) keeps objects under STORAGE_LOCAL_DIR and serves short-lived
+     * HMAC links at /api/v1/files/blob/:token; `s3` uses S3 / MinIO presigned URLs (S3_* below).
+     */
+    STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+    STORAGE_LOCAL_DIR: z.string().default('.local/files'),
+    /** Signing key of local blob links; unset = derived from JWT_ACCESS_SECRET (separate HMAC domain). */
+    FILES_SIGNING_SECRET: secret.optional(),
+    /** Prefix of local blob links (absolute origin + /api/v1 behind a proxy); default the relative API prefix. */
+    FILES_PUBLIC_BASE_URL: z.string().default('/api/v1'),
+    S3_ENDPOINT: z.string().optional(),
+    S3_REGION: z.string().default('us-east-1'),
+    S3_BUCKET: z.string().optional(),
+    S3_ACCESS_KEY: z.string().optional(),
+    S3_SECRET_KEY: z.string().optional(),
+    /** Phase 9 outbox dispatcher (in-process worker): poll interval; unset JOBS_ENABLED / test = off. */
+    OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
   })
   .superRefine((c, ctx) => {
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
@@ -161,6 +178,11 @@ export const ConfigSchema = z
         path: ['PLATFORM_JWT_ACCESS_SECRET'],
         message: 'must differ from JWT_ACCESS_SECRET (separate platform boundary)',
       });
+    }
+    if (c.STORAGE_DRIVER === 's3') {
+      for (const key of ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'] as const) {
+        if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required when STORAGE_DRIVER=s3' });
+      }
     }
     if (c.NODE_ENV === 'production') {
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {

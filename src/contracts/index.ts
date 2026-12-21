@@ -24,3 +24,4 @@ export * from './geo.js';
 export * from './customers.js';
 export * from './beats.js';
 export * from './planning.js';
+export * from './files.js';
