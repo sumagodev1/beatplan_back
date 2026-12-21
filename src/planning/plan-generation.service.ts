@@ -198,12 +198,17 @@ export class PlanGenerationService implements OnModuleInit {
 
   // ───────────────────────────── weekly generation ─────────────────────────────
 
-  /** Candidates of an employee's week: beats on their preferred days (due customers), recurrences, inputs. */
+  /**
+   * Candidates of an employee's week: beats on their preferred days (due customers), recurrences, inputs. With
+   * `working`, beat days that are not working days (holiday, weekly off, absence) are skipped as NON_WORKING before the
+   * frequency check, so a customer whose first beat day of the week is a holiday is planned on its next beat day.
+   */
   async weekCandidates(
     tx: Tx,
     ownerUserId: string,
     from: IsoDay,
     to: IsoDay,
+    working?: ReadonlySet<IsoDay>,
   ): Promise<{ candidates: Candidate[]; notDue: Skip[] }> {
     const freq = await masterValues(tx, 'visit_frequency');
     const classes = await masterValues(tx, 'customer_class');
@@ -262,6 +267,10 @@ export class PlanGenerationService implements OnModuleInit {
     const lastOf = new Map<string, IsoDay | null>();
     for (const r of rows) {
       const day = dateToDay(r.day);
+      if (working && !working.has(day)) {
+        notDue.push({ customerId: r.customer_id, date: day, reason: 'NON_WORKING' });
+        continue;
+      }
       const classFreq = r.customer_class
         ? (classes.get(r.customer_class)?.metadata.visitFrequency as string | undefined)
         : undefined;
@@ -375,9 +384,9 @@ export class PlanGenerationService implements OnModuleInit {
     const to = dateToDay(plan.period.endDate);
     const start = from < c.today ? c.today : from;
     if (start > to) return none;
-    const [{ candidates, notDue }, cal, pol, existing] = await Promise.all([
-      this.weekCandidates(tx, plan.ownerUserId, start, to),
-      this.calendarOf(tx, c.tenantId, plan.ownerUserId, start, to),
+    const cal = await this.calendarOf(tx, c.tenantId, plan.ownerUserId, start, to);
+    const [{ candidates, notDue }, pol, existing] = await Promise.all([
+      this.weekCandidates(tx, plan.ownerUserId, start, to, cal.working),
       this.store.policyOf(tx, c.tenantId, plan.ownerUserId),
       tx.planItem.findMany({
         where: { planId: plan.id, deletedAt: null, itemType: 'VISIT', state: { in: LIVE_ITEM_STATES } },
