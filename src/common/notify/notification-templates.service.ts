@@ -22,7 +22,7 @@ export class NotificationTemplateService {
     vars: Record<string, string | number>,
   ): Promise<{ subject: string; text: string; locale: string } | null> {
     const rows = await this.prisma.client.notificationTemplate.findMany({
-      where: { key, locale: { in: [...new Set([locale, DEFAULT_LOCALE])] } },
+      where: { key, channel: 'EMAIL', locale: { in: [...new Set([locale, DEFAULT_LOCALE])] } },
     });
     const t = rows.find((r) => r.locale === locale) ?? rows.find((r) => r.locale === DEFAULT_LOCALE);
     if (!t) return null;

@@ -1,0 +1,137 @@
+import { Logger } from '@nestjs/common';
+import {
+  type OnGatewayConnection,
+  type OnGatewayDisconnect,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
+import type { Server, Socket } from 'socket.io';
+import { TokenService } from '../auth/token.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
+
+export type SocketAuth = { tenantId: string; userId: string; sessionId: string; deviceId: string | null };
+type Subscriber = (socket: Socket, auth: SocketAuth) => void | Promise<void>;
+/** Re-check of every connection (tenant status, session, device, user) — PHASE9 §2. */
+const RECHECK_MS = 60_000;
+
+const room = (tenantId: string, userId: string) => `u:${tenantId}:${userId}`;
+
+/**
+ * PHASE9_CONTRACT §2 real-time: Socket.IO at path `/ws` (same port as the API). Handshake `auth.token` = access token,
+ * re-validated: organization accessible, session live, device active, user active; re-checked every 60 s. Rooms per
+ * user. Events: `notification.new`, `notification.count`, `approvals.count`; modules register extra handlers
+ * (`tracking.subscribe`, …) through `onConnect`. In-process adapter (Redis adapter = GAPS, Phase 14).
+ */
+@WebSocketGateway({ path: '/ws', cors: { origin: true, credentials: true }, transports: ['websocket', 'polling'] })
+export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+  private readonly log = new Logger('NotificationsGateway');
+  @WebSocketServer() server?: Server;
+  private readonly subscribers: Subscriber[] = [];
+  private recheck: NodeJS.Timeout | null = null;
+
+  constructor(
+    private readonly tokens: TokenService,
+    private readonly tenants: TenantDirectoryService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  onConnect(s: Subscriber): void {
+    this.subscribers.push(s);
+  }
+
+  /** Validates a socket's session; null = refuse. */
+  async authenticate(token: unknown): Promise<SocketAuth | null> {
+    if (typeof token !== 'string' || !token) return null;
+    try {
+      const c = await this.tokens.verifyAccess(token);
+      return await this.check({ tenantId: c.tid, userId: c.sub, sessionId: c.sid, deviceId: null });
+    } catch {
+      return null;
+    }
+  }
+
+  private async check(a: SocketAuth): Promise<SocketAuth | null> {
+    const tenant = await this.tenants.findById(a.tenantId);
+    if (!tenant || tenant.status === 'SUSPENDED' || tenant.status === 'EXPIRED') return null;
+    return this.prisma.withTenant(a.tenantId, async (tx) => {
+      const session = await tx.session.findFirst({ where: { id: a.sessionId, userId: a.userId } });
+      if (!session || session.revokedAt || session.expiresAt <= new Date()) return null;
+      if (session.deviceId) {
+        const d = await tx.device.findFirst({ where: { id: session.deviceId }, select: { status: true } });
+        if (d?.status !== 'ACTIVE') return null;
+      }
+      const u = await tx.user.findFirst({ where: { id: a.userId }, select: { status: true } });
+      if (u?.status !== 'ACTIVE') return null;
+      return { ...a, deviceId: session.deviceId };
+    });
+  }
+
+  async handleConnection(socket: Socket): Promise<void> {
+    const hs = socket.handshake as { auth?: Record<string, unknown>; headers: Record<string, unknown> };
+    const header = typeof hs.headers.authorization === 'string' ? hs.headers.authorization.replace(/^Bearer\s+/i, '') : null;
+    const auth = await this.authenticate(hs.auth?.token ?? header);
+    if (!auth) {
+      socket.emit('error', { code: 'UNAUTHENTICATED' });
+      socket.disconnect(true);
+      return;
+    }
+    (socket.data as { auth?: SocketAuth }).auth = auth;
+    await socket.join(room(auth.tenantId, auth.userId));
+    for (const s of this.subscribers) await s(socket, auth);
+    socket.emit('notification.count', { unread: await this.unread(auth.tenantId, auth.userId) });
+    if (!this.recheck) {
+      this.recheck = setInterval(() => void this.recheckAll(), RECHECK_MS);
+      this.recheck.unref();
+    }
+  }
+
+  handleDisconnect(): void {
+    if (this.recheck && this.server && this.server.of('/').sockets.size === 0) {
+      clearInterval(this.recheck);
+      this.recheck = null;
+    }
+  }
+
+  async recheckAll(): Promise<void> {
+    if (!this.server) return;
+    for (const s of this.server.of('/').sockets.values()) {
+      const a = (s.data as { auth?: SocketAuth }).auth;
+      if (!a || !(await this.check(a).catch(() => null))) s.disconnect(true);
+    }
+  }
+
+  hasListeners(tenantId: string, userId: string): boolean {
+    return !!this.server?.of('/').adapter.rooms.get(room(tenantId, userId))?.size;
+  }
+
+  emitTo(tenantId: string, userId: string, event: string, payload: unknown): void {
+    this.server?.to(room(tenantId, userId)).emit(event, payload);
+  }
+
+  /** After a commit: `notification.new` for the given notifications + `notification.count` to connected recipients. */
+  async notifyUsers(tenantId: string, userIds: string[], notificationIds: string[] = []): Promise<void> {
+    const online = userIds.filter((u) => this.hasListeners(tenantId, u));
+    if (!online.length) return;
+    try {
+      await this.prisma.withTenant(tenantId, async (tx) => {
+        const notes = notificationIds.length
+          ? await tx.notification.findMany({
+              where: { id: { in: notificationIds }, userId: { in: online } },
+              select: { id: true, userId: true, eventCode: true, title: true },
+            })
+          : [];
+        for (const n of notes) this.emitTo(tenantId, n.userId, 'notification.new', { id: n.id, eventCode: n.eventCode, title: n.title });
+        const counts = await tx.notification.groupBy({ by: ['userId'], where: { userId: { in: online }, readAt: null }, _count: true });
+        for (const u of online)
+          this.emitTo(tenantId, u, 'notification.count', { unread: counts.find((c) => c.userId === u)?._count ?? 0 });
+      });
+    } catch (e) {
+      this.log.warn({ err: e }, 'socket notify failed');
+    }
+  }
+
+  async unread(tenantId: string, userId: string): Promise<number> {
+    return this.prisma.withTenant(tenantId, (tx) => tx.notification.count({ where: { userId, readAt: null } }));
+  }
+}

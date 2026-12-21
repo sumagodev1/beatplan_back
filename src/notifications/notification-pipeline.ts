@@ -1,0 +1,469 @@
+import { createHash } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { AuditService } from '../common/audit/audit.service.js';
+import { SecretBox } from '../common/crypto/secret-box.js';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import type { NotificationRequest } from '../contracts/notifications.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { OrgSetupService } from '../org-setup/org-setup.service.js';
+import { PolicyService } from '../policy/policy.service.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { ORG_ADMIN_MARKER } from '../rbac/permission-keys.js';
+import {
+  CATALOGUE_BY_KEY,
+  type CatalogueEntry,
+  DELIVERY_BACKOFF_MS,
+  maskRecipient,
+  quietUntil,
+  renderText,
+  resolveTemplateKey,
+  scalar,
+} from './catalogue.js';
+import { ChannelRegistry } from './channels.js';
+
+export type EventMeta = {
+  code: string;
+  labels: Record<string, string>;
+  enabled: boolean;
+  urgent: boolean;
+  mandatory: boolean;
+  defaultChannels: string[];
+  version: number;
+};
+type Recipient = { id: string; name: string; email: string | null; mobile: string; language: string | null };
+export type Delivered = { notificationIds: string[]; userIds: string[]; skipped: { dedupe: number; disabled: number } };
+
+const DEDUPE_WINDOW_MS = 24 * 3_600_000;
+/** Channels the quiet hours delay (in-app and e-mail are immediate, A2.5 / S05-316). */
+const DEFERRABLE = new Set(['PUSH', 'SMS', 'WHATSAPP']);
+/** Default organization channel switches (absent row). */
+export const DEFAULT_CHANNEL_ON: Record<string, boolean> = {
+  IN_APP: true,
+  PUSH: true,
+  EMAIL: true,
+  SMS: false,
+  WHATSAPP: false,
+};
+
+export function pushBox(config: AppConfig): SecretBox {
+  return new SecretBox(config.FILES_SIGNING_SECRET ?? `push-tokens:${config.JWT_ACCESS_SECRET}`);
+}
+
+/** Notification event metadata of the organization (master `notification_event`), by code. */
+export async function eventMetas(tx: Tx): Promise<Map<string, EventMeta>> {
+  const rows = await tx.$queryRaw<{ code: string; labels: Record<string, string>; metadata: Record<string, unknown>; active: boolean; version: number }[]>`
+    SELECT v.code, v.labels, v.metadata, v.active, v.version FROM master_values v
+      JOIN master_lists l ON l.id = v.list_id AND l.key = 'notification_event' AND l.deleted_at IS NULL
+     WHERE v.deleted_at IS NULL`;
+  return new Map(
+    rows.map((r) => {
+      const m = r.metadata ?? {};
+      const mandatory = m.mandatory === true;
+      return [
+        r.code,
+        {
+          code: r.code,
+          labels: r.labels,
+          enabled: mandatory || (r.active && m.enabled !== false),
+          urgent: m.urgent === true,
+          mandatory,
+          defaultChannels: Array.isArray(m.defaultChannels) ? (m.defaultChannels as string[]) : ['IN_APP', 'PUSH'],
+          version: r.version,
+        },
+      ];
+    }),
+  );
+}
+
+export async function channelSwitches(tx: Tx): Promise<Record<string, boolean>> {
+  const rows = await tx.tenantNotificationChannel.findMany();
+  const out = { ...DEFAULT_CHANNEL_ON };
+  for (const r of rows) out[r.channel] = r.enabled;
+  out.IN_APP = true;
+  return out;
+}
+
+/**
+ * PHASE9_CONTRACT §2 pipeline: request → recipients (active, same tenant) → event enabled → dedupe → in-app row →
+ * per channel: organization switch, preference (mandatory locked), quiet hours (non-urgent PUSH / SMS / WhatsApp),
+ * delivery row; `sendDue` sends with retries (1 m, 5 m, 30 m, 2 h, 6 h → DEAD).
+ */
+@Injectable()
+export class NotificationPipeline {
+  private readonly log = new Logger('NotificationPipeline');
+  private readonly box: SecretBox;
+  constructor(
+    private readonly channels: ChannelRegistry,
+    private readonly orgSetup: OrgSetupService,
+    private readonly policy: PolicyService,
+    private readonly audit: AuditService,
+    @Inject(APP_CONFIG) config: AppConfig,
+  ) {
+    this.box = pushBox(config);
+  }
+
+  async deliver(
+    tx: Tx,
+    tenantId: string,
+    req: NotificationRequest & { sourceEventId?: string; channels?: string[] },
+    now = new Date(),
+  ): Promise<Delivered> {
+    const out: Delivered = { notificationIds: [], userIds: [], skipped: { dedupe: 0, disabled: 0 } };
+    const key = resolveTemplateKey(req.templateKey);
+    const entry = key ? CATALOGUE_BY_KEY.get(key) : undefined;
+    if (!entry) {
+      this.log.warn({ tenantId, templateKey: req.templateKey }, 'unknown notification template key: dropped');
+      return out;
+    }
+    const recipients = await this.recipients(tx, req.recipients);
+    if (!recipients.length) return out;
+    const metas = await eventMetas(tx);
+    const eventCode = req.eventCode ?? entry.event;
+    const meta: EventMeta = metas.get(eventCode) ?? {
+      code: eventCode,
+      labels: { en: eventCode },
+      enabled: true,
+      urgent: false,
+      mandatory: false,
+      defaultChannels: ['IN_APP', 'PUSH'],
+      version: 0,
+    };
+    const mandatory = meta.mandatory || entry.mandatory === true;
+    const urgent = meta.urgent || entry.urgent === true;
+    if (!meta.enabled && !mandatory) {
+      out.skipped.disabled += recipients.length;
+      return out;
+    }
+    const settings = await this.orgSetup.settingsOf(tx, tenantId);
+    const data = await this.enrich(tx, req.data ?? {});
+    const templates = await this.templates(tx, entry.key);
+    const switches = await channelSwitches(tx);
+    const termsByLocale = new Map<string, Record<string, string>>();
+    const link = req.link ?? this.link(entry, data);
+    const ids = recipients.map((r) => r.id);
+    const prefs = await tx.notificationPreference.findMany({ where: { userId: { in: ids }, eventCode } });
+    const tokens = await tx.pushToken.findMany({ where: { userId: { in: ids }, invalidatedAt: null } });
+    const deferrable = meta.defaultChannels.some((c) => DEFERRABLE.has(c)) || prefs.some((p) => DEFERRABLE.has(p.channel));
+    const notifRows: Prisma.NotificationCreateManyInput[] = [];
+    const deliveryRows: Prisma.NotificationDeliveryCreateManyInput[] = [];
+
+    for (const r of recipients) {
+      if (req.dedupeKey && !(await this.claimDedupe(tx, tenantId, `${entry.key}|${r.id}|${req.dedupeKey}`, now))) {
+        out.skipped.dedupe++;
+        continue;
+      }
+      const locale = r.language ?? settings.defaultLanguage ?? 'en';
+      let terms = termsByLocale.get(locale);
+      if (!terms) termsByLocale.set(locale, (terms = await this.terms(tx, locale)));
+      const inApp = this.pick(templates, 'IN_APP', locale) ?? { subject: entry.title.en, body: entry.body.en };
+      const vars = { ...data, userName: data.userName ?? r.name, recipientName: r.name };
+      const id = crypto.randomUUID();
+      notifRows.push({
+        id,
+        tenantId,
+        userId: r.id,
+        templateKey: entry.key,
+        eventCode,
+        title: renderText(inApp.subject, vars, terms),
+        body: renderText(inApp.body, vars, terms),
+        link: link ?? Prisma.DbNull,
+        urgent,
+        mandatory,
+        data: data as Prisma.InputJsonValue,
+        sourceEventId: req.sourceEventId ?? null,
+      });
+      out.notificationIds.push(id);
+      out.userIds.push(r.id);
+
+      // external channels: the event's default channels + any channel the person switched on
+      const userPrefs = new Map(prefs.filter((p) => p.userId === r.id).map((p) => [p.channel, p.enabled]));
+      const chans = new Set(
+        req.channels ?? [...meta.defaultChannels, ...[...userPrefs].filter(([, on]) => on).map(([c]) => c)],
+      );
+      chans.delete('IN_APP');
+      let quiet: Date | null | undefined;
+      for (const ch of chans) {
+        const base = {
+          tenantId,
+          notificationId: id,
+          userId: r.id,
+          templateKey: entry.key,
+          eventCode,
+          channel: ch,
+          provider: this.channels.get(ch)?.provider ?? null,
+        };
+        const suppressed = (reason: string) => deliveryRows.push({ ...base, status: 'SUPPRESSED', suppressedReason: reason });
+        if (!switches[ch] || !this.channels.get(ch)?.configured) {
+          suppressed('CHANNEL_DISABLED');
+          continue;
+        }
+        const pref = userPrefs.get(ch);
+        const locked = !!req.channels || (mandatory && (ch === 'PUSH' || ch === 'EMAIL'));
+        if (!locked && (pref === false || (pref === undefined && !meta.defaultChannels.includes(ch)))) {
+          suppressed('PREFERENCE');
+          continue;
+        }
+        const tpl = this.pick(templates, ch, locale) ?? inApp;
+        const title = renderText(tpl.subject || inApp.subject, ch === 'PUSH' ? this.only(vars, entry.pushVariables) : vars, terms);
+        const body = renderText(tpl.body, ch === 'PUSH' ? this.only(vars, entry.pushVariables) : vars, terms);
+        if (!urgent && DEFERRABLE.has(ch) && deferrable && quiet === undefined)
+          quiet = await this.quietUntil(tx, tenantId, r.id, settings.timezone, now);
+        const due = !urgent && DEFERRABLE.has(ch) && quiet ? quiet : now;
+        const status = due > now ? 'DEFERRED' : 'QUEUED';
+        if (ch === 'PUSH') {
+          const mine = tokens.filter((t) => t.userId === r.id);
+          if (!mine.length) {
+            suppressed('NO_TOKEN');
+            continue;
+          }
+          for (const t of mine)
+            deliveryRows.push({
+              ...base,
+              provider: `${base.provider}:${t.provider}`,
+              targetRef: t.id,
+              recipientMasked: `${t.provider} ${t.tokenHash.slice(0, 8)}…`,
+              status,
+              nextAttemptAt: due,
+              title,
+              body,
+            });
+          continue;
+        }
+        const addr = ch === 'EMAIL' ? r.email : r.mobile;
+        if (!addr) {
+          suppressed('NO_ADDRESS');
+          continue;
+        }
+        deliveryRows.push({ ...base, recipientMasked: maskRecipient(addr), status, nextAttemptAt: due, title, body });
+      }
+    }
+    if (notifRows.length) {
+      // idempotent per outbox row (a re-processed row never doubles the inbox)
+      if (req.sourceEventId) {
+        const existing = await tx.notification.findMany({
+          where: { sourceEventId: req.sourceEventId, userId: { in: notifRows.map((n) => n.userId) }, templateKey: entry.key },
+          select: { userId: true },
+        });
+        if (existing.length) {
+          const seen = new Set(existing.map((e) => e.userId));
+          const keep = new Set(notifRows.filter((n) => !seen.has(n.userId)).map((n) => n.id));
+          notifRows.splice(0, notifRows.length, ...notifRows.filter((n) => keep.has(n.id)));
+          deliveryRows.splice(0, deliveryRows.length, ...deliveryRows.filter((d) => keep.has(d.notificationId)));
+          out.notificationIds = out.notificationIds.filter((i) => keep.has(i));
+          out.userIds = notifRows.map((n) => n.userId);
+        }
+      }
+      for (let i = 0; i < notifRows.length; i += 2000) await tx.notification.createMany({ data: notifRows.slice(i, i + 2000) });
+      for (let i = 0; i < deliveryRows.length; i += 2000)
+        await tx.notificationDelivery.createMany({ data: deliveryRows.slice(i, i + 2000) });
+      if (mandatory || urgent)
+        await this.audit.record(tx, {
+          tenantId,
+          actorUserId: null,
+          action: 'notification.sent',
+          entity: 'notification',
+          entityId: notifRows[0]!.id!,
+          after: { templateKey: entry.key, eventCode, recipients: notifRows.length, mandatory, urgent },
+        });
+    }
+    return out;
+  }
+
+  /** Sends due deliveries (claimed with SKIP LOCKED). Returns counts. */
+  async sendDue(tx: Tx, tenantId: string, now = new Date(), limit = 200) {
+    const due = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM notification_deliveries
+       WHERE status IN ('QUEUED', 'DEFERRED', 'FAILED') AND next_attempt_at <= ${now}
+       ORDER BY next_attempt_at LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
+    const res = { sent: 0, failed: 0, dead: 0 };
+    if (!due.length) return res;
+    const rows = await tx.notificationDelivery.findMany({ where: { id: { in: due.map((d) => d.id) } } });
+    const users = new Map(
+      (
+        await tx.user.findMany({
+          where: { id: { in: [...new Set(rows.map((r) => r.userId))] } },
+          select: { id: true, email: true, mobile: true, status: true },
+        })
+      ).map((u) => [u.id, u]),
+    );
+    const tokenIds = rows.map((r) => r.targetRef).filter((x): x is string => !!x);
+    const tokens = new Map((await tx.pushToken.findMany({ where: { id: { in: tokenIds } } })).map((t) => [t.id, t]));
+    const notes = new Map(
+      (
+        await tx.notification.findMany({
+          where: { id: { in: [...new Set(rows.map((r) => r.notificationId))] } },
+          select: { id: true, link: true, urgent: true },
+        })
+      ).map((n) => [n.id, n]),
+    );
+    for (const d of rows) {
+      const adapter = this.channels.get(d.channel);
+      const u = users.get(d.userId);
+      const tok = d.targetRef ? tokens.get(d.targetRef) : undefined;
+      let to: string | null = null;
+      if (d.channel === 'PUSH') to = tok && !tok.invalidatedAt ? this.openToken(tok.tokenEnc) : null;
+      else if (d.channel === 'EMAIL') to = u?.email ?? null;
+      else to = u?.mobile ?? null;
+      if (!adapter || !u || u.status !== 'ACTIVE' || !to) {
+        await tx.notificationDelivery.update({
+          where: { id: d.id },
+          data: { status: 'SUPPRESSED', suppressedReason: d.channel === 'PUSH' ? 'NO_TOKEN' : 'NO_ADDRESS', updatedAt: now },
+        });
+        continue;
+      }
+      const n = notes.get(d.notificationId);
+      let r: Awaited<ReturnType<typeof adapter.send>>;
+      try {
+        r = await adapter.send({
+          tenantId,
+          deliveryId: d.id,
+          userId: d.userId,
+          channel: d.channel as 'PUSH',
+          to,
+          pushProvider: tok?.provider,
+          title: d.title,
+          body: d.body,
+          link: (n?.link as { route: string; params: Record<string, string> } | null) ?? null,
+          urgent: n?.urgent ?? false,
+          templateKey: d.templateKey,
+        });
+      } catch (e) {
+        r = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      const attempts = d.attempts + 1;
+      if (r.ok) {
+        res.sent++;
+        await tx.notificationDelivery.update({
+          where: { id: d.id },
+          data: { status: 'SENT', attempts, sentAt: now, nextAttemptAt: null, lastError: null, updatedAt: now },
+        });
+        continue;
+      }
+      if (r.invalidToken && tok)
+        await tx.pushToken.update({ where: { id: tok.id }, data: { invalidatedAt: now } });
+      const dead = r.permanent || attempts > DELIVERY_BACKOFF_MS.length;
+      if (dead) res.dead++;
+      else res.failed++;
+      await tx.notificationDelivery.update({
+        where: { id: d.id },
+        data: {
+          status: dead ? 'DEAD' : 'FAILED',
+          attempts,
+          lastError: r.error.slice(0, 500),
+          nextAttemptAt: dead ? null : new Date(now.getTime() + DELIVERY_BACKOFF_MS[attempts - 1]!),
+          updatedAt: now,
+        },
+      });
+    }
+    return res;
+  }
+
+  // ───────────────────────────── helpers ─────────────────────────────
+
+  private openToken(enc: string): string | null {
+    try {
+      return this.box.open(enc);
+    } catch {
+      return null;
+    }
+  }
+
+  private only(vars: Record<string, unknown>, keys: string[]) {
+    return Object.fromEntries(keys.map((k) => [k, vars[k]]));
+  }
+
+  private link(entry: CatalogueEntry, data: Record<string, unknown>) {
+    if (!entry.link) return null;
+    const params: Record<string, string> = {};
+    for (const [k, from] of Object.entries(entry.link.params)) {
+      const v = data[from];
+      if (scalar(v) !== '') params[k] = scalar(v);
+    }
+    return { route: entry.link.route, params };
+  }
+
+  async recipients(tx: Tx, spec: NotificationRequest['recipients']): Promise<Recipient[]> {
+    if (Array.isArray(spec)) {
+      const ids = [...new Set(spec.filter((x) => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x)))];
+      if (!ids.length) return [];
+      return tx.$queryRaw<Recipient[]>`
+        SELECT id::text, full_name AS name, email, mobile, language FROM users
+         WHERE id = ANY(${ids}::uuid[]) AND status = 'ACTIVE'`;
+    }
+    if (spec.audience === 'ADMINS')
+      return tx.$queryRaw<Recipient[]>`
+        SELECT DISTINCT u.id::text, u.full_name AS name, u.email, u.mobile, u.language FROM users u
+          JOIN user_roles ur ON ur.user_id = u.id JOIN roles ro ON ro.id = ur.role_id AND ro.deleted_at IS NULL
+         WHERE u.status = 'ACTIVE' AND ${ORG_ADMIN_MARKER} = ANY(ro.permission_keys)`;
+    return tx.$queryRaw<Recipient[]>`
+      SELECT id::text, full_name AS name, email, mobile, language FROM users WHERE status = 'ACTIVE'`;
+  }
+
+  /** Producers send ids; the texts want names. */
+  private async enrich(tx: Tx, data: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = { ...data };
+    const uid = (k: string) => (typeof data[k] === 'string' && /^[0-9a-f-]{36}$/i.test(data[k]) ? data[k] : null);
+    const pairs: [string, string | null][] = [
+      ['userName', uid('userId')],
+      ['actorName', uid('actorUserId')],
+      ['requesterName', uid('requesterUserId')],
+    ];
+    const want = pairs.filter(([n, id]) => id && out[n] == null) as [string, string][];
+    if (want.length) {
+      const us = await tx.user.findMany({ where: { id: { in: want.map((w) => w[1]) } }, select: { id: true, name: true } });
+      for (const [n, id] of want) out[n] = us.find((u) => u.id === id)?.name ?? '';
+    }
+    const cid = uid('customerId');
+    if (cid && out.customerName == null)
+      out.customerName = (await tx.customer.findUnique({ where: { id: cid }, select: { name: true } }))?.name ?? '';
+    for (const k of ['date', 'from', 'to', 'newDate'])
+      if (out[k] instanceof Date) out[k] = (out[k]).toISOString().slice(0, 10);
+    return out;
+  }
+
+  private async templates(tx: Tx, key: string) {
+    const [platform, tenant] = await Promise.all([
+      tx.notificationTemplate.findMany({ where: { key } }),
+      tx.tenantNotificationTemplate.findMany({ where: { templateKey: key } }),
+    ]);
+    return { platform, tenant };
+  }
+
+  /** tenant (channel, locale) → tenant (channel, en) → platform (channel, locale) → platform (channel, en). */
+  pick(
+    t: Awaited<ReturnType<NotificationPipeline['templates']>>,
+    channel: string,
+    locale: string,
+  ): { subject: string; body: string } | null {
+    const find = (rows: { channel: string; locale: string; subject: string; body: string }[], l: string) =>
+      rows.find((r) => r.channel === channel && r.locale === l);
+    return find(t.tenant, locale) ?? find(t.tenant, 'en') ?? find(t.platform, locale) ?? find(t.platform, 'en') ?? null;
+  }
+
+  async terms(tx: Tx, locale: string): Promise<Record<string, string>> {
+    const rows = await tx.$queryRaw<{ key: string; label: string | null }[]>`
+      SELECT c.key, COALESCE(t.labels ->> ${locale}, t.labels ->> 'en', c.labels ->> ${locale}, c.labels ->> 'en') AS label
+        FROM terminology_terms c
+        LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL`;
+    return Object.fromEntries(rows.filter((r) => r.label).map((r) => [r.key, r.label!]));
+  }
+
+  private async quietUntil(tx: Tx, tenantId: string, userId: string, tz: string, now: Date) {
+    const eff = await this.policy.effectiveFor(tx, tenantId, userId);
+    const n = (eff.effective as Record<string, Record<string, unknown>>).notification ?? {};
+    return quietUntil(now, tz, (n.quietHoursStart as string) ?? null, (n.quietHoursEnd as string) ?? null);
+  }
+
+  /** true = first within the window (claimed); false = duplicate. */
+  private async claimDedupe(tx: Tx, tenantId: string, raw: string, now: Date): Promise<boolean> {
+    const hash = createHash('sha256').update(raw).digest('hex');
+    const exp = new Date(now.getTime() + DEDUPE_WINDOW_MS);
+    const r = await tx.$queryRaw<{ ok: number }[]>`
+      INSERT INTO notification_dedupe (tenant_id, dedupe_hash, expires_at) VALUES (${tenantId}::uuid, ${hash}, ${exp})
+      ON CONFLICT (tenant_id, dedupe_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at
+        WHERE notification_dedupe.expires_at <= ${now}
+      RETURNING 1 AS ok`;
+    return r.length > 0;
+  }
+}

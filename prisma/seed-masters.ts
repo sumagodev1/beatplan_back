@@ -422,6 +422,11 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       }),
       v('MAINTENANCE', 27, L('Maintenance', 'रखरखाव', 'देखभाल'), { metadata: { mandatory: true } }),
       v('APPROVAL_DECIDED', 28, L('Approval decided', 'अनुमोदन निर्णय', 'मंजुरी निर्णय')),
+      // Phase 9 (§2): categories for the new producers
+      v('ISSUE_UPDATE', 29, L('Issue updates', 'समस्या अपडेट', 'अडचण अद्यतने')),
+      v('TASK_UPDATE', 30, L('Task updates', 'कार्य अपडेट', 'काम अद्यतने')),
+      v('ATTENDANCE_ALERT', 31, L('Attendance alerts', 'उपस्थिति अलर्ट', 'उपस्थिती इशारे')),
+      v('WORKFLOW_UPDATE', 32, L('Record updates', 'रिकॉर्ड अपडेट', 'नोंद अद्यतने')),
     ],
   },
   ...PHASE7_MASTERS,
@@ -493,3 +498,24 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'plan_change_rejected', group: 'planning', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
   { key: 'plan_change_cancelled', group: 'planning', labels: L('Cancelled', 'रद्द', 'रद्द') },
 ];
+
+/**
+ * Phase 9 (PHASE9_CONTRACT §2): channel metadata of the notification events — `{ enabled, urgent, mandatory
+ * (platform floor), defaultChannels }`. Data: organizations change enabled / urgent / channels (admin API); a
+ * platform-mandatory event cannot be disabled or muted.
+ */
+const URGENT_EVENTS = new Set(['ESCALATION', 'SECURITY_ALERT', 'NEW_DEVICE_LOGIN', 'ORG_SUSPENDED', 'MAINTENANCE']);
+const EMAIL_EVENTS = new Set(['SECURITY_ALERT', 'NEW_DEVICE_LOGIN', 'ORG_SUSPENDED', 'SUBSCRIPTION_EXPIRING']);
+export function notificationEventMetadata(code: string, base: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    enabled: true,
+    urgent: URGENT_EVENTS.has(code),
+    mandatory: false,
+    defaultChannels: EMAIL_EVENTS.has(code) ? ['IN_APP', 'PUSH', 'EMAIL'] : ['IN_APP', 'PUSH'],
+    ...base,
+  };
+}
+for (const m of MASTER_DEFAULTS) {
+  if (m.key !== 'notification_event') continue;
+  m.values = m.values.map((x) => ({ ...x, metadata: notificationEventMetadata(x.code, x.metadata) }));
+}

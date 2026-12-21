@@ -51,6 +51,7 @@ import { BeatsModule } from './beats/beats.module.js';
 import { PlanningModule } from './planning/planning.module.js';
 import { FieldJobsModule } from './jobs/field-jobs.js';
 import { FilesModule } from './files/files.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -76,6 +77,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     PlanningModule,
     FieldJobsModule,
     FilesModule,
+    NotificationsModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

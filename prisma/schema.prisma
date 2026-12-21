@@ -610,6 +610,10 @@ model User {
   /// Background-location disclosure accepted on the phone (F.6: MOBILE needs it) and the text version accepted
   locationDisclosureAcceptedAt DateTime?  @map("location_disclosure_accepted_at") @db.Timestamptz(3)
   locationDisclosureVersion    String?    @map("location_disclosure_version")
+  /// Phase 9: preferred language of notifications / UI (null = organization default)
+  language                     String?
+  /// Phase 9: optimistic version of the notification preferences
+  notificationPrefsVersion     Int        @default(1) @map("notification_prefs_version")
   /// Row version: +1 on every role / status / scope / override change (authorization cache key, optimistic locking)
   version                      Int        @default(1)
   /// DERIVED since Phase 5 (read-only): primary ORG_REPORTING assignee of the nearest ancestor node of the user's
@@ -1536,13 +1540,15 @@ model SupportAccessGrant {
 /// Notification templates per key and locale (C-L6: user-facing text is data, en / hi / mr). Placeholders {{name}}.
 model NotificationTemplate {
   key       String
+  /// Phase 9: IN_APP | PUSH | EMAIL | SMS | WHATSAPP (Phase 2–3 platform e-mails are EMAIL)
+  channel   String   @default("EMAIL")
   locale    String
   subject   String
   body      String
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  @@id([key, locale])
+  @@id([key, channel, locale])
   @@map("notification_templates")
 }
 
@@ -3548,4 +3554,146 @@ model FileMetadata {
   @@index([tenantId, sha256])
   @@index([tenantId, status, createdAt])
   @@map("file_metadata")
+}
+
+// ───────────────────────────── Phase 9: notifications (PHASE9_CONTRACT §2) ─────────────────────────────
+
+/// Platform catalogue of notification templates (Sumago-maintained, seeded): technical key → event (master
+/// notification_event), variables, push-safe variables, deep link pattern. Read-only for the API role.
+model NotificationTemplateCatalogue {
+  templateKey    String   @id @map("template_key")
+  eventCode      String   @map("event_code")
+  variables      String[]
+  pushVariables  String[] @map("push_variables")
+  deepLink       Json?    @map("deep_link")
+  recipientsHint String   @default("") @map("recipients_hint")
+  mandatory      Boolean  @default(false)
+  urgent         Boolean  @default(false)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("notification_template_catalogue")
+}
+
+/// Organization override of a platform template text (per channel + locale). RLS.
+model TenantNotificationTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  templateKey String   @map("template_key")
+  channel     String
+  locale      String
+  subject     String   @default("")
+  body        String
+  version     Int      @default(1)
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, templateKey, channel, locale])
+  @@map("tenant_notification_templates")
+}
+
+/// In-app notification (one per recipient). RLS.
+model Notification {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  templateKey   String    @map("template_key")
+  eventCode     String    @map("event_code")
+  title         String
+  body          String
+  link          Json?
+  urgent        Boolean   @default(false)
+  mandatory     Boolean   @default(false)
+  data          Json      @default("{}")
+  /// outbox row it came from (idempotent processing)
+  sourceEventId String?   @map("source_event_id") @db.Uuid
+  readAt        DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+  @@map("notifications")
+}
+
+/// One row per channel attempt chain of a notification (QUEUED / DEFERRED / SENT / DELIVERED / FAILED / SUPPRESSED /
+/// DEAD). RLS.
+model NotificationDelivery {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  notificationId   String    @map("notification_id") @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  templateKey      String    @map("template_key")
+  eventCode        String    @map("event_code")
+  channel          String
+  provider         String?
+  recipientMasked  String?   @map("recipient_masked")
+  /// push_tokens.id for PUSH; null for e-mail / SMS / WhatsApp (address read from the user at send time)
+  targetRef        String?   @map("target_ref") @db.Uuid
+  status           String
+  suppressedReason String?   @map("suppressed_reason")
+  attempts         Int       @default(0)
+  lastError        String?   @map("last_error")
+  nextAttemptAt    DateTime? @map("next_attempt_at") @db.Timestamptz(3)
+  title            String    @default("")
+  body             String    @default("")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt           DateTime? @map("sent_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("notification_deliveries")
+}
+
+/// Dedupe window (tenant + template + recipient + dedupe key, 24 h). RLS.
+model NotificationDedupe {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  dedupeHash String   @map("dedupe_hash")
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([tenantId, dedupeHash])
+  @@map("notification_dedupe")
+}
+
+/// A user's channel choice per event (absent = the event's default channels). RLS.
+model NotificationPreference {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  eventCode String   @map("event_code")
+  channel   String
+  enabled   Boolean
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, eventCode, channel])
+  @@map("notification_preferences")
+}
+
+/// Organization channel switch (absent = IN_APP / PUSH / EMAIL on, SMS / WHATSAPP off). RLS.
+model TenantNotificationChannel {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  channel   String
+  enabled   Boolean
+  version   Int      @default(1)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, channel])
+  @@map("tenant_notification_channels")
+}
+
+/// Push token of a device (hash for lookup, AES-GCM encrypted value for sending). RLS.
+model PushToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  deviceId      String?   @map("device_id") @db.Uuid
+  provider      String
+  tokenHash     String    @map("token_hash")
+  tokenEnc      String    @map("token_enc")
+  lastSeenAt    DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  invalidatedAt DateTime? @map("invalidated_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, tokenHash])
+  @@index([tenantId, userId])
+  @@map("push_tokens")
 }

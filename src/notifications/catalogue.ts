@@ -1,0 +1,351 @@
+/**
+ * PHASE9_CONTRACT §2 — platform notification template catalogue (Sumago-maintained DATA, seeded into
+ * `notification_template_catalogue` + platform default texts in `notification_templates` by migration
+ * 20270115100000_phase9_notifications; `scripts/gen-phase9-sql.ts --part notifications` prints the SQL).
+ *
+ * - `event` = code of the tenant master `notification_event` (preference category, labels, channels).
+ * - `variables` = what the in-app / e-mail / SMS text may use; `pushVariables` = the only ones a PUSH text may use (no
+ *   customer names, amounts or coordinates by default — lock-screen privacy).
+ * - `link.route` = phone / web route key; the target screen re-checks auth, permission and scope on open.
+ * Producers only ever send ids; the dispatcher adds display names (`userName`, `customerName`, `requesterName`, …).
+ */
+export type L3 = { en: string; hi: string; mr: string };
+export type CatalogueEntry = {
+  key: string;
+  event: string;
+  variables: string[];
+  pushVariables: string[];
+  link?: { route: string; params: Record<string, string> };
+  hint: string;
+  /** mandatory for the recipient regardless of the event's preference (e.g. the assigned approver) */
+  mandatory?: boolean;
+  urgent?: boolean;
+  title: L3;
+  body: L3;
+};
+
+/** Link route keys the clients know (mobile + web). */
+export const NOTIFICATION_ROUTES = [
+  'issues',
+  'approvals',
+  'plans',
+  'targets',
+  'attendance',
+  'visit',
+  'customer',
+  'sync',
+  'exceptions',
+  'tasks',
+  'expenses',
+  'leave',
+  'notifications',
+] as const;
+
+const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
+const e = (
+  key: string,
+  event: string,
+  variables: string[],
+  pushVariables: string[],
+  title: L3,
+  body: L3,
+  extra: Partial<Pick<CatalogueEntry, 'link' | 'mandatory' | 'urgent' | 'hint'>> = {},
+): CatalogueEntry => ({ key, event, variables, pushVariables, title, body, hint: extra.hint ?? '', ...extra });
+
+const exLink = { route: 'exceptions', params: { id: 'exceptionId' } };
+const issueLink = { route: 'issues', params: { id: 'issueId' } };
+const apLink = { route: 'approvals', params: { id: 'requestId' } };
+const taskLink = { route: 'tasks', params: { id: 'taskId' } };
+const expLink = { route: 'expenses', params: { id: 'claimId' } };
+const leaveLink = { route: 'leave', params: { id: 'leaveRequestId' } };
+const attLink = { route: 'attendance', params: { date: 'date' } };
+
+export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
+  // ── Phase 8 planning producers (planning.notification) ──
+  e('exception.missed', 'VISIT_MISSED', ['userName', 'customerName', 'date'], ['date'],
+    L('Missed {{term.visit}}', 'छूटी {{term.visit}}', 'चुकलेली {{term.visit}}'),
+    L('{{userName}} missed {{customerName}} on {{date}}', '{{userName}} की {{customerName}} की {{term.visit}} {{date}} को छूट गई', '{{userName}} यांची {{customerName}} येथील {{term.visit}} {{date}} रोजी चुकली'),
+    { link: exLink, hint: 'manager of the employee' }),
+  e('exception.pending', 'VISIT_PENDING', ['count', 'from', 'to'], ['count'],
+    L('Pending {{term.visits}}', 'लंबित {{term.visit}}', 'प्रलंबित {{term.visit}}'),
+    L('{{count}} planned {{term.visits}} from {{from}} to {{to}} are still open', '{{from}} से {{to}} तक की {{count}} योजनाबद्ध {{term.visit}} अभी बाकी हैं', '{{from}} ते {{to}} मधील {{count}} नियोजित {{term.visit}} अजून बाकी आहेत'),
+    { link: { route: 'exceptions', params: {} }, hint: 'manager' }),
+  e('exception.absence', 'ABSENCE_REPLANNING', ['userName', 'date'], ['date'],
+    L('Absence: work to replan', 'अनुपस्थिति: काम फिर से योजना करें', 'गैरहजेरी: कामाचे पुन्हा नियोजन'),
+    L('{{userName}} is absent on {{date}}; planned work needs a decision', '{{userName}} {{date}} को अनुपस्थित हैं; योजनाबद्ध काम पर निर्णय चाहिए', '{{userName}} {{date}} रोजी गैरहजर आहेत; नियोजित कामावर निर्णय हवा'),
+    { link: exLink, hint: 'manager' }),
+  e('exception.present_no_visit', 'VISIT_MISSED', ['userName', 'date'], ['date'],
+    L('Present but no {{term.visit}}', 'उपस्थित पर कोई {{term.visit}} नहीं', 'हजर पण {{term.visit}} नाही'),
+    L('{{userName}} checked in on {{date}} but made no {{term.visit}}', '{{userName}} ने {{date}} को चेक-इन किया पर कोई {{term.visit}} नहीं की', '{{userName}} यांनी {{date}} रोजी चेक-इन केले पण {{term.visit}} केली नाही'),
+    { link: exLink, hint: 'manager' }),
+  e('exception.planned_move', 'REASSIGNMENT', ['userName', 'date'], ['date'],
+    L('Planned work moved', 'योजनाबद्ध काम बदला गया', 'नियोजित काम हलवले'),
+    L('Planned work of {{userName}} on {{date}} was moved', '{{userName}} का {{date}} का काम बदला गया', '{{userName}} यांचे {{date}} चे काम हलवले'),
+    { link: exLink, hint: 'manager' }),
+  e('exception.escalated', 'ESCALATION', ['userName', 'reason'], [],
+    L('Exception escalated to you', 'अपवाद आपको भेजा गया', 'अपवाद तुमच्याकडे पाठवला'),
+    L('An exception of {{userName}} was escalated to you. {{reason}}', '{{userName}} का अपवाद आपको भेजा गया। {{reason}}', '{{userName}} यांचा अपवाद तुमच्याकडे पाठवला. {{reason}}'),
+    { link: exLink, hint: 'next manager' }),
+  e('planning.reschedule', 'REASSIGNMENT', ['customerName', 'date'], ['date'],
+    L('{{term.visit}} rescheduled', '{{term.visit}} का दिन बदला', '{{term.visit}} चा दिवस बदलला'),
+    L('{{customerName}} is now planned on {{date}}', '{{customerName}} अब {{date}} को योजना में है', '{{customerName}} आता {{date}} रोजी नियोजित आहे'),
+    { link: { route: 'plans', params: { date: 'date' } }, hint: 'employee + new owner' }),
+  e('planning.reassign', 'REASSIGNMENT', ['customerName', 'date'], ['date'],
+    L('{{term.visit}} reassigned', '{{term.visit}} दूसरे को सौंपी', '{{term.visit}} दुसऱ्याला सोपवली'),
+    L('{{customerName}} on {{date}} was reassigned', '{{date}} की {{customerName}} की {{term.visit}} दूसरे को सौंपी गई', '{{date}} ची {{customerName}} येथील {{term.visit}} दुसऱ्याला सोपवली'),
+    { link: { route: 'plans', params: { date: 'date' } }, hint: 'old + new owner' }),
+  e('planning.carry_forward', 'CARRY_FORWARD', ['customerName', 'date', 'count'], ['date'],
+    L('Work carried forward', 'काम आगे बढ़ाया गया', 'काम पुढे नेले'),
+    L('Pending work was carried forward to {{date}} {{customerName}}', 'लंबित काम {{date}} तक आगे बढ़ाया गया {{customerName}}', 'प्रलंबित काम {{date}} पर्यंत पुढे नेले {{customerName}}'),
+    { link: { route: 'plans', params: { date: 'date' } }, hint: 'employee' }),
+  e('planning.absence_replanning', 'ABSENCE_REPLANNING', ['from', 'to'], ['from', 'to'],
+    L('Your planned work was replanned', 'आपका योजनाबद्ध काम बदला गया', 'तुमचे नियोजित काम बदलले'),
+    L('Planned work from {{from}} to {{to}} was replanned during your absence', 'आपकी अनुपस्थिति ({{from}}–{{to}}) में योजनाबद्ध काम बदला गया', 'तुमच्या गैरहजेरीत ({{from}}–{{to}}) नियोजित काम बदलले'),
+    { link: { route: 'plans', params: { date: 'from' } }, hint: 'absent employee' }),
+  e('planning.no_check_in', 'ABSENCE_REPLANNING', ['userName', 'date'], ['date'],
+    L('No check-in yet', 'अभी तक चेक-इन नहीं', 'अजून चेक-इन नाही'),
+    L('{{userName}} has not checked in on {{date}}; planned work needs a decision', '{{userName}} ने {{date}} को चेक-इन नहीं किया; योजनाबद्ध काम पर निर्णय चाहिए', '{{userName}} यांनी {{date}} रोजी चेक-इन केले नाही; नियोजित कामावर निर्णय हवा'),
+    { link: { route: 'exceptions', params: {} }, hint: 'manager' }),
+  // ── issues (Phase 8; `issue.<action>` of the organization's issue workflow → issue.transition when not listed) ──
+  e('issue.raised', 'ISSUE_UPDATE', ['title', 'userName'], [],
+    L('New issue', 'नई समस्या', 'नवीन अडचण'),
+    L('{{userName}} raised: {{title}}', '{{userName}} ने उठाई: {{title}}', '{{userName}} यांनी मांडली: {{title}}'),
+    { link: issueLink, hint: 'owner' }),
+  e('issue.comment', 'ISSUE_UPDATE', ['title', 'actorName'], [],
+    L('New comment', 'नई टिप्पणी', 'नवीन टिप्पणी'),
+    L('{{actorName}} commented on {{title}}', '{{actorName}} ने {{title}} पर टिप्पणी की', '{{actorName}} यांनी {{title}} वर टिप्पणी केली'),
+    { link: issueLink, hint: 'participants' }),
+  e('issue.escalated', 'ESCALATION', ['title'], [],
+    L('Issue escalated', 'समस्या आगे भेजी गई', 'अडचण वरिष्ठांकडे पाठवली'),
+    L('{{title}} was escalated', '{{title}} आगे भेजी गई', '{{title}} वरिष्ठांकडे पाठवली'),
+    { link: issueLink, hint: 'new owner + raiser' }),
+  e('issue.sla_reminder', 'ISSUE_UPDATE', ['title'], [],
+    L('Issue waiting', 'समस्या प्रतीक्षा में', 'अडचण प्रतीक्षेत'),
+    L('{{title}} is waiting for your response', '{{title}} आपके उत्तर की प्रतीक्षा में है', '{{title}} तुमच्या उत्तराच्या प्रतीक्षेत आहे'),
+    { link: issueLink, hint: 'owner' }),
+  e('issue.transition', 'ISSUE_UPDATE', ['title', 'action'], [],
+    L('Issue updated', 'समस्या अपडेट', 'अडचण अद्ययावत'),
+    L('{{title}}: {{action}}', '{{title}}: {{action}}', '{{title}}: {{action}}'),
+    { link: issueLink, hint: 'participants (any issue workflow action)' }),
+  // ── approvals (engine outbox events) ──
+  e('approval.requested', 'APPROVAL_PENDING', ['entityLabel', 'requesterName'], ['entityLabel'],
+    L('Approval needed', 'अनुमोदन चाहिए', 'मंजुरी हवी'),
+    L('{{requesterName}} sent a {{entityLabel}} for your approval', '{{requesterName}} ने {{entityLabel}} आपके अनुमोदन के लिए भेजा', '{{requesterName}} यांनी {{entityLabel}} तुमच्या मंजुरीसाठी पाठवले'),
+    { link: apLink, mandatory: true, hint: 'approvers of the current step' }),
+  e('approval.sla_reminder', 'APPROVAL_PENDING', ['entityLabel', 'requesterName'], ['entityLabel'],
+    L('Approval waiting', 'अनुमोदन प्रतीक्षा में', 'मंजुरी प्रतीक्षेत'),
+    L('{{entityLabel}} from {{requesterName}} is still waiting for you', '{{requesterName}} का {{entityLabel}} अभी भी आपकी प्रतीक्षा में है', '{{requesterName}} यांचे {{entityLabel}} अजून तुमच्या प्रतीक्षेत आहे'),
+    { link: apLink, hint: 'pending approvers' }),
+  e('approval.escalated', 'ESCALATION', ['entityLabel', 'requesterName'], ['entityLabel'],
+    L('Approval escalated to you', 'अनुमोदन आपको भेजा गया', 'मंजुरी तुमच्याकडे पाठवली'),
+    L('{{entityLabel}} from {{requesterName}} was escalated to you', '{{requesterName}} का {{entityLabel}} आपको भेजा गया', '{{requesterName}} यांचे {{entityLabel}} तुमच्याकडे पाठवले'),
+    { link: apLink, hint: 'added approvers' }),
+  e('approval.decided', 'APPROVAL_DECIDED', ['entityLabel', 'status'], ['entityLabel', 'status'],
+    L('Your request was decided', 'आपके अनुरोध पर निर्णय हुआ', 'तुमच्या विनंतीवर निर्णय झाला'),
+    L('{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}'),
+    { link: apLink, hint: 'requester' }),
+  e('approval.stuck', 'ESCALATION', ['entityLabel'], ['entityLabel'],
+    L('Approval has no approver', 'अनुमोदन के लिए कोई अनुमोदक नहीं', 'मंजुरीसाठी कोणी मंजूरकर्ता नाही'),
+    L('{{entityLabel}} could not find an approver; your administrator was told', '{{entityLabel}} के लिए अनुमोदक नहीं मिला; प्रशासक को बताया गया', '{{entityLabel}} साठी मंजूरकर्ता मिळाला नाही; प्रशासकाला कळवले'),
+    { link: apLink, hint: 'requester' }),
+  // ── attendance / leave (Phase 9) ──
+  e('attendance.late_check_in', 'LATE_CHECK_IN', ['userName', 'lateMinutes', 'date'], ['lateMinutes'],
+    L('Late check-in', 'देर से चेक-इन', 'उशिरा चेक-इन'),
+    L('{{userName}} checked in {{lateMinutes}} min late on {{date}}', '{{userName}} ने {{date}} को {{lateMinutes}} मिनट देर से चेक-इन किया', '{{userName}} यांनी {{date}} रोजी {{lateMinutes}} मिनिटे उशिरा चेक-इन केले'),
+    { link: attLink, hint: 'manager' }),
+  e('attendance.auto_checkout', 'ATTENDANCE_ALERT', ['date', 'time'], ['date', 'time'],
+    L('Automatic check-out', 'स्वचालित चेक-आउट', 'स्वयंचलित चेक-आउट'),
+    L('You were checked out automatically at {{time}} on {{date}}', '{{date}} को {{time}} बजे आपका स्वचालित चेक-आउट हुआ', '{{date}} रोजी {{time}} वाजता तुमचे स्वयंचलित चेक-आउट झाले'),
+    { link: attLink, hint: 'employee + manager' }),
+  e('attendance.correction_requested', 'ATTENDANCE_CORRECTION', ['userName', 'date'], ['date'],
+    L('Attendance correction request', 'उपस्थिति सुधार अनुरोध', 'उपस्थिती दुरुस्ती विनंती'),
+    L('{{userName}} asked to correct attendance of {{date}}', '{{userName}} ने {{date}} की उपस्थिति सुधारने को कहा', '{{userName}} यांनी {{date}} ची उपस्थिती दुरुस्त करण्याची विनंती केली'),
+    { link: attLink, hint: 'approver (no rule)' }),
+  e('attendance.correction_decided', 'ATTENDANCE_CORRECTION', ['date', 'status'], ['date', 'status'],
+    L('Attendance correction decided', 'उपस्थिति सुधार पर निर्णय', 'उपस्थिती दुरुस्तीवर निर्णय'),
+    L('Your correction for {{date}}: {{status}}', '{{date}} के सुधार पर निर्णय: {{status}}', '{{date}} च्या दुरुस्तीवर निर्णय: {{status}}'),
+    { link: attLink, hint: 'requester' }),
+  e('leave.requested', 'LEAVE_REQUEST', ['userName', 'from', 'to', 'days'], ['from', 'to'],
+    L('Leave request', 'छुट्टी अनुरोध', 'रजा विनंती'),
+    L('{{userName}} asked for leave {{from}} – {{to}} ({{days}} days)', '{{userName}} ने {{from}} – {{to}} ({{days}} दिन) छुट्टी मांगी', '{{userName}} यांनी {{from}} – {{to}} ({{days}} दिवस) रजा मागितली'),
+    { link: leaveLink, hint: 'approver (no rule)' }),
+  e('leave.decided', 'LEAVE_REQUEST', ['from', 'to', 'status'], ['from', 'to', 'status'],
+    L('Leave decided', 'छुट्टी पर निर्णय', 'रजेवर निर्णय'),
+    L('Your leave {{from}} – {{to}}: {{status}}', 'आपकी छुट्टी {{from}} – {{to}}: {{status}}', 'तुमची रजा {{from}} – {{to}}: {{status}}'),
+    { link: leaveLink, hint: 'requester' }),
+  e('leave.cancelled', 'LEAVE_REQUEST', ['userName', 'from', 'to'], ['from', 'to'],
+    L('Leave cancelled', 'छुट्टी रद्द', 'रजा रद्द'),
+    L('Leave {{from}} – {{to}} of {{userName}} was cancelled', '{{userName}} की {{from}} – {{to}} की छुट्टी रद्द हुई', '{{userName}} यांची {{from}} – {{to}} रजा रद्द झाली'),
+    { link: leaveLink, hint: 'manager' }),
+  // ── tracking ──
+  e('tracking.offline', 'EMPLOYEE_OFFLINE', ['userName', 'minutes'], ['minutes'],
+    L('Employee offline', 'कर्मचारी ऑफ़लाइन', 'कर्मचारी ऑफलाइन'),
+    L('No location from {{userName}} for {{minutes}} min during work', 'काम के दौरान {{minutes}} मिनट से {{userName}} की लोकेशन नहीं मिली', 'कामाच्या वेळेत {{minutes}} मिनिटे {{userName}} यांचे स्थान मिळाले नाही'),
+    { link: { route: 'attendance', params: { userId: 'userId' } }, hint: 'manager' }),
+  e('tracking.gps_off', 'EMPLOYEE_OFFLINE', ['userName'], [],
+    L('Location turned off', 'लोकेशन बंद', 'स्थान बंद'),
+    L('{{userName}} turned off location permission during work', '{{userName}} ने काम के दौरान लोकेशन अनुमति बंद की', '{{userName}} यांनी कामाच्या वेळेत स्थान परवानगी बंद केली'),
+    { link: { route: 'attendance', params: { userId: 'userId' } }, hint: 'manager' }),
+  e('tracking.mock_location', 'SECURITY_ALERT', ['userName'], [],
+    L('Mock location detected', 'नकली लोकेशन मिली', 'बनावट स्थान आढळले'),
+    L('A mock location was detected for {{userName}}', '{{userName}} के लिए नकली लोकेशन मिली', '{{userName}} यांच्यासाठी बनावट स्थान आढळले'),
+    { link: { route: 'attendance', params: { userId: 'userId' } }, hint: 'manager' }),
+  // ── visits ──
+  e('visit.missed', 'VISIT_MISSED', ['userName', 'customerName', 'date'], ['date'],
+    L('Missed {{term.visit}}', 'छूटी {{term.visit}}', 'चुकलेली {{term.visit}}'),
+    L('{{userName}} missed {{customerName}} on {{date}}', '{{userName}} की {{customerName}} की {{term.visit}} {{date}} को छूटी', '{{userName}} यांची {{customerName}} येथील {{term.visit}} {{date}} रोजी चुकली'),
+    { link: { route: 'visit', params: { id: 'visitId' } }, hint: 'manager' }),
+  e('visit.unplanned_pending', 'APPROVAL_PENDING', ['userName', 'customerName'], [],
+    L('Unplanned {{term.visit}} to approve', 'अनियोजित {{term.visit}} अनुमोदन हेतु', 'अनियोजित {{term.visit}} मंजुरीसाठी'),
+    L('{{userName}} made an unplanned {{term.visit}} to {{customerName}}', '{{userName}} ने {{customerName}} पर अनियोजित {{term.visit}} की', '{{userName}} यांनी {{customerName}} येथे अनियोजित {{term.visit}} केली'),
+    { link: apLink, hint: 'approver' }),
+  // ── tasks ──
+  e('task.assigned', 'TASK_ASSIGNED', ['title', 'dueAt', 'actorName'], ['dueAt'],
+    L('New task', 'नया कार्य', 'नवीन काम'),
+    L('{{actorName}} assigned you: {{title}} (due {{dueAt}})', '{{actorName}} ने आपको सौंपा: {{title}} ({{dueAt}} तक)', '{{actorName}} यांनी तुम्हाला सोपवले: {{title}} ({{dueAt}} पर्यंत)'),
+    { link: taskLink, hint: 'assignee' }),
+  e('task.submitted', 'TASK_UPDATE', ['title', 'userName'], [],
+    L('Task submitted', 'कार्य जमा', 'काम सादर'),
+    L('{{userName}} submitted: {{title}}', '{{userName}} ने जमा किया: {{title}}', '{{userName}} यांनी सादर केले: {{title}}'),
+    { link: taskLink, hint: 'creator' }),
+  e('task.returned', 'TASK_UPDATE', ['title', 'comment'], [],
+    L('Task returned', 'कार्य वापस भेजा', 'काम परत पाठवले'),
+    L('{{title}} was returned: {{comment}}', '{{title}} वापस भेजा गया: {{comment}}', '{{title}} परत पाठवले: {{comment}}'),
+    { link: taskLink, hint: 'assignee' }),
+  e('task.closed', 'TASK_UPDATE', ['title'], [],
+    L('Task closed', 'कार्य बंद', 'काम बंद'),
+    L('{{title}} was closed', '{{title}} बंद किया गया', '{{title}} बंद केले'),
+    { link: taskLink, hint: 'assignee' }),
+  e('task.cancelled', 'TASK_UPDATE', ['title'], [],
+    L('Task cancelled', 'कार्य रद्द', 'काम रद्द'),
+    L('{{title}} was cancelled', '{{title}} रद्द किया गया', '{{title}} रद्द केले'),
+    { link: taskLink, hint: 'assignee' }),
+  e('task.overdue', 'TASK_OVERDUE', ['title', 'dueAt'], ['dueAt'],
+    L('Task overdue', 'कार्य विलंबित', 'काम थकीत'),
+    L('{{title}} was due {{dueAt}}', '{{title}} की समय-सीमा {{dueAt}} थी', '{{title}} ची मुदत {{dueAt}} होती'),
+    { link: taskLink, hint: 'assignee + creator' }),
+  // ── expenses ──
+  e('expense.submitted', 'EXPENSE', ['userName', 'number', 'amount'], ['number'],
+    L('Expense claim submitted', 'खर्च दावा जमा', 'खर्च दावा सादर'),
+    L('{{userName}} submitted claim {{number}} ({{amount}})', '{{userName}} ने दावा {{number}} ({{amount}}) जमा किया', '{{userName}} यांनी दावा {{number}} ({{amount}}) सादर केला'),
+    { link: expLink, hint: 'approver (no rule)' }),
+  e('expense.decided', 'EXPENSE', ['number', 'status'], ['number', 'status'],
+    L('Expense claim decided', 'खर्च दावे पर निर्णय', 'खर्च दाव्यावर निर्णय'),
+    L('Claim {{number}}: {{status}}', 'दावा {{number}}: {{status}}', 'दावा {{number}}: {{status}}'),
+    { link: expLink, hint: 'claimant' }),
+  e('expense.returned', 'EXPENSE', ['number', 'comment'], ['number'],
+    L('Expense claim returned', 'खर्च दावा वापस भेजा', 'खर्च दावा परत पाठवला'),
+    L('Claim {{number}} was returned: {{comment}}', 'दावा {{number}} वापस भेजा गया: {{comment}}', 'दावा {{number}} परत पाठवला: {{comment}}'),
+    { link: expLink, hint: 'claimant' }),
+  e('expense.paid', 'EXPENSE', ['number'], ['number'],
+    L('Expense claim paid', 'खर्च दावा भुगतान', 'खर्च दावा अदा'),
+    L('Claim {{number}} was marked paid', 'दावा {{number}} का भुगतान हुआ', 'दावा {{number}} अदा केला'),
+    { link: expLink, hint: 'claimant' }),
+  // ── workflow side effects (any entity) ──
+  e('workflow.notify', 'WORKFLOW_UPDATE', ['entityKey', 'action', 'state', 'title'], [],
+    L('Record updated', 'रिकॉर्ड अपडेट', 'नोंद अद्ययावत'),
+    L('{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}'),
+    { hint: 'workflow notify side effect (OWNER / ACTOR / MANAGER); a configured template key in this catalogue is used instead' }),
+  e('workflow.sla_breached', 'WORKFLOW_UPDATE', ['title', 'state'], [],
+    L('Time limit passed', 'समय-सीमा पार', 'मुदत संपली'),
+    L('{{title}} has been in {{state}} longer than allowed', '{{title}} अनुमत समय से अधिक {{state}} में है', '{{title}} परवानगीपेक्षा जास्त वेळ {{state}} मध्ये आहे'),
+    { hint: 'record owner + manager' }),
+  // ── security / organization / platform ──
+  e('security.new_device_login', 'NEW_DEVICE_LOGIN', ['platform', 'model'], ['platform'],
+    L('New device sign-in', 'नए डिवाइस से लॉगिन', 'नवीन डिव्हाइसवरून लॉगिन'),
+    L('Your account was used on a new {{platform}} device {{model}}', 'आपका खाता नए {{platform}} डिवाइस {{model}} पर उपयोग हुआ', 'तुमचे खाते नवीन {{platform}} डिव्हाइस {{model}} वर वापरले गेले'),
+    { urgent: true, hint: 'the user' }),
+  e('security.alert', 'SECURITY_ALERT', ['reason'], [],
+    L('Security alert', 'सुरक्षा अलर्ट', 'सुरक्षा इशारा'),
+    L('Unusual activity on your account: {{reason}}', 'आपके खाते पर असामान्य गतिविधि: {{reason}}', 'तुमच्या खात्यावर असामान्य हालचाल: {{reason}}'),
+    { urgent: true, hint: 'the user (password reset, suspicious login, refresh-token reuse)' }),
+  e('org.suspended', 'ORG_SUSPENDED', ['status'], [],
+    L('Organization status changed', 'संगठन की स्थिति बदली', 'संस्थेची स्थिती बदलली'),
+    L('Your organization is now {{status}}', 'आपका संगठन अब {{status}} है', 'तुमची संस्था आता {{status}} आहे'),
+    { urgent: true, hint: 'organization admins' }),
+  e('platform.app_update', 'APP_UPDATE', ['version', 'platform'], ['version'],
+    L('App update available', 'ऐप अपडेट उपलब्ध', 'ॲप अपडेट उपलब्ध'),
+    L('Version {{version}} is available for {{platform}}', '{{platform}} के लिए संस्करण {{version}} उपलब्ध है', '{{platform}} साठी आवृत्ती {{version}} उपलब्ध आहे'),
+    { hint: 'everyone in the organization' }),
+  e('platform.maintenance', 'MAINTENANCE', ['message'], [],
+    L('Maintenance', 'रखरखाव', 'देखभाल'),
+    L('{{message}}', '{{message}}', '{{message}}'),
+    { urgent: true, hint: 'everyone in the organization' }),
+  e('notification.test', 'APP_UPDATE', ['userName', 'channel'], ['channel'],
+    L('Test notification', 'परीक्षण सूचना', 'चाचणी सूचना'),
+    L('Hello {{userName}}, this is a test on {{channel}}', 'नमस्ते {{userName}}, यह {{channel}} पर परीक्षण है', 'नमस्कार {{userName}}, ही {{channel}} वर चाचणी आहे'),
+    { hint: 'the admin who sent it (event replaced by the chosen one)' }),
+];
+
+export const CATALOGUE_BY_KEY = new Map(NOTIFICATION_CATALOGUE.map((c) => [c.key, c]));
+export const NOTIFICATION_LOCALES = ['en', 'hi', 'mr'] as const;
+export const NOTIFICATION_CHANNELS = ['IN_APP', 'PUSH', 'EMAIL', 'SMS', 'WHATSAPP'] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+/**
+ * Template key used for a requested key: the key itself, `issue.<any action>` → `issue.transition`, any workflow notify
+ * template not in the catalogue → `workflow.notify`. Null = unknown (dropped + logged; a test keeps producers listed).
+ */
+export function resolveTemplateKey(key: string): string | null {
+  if (CATALOGUE_BY_KEY.has(key)) return key;
+  if (key.startsWith('issue.')) return 'issue.transition';
+  return null;
+}
+
+/** Scalar → text (objects render empty: templates only print scalars). */
+export const scalar = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint' ? String(v) : '';
+
+/** Variables used by a text (`{{name}}`; `{{term.x}}` excluded). */
+export function textVariables(text: string): string[] {
+  return [...text.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((m) => m[1]!).filter((v) => !v.startsWith('term.'));
+}
+
+/** `{{var}}` + `{{term.<key>}}` rendering; unknown names render empty. */
+export function renderText(text: string, vars: Record<string, unknown>, terms: Record<string, string> = {}): string {
+  return text
+    .replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, k: string) => {
+      if (k.startsWith('term.')) return terms[k.slice(5)] ?? k.slice(5).replace(/_/g, ' ');
+      return scalar(vars[k]);
+    })
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** Minutes since midnight of HH:MM. */
+const mins = (t: string) => {
+  const [h, m] = t.split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+
+/**
+ * Quiet hours (A2.5): returns the end of the quiet window (epoch ms) when `now` (in `tz`) is inside [start, end)
+ * — overnight windows (start > end) supported; null when outside or when start = end (off).
+ */
+export function quietUntil(now: Date, tz: string, start: string | null, end: string | null): Date | null {
+  if (!start || !end || start === end) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(now)
+    .reduce<Record<string, string>>((a, p) => ({ ...a, [p.type]: p.value }), {});
+  const cur = Number(parts.hour) * 60 + Number(parts.minute);
+  const s = mins(start);
+  const e = mins(end);
+  const inside = s < e ? cur >= s && cur < e : cur >= s || cur < e;
+  if (!inside) return null;
+  const wait = (e - cur + 1440) % 1440 || 1440;
+  return new Date(Math.floor(now.getTime() / 60_000) * 60_000 + wait * 60_000);
+}
+
+/** Retry schedule of a failed delivery (attempt n → delay); after the last → DEAD. */
+export const DELIVERY_BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
+
+/** Masks an address for logs / the delivery list (`98******10`, `ra***@example.com`, `tok…`). */
+export function maskRecipient(s: string | null | undefined): string | null {
+  if (!s) return null;
+  if (s.includes('@')) {
+    const [u, d] = s.split('@');
+    return `${(u ?? '').slice(0, 2)}***@${d}`;
+  }
+  if (/^\+?\d{6,}$/.test(s)) return `${s.slice(0, 2)}${'*'.repeat(Math.max(0, s.length - 4))}${s.slice(-2)}`;
+  return `${s.slice(0, 6)}…`;
+}

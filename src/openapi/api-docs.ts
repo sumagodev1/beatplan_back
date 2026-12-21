@@ -5,7 +5,7 @@ import { z } from 'zod';
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
 /** Documents the standard success envelope around a contract schema (+ the standard error envelope). */
-export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean }) {
+export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean; array?: boolean }) {
   return applyDecorators(
     ApiOkResponse({
       schema: {
@@ -13,7 +13,7 @@ export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean }) 
         required: ['success', 'data', 'meta'],
         properties: {
           success: { type: 'boolean', enum: [true] },
-          data: ref(dataSchema),
+          data: opts?.array ? { type: 'array', items: ref(dataSchema) } : ref(dataSchema),
           meta: ref('ResponseMeta'),
           ...(opts?.paginated ? { pagination: ref('Pagination') } : {}),
         },

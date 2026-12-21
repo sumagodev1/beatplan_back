@@ -25,3 +25,4 @@ export * from './customers.js';
 export * from './beats.js';
 export * from './planning.js';
 export * from './files.js';
+export * from './notifications.js';

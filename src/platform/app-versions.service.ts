@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { PlatformNotifier } from '../notifications/platform-notifier.js';
 import { Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
 import type { AppVersionCreateRequest, AppVersionRow, AppVersionUpdateRequest } from '../contracts/platform.js';
@@ -49,6 +51,7 @@ export class AppVersionsAdminService {
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
     private readonly versions: AppVersionService,
+    @Optional() private readonly notifier?: PlatformNotifier,
   ) {}
 
   async list(): Promise<AppVersionRow[]> {
@@ -117,6 +120,13 @@ export class AppVersionsAdminService {
         return row(release, policy);
       });
       this.versions.clearCache();
+      if (result.buildNumber === result.latestBuild)
+        await this.notifier?.fanOut(
+          'platform.app_update',
+          { version: input.versionName, platform: input.platform },
+          null,
+          `app-update:${input.platform}:${input.buildNumber}`,
+        );
       return result;
     } catch (e) {
       if (isUniqueViolation(e)) {

@@ -96,6 +96,27 @@ export const PERM = {
   issueCreate: 'issue.record.create',
   issueRespond: 'issue.record.respond',
   periodClose: 'period.record.close',
+  // Phase 9 (PHASE9_CONTRACT §10.5)
+  notifyCenterView: 'notify.center.view',
+  notifyTemplateManage: 'notify.template.manage',
+  notifyChannelManage: 'notify.channel.manage',
+  gpsLiveView: 'gps.live.view',
+  gpsTimelineView: 'gps.timeline.view',
+  gpsAlertView: 'gps.alert.view',
+  attCorrectionRequest: 'att.correction.request',
+  attCorrectionApprove: 'att.correction.approve',
+  leaveRequestCreate: 'leave.request.create',
+  leaveRequestApprove: 'leave.request.approve',
+  visitJoint: 'visit.joint.create',
+  taskView: 'task.record.view',
+  taskCreate: 'task.record.create',
+  taskExecute: 'task.record.execute',
+  taskClose: 'task.record.close',
+  expClaimView: 'exp.claim.view',
+  expClaimSubmit: 'exp.claim.submit',
+  expClaimApprove: 'exp.claim.approve',
+  expClaimExport: 'exp.claim.export',
+  expPolicyManage: 'exp.policy.manage',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
