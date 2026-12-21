@@ -3866,3 +3866,153 @@ model LeaveRequest {
   @@index([tenantId, userId, syncXid, id])
   @@map("leave_requests")
 }
+
+// ───────────────────────────── Phase 9 module 5: GPS tracking (PHASE9_CONTRACT §5) ─────────────────────────────
+
+/// Platform: background-location disclosure texts by version (the current version = platform setting
+/// location_disclosure.current_version).
+model LocationDisclosure {
+  version     String   @id
+  texts       Json     @default("{}")
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@map("location_disclosures")
+}
+
+/// Append-only consent log: disclosure text version + hash of the employee's effective tracking policy.
+model LocationDisclosureAcceptance {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  disclosureVersion String   @map("disclosure_version")
+  policyHash        String   @map("policy_hash")
+  acceptedAt        DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  deviceId          String?  @map("device_id") @db.Uuid
+  appVersion        String?  @map("app_version")
+  ip                String?
+
+  @@index([tenantId, userId, acceptedAt])
+  @@map("location_disclosure_acceptances")
+}
+
+/// Raw GPS samples — partitioned by month on recorded_on (raw SQL); written / read with raw SQL only.
+model LocationSample {
+  id          String   @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  recordedAt  DateTime @map("recorded_at") @db.Timestamptz(3)
+  recordedOn  DateTime @map("recorded_on") @db.Date
+  lat         Float
+  lng         Float
+  accuracyM   Float?   @map("accuracy_m")
+  altitudeM   Float?   @map("altitude_m")
+  speedMps    Float?   @map("speed_mps")
+  headingDeg  Float?   @map("heading_deg")
+  batteryPct  Int?     @map("battery_pct")
+  isMock      Boolean  @default(false) @map("is_mock")
+  lowAccuracy Boolean  @default(false) @map("low_accuracy")
+  provider    String?
+  activity    String?
+  trigger     String?
+  batchId     String?  @map("batch_id")
+  deviceId    String?  @map("device_id") @db.Uuid
+  receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@id([recordedOn, id])
+  @@index([tenantId, userId, recordedAt])
+  @@map("location_samples")
+}
+
+/// Last accepted sample per user + geofence state.
+model LocationLatest {
+  userId        String    @id @map("user_id") @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  recordedAt    DateTime  @map("recorded_at") @db.Timestamptz(3)
+  lat           Float
+  lng           Float
+  accuracyM     Float?    @map("accuracy_m")
+  speedMps      Float?    @map("speed_mps")
+  batteryPct    Int?      @map("battery_pct")
+  isMock        Boolean   @default(false) @map("is_mock")
+  geofenceState Json      @default("[]") @map("geofence_state")
+  offlineSince  DateTime? @map("offline_since") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@index([tenantId])
+  @@map("location_latest")
+}
+
+model LocationDailySummary {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  date          DateTime  @db.Date
+  firstAt       DateTime? @map("first_at") @db.Timestamptz(3)
+  lastAt        DateTime? @map("last_at") @db.Timestamptz(3)
+  samples       Int       @default(0)
+  distanceKm    Decimal   @default(0) @map("distance_km") @db.Decimal(9, 3)
+  stops         Json      @default("[]")
+  movingMinutes Int       @default(0) @map("moving_minutes")
+  idleMinutes   Int       @default(0) @map("idle_minutes")
+  mockCount     Int       @default(0) @map("mock_count")
+  gaps          Json      @default("[]")
+  computedAt    DateTime  @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, date])
+  @@map("location_daily_summaries")
+}
+
+model GeofenceEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  geofenceId String?  @map("geofence_id") @db.Uuid
+  customerId String?  @map("customer_id") @db.Uuid
+  name       String
+  kind       String
+  at         DateTime @db.Timestamptz(3)
+  lat        Float
+  lng        Float
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId, at])
+  @@map("geofence_events")
+}
+
+/// Tracking alerts: MOCK_LOCATION | OFFLINE | GPS_OFF | OUTSIDE_TERRITORY (one open episode per user + kind).
+model TrackingAlert {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  kind       String
+  startedAt  DateTime  @map("started_at") @db.Timestamptz(3)
+  endedAt    DateTime? @map("ended_at") @db.Timestamptz(3)
+  lat        Float?
+  lng        Float?
+  details    Json      @default("{}")
+  notifiedAt DateTime? @map("notified_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, startedAt])
+  @@index([tenantId, userId, kind])
+  @@map("tracking_alerts")
+}
+
+/// Append-only: every read of location data.
+model LocationAccessAudit {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  actorUserId   String    @map("actor_user_id") @db.Uuid
+  subjectUserId String?   @map("subject_user_id") @db.Uuid
+  kind          String
+  rangeFrom     DateTime? @map("range_from") @db.Date
+  rangeTo       DateTime? @map("range_to") @db.Date
+  subjects      Int       @default(1)
+  ip            String?
+  channel       String?
+  at            DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, at])
+  @@index([tenantId, subjectUserId, at])
+  @@map("location_access_audit")
+}

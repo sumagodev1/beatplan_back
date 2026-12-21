@@ -144,6 +144,7 @@ export const GATE = {
   // Phase 9 (§10.5)
   attendanceCorrection: 'mobile.attendance.correction',
   leave: 'mobile.leave',
+  tracking: 'mobile.tracking',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 

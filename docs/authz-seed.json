@@ -1824,6 +1824,9 @@
       "leave.request.create",
       "att.record.mark"
     ],
+    "mobile.tracking": [
+      "att.record.mark"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -4990,6 +4993,102 @@
       "orgOnly": true,
       "labels": {
         "en": "Leave year starts in month"
+      }
+    },
+    {
+      "path": "gps.offlineAlertMinutes",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 10,
+      "max": 240,
+      "integer": true,
+      "unit": "min",
+      "default": 30,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Alert the manager when no location for"
+      }
+    },
+    {
+      "path": "gps.maxSpeedKmh",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 30,
+      "max": 500,
+      "integer": true,
+      "unit": "km/h",
+      "default": 150,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Ignore jumps faster than"
+      }
+    },
+    {
+      "path": "gps.stopRadiusM",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 20,
+      "max": 500,
+      "integer": true,
+      "unit": "m",
+      "default": 100,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Stop radius"
+      }
+    },
+    {
+      "path": "gps.stopMinMinutes",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 60,
+      "integer": true,
+      "unit": "min",
+      "default": 5,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Stop after staying at least"
+      }
+    },
+    {
+      "path": "gps.rawRetentionDays",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 7,
+      "max": 365,
+      "integer": true,
+      "unit": "days",
+      "default": 90,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Keep raw location points for"
+      }
+    },
+    {
+      "path": "gps.summaryRetentionMonths",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 36,
+      "integer": true,
+      "unit": "months",
+      "default": 13,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Keep daily distance summaries for"
       }
     }
   ],

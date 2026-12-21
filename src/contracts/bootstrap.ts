@@ -3,6 +3,7 @@ import { BootstrapCalendar, BootstrapOrgSettings } from './org-setup.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
+import { TrackingConfig } from './tracking.js';
 import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
@@ -166,6 +167,8 @@ export const BootstrapResponse = z
     orgSettings: BootstrapOrgSettings,
     /** Phase 7 §1: the user's calendar today (shifts, weekly offs, holidays ±1 year); null = none configured */
     calendar: BootstrapCalendar.nullable(),
+    /** Phase 9 §5.1: GET /mobile/tracking/config at bootstrap time; null = module gps_tracking off or no mobile.tracking gate */
+    tracking: TrackingConfig.nullable().optional(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

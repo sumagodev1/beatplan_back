@@ -1,0 +1,566 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { AttendanceContext } from '../attendance/attendance-context.js';
+import { AuditService } from '../common/audit/audit.service.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { addDays, dayToDate, type IsoDay } from '../common/dates.js';
+import { AppError, invalid } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import type {
+  TrackingBatch,
+  TrackingBatchResult,
+  TrackingConfig,
+  TrackingConsentRequest,
+  TRACKING_INACTIVE_REASONS,
+} from '../contracts/tracking.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
+import { PolicyService } from '../policy/policy.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { DisclosureService } from '../rbac/disclosure.service.js';
+import { TrackingLive, type LivePush } from './tracking-live.js';
+import {
+  CHECKIN_ONLY_TRIGGERS,
+  inHours,
+  isTrackingDay,
+  localParts,
+  policyHash,
+  trackPolicyOf,
+  type TrackPolicy,
+  uploadEveryMinutes,
+} from './tracking-policy.js';
+
+type In<T extends z.ZodType> = z.output<T>;
+type Reason = (typeof TRACKING_INACTIVE_REASONS)[number];
+export const TRACKING_MODULE = 'gps_tracking';
+const BATCH_MAX = 500;
+const FUTURE_MS = 2 * 60_000;
+/** Phone clock differences below this are ignored (network latency). */
+const SKEW_IGNORE_MS = 2 * 60_000;
+/** A mock-location alert episode ends after this long without a mock sample. */
+const MOCK_EPISODE_MS = 60 * 60_000;
+
+type Interval = { from: number; to: number };
+type Candidate = {
+  t: Date;
+  lat: number;
+  lng: number;
+  acc: number;
+  alt: number | null;
+  speed: number | null;
+  heading: number | null;
+  battery: number | null;
+  mock: boolean;
+  low: boolean;
+  provider: string | null;
+  activity: string | null;
+  trigger: string | null;
+  day: IsoDay;
+};
+type Fence = {
+  key: string;
+  geofenceId: string | null;
+  customerId: string | null;
+  name: string;
+  inside: (lat: number, lng: number) => boolean;
+};
+
+/**
+ * GPS tracking for the phone (PHASE9_CONTRACT §5.1 / §5.2): config, versioned consent (disclosure text version +
+ * policy hash), batch ingest with the server-side work window (M.2 #22 — samples outside are dropped and counted,
+ * never written), latest position, geofence ENTER / EXIT events, mock-location alerts, live pushes.
+ */
+@Injectable()
+export class TrackingService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly policy: PolicyService,
+    private readonly att: AttendanceContext,
+    private readonly disclosure: DisclosureService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly live: TrackingLive,
+  ) {}
+
+  async policyOf(
+    tx: Tx,
+    tenantId: string,
+    userId: string,
+  ): Promise<{ p: TrackPolicy; effective: Record<string, unknown> }> {
+    const { effective } = await this.policy.effectiveFor(tx, tenantId, userId);
+    return { p: trackPolicyOf(effective), effective: effective };
+  }
+
+  // ───────────────────────────── consent ─────────────────────────────
+
+  async consentState(tx: Tx, userId: string, p: TrackPolicy) {
+    const version = await this.disclosure.currentVersion();
+    const hash = policyHash(p);
+    const last = await tx.locationDisclosureAcceptance.findFirst({
+      where: { userId },
+      orderBy: { acceptedAt: 'desc' },
+    });
+    const accepted = !!last && (version === null || last.disclosureVersion === version) && last.policyHash === hash;
+    return {
+      required: p.mode !== 'DISABLED',
+      disclosureVersion: version,
+      policyHash: hash,
+      accepted,
+      acceptedAt: accepted && last ? last.acceptedAt.toISOString() : null,
+    };
+  }
+
+  async consent(
+    auth: AuthContext,
+    input: In<typeof TrackingConsentRequest>,
+    meta: { ip: string | null; appVersion: string | null },
+  ) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const { p } = await this.policyOf(tx, auth.tenantId, auth.userId);
+      const state = await this.consentState(tx, auth.userId, p);
+      const issues = [];
+      if (state.disclosureVersion !== null && input.disclosureVersion !== state.disclosureVersion)
+        issues.push({ path: 'disclosureVersion', code: 'STALE_VERSION', params: { current: state.disclosureVersion } });
+      if (input.policyHash !== state.policyHash)
+        issues.push({ path: 'policyHash', code: 'STALE_VERSION', params: { current: state.policyHash } });
+      if (issues.length)
+        throw invalid('The disclosure or the tracking policy changed. Reload and accept again.', issues);
+      if (state.accepted) return state;
+      await this.record(tx, auth, input.disclosureVersion, input.policyHash, meta);
+      return this.consentState(tx, auth.userId, p);
+    });
+  }
+
+  /** Writes one acceptance (+ the users cache columns, audited). Also used by POST /mobile/me/location-disclosure. */
+  async record(
+    tx: Tx,
+    auth: AuthContext,
+    disclosureVersion: string,
+    hash: string | null,
+    meta: { ip: string | null; appVersion: string | null },
+  ) {
+    let h = hash;
+    if (h === null) h = policyHash((await this.policyOf(tx, auth.tenantId, auth.userId)).p);
+    const at = new Date();
+    await tx.locationDisclosureAcceptance.create({
+      data: {
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        disclosureVersion,
+        policyHash: h,
+        acceptedAt: at,
+        deviceId: auth.devicePk ?? null,
+        appVersion: meta.appVersion,
+        ip: meta.ip,
+      },
+    });
+    const u = await tx.user.findUniqueOrThrow({ where: { id: auth.userId } });
+    if (!u.locationDisclosureAcceptedAt || u.locationDisclosureVersion !== disclosureVersion)
+      await tx.user.update({
+        where: { id: u.id },
+        data: {
+          locationDisclosureAcceptedAt: at,
+          locationDisclosureVersion: disclosureVersion,
+          version: { increment: 1 },
+        },
+      });
+    await this.audit.record(tx, {
+      tenantId: auth.tenantId,
+      actorUserId: auth.userId,
+      action: 'tracking.consent_accepted',
+      entity: 'user',
+      entityId: auth.userId,
+      after: { disclosureVersion, policyHash: h, acceptedAt: at.toISOString() },
+      metadata: { sensitive: true, deviceId: auth.devicePk ?? null },
+    });
+  }
+
+  // ───────────────────────────── config ─────────────────────────────
+
+  /** Attendance intervals of a user overlapping [from, to] (open day → until now). */
+  private async intervals(tx: Tx, userId: string, from: Date, to: Date, now: Date): Promise<Interval[]> {
+    const days = await tx.attendanceDay.findMany({
+      where: {
+        userId,
+        deletedAt: null,
+        checkInAt: { not: null, lte: to },
+        OR: [{ checkOutAt: null }, { checkOutAt: { gte: from } }],
+      },
+      select: { checkInAt: true, checkOutAt: true },
+    });
+    return days.map((d) => ({ from: d.checkInAt!.getTime(), to: (d.checkOutAt ?? now).getTime() }));
+  }
+
+  /** Is tracking on right now for this employee, and if not, why. */
+  async activeNow(tx: Tx, tenantId: string, userId: string, p: TrackPolicy, consentOk: boolean, now: Date) {
+    const tz = await this.att.tz(tx, tenantId);
+    const { day, hhmm } = localParts(now, tz);
+    let reason: Reason | null = null;
+    if (p.mode === 'DISABLED') reason = 'MODE_DISABLED';
+    else if (!consentOk) reason = 'CONSENT_REQUIRED';
+    else {
+      const cls = (await this.att.classify(tx, day, [userId])).get(userId);
+      if (!isTrackingDay(p.trackingDays, day, !!cls?.nonWorking)) reason = 'NOT_TRACKING_DAY';
+      else if (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd)) reason = 'OUTSIDE_HOURS';
+      else if (
+        !(await this.intervals(tx, userId, now, now, now)).some((i) => i.from <= now.getTime() && i.to >= now.getTime())
+      )
+        reason = 'NOT_CHECKED_IN';
+    }
+    return { active: reason === null, inactiveReason: reason };
+  }
+
+  async configIn(tx: Tx, tenantId: string, userId: string, now = new Date()): Promise<In<typeof TrackingConfig>> {
+    const { p } = await this.policyOf(tx, tenantId, userId);
+    const consent = await this.consentState(tx, userId, p);
+    const a = await this.activeNow(tx, tenantId, userId, p, !consent.required || consent.accepted, now);
+    return {
+      mode: p.mode,
+      periodicMinutes: p.periodicMinutes,
+      liveSeconds: p.liveSeconds,
+      accuracyThresholdM: p.accuracyThresholdM,
+      trackingDays: p.trackingDays,
+      trackingStart: p.trackingStart,
+      trackingEnd: p.trackingEnd,
+      workWindowOnly: p.workWindowOnly,
+      mockLocationAction: p.mockLocationAction,
+      ...a,
+      consent,
+      uploadEveryMinutes: uploadEveryMinutes(p),
+      batchMaxSamples: BATCH_MAX,
+      serverTime: now.toISOString(),
+    };
+  }
+
+  async config(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, (tx) => this.configIn(tx, auth.tenantId, auth.userId));
+  }
+
+  // ───────────────────────────── ingest ─────────────────────────────
+
+  async ingest(auth: AuthContext, batch: In<typeof TrackingBatch>): Promise<In<typeof TrackingBatchResult>> {
+    const now = new Date();
+    const { result, pushes } = await this.prisma.withTenant(
+      auth.tenantId,
+      (tx) => this.ingestIn(tx, auth, batch, now),
+      {
+        timeoutMs: 30_000,
+      },
+    );
+    for (const p of pushes) this.live.publish(auth.tenantId, p);
+    return result;
+  }
+
+  private async ingestIn(tx: Tx, auth: AuthContext, batch: In<typeof TrackingBatch>, now: Date) {
+    const { p, effective } = await this.policyOf(tx, auth.tenantId, auth.userId);
+    const consent = await this.consentState(tx, auth.userId, p);
+    if (consent.required && !consent.accepted)
+      throw new AppError('CONSENT_REQUIRED', 'Accept the location disclosure first', {
+        disclosureVersion: consent.disclosureVersion,
+        policyHash: consent.policyHash,
+      });
+    const tz = await this.att.tz(tx, auth.tenantId);
+    const skew = Date.parse(batch.deviceTime) - now.getTime();
+    const shift = Math.abs(skew) > SKEW_IGNORE_MS ? skew : 0;
+    const dropped = {
+      outsideWorkWindow: 0,
+      modeDisabled: 0,
+      inaccurate: 0,
+      mockBlocked: 0,
+      duplicate: 0,
+      future: 0,
+      tooOld: 0,
+    };
+    const oldest = now.getTime() - p.rawRetentionDays * 86_400_000;
+    const times = batch.samples.map((s) => Date.parse(s.recordedAt) - shift);
+    const span = { from: new Date(Math.min(...times)), to: new Date(Math.max(...times)) };
+    const intervals = await this.intervals(tx, auth.userId, span.from, span.to, now);
+    const dayOk = new Map<IsoDay, boolean>();
+    const cands: Candidate[] = [];
+    const seen = new Set<number>();
+    let mockBlocked: Candidate | null = null;
+    for (let k = 0; k < batch.samples.length; k++) {
+      const s = batch.samples[k]!;
+      const t = times[k]!;
+      if (t > now.getTime() + FUTURE_MS) {
+        dropped.future++;
+        continue;
+      }
+      if (t < oldest) {
+        dropped.tooOld++;
+        continue;
+      }
+      if (p.mode === 'DISABLED' || (p.mode === 'CHECKIN_ONLY' && !CHECKIN_ONLY_TRIGGERS.has(s.trigger ?? ''))) {
+        dropped.modeDisabled++;
+        continue;
+      }
+      const at = new Date(t);
+      const { day, hhmm } = localParts(at, tz);
+      if (!dayOk.has(day)) {
+        const cls = (await this.att.classify(tx, day, [auth.userId])).get(auth.userId);
+        dayOk.set(day, isTrackingDay(p.trackingDays, day, !!cls?.nonWorking));
+      }
+      const inWindow =
+        intervals.some((i) => i.from <= t && i.to >= t) &&
+        dayOk.get(day)! &&
+        (!p.workWindowOnly || inHours(hhmm, p.trackingStart, p.trackingEnd));
+      if (!inWindow) {
+        dropped.outsideWorkWindow++;
+        continue;
+      }
+      if (s.accuracyM > p.accuracyThresholdM * 5) {
+        dropped.inaccurate++;
+        continue;
+      }
+      const c: Candidate = {
+        t: at,
+        lat: s.lat,
+        lng: s.lng,
+        acc: s.accuracyM,
+        alt: s.altitudeM ?? null,
+        speed: s.speedMps ?? null,
+        heading: s.headingDeg ?? null,
+        battery: s.batteryPct ?? null,
+        mock: !!s.isMock,
+        low: s.accuracyM > p.accuracyThresholdM,
+        provider: s.provider ?? null,
+        activity: s.activity ?? null,
+        trigger: s.trigger ?? null,
+        day,
+      };
+      if (c.mock && p.mockLocationAction === 'BLOCK') {
+        dropped.mockBlocked++;
+        mockBlocked = c;
+        continue;
+      }
+      if (seen.has(t)) {
+        dropped.duplicate++;
+        continue;
+      }
+      seen.add(t);
+      cands.push(c);
+    }
+    cands.sort((a, b) => a.t.getTime() - b.t.getTime());
+    let stored: Candidate[] = [];
+    if (cands.length) {
+      const rows = cands.map(
+        (c) => Prisma.sql`(gen_random_uuid(), ${auth.tenantId}::uuid, ${auth.userId}::uuid, ${c.t}, ${c.day}::date,
+          ${c.lat}, ${c.lng}, ${c.acc}, ${c.alt}, ${c.speed}, ${c.heading}, ${c.battery}, ${c.mock}, ${c.low},
+          ${c.provider}, ${c.activity}, ${c.trigger}, ${batch.batchId}, ${auth.devicePk ?? null}::uuid)`,
+      );
+      const ins = await tx.$queryRaw<{ recorded_at: Date }[]>`
+        INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m, altitude_m,
+          speed_mps, heading_deg, battery_pct, is_mock, low_accuracy, provider, activity, trigger, batch_id, device_id)
+        VALUES ${Prisma.join(rows)}
+        ON CONFLICT (tenant_id, user_id, recorded_on, recorded_at) DO NOTHING
+        RETURNING recorded_at`;
+      const ok = new Set(ins.map((r) => r.recorded_at.getTime()));
+      stored = cands.filter((c) => ok.has(c.t.getTime()));
+      dropped.duplicate += cands.length - stored.length;
+    }
+    let geofenceEvents = 0;
+    const pushes: LivePush[] = [];
+    if (stored.length) {
+      const last = stored[stored.length - 1]!;
+      const prev = await tx.locationLatest.findUnique({ where: { userId: auth.userId } });
+      const state = new Set<string>(Array.isArray(prev?.geofenceState) ? (prev.geofenceState as string[]) : []);
+      geofenceEvents = await this.geofences(tx, auth, stored, state, effective);
+      if (!prev || prev.recordedAt.getTime() <= last.t.getTime()) {
+        const data = {
+          recordedAt: last.t,
+          lat: last.lat,
+          lng: last.lng,
+          accuracyM: last.acc,
+          speedMps: last.speed,
+          batteryPct: last.battery,
+          isMock: last.mock,
+          geofenceState: [...state],
+          offlineSince: null,
+          updatedAt: now,
+        };
+        await tx.locationLatest.upsert({
+          where: { userId: auth.userId },
+          create: { userId: auth.userId, tenantId: auth.tenantId, ...data },
+          update: data,
+        });
+        pushes.push({
+          userId: auth.userId,
+          lat: last.lat,
+          lng: last.lng,
+          accuracyM: last.acc,
+          recordedAt: last.t.toISOString(),
+          batteryPct: last.battery,
+          isMock: last.mock,
+          speedKmh: last.speed === null ? null : Math.round(last.speed * 3.6 * 10) / 10,
+        });
+      } else await tx.locationLatest.update({ where: { userId: auth.userId }, data: { geofenceState: [...state] } });
+      // a sample ends OFFLINE / GPS_OFF episodes
+      await tx.trackingAlert.updateMany({
+        where: { userId: auth.userId, kind: { in: ['OFFLINE', 'GPS_OFF'] }, endedAt: null },
+        data: { endedAt: last.t },
+      });
+    }
+    const mock = mockBlocked ?? [...stored].reverse().find((c) => c.mock) ?? null;
+    if (mock) await this.mockAlert(tx, auth, mock, p.mockLocationAction, now);
+    const a = await this.activeNow(tx, auth.tenantId, auth.userId, p, true, now);
+    return {
+      result: {
+        batchId: batch.batchId,
+        received: batch.samples.length,
+        stored: stored.length,
+        dropped,
+        geofenceEvents,
+        ...a,
+        serverTime: now.toISOString(),
+      },
+      pushes,
+    };
+  }
+
+  private async mockAlert(tx: Tx, auth: AuthContext, c: Candidate, action: string, now: Date) {
+    const open = await tx.trackingAlert.findFirst({
+      where: { userId: auth.userId, kind: 'MOCK_LOCATION', endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    const details = (open?.details ?? {}) as { lastAt?: string; count?: number };
+    if (open && details.lastAt && now.getTime() - Date.parse(details.lastAt) < MOCK_EPISODE_MS) {
+      await tx.trackingAlert.update({
+        where: { id: open.id },
+        data: { details: { ...details, lastAt: c.t.toISOString(), count: (details.count ?? 1) + 1, action } },
+      });
+      return;
+    }
+    if (open)
+      await tx.trackingAlert.update({
+        where: { id: open.id },
+        data: { endedAt: new Date(details.lastAt ?? open.startedAt) },
+      });
+    const me = await tx.user.findUniqueOrThrow({
+      where: { id: auth.userId },
+      select: { name: true, reportsToUserId: true },
+    });
+    const alert = await tx.trackingAlert.create({
+      data: {
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        kind: 'MOCK_LOCATION',
+        startedAt: c.t,
+        lat: c.lat,
+        lng: c.lng,
+        details: { lastAt: c.t.toISOString(), count: 1, action },
+        notifiedAt: me.reportsToUserId ? now : null,
+      },
+    });
+    if (me.reportsToUserId)
+      await this.outbox.enqueue(tx, {
+        tenantId: auth.tenantId,
+        aggregateType: 'tracking_alert',
+        aggregateId: alert.id,
+        eventType: 'notification.requested',
+        payload: {
+          templateKey: 'tracking.mock_location',
+          recipients: [me.reportsToUserId],
+          data: { userName: me.name },
+          link: { route: 'tracking.alerts', params: { id: alert.id, userId: auth.userId } },
+        },
+      });
+  }
+
+  /**
+   * Geofence ENTER / EXIT (§5.2): candidates = active geofences whose bounding box touches the batch, the fences the
+   * employee is inside now, and the customers planned for the employee on the batch days (radius `visit.radiusM`).
+   */
+  private async geofences(
+    tx: Tx,
+    auth: AuthContext,
+    samples: Candidate[],
+    state: Set<string>,
+    effective: Record<string, unknown>,
+  ) {
+    const lat = samples.map((s) => s.lat);
+    const lng = samples.map((s) => s.lng);
+    const pad = 0.01;
+    const box = {
+      minLat: Math.min(...lat) - pad,
+      maxLat: Math.max(...lat) + pad,
+      minLng: Math.min(...lng) - pad,
+      maxLng: Math.max(...lng) + pad,
+    };
+    const insideIds = [...state].filter((k) => k.startsWith('g:')).map((k) => k.slice(2));
+    const fences = await tx.geofence.findMany({
+      where: {
+        active: true,
+        deletedAt: null,
+        OR: [
+          {
+            minLat: { lte: box.maxLat },
+            maxLat: { gte: box.minLat },
+            minLng: { lte: box.maxLng },
+            maxLng: { gte: box.minLng },
+          },
+          ...(insideIds.length ? [{ id: { in: insideIds } }] : []),
+        ],
+      },
+    });
+    const list: Fence[] = fences.map((g) => ({
+      key: `g:${g.id}`,
+      geofenceId: g.id,
+      customerId: g.customerId,
+      name: g.name,
+      inside:
+        g.shape === 'CIRCLE' && g.centerLat !== null && g.centerLng !== null
+          ? (a, b) => distanceM(g.centerLat!, g.centerLng!, a, b) <= (g.radiusM ?? 0)
+          : (a, b) => !!g.geometry && pointInGeometry(a, b, g.geometry as AreaGeometry),
+    }));
+    const fencedCustomers = new Set(fences.map((g) => g.customerId).filter(Boolean));
+    const radius = Number(((effective.visit ?? {}) as Record<string, unknown>).radiusM ?? 100) || 100;
+    const days = [...new Set(samples.map((s) => s.day))];
+    const insideCust = [...state].filter((k) => k.startsWith('c:')).map((k) => k.slice(2));
+    const customers = await tx.$queryRaw<{ id: string; name: string; lat: number; lng: number }[]>`
+      SELECT DISTINCT c.id::text, c.name, c.lat, c.lng FROM customers c
+       WHERE c.lat IS NOT NULL AND c.lng IS NOT NULL AND c.deleted_at IS NULL
+         AND (c.id IN (SELECT i.customer_id FROM plan_items i WHERE i.user_id = ${auth.userId}::uuid AND i.deleted_at IS NULL
+                         AND i.item_type = 'VISIT' AND i.date IN (${Prisma.join(days.map((d) => Prisma.sql`${d}::date`))}))
+              ${insideCust.length ? Prisma.sql`OR c.id IN (${Prisma.join(insideCust.map((i) => Prisma.sql`${i}::uuid`))})` : Prisma.empty})`;
+    for (const c of customers)
+      if (!fencedCustomers.has(c.id))
+        list.push({
+          key: `c:${c.id}`,
+          geofenceId: null,
+          customerId: c.id,
+          name: c.name,
+          inside: (a, b) => distanceM(c.lat, c.lng, a, b) <= radius,
+        });
+    const known = new Set(list.map((f) => f.key));
+    for (const k of [...state]) if (!known.has(k)) state.delete(k); // deleted / deactivated fences
+    const events: Prisma.GeofenceEventCreateManyInput[] = [];
+    for (const s of samples) {
+      if (s.mock || s.low) continue;
+      for (const f of list) {
+        const now = f.inside(s.lat, s.lng);
+        const was = state.has(f.key);
+        if (now === was) continue;
+        if (now) state.add(f.key);
+        else state.delete(f.key);
+        events.push({
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          geofenceId: f.geofenceId,
+          customerId: f.customerId,
+          name: f.name,
+          kind: now ? 'ENTER' : 'EXIT',
+          at: s.t,
+          lat: s.lat,
+          lng: s.lng,
+        });
+      }
+    }
+    if (events.length) await tx.geofenceEvent.createMany({ data: events });
+    return events.length;
+  }
+
+  /** The day range of samples (for jobs / reads): recorded_on bounds around a local day. */
+  static dayBounds(day: IsoDay): { from: Date; to: Date } {
+    return { from: dayToDate(addDays(day, -1)), to: dayToDate(addDays(day, 1)) };
+  }
+}

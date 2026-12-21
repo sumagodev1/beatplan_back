@@ -18,6 +18,10 @@ import { legacyView } from '../policy/policy-engine.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { todayIn } from '../common/dates.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { GATE } from '../rbac/permission-keys.js';
+import { TrackingService } from '../tracking/tracking.service.js';
+import { trackPolicyOf, policyHash } from '../tracking/tracking-policy.js';
 
 @Injectable()
 export class BootstrapService {
@@ -31,6 +35,8 @@ export class BootstrapService {
     private readonly disclosure: DisclosureService,
     private readonly hierarchy: HierarchyService,
     private readonly orgSetup: OrgSetupService,
+    private readonly tracking: TrackingService,
+    private readonly gates: GatesService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -83,6 +89,11 @@ export class BootstrapService {
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
         ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
+        tracking:
+          modules.includes('gps_tracking') &&
+          (await this.gates.anyOf(GATE.tracking)).some((k) => authz.permissions.has(k))
+            ? await this.tracking.configIn(tx, tenant.id, user.id)
+            : null,
       };
     });
   }
@@ -95,6 +106,7 @@ export class LocationDisclosureService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly disclosure: DisclosureService,
+    private readonly policy: PolicyService,
   ) {}
 
   async accept(auth: AuthContext, textVersion: string) {
@@ -111,6 +123,18 @@ export class LocationDisclosureService {
         return { acceptedAt: user.locationDisclosureAcceptedAt.toISOString(), textVersion };
       }
       const acceptedAt = new Date();
+      // Phase 9 §5.1: the alias writes the same consent log as POST /mobile/tracking/consent (current policy hash)
+      const { effective } = await this.policy.effectiveFor(tx, auth.tenantId, user.id);
+      await tx.locationDisclosureAcceptance.create({
+        data: {
+          tenantId: auth.tenantId,
+          userId: user.id,
+          disclosureVersion: textVersion,
+          policyHash: policyHash(trackPolicyOf(effective as Record<string, unknown>)),
+          acceptedAt,
+          deviceId: auth.devicePk ?? null,
+        },
+      });
       // The user row version is part of the authorization cache key: field actions are allowed from the next request.
       await tx.user.update({
         where: { id: user.id },

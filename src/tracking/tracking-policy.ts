@@ -1,0 +1,119 @@
+import { createHash } from 'node:crypto';
+import type { IsoDay } from '../common/dates.js';
+import { TRACKING_MODES } from '../contracts/tracking.js';
+
+export type TrackingMode = (typeof TRACKING_MODES)[number];
+/** Effective `gps.*` policy of one employee (PHASE9_CONTRACT §5). */
+export type TrackPolicy = {
+  mode: TrackingMode;
+  periodicMinutes: number;
+  liveSeconds: number;
+  accuracyThresholdM: number;
+  trackingDays: string;
+  trackingStart: string;
+  trackingEnd: string;
+  workWindowOnly: boolean;
+  mockLocationAction: 'BLOCK' | 'FLAG';
+  offlineAlertMinutes: number;
+  maxSpeedKmh: number;
+  stopRadiusM: number;
+  stopMinMinutes: number;
+  rawRetentionDays: number;
+  summaryRetentionMonths: number;
+};
+
+const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const b = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+const t = (v: unknown, d: string) => (typeof v === 'string' && /^\d{2}:\d{2}$/.test(v) ? v : d);
+const s = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.includes(v as T) ? (v as T) : d);
+
+export function trackPolicyOf(effective: Record<string, unknown>): TrackPolicy {
+  const g = (effective.gps ?? {}) as Record<string, unknown>;
+  return {
+    mode: s(g.mode, TRACKING_MODES, 'PERIODIC'),
+    periodicMinutes: n(g.periodicMinutes, 15),
+    liveSeconds: n(g.liveSeconds, 60),
+    accuracyThresholdM: n(g.accuracyThresholdM, 50),
+    trackingDays: typeof g.trackingDays === 'string' ? g.trackingDays : 'WORK_DAYS',
+    trackingStart: t(g.trackingStart, '09:00'),
+    trackingEnd: t(g.trackingEnd, '19:00'),
+    workWindowOnly: b(g.workWindowOnly, true),
+    mockLocationAction: s(g.mockLocationAction, ['BLOCK', 'FLAG'] as const, 'FLAG'),
+    offlineAlertMinutes: n(g.offlineAlertMinutes, 30),
+    maxSpeedKmh: n(g.maxSpeedKmh, 150),
+    stopRadiusM: n(g.stopRadiusM, 100),
+    stopMinMinutes: n(g.stopMinMinutes, 5),
+    rawRetentionDays: n(g.rawRetentionDays, 90),
+    summaryRetentionMonths: n(g.summaryRetentionMonths, 13),
+  };
+}
+
+/**
+ * Policy hash for consent (A2.5): the parts of the tracking policy the employee is told about. A change of any of them
+ * requires a new acceptance. 16 hex chars of SHA-256 over a fixed key order.
+ */
+export function policyHash(p: TrackPolicy): string {
+  const parts = [
+    p.mode,
+    p.periodicMinutes,
+    p.liveSeconds,
+    p.trackingDays,
+    p.trackingStart,
+    p.trackingEnd,
+    p.workWindowOnly,
+    p.mockLocationAction,
+  ];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
+}
+
+/** ISO weekday 1 (Mon) … 7 (Sun). */
+export const isoDow = (day: IsoDay) => new Date(`${day}T00:00:00Z`).getUTCDay() || 7;
+
+/** Is `day` a tracking day? WORK_DAYS follows the employee's calendar (weekly offs, holidays). */
+export function isTrackingDay(trackingDays: string, day: IsoDay, nonWorking: boolean): boolean {
+  const d = isoDow(day);
+  switch (trackingDays) {
+    case 'ALL_DAYS':
+      return true;
+    case 'MON_FRI':
+      return d <= 5;
+    case 'MON_SAT':
+      return d <= 6;
+    default:
+      return !nonWorking;
+  }
+}
+
+/** HH:MM inside [start, end] (an overnight window when start > end). */
+export function inHours(hhmm: string, start: string, end: string): boolean {
+  return start <= end ? hhmm >= start && hhmm <= end : hhmm >= start || hhmm <= end;
+}
+
+/** Triggers CHECKIN_ONLY accepts. */
+export const CHECKIN_ONLY_TRIGGERS = new Set(['CHECK_IN', 'CHECK_OUT', 'VISIT']);
+
+/** How often the phone uploads its buffered samples. */
+export function uploadEveryMinutes(p: TrackPolicy): number {
+  if (p.mode === 'LIVE') return 1;
+  if (p.mode === 'CHECKIN_ONLY' || p.mode === 'DISABLED') return 15;
+  return Math.max(1, Math.min(15, p.periodicMinutes));
+}
+
+/** Seconds between expected samples (for LIVE / STALE status). */
+export const expectedIntervalSec = (p: TrackPolicy) =>
+  p.mode === 'LIVE' ? p.liveSeconds : p.mode === 'PERIODIC' || p.mode === 'GEOFENCE' ? p.periodicMinutes * 60 : 3600;
+
+/** Local HH:MM and day of an instant in a time zone. */
+export function localParts(at: Date, tz: string): { day: IsoDay; hhmm: string } {
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(at);
+  const g = (k: string) => p.find((x) => x.type === k)?.value ?? '00';
+  return { day: `${g('year')}-${g('month')}-${g('day')}`, hhmm: `${g('hour')}:${g('minute')}` };
+}
