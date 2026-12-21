@@ -87,6 +87,19 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     });
     head = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     regional = await webLogin(h, T.code, '9876543211');
+    // Weekday independence (review T1): the organization's week starts the day before today (settings API), so today is
+    // always the 2nd day of the week, the absence day the 3rd and the week ends 5 days later, whatever the run weekday
+    // (incl. the last day of a Monday-based week). Fixture: a 7-day working calendar (no weekly off), so no generated
+    // or carried work depends on which real weekday the run falls on.
+    const isoDow = new Date(`${today}T00:00:00Z`).getUTCDay() || 7;
+    const st = (await get('/admin/org-settings', head).expect(200)).body.data;
+    await send(
+      'patch',
+      '/admin/org-settings',
+      { weekStart: ((isoDow + 5) % 7) + 1, workingDays: [1, 2, 3, 4, 5, 6, 7], version: st.version, reason: 'P.2' },
+      head,
+    ).expect(200);
+    await h.owner.weeklyOff.deleteMany({ where: { tenantId: T.tenantId } });
 
     // ── hierarchy: levels + nodes + people through the API ──
     const tree = '/admin/hierarchy/trees/ORG_REPORTING';
@@ -147,16 +160,9 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
       });
     await h.owner.visit.updateMany({ where: { tenantId: T.tenantId }, data: { status: 'CANCELLED' } });
 
-    const period = await h.owner.planningPeriod.findFirst({
-      where: { tenantId: T.tenantId, kind: 'WEEK', startDate: { lte: new Date(`${today}T00:00:00Z`) } },
-      orderBy: { startDate: 'desc' },
-    });
-    const weekStart = period
-      ? period.startDate.toISOString().slice(0, 10)
-      : shift(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7));
+    const weekStart = shift(today, -1);
     weekEnd = shift(weekStart, 6);
-    const wednesday = shift(weekStart, 2);
-    absDay = wednesday >= today ? wednesday : today;
+    absDay = shift(weekStart, 2); // the week's 3rd day: always after today
   });
   afterAll(async () => h.close());
 
@@ -271,25 +277,78 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
   });
 
   it('3. Sales Manager plans the week of 4 executives (20 visits each), submits; Area Manager approves (1 level up)', async () => {
+    // Executive D's week is generated from his beats end to end (review T1): beat D1 on today + day 3 (weekly → planned
+    // once, today), beat D2 on day 3 (a holiday) + day 5 (weekly → the holiday is skipped, the customers go to day 5)
+    const dow = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() || 7;
+    const dCusts = T.customerIds.slice(60, 80);
+    const beats: [string[], string[]][] = [
+      [dCusts.slice(0, 10), [today, shift(today, 2)]],
+      [dCusts.slice(10), [shift(today, 1), shift(today, 3)]],
+    ];
+    for (const [n, [customerIds, days]] of beats.entries()) {
+      const b = (
+        await send(
+          'post',
+          '/admin/beats',
+          {
+            name: `D beat ${n + 1}`,
+            preferredDays: days.map(dow),
+            frequencyCode: 'WEEKLY',
+            customerIds,
+            reason: 'P.2 beats',
+          },
+          head,
+        ).expect(200)
+      ).body.data;
+      await send(
+        'post',
+        `/admin/beats/${b.id}/assignments`,
+        { kind: 'USER', targetId: ids.D, effectiveFrom: today, version: b.version, reason: 'P.2 beats' },
+        head,
+      ).expect(200);
+    }
+    await send(
+      'post',
+      '/admin/holidays',
+      { date: shift(today, 1), name: 'P.2 holiday', typeCode: 'NATIONAL', reason: 'P.2' },
+      head,
+    ).expect(201);
+
     for (const [i, x] of ['A', 'B', 'C', 'D'].entries()) {
       const custs = T.customerIds.slice(i * 20, i * 20 + 20);
-      // 8 of B's visits fall on the day he will be absent (the rest on another day of the week); the others visit today
-      const bOther = absDay !== today ? today : today < weekEnd ? shift(today, 1) : shift(today, -1);
-      const dayOf = (j: number) => (x === 'B' ? (j < 8 ? absDay : bOther) : today);
+      // 8 of B's visits fall on the day he will be absent (the rest today); A and C visit today; D is generated
+      const dayOf = (j: number) => (x === 'B' && j < 8 ? absDay : today);
       const p = (
         await send(
           'post',
           '/admin/plans',
-          {
-            kind: 'WEEK',
-            date: today,
-            ownerUserId: ids[x],
-            items: custs.map((customerId, j) => ({ itemType: 'VISIT', customerId, date: dayOf(j) })),
-          },
+          x === 'D'
+            ? { kind: 'WEEK', date: today, ownerUserId: ids[x], generate: true }
+            : {
+                kind: 'WEEK',
+                date: today,
+                ownerUserId: ids[x],
+                items: custs.map((customerId, j) => ({ itemType: 'VISIT', customerId, date: dayOf(j) })),
+              },
           sm1,
         ).expect(200)
       ).body.data as Plan;
       expect(p.items).toHaveLength(20);
+      if (x === 'D') {
+        const on = (d: string) =>
+          p.items
+            .filter((it) => it.date === d)
+            .map((it) => it.customerId)
+            .sort();
+        expect(p.items.every((it) => it.source === 'GENERATED')).toBe(true);
+        expect(on(today)).toEqual([...dCusts.slice(0, 10)].sort());
+        expect(on(shift(today, 1))).toEqual([]); // holiday
+        expect(on(shift(today, 2))).toEqual([]); // weekly frequency: already planned today
+        expect(on(shift(today, 3))).toEqual([...dCusts.slice(10)].sort());
+      }
+      // the plan's week is the organization's week (starts yesterday)
+      const period = await h.owner.planningPeriod.findUniqueOrThrow({ where: { id: p.periodId } });
+      expect(period.startDate.toISOString().slice(0, 10)).toBe(shift(today, -1));
       weekPeriodId = p.periodId;
       const sub = (
         await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }, sm1).expect(
@@ -324,6 +383,14 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     expect(pub.plans).toBeGreaterThanOrEqual(3);
     const mine = (await get(`/mobile/plans?date=${today}`, execA).expect(200)).body.data;
     expect(mine.day.items).toHaveLength(20);
+    // D's generated beat work reached his published daily plan with visits (generation → daily → publish → visits)
+    const dPlan = await h.owner.plan.findFirstOrThrow({
+      where: { ownerUserId: ids.D, kind: 'DAY', parentPlanId: plans.D!.id, deletedAt: null },
+    });
+    expect(dPlan.publishedAt).not.toBeNull();
+    const dDay = await h.owner.planItem.findMany({ where: { planId: dPlan.id, deletedAt: null } });
+    expect(dDay).toHaveLength(10);
+    expect(dDay.every((i) => i.visitId && i.source === 'GENERATED')).toBe(true);
     const visitIds = (mine.day.items as Item[]).map((i) => i.visitId!);
     const v = new Map(
       (await h.owner.visit.findMany({ where: { id: { in: visitIds } } })).map((x) => [x.id, x.version] as const),
@@ -401,18 +468,32 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
       ])
     ).body.data.results as { status: string }[];
     expect(r3.map((x) => x.status)).toEqual(['ACCEPTED', 'ACCEPTED', 'ACCEPTED']);
-    // fixture (orders / collections are Phase 13): order value on the 10 productive visits, collection on 5
+    // fixture (orders / collections are Phase 13): order value on the 10 productive visits, collection on 5. Every
+    // completed visit carries several form submissions (review T1 / H3): an earlier capture that was corrected, the
+    // final capture and a transition form without values — the figures must count each visit and its value once.
+    const sub = (id: string, data: object, at: number) => ({
+      tenantId: T.tenantId,
+      formKey: 'visit_capture',
+      formVersion: 1,
+      entityKey: 'visit',
+      recordId: id,
+      data,
+      submittedBy: ids.A!,
+      operationId: randomUUID(),
+      createdAt: new Date(Date.now() - at * 60_000),
+    });
     await h.owner.formSubmission.createMany({
-      data: visitIds.slice(0, 10).map((id, j) => ({
-        tenantId: T.tenantId,
-        formKey: 'visit_capture',
-        formVersion: 1,
-        entityKey: 'visit',
-        recordId: id,
-        data: { orderValue: 5000, ...(j < 5 ? { collectionAmount: 2000 } : {}) },
-        submittedBy: ids.A!,
-        operationId: randomUUID(),
-      })),
+      data: visitIds
+        .slice(0, 15)
+        .flatMap((id, j) => [
+          ...(j < 10
+            ? [
+                sub(id, { orderValue: 7000, ...(j < 5 ? { collectionAmount: 9000 } : {}) }, 30),
+                sub(id, { orderValue: 5000, ...(j < 5 ? { collectionAmount: 2000 } : {}) }, 20),
+              ]
+            : []),
+          { ...sub(id, { comment: 'checked out' }, 10), formKey: 'visit_complete' },
+        ]),
     });
     const ex = (await get(`/admin/exceptions?userId=${ids.A}&status=OPEN`, sm1).expect(200)).body.data as {
       kind: string;

@@ -4,7 +4,15 @@ import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
 import { TargetsService } from '../../src/planning/targets.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  seedTestTenant,
+  webLogin,
+} from '../support/harness.js';
 
 const N = Number(process.env.PERF_N ?? 10_000);
 const PER = 20;
@@ -17,6 +25,15 @@ const PUBLISH_CEILING_MS = ceiling('PUBLISH', 70_000);
 const CLOSURE_CEILING_MS = ceiling('CLOSURE', 150_000);
 const KPI_CEILING_MS = ceiling('KPI', 65_000);
 const WEEK_GEN_CEILING_MS = ceiling('WEEK_GEN', 10_000);
+// review T2 reads, measured 2026-12-21 at 10 000 employees: open-week summary org page 1.6 s, one employee 25 ms, mobile
+// 55 ms; `plans` pull drain 31 ms; absence create 0.6 s, detail 1.0 s (200 teammates × 28 visits scored). Ceilings ≈ 3×
+// measured, with a 500 ms floor for the millisecond-scale reads (HTTP / scheduler jitter)
+const SUMMARY_ORG_CEILING_MS = ceiling('SUMMARY_ORG', 5_000);
+const SUMMARY_ONE_CEILING_MS = ceiling('SUMMARY_ONE', 500);
+const SUMMARY_MOBILE_CEILING_MS = ceiling('SUMMARY_MOBILE', 500);
+const PLANS_PULL_CEILING_MS = ceiling('PLANS_PULL', 500);
+const REPLAN_CREATE_CEILING_MS = ceiling('REPLAN_CREATE', 2_000);
+const REPLAN_DETAIL_CEILING_MS = ceiling('REPLAN_DETAIL', 3_000);
 const shift = (day: string, n: number) => {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -243,5 +260,106 @@ describeDb('Phase 8 stress — daily generation and week closure at 10 000 emplo
       ),
     );
     expect(times.weekCandidates100).toBeLessThan(WEEK_GEN_CEILING_MS);
+  });
+  it(`reads at scale (review T2): open-week summary, plans sync pull, absence replanning detail — ${N} employees`, async () => {
+    const api = '/api/v1';
+    const admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+    // the seeded field user gets a running week of 20 visits today and a published daily plan (with visits)
+    const period = await h.owner.planningPeriod.findFirstOrThrow({
+      where: {
+        tenantId: tid,
+        kind: 'WEEK',
+        startDate: { lte: new Date(`${today}T00:00:00Z`) },
+        endDate: { gte: new Date(`${today}T00:00:00Z`) },
+      },
+    });
+    await h.owner.$executeRaw`
+      WITH p AS (
+        INSERT INTO plans (id, tenant_id, period_id, kind, owner_user_id, title, status, workflow_version, updated_at)
+        VALUES (gen_random_uuid(), ${tid}::uuid, ${period.id}::uuid, 'WEEK', ${A.userId}::uuid, 'Field', 'IN_PROGRESS', 1,
+                now())
+        RETURNING id)
+      INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, date, sequence, source, state,
+                              updated_at)
+      SELECT gen_random_uuid(), ${tid}::uuid, p.id, 'VISIT', ${A.userId}::uuid, c.id, ${today}::date, c.rn, 'GENERATED',
+             'PLANNED', now()
+        FROM p, (SELECT id, row_number() OVER (ORDER BY code) AS rn FROM customers
+                  WHERE tenant_id = ${tid}::uuid AND code LIKE 'PFC-%' ORDER BY code LIMIT ${PER}) c`;
+    const gen = h.app.get(PlanGenerationService);
+    await h.app.get(PrismaService).withTenant(tid, async (tx) => {
+      await gen.generateDailyIn(tx, tid, today, [A.userId], null);
+      await gen.publishDailyIn(tx, tid, today, { ownerIds: [A.userId] }, null);
+    });
+    await h.owner.$executeRawUnsafe('ANALYZE plans, plan_items, visits, exception_events');
+
+    // open-week summary (not frozen): the organization's first page, one employee, my own on the phone
+    const org = await time('weekSummaryOpenOrg', () =>
+      h.http().get(`${api}/admin/planning/weeks/summary`).query({ date: today }).set(admin.headers).expect(200),
+    );
+    expect(org.body.data.frozen).toBe(false);
+    expect(org.body.data.employees.length).toBeGreaterThan(0);
+    const one = await time('weekSummaryOpenOneEmployee', () =>
+      h
+        .http()
+        .get(`${api}/admin/planning/weeks/summary`)
+        .query({ date: today, userId: A.userId })
+        .set(admin.headers)
+        .expect(200),
+    );
+    expect(one.body.data.employees).toEqual([expect.objectContaining({ userId: A.userId, planned: PER })]);
+    const field = await login(h, A.code);
+    const mine = await time('weekSummaryOpenMobile', () =>
+      h.http().get(`${api}/mobile/plans/week-summary`).query({ date: today }).set(field.headers).expect(200),
+    );
+    expect(mine.body.data.employees).toEqual([expect.objectContaining({ userId: A.userId, planned: PER })]);
+
+    // `plans` sync pull for the field user (full drain, every page) with 10 000 employees' plans in the tables
+    const changes: { entity: string }[] = [];
+    await time('plansSyncPullDrain', async () => {
+      let cursor: string | undefined;
+      for (let i = 0; i < 200; i++) {
+        const r = (
+          await h
+            .http()
+            .get(`${api}/mobile/sync/pull`)
+            .query({ dataset: 'plans', ...(cursor ? { cursor } : {}) })
+            .set(field.headers)
+            .expect(200)
+        ).body.data as { changes: { entity: string }[]; nextCursor: string; hasMore: boolean };
+        changes.push(...r.changes);
+        cursor = r.nextCursor;
+        if (!r.hasMore) break;
+      }
+    });
+    expect(changes.filter((c) => c.entity === 'plan').length).toBeGreaterThanOrEqual(2); // week + today
+
+    // absence replanning: one perf employee absent today (20 visits + carried work), 200 teammates with free capacity
+    // (organization capacity 40) → every (visit, teammate) pair scored for suggestions
+    await h.owner.tenant.update({
+      where: { id: tid },
+      data: { policyDefaults: { planning: { maxVisitsPerDay: 40 } } },
+    });
+    const absent = await h.owner.user.findFirstOrThrow({ where: { tenantId: tid, employeeCode: 'PF-1' } });
+    const ev = await time('replanningCreate', () =>
+      h
+        .http()
+        .post(`${api}/admin/replanning-events`)
+        .set({ ...admin.headers, 'Idempotency-Key': crypto.randomUUID() })
+        .send({ userId: absent.id, fromDate: today, toDate: today, reason: 'Perf absence' })
+        .expect(200),
+    );
+    expect(ev.body.data.affectedTotal).toBeGreaterThanOrEqual(PER); // + the work carried in from last week
+    const detail = await time('replanningDetail', () =>
+      h.http().get(`${api}/admin/replanning-events/${ev.body.data.id}`).set(admin.headers).expect(200),
+    );
+    expect(detail.body.data.availability.length).toBe(Math.min(200, N - 1));
+    expect(detail.body.data.suggestions.length).toBeGreaterThan(0);
+
+    expect(times.weekSummaryOpenOrg).toBeLessThan(SUMMARY_ORG_CEILING_MS);
+    expect(times.weekSummaryOpenOneEmployee).toBeLessThan(SUMMARY_ONE_CEILING_MS);
+    expect(times.weekSummaryOpenMobile).toBeLessThan(SUMMARY_MOBILE_CEILING_MS);
+    expect(times.plansSyncPullDrain).toBeLessThan(PLANS_PULL_CEILING_MS);
+    expect(times.replanningCreate).toBeLessThan(REPLAN_CREATE_CEILING_MS);
+    expect(times.replanningDetail).toBeLessThan(REPLAN_DETAIL_CEILING_MS);
   });
 });
