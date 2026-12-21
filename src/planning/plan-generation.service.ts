@@ -25,7 +25,15 @@ import {
   type Skip,
 } from './generation-rules.js';
 import { masterValues } from './planning-masters.js';
-import { type Authz, capacityOf, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
+import {
+  type Authz,
+  capacityOf,
+  type PlanCtx,
+  PlanStore,
+  type PlanWithPeriod,
+  policyView,
+  versionConflict,
+} from './plan-store.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -422,8 +430,15 @@ export class PlanGenerationService implements OnModuleInit {
           seen.set(k, [...(seen.get(k) ?? []), i.id]);
         }
         const max = capacityOf(pol);
+        const waiting = plan.ownerUserId
+          ? await tx.carryForwardRecord.count({
+              where: { toItemId: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
+            })
+          : 0;
         return {
           planId: plan.id,
+          policy: policyView(pol),
+          waitingCarryForwards: waiting,
           days: eachDay(from, to).map((d) => ({
             date: d,
             working: cal.working.has(d),
@@ -522,7 +537,7 @@ export class PlanGenerationService implements OnModuleInit {
       SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'DAY', w.owner_user_id, w.id, '', ${initial},
              ${version}, ${actorId}::uuid, ${actorId}::uuid
         FROM plans w JOIN planning_periods pp ON pp.id = w.period_id
-       WHERE w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.owner_user_id IS NOT NULL
+       WHERE w.tenant_id = ${tenantId}::uuid AND w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.owner_user_id IS NOT NULL
          AND pp.start_date <= ${day}::date AND pp.end_date >= ${day}::date
          AND ${this.categorySql('w', 'IN_PROGRESS')} ${owners}
          AND EXISTS (SELECT 1 FROM plan_items wi WHERE wi.plan_id = w.id AND wi.deleted_at IS NULL AND wi.state = 'PLANNED'

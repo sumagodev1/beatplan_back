@@ -18,7 +18,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
-import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterIssues } from './planning-masters.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -48,6 +48,8 @@ export class IssuesService implements OnModuleInit {
     this.exceptions.onEscalation((tx, ex, _from, to, reason) => this.fromEscalation(tx, ex, to, reason));
     this.job.addStep({
       key: 'issues',
+      order: STEP_ORDER.issues,
+      modules: ['beat_planning'],
       run: async (tx, tenantId) => this.slaSweep(tx, tenantId, new Date()),
     });
   }
@@ -515,7 +517,7 @@ export class IssuesService implements OnModuleInit {
   async slaSweep(tx: Tx, tenantId: string, now: Date): Promise<Record<string, number>> {
     const open = await tx.$queryRaw<{ id: string }[]>`
       SELECT i.id::text FROM issues i
-       WHERE i.sla_due_at IS NOT NULL AND i.resolved_at IS NULL
+       WHERE i.tenant_id = ${tenantId}::uuid AND i.sla_due_at IS NOT NULL AND i.resolved_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
                           WHERE wd.key = 'issue' AND wd.version = i.workflow_version AND s ->> 'code' = i.status
                             AND s ->> 'category' = 'DONE')

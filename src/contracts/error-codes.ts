@@ -40,8 +40,11 @@ export const ERROR_CODES = [
   /** Phase 7: the change touches open future visits / plan items (details.impact); repeat with confirmImpact: true */
   'IMPACT_CONFIRMATION_REQUIRED',
   /**
-   * Phase 8: an allocation / weekly plan goes beyond its parent (target allocation sum, approved monthly commitment);
-   * details { remaining, parentValue, allocated, requested, metricCode? }
+   * Phase 8 (409): something goes beyond its parent. Details by case (review L11):
+   * - target allocation: { key, code, remaining, parentValue, allocated, parentAllocationId, nodeId }
+   * - target value below what is allocated: { reason: 'BELOW_ALLOCATED', key, remaining, parentValue, allocated }
+   * - weekly plan over an approved monthly commitment (submit / change-request apply): { metricCode, nodeId,
+   *   parentValue, allocated (= planned visits of the month incl. this plan), remaining (negative when over) }
    */
   'EXCEEDS_PARENT',
 ] as const;

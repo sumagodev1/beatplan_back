@@ -18,7 +18,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { capacityOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
-import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { LIVE_ITEM_STATES } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -67,6 +67,8 @@ export class ReplanningService implements OnModuleInit {
     this.generation.registerUnavailable((tx, userId, from, to) => this.absentDays(tx, userId, from, to));
     this.job.addStep({
       key: 'presentNoVisit',
+      order: STEP_ORDER.presentNoVisit,
+      modules: ['beat_planning'],
       run: async (tx, tenantId, day, now) => ({ presentNoVisit: await this.presentNoVisit(tx, tenantId, day, now) }),
     });
   }
@@ -158,20 +160,26 @@ export class ReplanningService implements OnModuleInit {
     });
   }
 
-  async detail(auth: AuthContext, id: string) {
+  async detail(auth: AuthContext, id: string, page: { page: number; pageSize: number } = { page: 1, pageSize: 100 }) {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
         const c = await this.store.ctx(tx, auth, [PERM.replanManage, PERM.exceptionView]);
-        return this.detailOf(tx, c, await this.load(tx, c, id));
+        return this.detailOf(tx, c, await this.load(tx, c, id), page);
       },
       { timeoutMs: 60_000 },
     );
   }
 
-  private async detailOf(tx: Tx, c: PlanCtx, ev: ReplanningEvent) {
+  private async detailOf(
+    tx: Tx,
+    c: PlanCtx,
+    ev: ReplanningEvent,
+    page: { page: number; pageSize: number } = { page: 1, pageSize: 100 },
+  ) {
     const [row] = await this.rows(tx, [ev]);
-    const affected = await this.exceptions.listIn(tx, c, { replanningEventId: ev.id, page: 1, pageSize: 500 });
+    // paged (review: no silent 500 cap) — affectedTotal / affectedHasMore tell the client there is more
+    const affected = await this.exceptions.listIn(tx, c, { replanningEventId: ev.id, ...page });
     const from = dateToDay(ev.fromDate) < c.today ? c.today : dateToDay(ev.fromDate);
     // team: the absent employee's peers (same reporting manager), active and visible to me
     const team = await tx.$queryRaw<{ id: string; name: string }[]>`
@@ -196,10 +204,26 @@ export class ReplanningService implements OnModuleInit {
       userName: string;
       days: { date: IsoDay; planned: number; capacity: number; free: number; available: boolean }[];
     }[] = [];
+    // absences of the whole team in one query (set-based)
+    const offRows = team.length
+      ? await tx.replanningEvent.findMany({
+          where: {
+            userId: { in: team.map((t) => t.id) },
+            status: { not: 'CANCELLED' },
+            fromDate: { lte: dayToDate(horizon) },
+            toDate: { gte: dayToDate(from) },
+          },
+          select: { userId: true, fromDate: true, toDate: true },
+        })
+      : [];
+    const offOf = new Map<string, Set<IsoDay>>();
+    for (const e of offRows)
+      for (const d of eachDay(dateToDay(e.fromDate), dateToDay(e.toDate)))
+        if (d >= from && d <= horizon) offOf.set(e.userId, (offOf.get(e.userId) ?? new Set()).add(d));
     for (const t of team) {
       const pol = await this.store.policyOf(tx, c.tenantId, t.id);
       const cap = capacityOf(pol);
-      const off = await this.absentDays(tx, t.id, from, horizon);
+      const off = offOf.get(t.id) ?? new Set<IsoDay>();
       availability.push({
         userId: t.id,
         userName: t.name,
@@ -218,36 +242,59 @@ export class ReplanningService implements OnModuleInit {
       distanceKm: number | null;
       free: number;
     }[] = [];
+    // every (exception, free teammate) pair scored in ONE statement: same beat that day, nearest planned customer
+    const pairs: {
+      ex: (typeof affected.items)[number];
+      userId: string;
+      userName: string;
+      date: IsoDay;
+      free: number;
+    }[] = [];
     for (const ex of affected.items.filter((e) => e.status === 'OPEN' && e.customerId)) {
       const date = ex.date < c.today ? c.today : ex.date;
-      const free = availability
-        .map((a) => ({ a, d: a.days.find((x) => x.date === date) }))
-        .filter((x) => x.d && x.d.available && x.d.free > 0);
-      if (!free.length) continue;
-      const scored: (typeof suggestions)[number][] = [];
-      for (const { a, d } of free) {
-        const [beat] = await tx.$queryRaw<{ ok: boolean }[]>`
-          SELECT ${onUsersBeatSql(Prisma.sql`${ex.customerId}::uuid`, a.userId, date)} AS ok`;
-        const [near] = await tx.$queryRaw<{ km: number | null }[]>`
-          SELECT min(6371 * acos(LEAST(1, cos(radians(c0.lat)) * cos(radians(c1.lat)) * cos(radians(c1.lng) - radians(c0.lng))
-                                        + sin(radians(c0.lat)) * sin(radians(c1.lat)))))::float8 AS km
-            FROM customers c0, plan_items i JOIN customers c1 ON c1.id = i.customer_id
-           WHERE c0.id = ${ex.customerId}::uuid AND c0.lat IS NOT NULL AND c1.lat IS NOT NULL
-             AND i.user_id = ${a.userId}::uuid AND i.date = ${date}::date AND i.deleted_at IS NULL
-             AND i.item_type = 'VISIT' AND i.state = ANY(${LIVE_ITEM_STATES}::text[])`;
-        scored.push({
-          exceptionId: ex.id,
-          userId: a.userId,
-          userName: a.userName,
-          date,
-          basis: beat?.ok ? 'SAME_BEAT' : near?.km != null ? 'NEAREST' : 'CAPACITY',
-          distanceKm: near?.km != null ? Math.round(near.km * 10) / 10 : null,
-          free: d!.free,
-        });
+      for (const a of availability) {
+        const d = a.days.find((x) => x.date === date);
+        if (d && d.available && d.free > 0)
+          pairs.push({ ex, userId: a.userId, userName: a.userName, date, free: d.free });
       }
-      suggestions.push(...rankSuggestions(scored));
     }
-    return { ...row!, affected: affected.items, availability, suggestions };
+    const scores = pairs.length
+      ? await tx.$queryRaw<{ idx: bigint; beat: boolean; km: number | null }[]>`
+          SELECT x.idx, ${onUsersBeatSql(Prisma.sql`x.cid`, Prisma.sql`x.uid`, Prisma.sql`x.d`)} AS beat,
+                 (SELECT min(6371 * acos(LEAST(1, cos(radians(c0.lat)) * cos(radians(c1.lat))
+                                * cos(radians(c1.lng) - radians(c0.lng)) + sin(radians(c0.lat)) * sin(radians(c1.lat)))))::float8
+                    FROM customers c0, plan_items i JOIN customers c1 ON c1.id = i.customer_id
+                   WHERE c0.id = x.cid AND c0.lat IS NOT NULL AND c1.lat IS NOT NULL
+                     AND i.user_id = x.uid AND i.date = x.d AND i.deleted_at IS NULL
+                     AND i.item_type = 'VISIT' AND i.state = ANY(${LIVE_ITEM_STATES}::text[])) AS km
+            FROM unnest(${pairs.map((p) => p.ex.customerId!)}::uuid[], ${pairs.map((p) => p.userId)}::uuid[],
+                        ${pairs.map((p) => p.date)}::date[]) WITH ORDINALITY AS x(cid, uid, d, idx)`
+      : [];
+    const sm = new Map(scores.map((r) => [Number(r.idx) - 1, r]));
+    const byEx = new Map<string, (typeof suggestions)[number][]>();
+    for (const [n, p] of pairs.entries()) {
+      const r = sm.get(n);
+      const list = byEx.get(p.ex.id) ?? [];
+      list.push({
+        exceptionId: p.ex.id,
+        userId: p.userId,
+        userName: p.userName,
+        date: p.date,
+        basis: r?.beat ? 'SAME_BEAT' : r?.km != null ? 'NEAREST' : 'CAPACITY',
+        distanceKm: r?.km != null ? Math.round(r.km * 10) / 10 : null,
+        free: p.free,
+      });
+      byEx.set(p.ex.id, list);
+    }
+    for (const list of byEx.values()) suggestions.push(...rankSuggestions(list));
+    return {
+      ...row!,
+      affected: affected.items,
+      affectedTotal: affected.total,
+      affectedHasMore: page.page * page.pageSize < affected.total,
+      availability,
+      suggestions,
+    };
   }
 
   async create(auth: AuthContext, input: In<typeof ReplanningCreateRequest>) {

@@ -47,6 +47,60 @@ export class PlanChangesService implements OnModuleInit {
     this.plans.changeRows = (tx, f) => this.rowsOf(tx, f);
   }
 
+  /**
+   * Approval snapshot of a change request (§11.9): owner name + one line per change (customer, from / to day), at most
+   * 50 lines (`lineCount` = all of them).
+   */
+  private async snapshotLines(
+    tx: Tx,
+    ownerUserId: string | null,
+    input: {
+      add: { customerId?: string | null; date?: string | null }[];
+      remove: string[];
+      update: { id: string; patch: { date?: string | null } }[];
+    },
+  ) {
+    const items = await tx.planItem.findMany({
+      where: { id: { in: [...input.remove, ...input.update.map((u) => u.id)] } },
+      select: { id: true, customerId: true, date: true },
+    });
+    const im = new Map(items.map((i) => [i.id, i]));
+    const custIds = [...input.add.map((a) => a.customerId), ...items.map((i) => i.customerId)].filter(
+      (x): x is string => !!x,
+    );
+    const cust = await tx.customer.findMany({
+      where: { id: { in: [...new Set(custIds)] } },
+      select: { id: true, name: true, code: true },
+    });
+    const cm = new Map(cust.map((x) => [x.id, x]));
+    const line = (
+      action: string,
+      customerId: string | null | undefined,
+      fromDate: string | null,
+      toDate: string | null,
+    ) => ({
+      action,
+      customerName: customerId ? (cm.get(customerId)?.name ?? null) : null,
+      customerCode: customerId ? (cm.get(customerId)?.code ?? null) : null,
+      fromDate,
+      toDate,
+    });
+    const lines = [
+      ...input.add.map((a) => line('ADD', a.customerId, null, a.date ?? null)),
+      ...input.remove.map((id) => {
+        const i = im.get(id);
+        return line('REMOVE', i?.customerId, i?.date ? dateToDay(i.date) : null, null);
+      }),
+      ...input.update.map((u) => {
+        const i = im.get(u.id);
+        const from = i?.date ? dateToDay(i.date) : null;
+        return line('UPDATE', i?.customerId, from, u.patch.date ?? from);
+      }),
+    ];
+    const owner = ownerUserId ? await tx.user.findUnique({ where: { id: ownerUserId }, select: { name: true } }) : null;
+    return { ownerName: owner?.name ?? null, lines: lines.slice(0, 50), lineCount: lines.length };
+  }
+
   // ───────────────────────────── reads ─────────────────────────────
 
   private async rowsOf(tx: Tx, f: { planId?: string; planIds?: string[]; ids?: string[] }) {
@@ -202,6 +256,7 @@ export class PlanChangesService implements OnModuleInit {
                 removed: input.remove.length,
                 updated: input.update.length,
                 reason: input.reason,
+                ...(await this.snapshotLines(tx, plan.ownerUserId, input)),
               },
               ownerUserId: plan.ownerUserId,
               nodeId: plan.nodeId,

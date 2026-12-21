@@ -48,6 +48,8 @@ function phase7Operations(): { method: string; path: string }[] {
   const out: { method: string; path: string }[] = [];
   for (const [p, item] of Object.entries((openapi as { paths: Record<string, Record<string, unknown>> }).paths)) {
     if (!PHASE7_PATH.test(p)) continue;
+    // display formats (dates / currency / time zone) are readable by every signed-in web user by design (§11.9)
+    if (p === '/api/v1/admin/org-settings/display') continue;
     for (const m of Object.keys(item)) {
       if (['get', 'post', 'put', 'patch', 'delete'].includes(m)) out.push({ method: m, path: p });
     }

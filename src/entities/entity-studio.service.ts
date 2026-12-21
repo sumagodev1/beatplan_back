@@ -1,3 +1,4 @@
+import { isCoreApprovalEntity } from '../planning/planning-defaults.js';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -189,7 +190,9 @@ export class EntityStudioService {
       if (await tx.dynamicEntity.findFirst({ where: { key: input.key }, select: { id: true } })) {
         throw new AppError('DUPLICATE', 'An entity with this key already exists', { key: input.key });
       }
-      if (CORE_LOOKUP_TARGETS.has(input.key)) {
+      // SEC8-L4: core approval keys (plan, plan_change, target, carry_forward) are reserved too — a dynamic entity
+      // with such a key would receive the core objects' approval rules / decisions
+      if (CORE_LOOKUP_TARGETS.has(input.key) || isCoreApprovalEntity(input.key)) {
         throw new AppError('VALIDATION_FAILED', 'This key is reserved', [{ path: 'key', code: 'RESERVED_KEY' }]);
       }
       // Serialize creates of the organization: the quota count cannot race (L8).

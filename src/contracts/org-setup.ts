@@ -68,6 +68,19 @@ export const OrgSettings = z
   .meta({ id: 'OrgSettings' });
 export type OrgSettings = z.infer<typeof OrgSettings>;
 
+/** GET /admin/org-settings/display — formats every signed-in web user needs (§11.9). */
+export const OrgDisplaySettings = OrgSettings.pick({
+  timezone: true,
+  dateFormat: true,
+  timeFormat: true,
+  currency: true,
+  languages: true,
+  distanceUnit: true,
+  weekStart: true,
+})
+  .extend({ locale: z.enum(['en', 'hi', 'mr']) })
+  .meta({ id: 'OrgDisplaySettings' });
+
 export const DATE_FORMATS = ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD', 'DD-MM-YYYY', 'DD MMM YYYY'] as const;
 export const TIME_FORMATS = ['HH:mm', 'hh:mm A'] as const;
 

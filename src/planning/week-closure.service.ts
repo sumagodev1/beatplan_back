@@ -17,7 +17,7 @@ import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { type PlanCtx, PlanStore } from './plan-store.js';
-import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
 import { targetInForceSql } from './target-workflow.js';
 
@@ -119,7 +119,12 @@ export class WeekClosureService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.job.addStep({ key: 'weekClose', run: (tx, tenantId, day, now) => this.dueClosures(tx, tenantId, day, now) });
+    this.job.addStep({
+      key: 'weekClose',
+      order: STEP_ORDER.weekClose,
+      modules: ['beat_planning'],
+      run: (tx, tenantId, day, now) => this.dueClosures(tx, tenantId, day, now),
+    });
   }
 
   // ───────────────────────────── closing ─────────────────────────────
@@ -130,7 +135,7 @@ export class WeekClosureService implements OnModuleInit {
     const closeAt = String(pol.weekCloseTime ?? '23:00');
     const due = await tx.$queryRaw<{ id: string }[]>`
       SELECT pp.id::text FROM planning_periods pp
-       WHERE pp.kind = 'WEEK' AND pp.status = 'OPEN'
+       WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK' AND pp.status = 'OPEN'
          AND (pp.end_date < ${day}::date OR (pp.end_date = ${day}::date AND ${now} >= ${closeAt}))
          AND pp.end_date >= ${day}::date - 35
          AND EXISTS (SELECT 1 FROM plans p WHERE p.period_id = pp.id AND p.deleted_at IS NULL)
@@ -352,7 +357,8 @@ export class WeekClosureService implements OnModuleInit {
       WITH live AS (
         -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
         SELECT p.id, p.owner_user_id FROM plans p
-         WHERE p.period_id = ${period.id}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
+         WHERE p.tenant_id = ${tenantId}::uuid AND p.period_id = ${period.id}::uuid AND p.kind = 'WEEK'
+           AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
            AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
                         WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND st ->> 'code' = p.status
                           AND st ->> 'category' IN ('IN_PROGRESS', 'DONE'))
@@ -501,7 +507,7 @@ export class WeekClosureService implements OnModuleInit {
 
   async closures(auth: AuthContext, q: In<typeof WeekClosuresQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await this.store.ctx(tx, auth, [PERM.periodClose, PERM.planView]);
+      const c = await this.store.ctx(tx, auth, [PERM.periodClose, PERM.planView]);
       const periods = await tx.planningPeriod.findMany({
         where: {
           kind: 'WEEK',
@@ -519,7 +525,21 @@ export class WeekClosureService implements OnModuleInit {
         take: q.pageSize,
       });
       const out = [];
-      for (const w of list) out.push(await this.row(tx, w));
+      for (const w of list) {
+        const r = await this.row(tx, w);
+        // SEC8-L1: organization totals only for organization scope; others see the totals of their own scope
+        if (c.visible.scope !== 'ORG') {
+          const [t] = await tx.$queryRaw<Record<string, unknown>[]>`
+            SELECT COALESCE(sum(planned), 0) AS planned, COALESCE(sum(completed), 0) AS completed,
+                   COALESCE(sum(missed), 0) AS missed, COALESCE(sum(pending), 0) AS pending,
+                   COALESCE(sum(carried_forward), 0) AS carried_forward, COALESCE(sum(sales), 0) AS sales,
+                   COALESCE(sum(collection), 0) AS collection, count(*) AS employees
+              FROM week_summaries s
+             WHERE s.closure_id = ${w.id}::uuid AND ${this.store.scope.sql(c.visible, Prisma.sql`s.user_id`)}`;
+          const scoped = Object.fromEntries(Object.entries(t ?? {}).map(([k, v]) => [k, num(v)]));
+          out.push({ ...r, employees: scoped.employees ?? 0, totals: scoped, scoped: true });
+        } else out.push({ ...r, scoped: false });
+      }
       return { items: out, total };
     });
   }

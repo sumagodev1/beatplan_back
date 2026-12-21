@@ -170,8 +170,11 @@ export class KpiEngine {
            AND (mv.metadata ->> 'active')::boolean IS TRUE)
       SELECT su.k,
              count(*) FILTER (WHERE c.assigned_user_id = su.user_id AND c.status IN (SELECT code FROM active)) AS customers_in_scope,
-             count(*) FILTER (WHERE c.created_by = su.user_id AND c.created_at >= ${from}::date
-                                AND c.created_at < ${to}::date + 1
+             -- the organization's day, not UTC (review M11)
+             count(*) FILTER (WHERE c.created_by = su.user_id
+                                AND (c.created_at AT TIME ZONE (SELECT t.timezone FROM tenants t
+                                       WHERE t.id = current_setting('app.current_tenant_id')::uuid))::date
+                                    BETWEEN ${from}::date AND ${to}::date
                                 AND c.verification_status IN (SELECT code FROM vdone)) AS new_customers
         FROM su JOIN customers c ON c.deleted_at IS NULL
                                 AND (c.assigned_user_id = su.user_id OR c.created_by = su.user_id)

@@ -8713,6 +8713,62 @@
         ]
       }
     },
+    "/api/v1/admin/org-settings/display": {
+      "get": {
+        "operationId": "OrgSetupController_display",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OrgDisplaySettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Display formats of the organization for every signed-in web user (date / time format, time zone, currency, locale, distance unit, week start) — no permission needed (§11.9, UI review M7)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/org-settings/next-codes": {
       "get": {
         "operationId": "OrgSetupController_nextCodes",
@@ -23590,6 +23646,62 @@
         ]
       }
     },
+    "/api/v1/admin/plans/states": {
+      "get": {
+        "operationId": "PlansController_states",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlanStateList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "States of the published plan workflow (filters / chips): code, labels, category, initial, terminal",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/plans/{id}": {
       "get": {
         "operationId": "PlansController_detail",
@@ -23946,6 +24058,81 @@
           }
         ],
         "summary": "Remove items of a draft plan (kept in history; items with a visit cannot be removed)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/plans/{id}/edit": {
+      "post": {
+        "operationId": "PlansController_edit",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WorkPlanDetail"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One all-or-nothing edit of a draft plan: remove, update, add, sequence; one version + reason (§11.9)",
         "tags": [
           "admin"
         ]
@@ -24770,11 +24957,8 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "enum": [
-                "DRAFT",
-                "PENDING_APPROVAL",
-                "PUBLISHED"
-              ]
+              "minLength": 1,
+              "maxLength": 64
             }
           },
           {
@@ -26538,6 +26722,23 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "description": "affected work per page (1–500, 100)",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
           }
         ],
         "responses": {
@@ -27182,6 +27383,20 @@
         "operationId": "MobileIssuesController_list",
         "parameters": [
           {
+            "name": "box",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "all",
+              "type": "string",
+              "enum": [
+                "all",
+                "raised",
+                "assigned"
+              ]
+            }
+          },
+          {
             "name": "status",
             "required": false,
             "in": "query",
@@ -27191,60 +27406,7 @@
             }
           },
           {
-            "name": "typeCode",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 60
-            }
-          },
-          {
-            "name": "ownerUserId",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          },
-          {
-            "name": "raisedByUserId",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          },
-          {
-            "name": "mine",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "raised",
-                "owned"
-              ]
-            }
-          },
-          {
             "name": "open",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            }
-          },
-          {
-            "name": "overdue",
             "required": false,
             "in": "query",
             "schema": {
@@ -27271,10 +27433,10 @@
             "required": false,
             "in": "query",
             "schema": {
-              "default": 50,
+              "default": 25,
               "type": "integer",
               "minimum": 1,
-              "maximum": 200
+              "maximum": 100
             }
           }
         ],
@@ -27327,7 +27489,7 @@
             "bearer": []
           }
         ],
-        "summary": "Issues I raised or own (newest change first)",
+        "summary": "My issues: box=all (raised by me or routed to me) | raised | assigned; newest change first",
         "tags": [
           "mobile"
         ]
@@ -37666,6 +37828,64 @@
           "geo",
           "version",
           "updatedAt"
+        ]
+      },
+      "OrgDisplaySettings": {
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "type": "string"
+          },
+          "dateFormat": {
+            "type": "string"
+          },
+          "timeFormat": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "en",
+                "hi",
+                "mr"
+              ]
+            }
+          },
+          "distanceUnit": {
+            "type": "string",
+            "enum": [
+              "KM",
+              "MI"
+            ]
+          },
+          "weekStart": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "timezone",
+          "dateFormat",
+          "timeFormat",
+          "currency",
+          "languages",
+          "distanceUnit",
+          "weekStart",
+          "locale"
         ]
       },
       "OrgSettingsUpdateRequest": {
@@ -58389,6 +58609,13 @@
           "statusCategory": {
             "type": "string"
           },
+          "viewerScope": {
+            "type": "string",
+            "enum": [
+              "TARGET",
+              "SHARE"
+            ]
+          },
           "workflowVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -58459,6 +58686,7 @@
           "status",
           "statusLabels",
           "statusCategory",
+          "viewerScope",
           "workflowVersion",
           "locked",
           "lockedReason",
@@ -58720,6 +58948,33 @@
           "$ref": "#/components/schemas/PlanChangeRequestRow"
         }
       },
+      "PlanPolicyView": {
+        "type": "object",
+        "properties": {
+          "maxVisitsPerDay": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "allowDuplicateVisits": {
+            "type": "boolean"
+          },
+          "carryForwardEscalateAfter": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "reapproveOnEdit": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "maxVisitsPerDay",
+          "allowDuplicateVisits",
+          "carryForwardEscalateAfter",
+          "reapproveOnEdit"
+        ]
+      },
       "WorkPlanDetail": {
         "type": "object",
         "properties": {
@@ -58785,6 +59040,13 @@
           "statusCategory": {
             "type": "string"
           },
+          "viewerScope": {
+            "type": "string",
+            "enum": [
+              "TARGET",
+              "SHARE"
+            ]
+          },
           "workflowVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -58839,6 +59101,9 @@
           "updatedAt": {
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/PlanPolicyView"
+          },
           "notes": {
             "nullable": true,
             "type": "string"
@@ -58890,6 +59155,7 @@
           "status",
           "statusLabels",
           "statusCategory",
+          "viewerScope",
           "workflowVersion",
           "locked",
           "lockedReason",
@@ -58903,6 +59169,7 @@
           "version",
           "createdAt",
           "updatedAt",
+          "policy",
           "notes",
           "customData",
           "items",
@@ -59295,6 +59562,147 @@
         ],
         "additionalProperties": false
       },
+      "PlanEditRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "remove": {
+            "default": [],
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "update": {
+            "default": [],
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "patch": {
+                  "$ref": "#/components/schemas/PlanItemPatch"
+                }
+              },
+              "required": [
+                "id",
+                "patch"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "add": {
+            "default": [],
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanItemInput"
+            }
+          },
+          "sequences": {
+            "default": [],
+            "maxItems": 31,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                "itemIds": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^add:\\d{1,4}$"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "date",
+                "itemIds"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "PlanStateEntry": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": "string"
+          },
+          "initial": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "code",
+          "labels",
+          "category",
+          "initial",
+          "terminal",
+          "version"
+        ]
+      },
+      "PlanStateList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PlanStateEntry"
+        }
+      },
       "PlanSequenceRequest": {
         "type": "object",
         "properties": {
@@ -59617,6 +60025,14 @@
           "ok": {
             "type": "boolean"
           },
+          "policy": {
+            "$ref": "#/components/schemas/PlanPolicyView"
+          },
+          "waitingCarryForwards": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "days": {
             "type": "array",
             "items": {
@@ -59764,6 +60180,8 @@
         "required": [
           "planId",
           "ok",
+          "policy",
+          "waitingCarryForwards",
           "days",
           "capacity",
           "duplicates",
@@ -60663,12 +61081,41 @@
             "type": "number"
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "DRAFT",
-              "PENDING_APPROVAL",
-              "PUBLISHED"
-            ]
+            "type": "string"
+          },
+          "statusLabels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "statusCategory": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "action",
+                "to",
+                "labels"
+              ]
+            }
           },
           "notes": {
             "nullable": true,
@@ -60709,6 +61156,9 @@
           "allocated",
           "remaining",
           "status",
+          "statusLabels",
+          "statusCategory",
+          "actions",
           "notes",
           "approvalRequestId",
           "publishedAt",
@@ -60768,12 +61218,41 @@
             "type": "number"
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "DRAFT",
-              "PENDING_APPROVAL",
-              "PUBLISHED"
-            ]
+            "type": "string"
+          },
+          "statusLabels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "statusCategory": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "action",
+                "to",
+                "labels"
+              ]
+            }
           },
           "notes": {
             "nullable": true,
@@ -60804,6 +61283,87 @@
               "$ref": "#/components/schemas/TargetAllocation"
             }
           },
+          "myShare": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "allocationId": {
+                "nullable": true,
+                "type": "string"
+              },
+              "nodeId": {
+                "type": "string"
+              },
+              "nodeName": {
+                "nullable": true,
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              },
+              "allocated": {
+                "type": "number"
+              },
+              "remaining": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "allocationId",
+              "nodeId",
+              "nodeName",
+              "value",
+              "allocated",
+              "remaining"
+            ]
+          },
+          "allocatable": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "NODE",
+                    "USER"
+                  ]
+                },
+                "nodeId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "userId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "levelKey": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "allocationId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "value": {
+                  "nullable": true,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "nodeId",
+                "userId",
+                "name",
+                "levelKey",
+                "allocationId",
+                "value"
+              ]
+            }
+          },
           "achievement": {
             "$ref": "#/components/schemas/TargetAchievement"
           }
@@ -60823,6 +61383,9 @@
           "allocated",
           "remaining",
           "status",
+          "statusLabels",
+          "statusCategory",
+          "actions",
           "notes",
           "approvalRequestId",
           "publishedAt",
@@ -60830,6 +61393,8 @@
           "createdAt",
           "updatedAt",
           "allocations",
+          "myShare",
+          "allocatable",
           "achievement"
         ]
       },
@@ -60970,10 +61535,8 @@
         "properties": {
           "action": {
             "type": "string",
-            "enum": [
-              "publish",
-              "unpublish"
-            ]
+            "minLength": 1,
+            "maxLength": 64
           },
           "version": {
             "type": "integer",
@@ -61048,7 +61611,11 @@
       "AchievementResult": {
         "type": "object",
         "properties": {
+          "frozen": {
+            "type": "boolean"
+          },
           "periodId": {
+            "nullable": true,
             "type": "string"
           },
           "periodKind": {
@@ -61115,6 +61682,7 @@
           }
         },
         "required": [
+          "frozen",
           "periodId",
           "periodKind",
           "periodStart",
@@ -61389,9 +61957,45 @@
           "$ref": "#/components/schemas/CarryForwardRecordRow"
         }
       },
+      "ExceptionActionOption": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "reasonRequired": {
+            "type": "boolean"
+          },
+          "dateRequired": {
+            "type": "boolean"
+          },
+          "userRequired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "labels",
+          "reasonRequired",
+          "dateRequired",
+          "userRequired"
+        ]
+      },
       "ExceptionRow": {
         "type": "object",
         "properties": {
+          "availableActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExceptionActionOption"
+            }
+          },
           "id": {
             "type": "string"
           },
@@ -61497,6 +62101,7 @@
           }
         },
         "required": [
+          "availableActions",
           "id",
           "kind",
           "status",
@@ -61532,6 +62137,12 @@
       "ExceptionDetail": {
         "type": "object",
         "properties": {
+          "availableActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExceptionActionOption"
+            }
+          },
           "id": {
             "type": "string"
           },
@@ -61649,6 +62260,7 @@
           }
         },
         "required": [
+          "availableActions",
           "id",
           "kind",
           "status",
@@ -62007,6 +62619,14 @@
               "$ref": "#/components/schemas/ExceptionRow"
             }
           },
+          "affectedTotal": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "affectedHasMore": {
+            "type": "boolean"
+          },
           "availability": {
             "type": "array",
             "items": {
@@ -62128,6 +62748,8 @@
           "updatedAt",
           "closedAt",
           "affected",
+          "affectedTotal",
+          "affectedHasMore",
           "availability",
           "suggestions"
         ]
@@ -62437,6 +63059,9 @@
           "updatedAt": {
             "type": "string"
           },
+          "canComment": {
+            "type": "boolean"
+          },
           "actions": {
             "type": "array",
             "items": {
@@ -62537,6 +63162,7 @@
           "version",
           "createdAt",
           "updatedAt",
+          "canComment",
           "actions",
           "comments"
         ]
@@ -62738,6 +63364,9 @@
             "additionalProperties": {
               "type": "number"
             }
+          },
+          "scoped": {
+            "type": "boolean"
           }
         },
         "required": [

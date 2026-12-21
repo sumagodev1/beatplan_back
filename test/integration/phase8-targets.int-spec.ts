@@ -135,6 +135,27 @@ describeDb('Phase 8 module 3 — targets, cascade allocations, publish, achievem
     // the manager sees the target (its node got a share) but not the HQ person's share; splits its own share
     const seen = (await get(`/admin/targets/${t.id}`, mgr).expect(200)).body.data as Target;
     expect(seen.allocations.map((a) => a.nodeId)).toEqual([nodes['MGR-1']]);
+    // UI review H2 (§11.9): anchored on the manager's own share — never the HQ value; the editor's children listed
+    const anchored = seen as unknown as {
+      viewerScope: string;
+      value: number;
+      myShare: { nodeId: string; value: number; remaining: number } | null;
+      allocatable: { kind: string; nodeId: string | null; userId: string | null }[];
+    };
+    expect(anchored).toMatchObject({ viewerScope: 'SHARE', value: 80, myShare: { nodeId: nodes['MGR-1'], value: 80 } });
+    expect(anchored.allocatable.length).toBeGreaterThan(0);
+    const listed = (await get(`/admin/targets?periodKind=MONTH`, mgr).expect(200)).body.data as {
+      id: string;
+      value: number;
+      viewerScope: string;
+    }[];
+    expect(listed.find((x) => x.id === t.id)).toMatchObject({ value: 80, viewerScope: 'SHARE' });
+    // the admin (organization scope) still sees the whole target
+    expect((await get(`/admin/targets/${t.id}`).expect(200)).body.data).toMatchObject({
+      viewerScope: 'TARGET',
+      value: 100,
+      myShare: null,
+    });
     await send('put', `/admin/targets/${t.id}/allocations`, { version: seen.version, allocations: [] }, mgr).expect(
       404,
     );

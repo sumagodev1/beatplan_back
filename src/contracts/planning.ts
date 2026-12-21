@@ -178,6 +178,8 @@ export const WorkPlanRow = z
     statusLabels: LanguageLabels,
     /** OPEN | IN_PROGRESS | DONE | CANCELLED (workflow category) */
     statusCategory: z.string(),
+    /** TARGET = the whole target; SHARE = the caller's share (value / allocated / remaining are the share's) */
+    viewerScope: z.enum(['TARGET', 'SHARE']),
     workflowVersion: z.number().int(),
     /** Content can no longer be edited directly: approved / published / past the daily lock time → change request */
     locked: z.boolean(),
@@ -251,7 +253,18 @@ export const PlanChangeRequestRow = z
   .meta({ id: 'PlanChangeRequestRow' });
 export const PlanChangeRequestList = z.array(PlanChangeRequestRow).meta({ id: 'PlanChangeRequestList' });
 
+/** Effective planning rules of the plan's owner (the web never guesses capacity / duplicates, §11.9). */
+export const PlanPolicyView = z
+  .object({
+    maxVisitsPerDay: z.number().int(),
+    allowDuplicateVisits: z.boolean(),
+    carryForwardEscalateAfter: z.number().int(),
+    reapproveOnEdit: z.boolean(),
+  })
+  .meta({ id: 'PlanPolicyView' });
+
 export const WorkPlanDetail = WorkPlanRow.extend({
+  policy: PlanPolicyView,
   notes: z.string().nullable(),
   customData: z.record(z.string(), z.unknown()),
   /** Ordered by date, sequence (commitments / activities first) */
@@ -359,6 +372,56 @@ export const PlanItemsRemoveRequest = z
   .strict()
   .meta({ id: 'PlanItemsRemoveRequest' });
 
+/**
+ * POST /admin/plans/:id/edit (§11.9) — one all-or-nothing edit of a draft plan: remove → update → add → sequence, one
+ * version bump + one history entry with the reason. Sequences list every visit of the day; an item added in the same
+ * request is referenced as `add:<index>` (its position in `add`).
+ */
+export const PlanEditRequest = z
+  .object({
+    version: Version,
+    reason: Reason,
+    remove: z.array(z.uuid()).max(1000).default([]),
+    update: z
+      .array(z.object({ id: z.uuid(), patch: PlanItemPatch }).strict())
+      .max(1000)
+      .default([]),
+    add: z.array(PlanItemInput).max(1000).default([]),
+    sequences: z
+      .array(
+        z
+          .object({
+            date: IsoDate,
+            itemIds: z
+              .array(z.union([z.uuid(), z.string().regex(/^add:\d{1,4}$/)]))
+              .min(1)
+              .max(500),
+          })
+          .strict(),
+      )
+      .max(31)
+      .default([]),
+  })
+  .strict()
+  .refine((x) => x.remove.length + x.update.length + x.add.length + x.sequences.length > 0, {
+    message: 'Nothing to change',
+    path: ['remove'],
+  })
+  .meta({ id: 'PlanEditRequest' });
+
+export const PlanStateEntry = z
+  .object({
+    code: z.string(),
+    labels: z.record(z.string(), z.string()),
+    category: z.string(),
+    initial: z.boolean(),
+    terminal: z.boolean(),
+    /** workflow version the state comes from (the published one, or an older one still used by plans) */
+    version: z.number().int(),
+  })
+  .meta({ id: 'PlanStateEntry' });
+export const PlanStateList = z.array(PlanStateEntry).meta({ id: 'PlanStateList' });
+
 export const PlanSequenceRequest = z
   .object({
     version: Version,
@@ -452,6 +515,9 @@ export const PlanImpact = z
   .object({
     planId: z.string(),
     ok: z.boolean(),
+    policy: PlanPolicyView,
+    /** carried-forward / moved work of this owner waiting for a weekly plan up to this week's end (never lost) */
+    waitingCarryForwards: z.number().int(),
     days: z.array(
       z.object({
         date: z.string(),
@@ -732,6 +798,29 @@ export const TargetRow = z
 export const TargetList = z.array(TargetRow).meta({ id: 'TargetList' });
 export const TargetDetail = TargetRow.extend({
   allocations: z.array(TargetAllocation),
+  /** caller below the target's node: their share (value / allocated / remaining of the row are the share's) */
+  myShare: z
+    .object({
+      allocationId: z.string().nullable(),
+      nodeId: z.string(),
+      nodeName: z.string().nullable(),
+      value: z.number(),
+      allocated: z.number(),
+      remaining: z.number(),
+    })
+    .nullable(),
+  /** child nodes and people of the anchor node (in my scope) the share can be split to — the allocation editor */
+  allocatable: z.array(
+    z.object({
+      kind: z.enum(['NODE', 'USER']),
+      nodeId: z.string().nullable(),
+      userId: z.string().nullable(),
+      name: z.string(),
+      levelKey: z.string().nullable(),
+      allocationId: z.string().nullable(),
+      value: z.number().nullable(),
+    }),
+  ),
   achievement: TargetAchievement,
 }).meta({ id: 'TargetDetail' });
 
@@ -912,8 +1001,19 @@ export const CarryForwardRecordRow = z
   .meta({ id: 'CarryForwardRecordRow' });
 export const CarryForwardRecordList = z.array(CarryForwardRecordRow).meta({ id: 'CarryForwardRecordList' });
 
+export const ExceptionActionOption = z
+  .object({
+    action: z.string(),
+    labels: z.record(z.string(), z.string()),
+    reasonRequired: z.boolean(),
+    dateRequired: z.boolean(),
+    userRequired: z.boolean(),
+  })
+  .meta({ id: 'ExceptionActionOption' });
 export const ExceptionRow = z
   .object({
+    /** actions offered now (master exception_action; empty when not OPEN or an approval is pending) */
+    availableActions: z.array(ExceptionActionOption),
     id: z.string(),
     kind: z.enum(EXCEPTION_KINDS),
     status: z.enum(EXCEPTION_STATUSES),
@@ -1032,8 +1132,15 @@ export const ReplanningEventRow = z
   })
   .meta({ id: 'ReplanningEventRow' });
 export const ReplanningEventList = z.array(ReplanningEventRow).meta({ id: 'ReplanningEventList' });
+export const ReplanningDetailQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
+});
 export const ReplanningEventDetail = ReplanningEventRow.extend({
+  /** one page of the affected work (page / pageSize query) */
   affected: z.array(ExceptionRow),
+  affectedTotal: z.number().int(),
+  affectedHasMore: z.boolean(),
   /** teammates (same reporting manager) per day from the first affected day to 7 days after the range */
   availability: z.array(
     z.object({
@@ -1202,6 +1309,7 @@ export const WeekClosureRow = z
     periodStart: z.string(),
     periodEnd: z.string(),
     periodLabel: z.string(),
+    /** RUNNING exists only inside the closing transaction (never seen by readers); listed rows are DONE (L1) */
     status: z.enum(['RUNNING', 'DONE']),
     /** null = closed by the planning.maintenance job */
     closedBy: z.string().nullable(),
@@ -1216,6 +1324,8 @@ export const WeekClosureRow = z
     totals: z.record(z.string(), z.number()),
     /** duration of each closure step in ms (pending, freeze, carryForward, completePlans) */
     timings: z.record(z.string(), z.number()),
+    /** list only: true = employees / totals are those of the caller's scope, not the organization's (SEC8-L1) */
+    scoped: z.boolean().optional(),
   })
   .meta({ id: 'WeekClosureRow' });
 export const WeekClosureList = z.array(WeekClosureRow).meta({ id: 'WeekClosureList' });

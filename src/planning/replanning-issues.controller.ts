@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
@@ -11,6 +11,7 @@ import {
   IssueEscalateRequest,
   IssuesQuery,
   MobileIssuesQuery,
+  ReplanningDetailQuery,
   IssueTransitionRequest,
   ReplanningCreateRequest,
   ReplanningEventsQuery,
@@ -65,8 +66,10 @@ export class ReplanningController {
   @RequireAnyPermission(PERM.replanManage, PERM.exceptionView)
   @ApiOperation({ summary: 'Event with affected work, team availability and suggestions' })
   @ApiEnvelope('ReplanningEventDetail')
-  detail(@Auth() auth: AuthContext, @Param('id') id: string) {
-    return this.s.detail(auth, uuidParam(id));
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number, description: 'affected work per page (1–500, 100)' })
+  detail(@Auth() auth: AuthContext, @Param('id') id: string, @Query() query: unknown) {
+    return this.s.detail(auth, uuidParam(id), parseOrThrow(ReplanningDetailQuery, query));
   }
 
   @Post(':id/transitions')

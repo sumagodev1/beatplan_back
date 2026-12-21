@@ -3,14 +3,32 @@ import { addDays, todayIn, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
 import type { JobContext, ScheduledJob } from '../jobs/scheduled-job.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 
-/** One step of the planning job for one organization (its local day + time), in its own transaction. */
+/**
+ * One step of the planning job for one organization (its local day + time), in its own short transaction. Steps run
+ * in `order` (explicit, review M7); a failing step is logged and counted, the next steps still run. `modules`: the
+ * step runs only while every listed module is enabled for the organization (review SEC8-L5).
+ */
 export type PlanningStep = {
   key: string;
+  order: number;
+  modules?: string[];
   run: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string) => Promise<Record<string, number>>;
 };
+
+/** Step order (lower first): the week closure runs before the daily plans so carried work reaches them (H2). */
+export const STEP_ORDER = {
+  periods: 10,
+  weekClose: 20,
+  daily: 30,
+  exceptions: 40,
+  presentNoVisit: 50,
+  issues: 60,
+  kpi: 70,
+} as const;
 
 /**
  * planning.maintenance (PHASE8_CONTRACT §1–§6, in-process scheduler until BullMQ — GAPS), every 30 minutes, per
@@ -31,11 +49,19 @@ export class PlanningMaintenanceJob implements ScheduledJob {
     private readonly prisma: PrismaService,
     private readonly periods: PeriodsService,
     private readonly generation: PlanGenerationService,
+    private readonly entitlements: EntitlementService,
   ) {
     this.steps.push(
-      { key: 'periods', run: async (tx, t) => ({ periods: (await this.periods.generateFor(tx, t)).created }) },
+      {
+        key: 'periods',
+        order: STEP_ORDER.periods,
+        modules: ['beat_planning'],
+        run: async (tx, t) => ({ periods: (await this.periods.generateFor(tx, t)).created }),
+      },
       {
         key: 'daily',
+        order: STEP_ORDER.daily,
+        modules: ['beat_planning'],
         run: async (tx, t, day) => {
           const a = await this.generation.generateDailyIn(tx, t, day, null, null);
           const b = await this.generation.generateDailyIn(tx, t, addDays(day, 1), null, null);
@@ -49,7 +75,7 @@ export class PlanningMaintenanceJob implements ScheduledJob {
     this.steps.push(step);
   }
 
-  /** All steps for one organization (tests, manual runs). */
+  /** All steps for one organization (tests, manual runs): each in its own transaction, failures isolated. */
   async runTenant(tenantId: string, day?: IsoDay, nowHhMm?: string): Promise<Record<string, number>> {
     const totals: Record<string, number> = {};
     const t = await this.prisma.client.tenant.findUniqueOrThrow({
@@ -65,11 +91,21 @@ export class PlanningMaintenanceJob implements ScheduledJob {
         minute: '2-digit',
         hourCycle: 'h23',
       }).format(new Date());
-    for (const s of this.steps) {
-      const r = await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), {
-        timeoutMs: 600_000,
-      });
-      for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
+    const modules = new Set(await this.entitlements.enabledModules(tenantId));
+    for (const s of [...this.steps].sort((a, b) => a.order - b.order)) {
+      if (s.modules?.some((m) => !modules.has(m))) {
+        totals.stepsSkipped = (totals.stepsSkipped ?? 0) + 1;
+        continue;
+      }
+      try {
+        const r = await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), {
+          timeoutMs: 600_000,
+        });
+        for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
+      } catch (err) {
+        totals.stepsFailed = (totals.stepsFailed ?? 0) + 1;
+        logger.error({ err, tenantId, step: s.key }, 'planning maintenance step failed');
+      }
     }
     return totals;
   }
@@ -86,20 +122,16 @@ export class PlanningMaintenanceJob implements ScheduledJob {
     for (const t of tenants) {
       attempted++;
       try {
-        await this.prisma.withTenant(
-          t.id,
-          async (lockTx) => {
-            const [got] = await lockTx.$queryRaw<{ ok: boolean }[]>`
-              SELECT pg_try_advisory_xact_lock(hashtext(${`planning.maintenance:${t.id}`})) AS ok`;
-            if (!got?.ok) {
-              skipped++;
-              return;
-            }
-            const r = await this.runTenant(t.id, ctx.asOfFixed ? ctx.asOf : undefined);
-            for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
-          },
-          { timeoutMs: 1_800_000 },
+        // one runner per organization: a session lock on its own connection, no idle transaction (review M7)
+        const r = await this.prisma.withSessionLock(`planning.maintenance:${t.id}`, () =>
+          this.runTenant(t.id, ctx.asOfFixed ? ctx.asOf : undefined),
         );
+        if (!r.locked) {
+          skipped++;
+          continue;
+        }
+        for (const [k, v] of Object.entries(r.value)) totals[k] = (totals[k] ?? 0) + v;
+        if (r.value.stepsFailed) failed++;
       } catch (err) {
         failed++;
         logger.error({ err, tenantId: t.id }, 'planning maintenance failed for organization');

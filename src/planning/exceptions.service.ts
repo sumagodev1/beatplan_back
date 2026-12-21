@@ -19,7 +19,10 @@ import {
   Prisma,
   type PlanItem,
 } from '../generated/prisma/client.js';
+import { logger } from '../common/logging/logger.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { CustomersService } from '../customers/customers.service.js';
 import { customerActiveSql } from '../beats/beat-records.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -29,7 +32,8 @@ import { periodBounds, periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { capacityOf, escalateAfterOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
-import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
+import { masterValues } from './planning-masters.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -65,6 +69,36 @@ const notFound = () => new AppError('NOT_FOUND', 'Exception not found');
  * informational exception. Repeated carry-forward escalates at policy `planning.carryForwardEscalateAfter`.
  * Carry-forward goes through the approval engine when a rule on entity `carry_forward` matches.
  */
+const MOVE_OR_CANCEL = new Set(['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD', 'CANCEL']);
+
+export type ExceptionActionOption = {
+  action: string;
+  labels: Record<string, string>;
+  reasonRequired: boolean;
+  dateRequired: boolean;
+  userRequired: boolean;
+};
+
+/** Active values of master exception_action (metadata.enabled ≠ false) → what each action needs and for which kinds. */
+export async function exceptionActionsMaster(
+  tx: Tx,
+): Promise<Map<string, ExceptionActionOption & { kinds: string[] }>> {
+  const out = new Map<string, ExceptionActionOption & { kinds: string[] }>();
+  for (const v of (await masterValues(tx, 'exception_action')).values()) {
+    const md = v.metadata;
+    if (md.enabled === false) continue;
+    out.set(v.code, {
+      action: v.code,
+      labels: v.labels,
+      reasonRequired: md.reasonRequired === true,
+      dateRequired: md.dateRequired === true,
+      userRequired: md.userRequired === true,
+      kinds: Array.isArray(md.kinds) ? md.kinds.map(String) : [],
+    });
+  }
+  return out;
+}
+
 /** Does `to` fall in a later week than `from`? */
 export function crossesWeek(from: IsoDay, to: IsoDay, weekStart: number): boolean {
   return to > periodBounds('WEEK', from, weekStart).end;
@@ -80,6 +114,8 @@ export class ExceptionsService implements OnModuleInit {
     private readonly plans: PlansService,
     private readonly periods: PeriodsService,
     private readonly generation: PlanGenerationService,
+    private readonly entitlements: EntitlementService,
+    private readonly customers: CustomersService,
     private readonly approvals: ApprovalsService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
@@ -89,6 +125,11 @@ export class ExceptionsService implements OnModuleInit {
 
   onModuleInit(): void {
     this.hub.onTransition((tx, e) => this.visitTransitioned(tx, e));
+    // review M12: a deactivated customer's future planned work ends with it (plan items in step with the visits the
+    // customer module cancels); history kept, plans versioned
+    this.customers.registerStatusListener((tx, ids, active) =>
+      active ? Promise.resolve(0) : this.customerInactive(tx, ids),
+    );
     this.plans.setOriginProvider((tx, items) => this.origins(tx, items));
     this.generation.registerInputs((tx, owner, from, to) => this.pendingInputs(tx, owner, from, to));
     this.generation.registerAfterGenerate((tx, planId, links) => this.linkInputs(tx, planId, links));
@@ -97,6 +138,8 @@ export class ExceptionsService implements OnModuleInit {
     });
     this.job.addStep({
       key: 'exceptions',
+      order: STEP_ORDER.exceptions,
+      modules: ['beat_planning'],
       run: async (tx, tenantId, day) => ({ pendingExceptions: await this.flagPending(tx, tenantId, day) }),
     });
   }
@@ -110,8 +153,11 @@ export class ExceptionsService implements OnModuleInit {
   private async visitTransitioned(tx: Tx, e: VisitTransitionEvent): Promise<void> {
     const items = await tx.planItem.findMany({ where: { visitId: e.visitId, deletedAt: null } });
     if (!items.length) return;
+    // SEC8-L5: planning reacts only while the organization has the module
+    if (!(await this.entitlements.enabledModules(e.tenantId)).includes('beat_planning')) return;
     const ids = [...new Set(items.flatMap((i) => [i.id, i.sourceItemId].filter((x): x is string => !!x)))];
     if (e.category === 'DONE') {
+      await this.reconcileLateCompletion(tx, e, ids);
       await tx.planItem.updateMany({
         where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING', 'MISSED'] } },
         data: { state: 'EXECUTED', version: { increment: 1 }, updatedAt: new Date() },
@@ -148,6 +194,86 @@ export class ExceptionsService implements OnModuleInit {
       source: 'SYNC',
       createdBy: e.actorUserId,
     });
+  }
+
+  /**
+   * A visit completed offline after its work was moved (carried forward / rescheduled / reassigned — e.g. synced after
+   * the week closure, review H2): the original work counts as EXECUTED, the still-planned follow-ups of that work are
+   * cancelled (their open visits too) and the conflict is kept visible in the exception's history + audit.
+   */
+  private async reconcileLateCompletion(tx: Tx, e: VisitTransitionEvent, ids: string[]): Promise<void> {
+    const moved = await tx.planItem.findMany({
+      where: { id: { in: ids }, state: { in: ['CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED'] } },
+    });
+    if (!moved.length) return;
+    await tx.planItem.updateMany({
+      where: { id: { in: moved.map((m) => m.id) } },
+      data: { state: 'EXECUTED', version: { increment: 1 }, updatedAt: new Date() },
+    });
+    const roots = [...new Set(moved.map((m) => m.originItemId ?? m.id))];
+    const follow = await tx.planItem.findMany({
+      where: {
+        originItemId: { in: roots },
+        id: { notIn: ids },
+        deletedAt: null,
+        state: { in: ['PLANNED', 'PENDING', 'MISSED'] },
+        createdAt: { gte: moved.reduce((a, m) => (m.createdAt < a ? m.createdAt : a), moved[0]!.createdAt) },
+      },
+      select: { id: true, planId: true },
+    });
+    if (follow.length) {
+      await this.cancelOpenVisitsOf(
+        tx,
+        follow.map((f) => f.id),
+        e.actorUserId,
+        'Done late on the original visit',
+      );
+      await tx.planItem.updateMany({
+        where: { OR: [{ id: { in: follow.map((f) => f.id) } }, { sourceItemId: { in: follow.map((f) => f.id) } }] },
+        data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
+      });
+      // open exceptions of the cancelled follow-ups close as resolved by the late completion
+      await tx.exceptionEvent.updateMany({
+        where: { planItemId: { in: follow.map((f) => f.id) }, status: 'OPEN' },
+        data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
+      });
+    }
+    const exs = await tx.exceptionEvent.findMany({ where: { planItemId: { in: moved.map((m) => m.id) } } });
+    for (const ex of exs)
+      await this.logAction(
+        tx,
+        ex,
+        'LATE_COMPLETION',
+        { visitId: e.visitId, followUpsCancelled: follow.map((f) => f.id) },
+        { reason: 'VISIT_COMPLETED_AFTER_MOVE' },
+        e.actorUserId,
+      );
+    await this.audit.record(tx, {
+      tenantId: e.tenantId,
+      actorUserId: e.actorUserId,
+      action: 'planning.late_completion',
+      entity: 'visit',
+      entityId: e.visitId,
+      after: { movedItems: moved.map((m) => m.id), followUpsCancelled: follow.map((f) => f.id) },
+    });
+  }
+
+  private async customerInactive(tx: Tx, customerIds: string[]): Promise<number> {
+    if (!customerIds.length) return 0;
+    const rows = await tx.$queryRaw<{ plan_id: string }[]>`
+      UPDATE plan_items i SET state = 'CANCELLED', version = i.version + 1, updated_at = now()
+       WHERE i.customer_id = ANY(${customerIds}::uuid[]) AND i.deleted_at IS NULL AND i.state = 'PLANNED'
+         AND i.date >= (now() AT TIME ZONE (SELECT t.timezone FROM tenants t
+                          WHERE t.id = current_setting('app.current_tenant_id')::uuid))::date
+         AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.id = i.visit_id AND v.check_in_at IS NOT NULL)
+      RETURNING i.plan_id::text`;
+    const plans = [...new Set(rows.map((r) => r.plan_id))];
+    if (plans.length) {
+      await tx.$executeRaw`UPDATE plans SET version = version + 1, updated_at = now() WHERE id = ANY(${plans}::uuid[])`;
+      const [t] = await tx.$queryRaw<{ id: string }[]>`SELECT current_setting('app.current_tenant_id') AS id`;
+      await this.generation.bulkTrail(tx, t!.id, plans, 'CUSTOMER_INACTIVE', null, 'Customer deactivated');
+    }
+    return 0;
   }
 
   /** Creates an exception unless the same work already has one of that kind (idempotent). */
@@ -252,7 +378,8 @@ export class ExceptionsService implements OnModuleInit {
                (SELECT d.visit_id FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
                    AND d.visit_id IS NOT NULL LIMIT 1) AS visit_id
           FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL AND p.kind = 'WEEK'
-         WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
+         WHERE i.tenant_id = ${tenantId}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+           AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
            AND i.date BETWEEN ${from}::date AND ${to}::date
            AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
                         WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
@@ -569,7 +696,23 @@ export class ExceptionsService implements OnModuleInit {
       SELECT DISTINCT ON (exception_id) exception_id::text AS e, action FROM exception_actions
        WHERE exception_id = ANY(${list.map((e) => e.id)}::uuid[]) ORDER BY exception_id, created_at DESC, id DESC`;
     const lm = new Map(last.map((r) => [r.e, r.action]));
+    // actions the exception offers now (master exception_action, review M9 / §11.9), escalation only with someone above
+    const master = await exceptionActionsMaster(tx);
+    const above = await tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u
+       WHERE u.id = ANY(${[...new Set(list.map((e) => e.ownerUserId ?? e.userId))]}::uuid[])
+         AND u.reports_to_user_id IS NOT NULL`;
+    const hasAbove = new Set(above.map((r) => r.id));
+    const available = (e: ExceptionEvent) =>
+      e.status !== 'OPEN' || e.approvalRequestId
+        ? []
+        : [...master.values()]
+            .filter((m) => m.kinds.includes(e.kind))
+            .filter((m) => (MOVE_OR_CANCEL.has(m.action) ? !!e.planItemId : true))
+            .filter((m) => m.action !== 'ESCALATE' || hasAbove.has(e.ownerUserId ?? e.userId))
+            .map(({ kinds: _k, ...m }) => m);
     return list.map((e) => ({
+      availableActions: available(e),
       id: e.id,
       kind: e.kind as 'MISSED',
       status: e.status as 'OPEN',
@@ -774,7 +917,7 @@ export class ExceptionsService implements OnModuleInit {
     );
   }
 
-  /** Bulk actions (absence replanning, exception lists): each item in its own savepoint-free transaction. */
+  /** Bulk actions (absence replanning, exception lists): each item in its own transaction, one result per item. */
   async bulk(auth: AuthContext, input: In<typeof ExceptionBulkActionRequest>) {
     const out: {
       id: string;
@@ -798,12 +941,15 @@ export class ExceptionsService implements OnModuleInit {
         );
         out.push({ id: it.id, ok: true, exception: ex, error: null });
       } catch (err) {
-        if (!(err instanceof AppError)) throw err;
+        // every item answers (review M10): earlier items are committed, so an unexpected error never turns the
+        // whole request into a 500 — it is that item's INTERNAL_ERROR (logged)
+        if (!(err instanceof AppError)) logger.error({ err, exceptionId: it.id }, 'bulk exception action failed');
+        const e = err instanceof AppError ? err : new AppError('INTERNAL_ERROR', 'This item could not be processed');
         out.push({
           id: it.id,
           ok: false,
           exception: null,
-          error: { code: err.code, message: err.message, details: err.details },
+          error: { code: e.code, message: e.message, details: e.details },
         });
       }
     }
@@ -813,6 +959,26 @@ export class ExceptionsService implements OnModuleInit {
   async actIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
     if (ex.status !== 'OPEN')
       throw new AppError('INVALID_TRANSITION', 'The exception is not open', { from: ex.status, action: a.action });
+    // the action must be an active value of master exception_action enabled for this kind (review M9)
+    const m = (await exceptionActionsMaster(tx)).get(a.action);
+    if (!m || !m.kinds.includes(ex.kind))
+      throw new AppError('INVALID_TRANSITION', 'This action is not available for this exception', {
+        from: ex.status,
+        action: a.action,
+        allowed: [...(await exceptionActionsMaster(tx)).values()]
+          .filter((x) => x.kinds.includes(ex.kind))
+          .map((x) => x.action),
+      });
+    const missing = [
+      m.reasonRequired && !a.reason ? 'reason' : null,
+      m.dateRequired && !a.date ? 'date' : null,
+      m.userRequired && !a.userId ? 'userId' : null,
+    ].filter((x): x is string => !!x);
+    if (missing.length)
+      throw invalid(
+        'Some details are missing',
+        missing.map((path) => ({ path, code: 'REQUIRED' })),
+      );
     if (ex.approvalRequestId)
       throw new AppError('CONFLICT', 'A decision is waiting for approval', {
         reason: 'APPROVAL_PENDING',

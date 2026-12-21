@@ -178,6 +178,23 @@ export class OrgSetupService {
     });
   }
 
+  /** Display formats only (any signed-in user; §11.9). `locale` = the organization default language. */
+  async displaySettings(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const s = await this.settingsOf(tx, auth.tenantId);
+      return {
+        timezone: s.timezone,
+        dateFormat: s.dateFormat,
+        timeFormat: s.timeFormat,
+        currency: s.currency,
+        locale: s.defaultLanguage,
+        languages: s.languages,
+        distanceUnit: s.distanceUnit,
+        weekStart: s.weekStart,
+      };
+    });
+  }
+
   async getSettings(auth: AuthContext) {
     return this.prisma.withTenant(auth.tenantId, (tx) => this.settingsOf(tx, auth.tenantId));
   }

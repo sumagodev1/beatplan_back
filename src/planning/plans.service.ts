@@ -11,6 +11,7 @@ import type {
   PlanItemPatch,
   PlanItemsAddRequest,
   PlanItemsRemoveRequest,
+  PlanEditRequest,
   PlanItemsUpdateRequest,
   PlansQuery,
   PlanSequenceRequest,
@@ -596,6 +597,69 @@ export class PlansService implements OnModuleInit {
     );
   }
 
+  /** States of the published plan workflow (every version in use adds its own codes), for list filters (§11.9). */
+  async states(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planView);
+      const { version, spec } = await this.store.spec(tx, c.tenantId);
+      const out = new Map<
+        string,
+        {
+          code: string;
+          labels: Record<string, string>;
+          category: string;
+          initial: boolean;
+          terminal: boolean;
+          version: number;
+        }
+      >();
+      for (const st of spec.states)
+        out.set(st.code, {
+          code: st.code,
+          labels: st.labels ?? {},
+          category: st.category,
+          initial: !!st.initial,
+          terminal: !!st.terminal,
+          version,
+        });
+      // states of older versions still used by live plans (filters must reach them too)
+      const older = await tx.$queryRaw<{ v: number }[]>`
+        SELECT DISTINCT workflow_version AS v FROM plans WHERE deleted_at IS NULL AND workflow_version <> ${version}`;
+      for (const { v } of older) {
+        const { spec: os } = await this.store.spec(tx, c.tenantId, v);
+        for (const st of os.states)
+          if (!out.has(st.code))
+            out.set(st.code, {
+              code: st.code,
+              labels: st.labels ?? {},
+              category: st.category,
+              initial: !!st.initial,
+              terminal: !!st.terminal,
+              version: v,
+            });
+      }
+      return [...out.values()];
+    });
+  }
+
+  /** One transactional edit (§11.9): all changes or none, one version bump, one history entry with the reason. */
+  async edit(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanEditRequest>) {
+    return this.itemsChange(auth, authz, id, input.version, 'EDITED_ITEMS', input.reason, async (tx, c, plan) => {
+      if (input.remove.length) await this.removeItemsIn(tx, c, plan, input.remove);
+      if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update);
+      const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL') : [];
+      for (const [n, sq] of input.sequences.entries()) {
+        const ids = sq.itemIds.map((x) => {
+          if (!x.startsWith('add:')) return x;
+          const a = added[Number(x.slice(4))];
+          if (!a) throw invalid('Unknown added item', [{ path: `sequences.${n}.itemIds`, code: 'NOT_FOUND' }]);
+          return a.id;
+        });
+        await this.sequenceIn(tx, plan, sq.date, ids);
+      }
+    });
+  }
+
   private async itemsChange(
     auth: AuthContext,
     authz: Authz,
@@ -1032,7 +1096,7 @@ export class PlansService implements OnModuleInit {
     const req = await this.approvals.requestCore(tx, {
       auth: c.auth,
       entityKey: 'plan',
-      record: this.asRecord(plan),
+      record: await this.asRecord(tx, plan),
       workflowKey: PLAN_WORKFLOW_KEY,
       workflowVersion: plan.workflowVersion,
       transition: spec.transitions.find((t) => t.action === 'submit' && t.to === plan.status) ?? approve,
@@ -1051,7 +1115,18 @@ export class PlansService implements OnModuleInit {
   }
 
   /** The plan as the approval engine sees a record (rule conditions read kind / counts / owner). */
-  private asRecord(plan: PlanWithPeriod) {
+  /**
+   * Record the approval engine snapshots for a plan (§11.9): owner name, item / visit counts and visits per day — what
+   * the approver's inbox (web + phone) shows without opening the plan.
+   */
+  private async asRecord(tx: Tx, plan: PlanWithPeriod) {
+    const owner = plan.ownerUserId
+      ? await tx.user.findUnique({ where: { id: plan.ownerUserId }, select: { name: true } })
+      : null;
+    const days = await tx.$queryRaw<{ date: Date | null; items: number; visits: number }[]>`
+      SELECT date, count(*)::int AS items, count(*) FILTER (WHERE item_type = 'VISIT')::int AS visits FROM plan_items
+       WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL AND state = ANY(${LIVE_ITEM_STATES}::text[])
+       GROUP BY date ORDER BY date NULLS FIRST`;
     return {
       id: plan.id,
       version: plan.version - 1,
@@ -1062,7 +1137,11 @@ export class PlansService implements OnModuleInit {
         periodStart: dateToDay(plan.period.startDate),
         periodEnd: dateToDay(plan.period.endDate),
         ownerUserId: plan.ownerUserId,
+        ownerName: owner?.name ?? null,
         nodeId: plan.nodeId,
+        itemCount: days.reduce((a, d) => a + d.items, 0),
+        visitCount: days.reduce((a, d) => a + d.visits, 0),
+        days: days.filter((d) => d.date && d.visits).map((d) => ({ date: dateToDay(d.date!), count: d.visits })),
       },
       ownerUserId: plan.ownerUserId,
       nodeId: plan.nodeId,

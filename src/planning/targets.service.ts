@@ -30,7 +30,7 @@ import { periodBounds, periodLabel, type PeriodKind } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { masterValues } from './planning-masters.js';
-import { PlanningMaintenanceJob } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
 import {
   inForce,
@@ -77,7 +77,13 @@ export class TargetsService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.job.addStep({ key: 'kpi', run: async (tx, _t, day) => ({ kpiSubjects: await this.recomputeIn(tx, day) }) });
+    this.job.addStep({
+      key: 'kpi',
+      order: STEP_ORDER.kpi,
+      // KPI snapshots need both planning and targets (SEC8-L5)
+      modules: ['beat_planning', 'targets'],
+      run: async (tx, _t, day) => ({ kpiSubjects: await this.recomputeIn(tx, day) }),
+    });
     this.approvals.registerCore('target', {
       decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
     });
@@ -294,15 +300,129 @@ export class TargetsService implements OnModuleInit {
     const types = await this.types(tx);
     const type = this.typeOf(types, t.typeCode);
     const defs = await this.kpi.definitions(tx);
+    const share = await this.shareOf(tx, c, t, type);
     const ach = await this.achievementFor(
       tx,
-      { kind: 'NODE', id: t.nodeId },
+      { kind: 'NODE', id: share?.nodeId ?? t.nodeId },
       t.period,
-      [{ typeCode: t.typeCode, value: num(t.value) }],
+      [{ typeCode: t.typeCode, value: share ? share.value : num(t.value) }],
       types,
       defs,
     );
-    return { ...row!, allocations: await this.allocationViews(tx, c, t, type), achievement: ach.items[0]! };
+    const allocations = await this.allocationViews(tx, c, t, type);
+    return {
+      ...this.asShare(row!, share),
+      allocations,
+      myShare: share,
+      allocatable: await this.allocatableOf(tx, c, share?.nodeId ?? t.nodeId, share?.allocationId ?? null, allocations),
+      achievement: ach.items[0]!,
+    };
+  }
+
+  /**
+   * UI review H2 (§11.9): a caller below the target's node sees the target anchored on their own share — the
+   * allocation to their reporting node — never the parent / root values. null = the caller sees the whole target
+   * (organization scope, or placed on the target's node).
+   */
+  private async shareOf(tx: Tx, c: PlanCtx, t: Target, type: TypeInfo) {
+    if (c.visible.scope === 'ORG') return null;
+    const mine = await tx.$queryRaw<{ node_id: string }[]>`
+      SELECT a.node_id::text FROM node_user_assignments a
+       WHERE a.user_id = ${c.actorId}::uuid AND a.tree_key = ${REPORTING_TREE}
+         AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+         AND a.effective_from <= ${c.today}::date AND (a.effective_to IS NULL OR a.effective_to >= ${c.today}::date)`;
+    const nodes = mine.map((m) => m.node_id);
+    if (nodes.includes(t.nodeId)) return null;
+    const [a] = await tx.$queryRaw<{ id: string; node_id: string; value: Prisma.Decimal; name: string }[]>`
+      SELECT x.id::text, x.node_id::text, x.value, n.name FROM target_allocations x
+        JOIN hierarchy_nodes n ON n.id = x.node_id
+        LEFT JOIN hierarchy_closure hc ON hc.descendant_id = x.node_id AND hc.ancestor_id = ${t.nodeId}::uuid
+       WHERE x.target_id = ${t.id}::uuid AND x.deleted_at IS NULL AND x.node_id = ANY(${nodes}::uuid[])
+       ORDER BY hc.depth NULLS LAST, x.created_at LIMIT 1`;
+    if (!a)
+      return { allocationId: null, nodeId: nodes[0] ?? t.nodeId, nodeName: null, value: 0, allocated: 0, remaining: 0 };
+    const [k] = await tx.$queryRaw<{ s: Prisma.Decimal | null }[]>`
+      SELECT sum(value) AS s FROM target_allocations WHERE parent_allocation_id = ${a.id}::uuid AND deleted_at IS NULL`;
+    const value = num(a.value);
+    const allocated = num(k?.s ?? 0);
+    return {
+      allocationId: a.id,
+      nodeId: a.node_id,
+      nodeName: a.name,
+      value,
+      allocated,
+      remaining: type.aggregation === 'SUM' ? Math.round((value - allocated) * 100) / 100 : 0,
+    };
+  }
+
+  private asShare<R extends { value: number; allocated: number; remaining: number | null }>(
+    row: R,
+    share: { value: number; allocated: number; remaining: number } | null,
+  ): R & { viewerScope: 'TARGET' | 'SHARE' } {
+    if (!share) return { ...row, viewerScope: 'TARGET' };
+    return {
+      ...row,
+      value: share.value,
+      allocated: share.allocated,
+      remaining: row.remaining == null ? null : share.remaining,
+      viewerScope: 'SHARE',
+    };
+  }
+
+  /** Child nodes and people directly on `nodeId` (in my scope) the share can be split to, with what they hold now. */
+  private async allocatableOf(
+    tx: Tx,
+    c: PlanCtx,
+    nodeId: string,
+    parentAllocationId: string | null,
+    allocations: {
+      id: string;
+      parentAllocationId: string | null;
+      nodeId: string | null;
+      userId: string | null;
+      value: number;
+    }[],
+  ) {
+    const kids = allocations.filter((a) => a.parentAllocationId === parentAllocationId);
+    const nodes = await tx.$queryRaw<{ id: string; name: string; level: string | null }[]>`
+      SELECT n.id::text, n.name, l.key AS level FROM hierarchy_nodes n LEFT JOIN hierarchy_levels l ON l.id = n.level_id
+       WHERE n.parent_id = ${nodeId}::uuid AND n.deleted_at IS NULL
+         AND ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`n.id`)}
+       ORDER BY n.name`;
+    const people = await tx.$queryRaw<{ id: string; name: string }[]>`
+      SELECT u.id::text, u.full_name AS name FROM node_user_assignments a JOIN users u ON u.id = a.user_id
+       WHERE a.node_id = ${nodeId}::uuid AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+         AND u.status = 'ACTIVE' AND u.id <> ${c.actorId}::uuid
+         AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+         AND a.effective_from <= ${c.today}::date AND (a.effective_to IS NULL OR a.effective_to >= ${c.today}::date)
+         AND ${this.store.scope.sql(c.visible, Prisma.sql`u.id`)}
+       ORDER BY u.full_name`;
+    return [
+      ...nodes.map((n) => {
+        const a = kids.find((k) => k.nodeId === n.id);
+        return {
+          kind: 'NODE' as const,
+          nodeId: n.id,
+          userId: null,
+          name: n.name,
+          levelKey: n.level,
+          allocationId: a?.id ?? null,
+          value: a?.value ?? null,
+        };
+      }),
+      ...people.map((p) => {
+        const a = kids.find((k) => k.userId === p.id);
+        return {
+          kind: 'USER' as const,
+          nodeId: null,
+          userId: p.id,
+          name: p.name,
+          levelKey: null,
+          allocationId: a?.id ?? null,
+          value: a?.value ?? null,
+        };
+      }),
+    ];
   }
 
   // ───────────────────────────── reads ─────────────────────────────
@@ -329,13 +449,17 @@ export class TargetsService implements OnModuleInit {
       });
       const pm = new Map(periods.map((p) => [p.id, p]));
       const by = new Map(list.map((t) => [t.id, { ...t, period: pm.get(t.periodId)! }]));
-      return {
-        items: await this.rows(
-          tx,
-          ids.map((r) => by.get(r.id)!),
-        ),
-        total: Number(n?.n ?? 0),
-      };
+      const rows = await this.rows(
+        tx,
+        ids.map((r) => by.get(r.id)!),
+      );
+      const types = await this.types(tx);
+      const items = [];
+      for (const [i, r] of rows.entries()) {
+        const t = by.get(ids[i]!.id)!;
+        items.push(this.asShare(r, await this.shareOf(tx, c, t, this.typeOf(types, t.typeCode))));
+      }
+      return { items, total: Number(n?.n ?? 0) };
     });
   }
 
@@ -350,11 +474,21 @@ export class TargetsService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetView);
       const t = await this.load(tx, c, id);
-      const rows = await tx.targetHistory.findMany({
-        where: { targetId: t.id },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: 500,
-      });
+      // SEC8-L2: below the target's node, only history of the target itself (status) and of allocations I can see
+      const share = await this.shareOf(tx, c, t, this.typeOf(await this.types(tx), t.typeCode));
+      const visibleAllocs = share
+        ? (await this.allocationViews(tx, c, t, this.typeOf(await this.types(tx), t.typeCode))).map((a) => a.id)
+        : null;
+      const rows = (
+        await tx.targetHistory.findMany({
+          where: { targetId: t.id },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 500,
+        })
+      ).filter(
+        (r) =>
+          !visibleAllocs || (r.allocationId ? visibleAllocs.includes(r.allocationId) : !/VALUE|ALLOCAT/.test(r.action)),
+      );
       const users = await tx.user.findMany({
         where: { id: { in: rows.map((r) => r.actorUserId).filter((x): x is string => !!x) } },
         select: { id: true, name: true },
@@ -756,7 +890,13 @@ export class TargetsService implements OnModuleInit {
     const t = await tx.target.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
     if (!t) return;
     const wf = await targetWorkflow(tx, t.workflowVersion);
-    const ok = outcome === 'APPROVED';
+    // L9: re-checked when the decision lands — the node must still exist; shares of people no longer active are
+    // reported with the decision (they stay visible for re-allocation)
+    const node = await tx.hierarchyNode.findFirst({ where: { id: t.nodeId, deletedAt: null }, select: { id: true } });
+    const inactive = await tx.$queryRaw<{ user_id: string }[]>`
+      SELECT x.user_id::text FROM target_allocations x JOIN users u ON u.id = x.user_id
+       WHERE x.target_id = ${t.id}::uuid AND x.deleted_at IS NULL AND u.status <> 'ACTIVE'`;
+    const ok = outcome === 'APPROVED' && !!node;
     const move = transitionOf(wf, t.status, ok ? 'approve' : 'reject');
     if (!move) return;
     const saved = await tx.target.update({
@@ -775,7 +915,12 @@ export class TargetsService implements OnModuleInit {
       saved,
       ok ? 'PUBLISHED' : 'PUBLISH_REJECTED',
       { status: t.status },
-      { status: saved.status, outcome },
+      {
+        status: saved.status,
+        outcome,
+        ...(outcome === 'APPROVED' && !node ? { blocked: 'NODE_REMOVED' } : {}),
+        ...(inactive.length ? { inactiveUserIds: inactive.map((r) => r.user_id) } : {}),
+      },
       comment,
     );
   }

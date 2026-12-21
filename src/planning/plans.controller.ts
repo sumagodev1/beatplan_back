@@ -16,6 +16,7 @@ import {
   WorkPlanCreateRequest,
   PlanItemsAddRequest,
   PlanItemsRemoveRequest,
+  PlanEditRequest,
   PlanItemsUpdateRequest,
   PlansQuery,
   PlanSequenceRequest,
@@ -100,6 +101,16 @@ export class PlansController {
     return this.s.create(auth, authzOf(req), parseOrThrow(WorkPlanCreateRequest, body));
   }
 
+  @Get('states')
+  @RequirePermissions(PERM.planView)
+  @ApiOperation({
+    summary: 'States of the published plan workflow (filters / chips): code, labels, category, initial, terminal',
+  })
+  @ApiEnvelope('PlanStateList')
+  states(@Auth() auth: AuthContext) {
+    return this.s.states(auth);
+  }
+
   @Get(':id')
   @RequirePermissions(PERM.planView)
   @ApiOperation({ summary: 'Plan with items, available actions, change requests and versions' })
@@ -144,6 +155,19 @@ export class PlansController {
   @ApiEnvelope('WorkPlanDetail')
   removeItems(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     return this.s.removeItems(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanItemsRemoveRequest, body));
+  }
+
+  @Post(':id/edit')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.planEdit)
+  @ApiOperation({
+    summary: 'One all-or-nothing edit of a draft plan: remove, update, add, sequence; one version + reason (§11.9)',
+  })
+  @ApiZodBody('PlanEditRequest')
+  @ApiEnvelope('WorkPlanDetail')
+  edit(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.s.edit(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanEditRequest, body));
   }
 
   @Put(':id/sequence')

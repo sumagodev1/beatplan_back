@@ -194,24 +194,29 @@ export function customerActiveSql(alias: Prisma.Sql): Prisma.Sql {
  * SQL "beat `beatCol` is assigned to the user on `day`" — directly or through a team membership running that day
  * (cancelled windows, effective_to = effective_from − 1, never count). One rule for generation, checks and candidates.
  */
-export function userOnBeatSql(beatCol: Prisma.Sql, userId: string, day: IsoDay | Prisma.Sql): Prisma.Sql {
+export function userOnBeatSql(beatCol: Prisma.Sql, userId: string | Prisma.Sql, day: IsoDay | Prisma.Sql): Prisma.Sql {
   const d = typeof day === 'string' ? Prisma.sql`${day}::date` : day;
+  const u = typeof userId === 'string' ? Prisma.sql`${userId}::uuid` : userId;
   return Prisma.sql`EXISTS (
     SELECT 1 FROM beat_assignments ba
      WHERE ba.beat_id = ${beatCol}
        AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1
        AND ba.effective_from <= ${d} AND (ba.effective_to IS NULL OR ba.effective_to >= ${d})
-       AND (ba.user_id = ${userId}::uuid
+       AND (ba.user_id = ${u}
             OR (ba.kind = 'TEAM' AND EXISTS (
                   SELECT 1 FROM team_memberships tm
-                   WHERE tm.team_id = ba.team_id AND tm.user_id = ${userId}::uuid
+                   WHERE tm.team_id = ba.team_id AND tm.user_id = ${u}
                      AND tm.effective_to IS DISTINCT FROM tm.effective_from - 1
                      AND tm.effective_from <= ${d}
                      AND (tm.effective_to IS NULL OR tm.effective_to >= ${d})))))`;
 }
 
 /** SQL "customer `customerCol` is on one of the user's active beats on `day`". */
-export function onUsersBeatSql(customerCol: Prisma.Sql, userId: string, day: IsoDay | Prisma.Sql): Prisma.Sql {
+export function onUsersBeatSql(
+  customerCol: Prisma.Sql,
+  userId: string | Prisma.Sql,
+  day: IsoDay | Prisma.Sql,
+): Prisma.Sql {
   return Prisma.sql`EXISTS (
     SELECT 1 FROM beat_customers bc
       JOIN beats b ON b.id = bc.beat_id AND b.deleted_at IS NULL AND b.active
