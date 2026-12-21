@@ -56,22 +56,35 @@ const BEAT_PLAN: WorkflowDefinition = {
   ],
 };
 
+/**
+ * Task workflow v2 (PHASE9_CONTRACT §7): accept / start / submit by the assignee (task.record.execute), close / return
+ * by a supervisor in scope (task.record.close), cancel by the creator or scope (task.record.create). Data, not code.
+ */
+const EXEC = { permissions: ['task.record.execute'] };
 const TASK: WorkflowDefinition = {
   states: [
     st('OPEN', 'OPEN', L('Open', 'खुला', 'उघडे'), { initial: true }),
-    st('ACCEPTED', 'IN_PROGRESS', L('Accepted', 'स्वीकार किया', 'स्वीकारले')),
+    st('ACCEPTED', 'OPEN', L('Accepted', 'स्वीकार किया', 'स्वीकारले')),
     st('IN_PROGRESS', 'IN_PROGRESS', L('In progress', 'जारी', 'सुरू आहे')),
     st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
-    st('RETURNED', 'IN_PROGRESS', L('Returned', 'लौटाया', 'परत केले')),
     st('CLOSED', 'DONE', L('Closed', 'बंद', 'बंद'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
   ],
   transitions: [
-    tr('OPEN', 'accept', 'ACCEPTED', L('Accept', 'स्वीकार करें', 'स्वीकारा')),
-    tr('ACCEPTED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा')),
-    tr('IN_PROGRESS', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), { evidence: { comment: true } }),
-    tr('SUBMITTED', 'close', 'CLOSED', L('Close', 'बंद करें', 'बंद करा')),
-    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
-    tr('RETURNED', 'resume', 'IN_PROGRESS', L('Resume', 'फिर शुरू करें', 'पुन्हा सुरू करा')),
+    tr('OPEN', 'accept', 'ACCEPTED', L('Accept', 'स्वीकार करें', 'स्वीकारा'), EXEC),
+    tr('ACCEPTED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा'), EXEC),
+    tr('IN_PROGRESS', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), { ...EXEC, evidence: {} }),
+    tr('SUBMITTED', 'close', 'CLOSED', L('Close', 'बंद करें', 'बंद करा'), { permissions: ['task.record.close'] }),
+    tr('SUBMITTED', 'return', 'IN_PROGRESS', L('Return', 'लौटाएँ', 'परत करा'), {
+      permissions: ['task.record.close'],
+      reasonRequired: true,
+    }),
+    ...['OPEN', 'ACCEPTED', 'IN_PROGRESS'].map((from) =>
+      tr(from, 'cancel', 'CANCELLED', L('Cancel', 'रद्द करें', 'रद्द करा'), {
+        permissions: ['task.record.create'],
+        reasonRequired: true,
+      }),
+    ),
   ],
 };
 

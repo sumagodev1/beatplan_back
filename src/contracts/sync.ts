@@ -1,7 +1,14 @@
 import { z } from 'zod';
 
 export const SYNC_MAX_OPERATIONS = 100;
-export const SYNC_ENTITIES = ['customer', 'visit', 'attendance', 'attendance_correction', 'leave_request'] as const;
+export const SYNC_ENTITIES = [
+  'customer',
+  'visit',
+  'attendance',
+  'attendance_correction',
+  'leave_request',
+  'task',
+] as const;
 export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
 export const SYNC_RESULT_STATUSES = [
   'ACCEPTED',
@@ -20,6 +27,7 @@ export const PULL_DATASETS = [
   'beats',
   'plans',
   'leave',
+  'tasks',
 ] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);

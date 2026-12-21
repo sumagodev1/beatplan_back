@@ -57,6 +57,7 @@ import { AttendanceModule } from './attendance/attendance.module.js';
 import { LeaveModule } from './leave/leave.module.js';
 import { TrackingModule } from './tracking/tracking.module.js';
 import { VisitsModule } from './visits/visits.module.js';
+import { TasksModule } from './tasks/tasks.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -88,6 +89,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     LeaveModule,
     TrackingModule,
     VisitsModule,
+    TasksModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

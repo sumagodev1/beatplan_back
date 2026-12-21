@@ -145,6 +145,8 @@ export const GATE = {
   attendanceCorrection: 'mobile.attendance.correction',
   leave: 'mobile.leave',
   tracking: 'mobile.tracking',
+  tasks: 'mobile.tasks',
+  taskExecute: 'mobile.task.execute',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -189,6 +191,7 @@ export const SYNC_PUSH_GATES: Record<SyncEntity, Record<string, GateKey>> = {
     ACTION: GATE.attendanceCorrection,
   },
   leave_request: { CREATE: GATE.leave, UPDATE: GATE.leave, DELETE: GATE.leave, ACTION: GATE.leave },
+  task: { CREATE: GATE.taskExecute, UPDATE: GATE.taskExecute, DELETE: GATE.taskExecute, ACTION: GATE.taskExecute },
 };
 /** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */
 export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
@@ -198,6 +201,7 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   beats: GATE.beats,
   plans: GATE.plans,
   leave: GATE.leave,
+  tasks: GATE.tasks,
 };
 
 /**

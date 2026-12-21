@@ -10,6 +10,7 @@ export const SYNC_ENTITY_MODULE: Record<SyncEntity, string> = {
   attendance: 'attendance',
   attendance_correction: 'attendance',
   leave_request: 'attendance',
+  task: 'tasks',
 };
 
 /**
@@ -28,6 +29,7 @@ export const PULL_DATASET_MODULE: Record<PullDataset, string | null> = {
   beats: 'beat_planning',
   plans: 'beat_planning',
   leave: 'attendance',
+  tasks: 'tasks',
 };
 
 /**

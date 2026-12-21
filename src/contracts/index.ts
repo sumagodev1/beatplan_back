@@ -30,3 +30,4 @@ export * from './attendance.js';
 export * from './leave.js';
 export * from './tracking.js';
 export * from './visits.js';
+export * from './tasks.js';

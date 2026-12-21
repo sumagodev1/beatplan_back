@@ -4090,3 +4090,70 @@ model VisitParticipant {
   @@index([tenantId, userId, joinedAt])
   @@map("visit_participants")
 }
+
+// ───────────────────────────── Phase 9 module 7: tasks (PHASE9_CONTRACT §7) ─────────────────────────────
+
+/// One row per assignee; a batch (a team / several people) shares batch_id. Workflow "task" (data).
+model Task {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  batchId           String    @map("batch_id") @db.Uuid
+  title             String
+  description       String?
+  /// master task_category (metadata.evidence { photo, gps, comment?, minPhotos? })
+  categoryCode      String    @map("category_code")
+  /// master priority
+  priorityCode      String?   @map("priority_code")
+  dueAt             DateTime  @map("due_at") @db.Timestamptz(3)
+  assigneeUserId    String    @map("assignee_user_id") @db.Uuid
+  assignedByUserId  String?   @map("assigned_by_user_id") @db.Uuid
+  /// team lead the task was created for (members resolved at creation)
+  teamId            String?   @map("team_id") @db.Uuid
+  customerId        String?   @map("customer_id") @db.Uuid
+  visitId           String?   @map("visit_id") @db.Uuid
+  planItemId        String?   @map("plan_item_id") @db.Uuid
+  territoryNodeId   String?   @map("territory_node_id") @db.Uuid
+  status            String
+  workflowVersion   Int       @default(1) @map("workflow_version")
+  customData        Json      @default("{}") @map("custom_data")
+  progressNote      String?   @map("progress_note")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  overdueAt         DateTime? @map("overdue_at") @db.Timestamptz(3)
+  overdueNotifiedAt DateTime? @map("overdue_notified_at") @db.Timestamptz(3)
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, assigneeUserId, status])
+  @@index([tenantId, assignedByUserId, createdAt])
+  @@index([tenantId, batchId])
+  @@index([tenantId, customerId])
+  @@map("tasks")
+}
+
+/// Append-only task trail.
+model TaskHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  taskId      String   @map("task_id") @db.Uuid
+  /// CREATED | TRANSITION | COMMENT | REASSIGNED | UPDATED | PROGRESS | OVERDUE
+  kind        String
+  action      String?
+  fromState   String?  @map("from_state")
+  toState     String?  @map("to_state")
+  comment     String?
+  evidence    Json     @default("{}")
+  data        Json     @default("{}")
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  /// WEB | SYNC | JOB | SYSTEM
+  source      String   @default("WEB")
+  operationId String?  @map("operation_id") @db.Uuid
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, taskId, at])
+  @@map("task_history")
+}

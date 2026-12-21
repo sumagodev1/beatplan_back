@@ -684,9 +684,44 @@ export class CustomersService implements OnModuleInit {
         })),
         notes,
         timeline,
+        tasks: await this.tasksOf(tx, auth, authz, id),
         modules: { orders: false, collections: false },
       };
     });
+  }
+
+  private async tasksOf(tx: Tx, auth: AuthContext, authz: EffectiveAuthz, customerId: string) {
+    const keys = [PERM.taskView, PERM.taskCreate, PERM.taskClose, PERM.taskExecute];
+    if (!keys.some((k) => authz.permissions.has(k))) return [];
+    const v = this.scope.visible(auth, PERM.taskView);
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        title: string;
+        status: string;
+        category_code: string;
+        due_at: Date;
+        overdue: boolean;
+        assignee_user_id: string;
+        name: string | null;
+      }[]
+    >`SELECT t.id::text, t.title, t.status, t.category_code, t.due_at, (t.overdue_at IS NOT NULL) AS overdue,
+             t.assignee_user_id::text, u.full_name AS name
+        FROM tasks t LEFT JOIN users u ON u.id = t.assignee_user_id
+       WHERE t.customer_id = ${customerId}::uuid AND t.deleted_at IS NULL
+         AND (t.assignee_user_id = ${auth.userId}::uuid OR t.assigned_by_user_id = ${auth.userId}::uuid
+              OR ${this.scope.sql(v, Prisma.sql`t.assignee_user_id`)})
+       ORDER BY t.due_at DESC, t.id LIMIT 20`;
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      status: r.status,
+      categoryCode: r.category_code,
+      dueAt: r.due_at.toISOString(),
+      overdue: r.overdue,
+      assigneeId: r.assignee_user_id,
+      assigneeName: r.name,
+    }));
   }
 
   // ───────────────────────────── duplicates ─────────────────────────────

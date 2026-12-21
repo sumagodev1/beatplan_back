@@ -1406,6 +1406,16 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     anyOf: ['att.record.mark'],
     description: 'GPS tracking: config, consent, sample batches (only inside the work window)',
   },
+  {
+    key: 'mobile.tasks',
+    anyOf: ['task.record.view', 'task.record.execute'],
+    description: 'Tasks assigned to me (pull dataset tasks)',
+  },
+  {
+    key: 'mobile.task.execute',
+    anyOf: ['task.record.execute'],
+    description: 'Accept / start / submit my tasks, progress notes (sync entity task)',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {

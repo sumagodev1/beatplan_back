@@ -1827,6 +1827,13 @@
     "mobile.tracking": [
       "att.record.mark"
     ],
+    "mobile.tasks": [
+      "task.record.view",
+      "task.record.execute"
+    ],
+    "mobile.task.execute": [
+      "task.record.execute"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -1856,7 +1863,11 @@
     "leave_request/CREATE": "mobile.leave",
     "leave_request/UPDATE": "mobile.leave",
     "leave_request/DELETE": "mobile.leave",
-    "leave_request/ACTION": "mobile.leave"
+    "leave_request/ACTION": "mobile.leave",
+    "task/CREATE": "mobile.task.execute",
+    "task/UPDATE": "mobile.task.execute",
+    "task/DELETE": "mobile.task.execute",
+    "task/ACTION": "mobile.task.execute"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
@@ -1864,7 +1875,8 @@
     "attendance": "mobile.attendance",
     "beats": "mobile.beats",
     "plans": "mobile.plans",
-    "leave": "mobile.leave"
+    "leave": "mobile.leave",
+    "tasks": "mobile.tasks"
   },
   "surfaces": [
     {

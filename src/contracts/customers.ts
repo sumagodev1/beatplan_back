@@ -380,6 +380,22 @@ export const Customer360 = z
         detail: z.string().nullable(),
       }),
     ),
+    /**
+     * The customer's tasks the caller may see (task.record.view scope, or assigned to / created by the caller), newest
+     * due first (20). Empty without a task permission (PHASE9_CONTRACT §7).
+     */
+    tasks: z.array(
+      z.object({
+        id: z.uuid(),
+        title: z.string(),
+        status: z.string(),
+        categoryCode: z.string(),
+        dueAt: z.string(),
+        overdue: z.boolean(),
+        assigneeId: z.uuid(),
+        assigneeName: z.string().nullable(),
+      }),
+    ),
     /** Orders / collections arrive with their module (Phase 13) */
     modules: z.object({ orders: z.boolean(), collections: z.boolean() }),
   })

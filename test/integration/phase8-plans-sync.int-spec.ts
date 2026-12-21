@@ -204,6 +204,19 @@ describeDb('Phase 8 module 7 — plans sync dataset, restructure moves planning 
       allocations: [{ nodeId: nodes.team, value: 30 }],
     }).expect(200);
 
+    // Phase 9 (§7): an open task tied to the removed node moves with it
+    const task = await h.owner.task.create({
+      data: {
+        tenantId: A.tenantId,
+        batchId: randomUUID(),
+        title: 'Node task',
+        categoryCode: 'SURVEY',
+        dueAt: new Date(Date.now() + 86_400_000),
+        assigneeUserId: A.userId,
+        territoryNodeId: nodes.team,
+        status: 'OPEN',
+      },
+    });
     const levels = (await get('/admin/hierarchy/trees/ORG_REPORTING/levels').expect(200)).body.data as {
       id: string;
       key: string;
@@ -215,7 +228,7 @@ describeDb('Phase 8 module 7 — plans sync dataset, restructure moves planning 
     const warn = (pv.impact.warnings as { code: string; params: Record<string, unknown> }[]).find((w) =>
       w.code.startsWith('PLANNING_WORK'),
     );
-    expect(warn).toMatchObject({ code: 'PLANNING_WORK_KEPT', params: { plans: 1, targets: 1, kept: 1 } });
+    expect(warn).toMatchObject({ code: 'PLANNING_WORK_KEPT', params: { plans: 1, targets: 1, tasks: 1, kept: 1 } });
     // preview changed nothing
     expect((await h.owner.plan.findUniqueOrThrow({ where: { id: month.id } })).nodeId).toBe(nodes.team);
     await send('post', '/admin/hierarchy/trees/ORG_REPORTING/restructure/apply', {
@@ -230,5 +243,7 @@ describeDb('Phase 8 module 7 — plans sync dataset, restructure moves planning 
     expect(pver).toHaveLength(1);
     const share = await h.owner.targetAllocation.findFirstOrThrow({ where: { targetId: mgrTarget.id } });
     expect(share.nodeId).toBe(nodes.team); // kept for the manager to re-allocate
+    expect((await h.owner.task.findUniqueOrThrow({ where: { id: task.id } })).territoryNodeId).toBe(nodes.mgr);
+    expect(await h.owner.taskHistory.count({ where: { taskId: task.id, kind: 'UPDATED' } })).toBe(1);
   });
 });

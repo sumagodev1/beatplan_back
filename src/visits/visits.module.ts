@@ -5,6 +5,7 @@ import { EntitiesModule } from '../entities/entities.module.js';
 import { FilesModule } from '../files/files.module.js';
 import { FormsModule } from '../forms/forms.module.js';
 import { PlanningModule } from '../planning/planning.module.js';
+import { TasksModule } from '../tasks/tasks.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { VisitExecutionService } from './visit-execution.service.js';
 import { VisitsAdminController } from './visits.controller.js';
@@ -19,6 +20,7 @@ import { VisitsAdminService } from './visits-admin.service.js';
     FilesModule,
     FormsModule,
     PlanningModule,
+    TasksModule,
     TrackingModule,
   ],
   controllers: [VisitsAdminController],

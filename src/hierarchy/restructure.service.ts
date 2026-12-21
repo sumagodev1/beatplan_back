@@ -864,12 +864,12 @@ export class RestructureService {
         }
         // Phase 8: node-level month plans, targets and target shares of removed nodes follow the open-items rule (PARENT).
         const planning = await movePlanningWork(tx, auth, [...removed], (id) => parentOf.get(id) ?? null, req.reason);
-        if (planning.plans || planning.targets || planning.kept)
+        if (planning.plans || planning.targets || planning.tasks || planning.kept)
           impact.warnings.push({
             code: planning.kept ? 'PLANNING_WORK_KEPT' : 'PLANNING_WORK_MOVED',
             message: planning.kept
               ? 'Some plans or targets of the removed nodes could not move (the parent already has them): re-allocate them'
-              : 'Plans and targets of the removed nodes move to the parent node',
+              : 'Plans, targets and open tasks of the removed nodes move to the parent node',
             params: { openItems: 'PARENT', ...planning },
           });
         await tx.$executeRaw`
@@ -1005,9 +1005,9 @@ async function movePlanningWork(
   nodeIds: string[],
   target: (nodeId: string) => string | null,
   reason: string,
-): Promise<{ plans: number; targets: number; kept: number }> {
+): Promise<{ plans: number; targets: number; tasks: number; kept: number }> {
   const pairs = nodeIds.map((id) => [id, target(id)] as const).filter((p): p is readonly [string, string] => !!p[1]);
-  if (!nodeIds.length) return { plans: 0, targets: 0, kept: 0 };
+  if (!nodeIds.length) return { plans: 0, targets: 0, tasks: 0, kept: 0 };
   const olds = pairs.map((p) => p[0]);
   const neus = pairs.map((p) => p[1]);
   const plans = await tx.$queryRaw<{ id: string; version: number; status: string; old: string; neu: string }[]>`
@@ -1045,5 +1045,19 @@ async function movePlanningWork(
     SELECT ((SELECT count(*) FROM targets WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL)
           + (SELECT count(*) FROM target_allocations WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL)
           + (SELECT count(*) FROM plans WHERE node_id = ANY(${nodeIds}::uuid[]) AND deleted_at IS NULL))::int AS n`;
-  return { plans: plans.length, targets: targets.length, kept: left?.n ?? 0 };
+  // Phase 9 (§7): open tasks tied to a removed territory node move with the open-items rule (history kept)
+  const tasks = await tx.$queryRaw<{ id: string; old: string; neu: string | null }[]>`
+    UPDATE tasks t SET territory_node_id = m.neu, version = t.version + 1, updated_at = now()
+      FROM unnest(${nodeIds}::uuid[], ${nodeIds.map((id) => target(id))}::uuid[]) AS m(old, neu)
+     WHERE t.territory_node_id = m.old AND t.closed_at IS NULL AND t.deleted_at IS NULL
+    RETURNING t.id::text, m.old::text, m.neu::text`;
+  if (tasks.length)
+    await tx.$executeRaw`
+      INSERT INTO task_history (id, tenant_id, task_id, kind, data, actor_user_id, source, comment)
+      SELECT gen_random_uuid(), ${auth.tenantId}::uuid, m.id, 'UPDATED',
+             jsonb_build_object('territoryNodeId', jsonb_build_object('from', m.old, 'to', m.neu), 'restructure', true),
+             ${auth.userId}::uuid, 'SYSTEM', ${reason}
+        FROM unnest(${tasks.map((x) => x.id)}::uuid[], ${tasks.map((x) => x.old)}::text[], ${tasks.map((x) => x.neu)}::text[])
+          AS m(id, old, neu)`;
+  return { plans: plans.length, targets: targets.length, tasks: tasks.length, kept: left?.n ?? 0 };
 }

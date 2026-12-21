@@ -332,14 +332,23 @@ export class VisitsAdminService {
           })
         : [];
       const ps = new Map(placed.map((p) => [p.id, p.state]));
-      const taskFollowUps = events
+      const taskIds = events
         .filter((e) => e.kind === 'FOLLOW_UP_CREATED' && obj(e.data).kind === 'TASK')
-        .map((e) => ({
-          kind: 'TASK' as const,
-          id: (obj(e.data).taskId as string | null) ?? null,
-          date: typeof obj(e.data).date === 'string' ? (obj(e.data).date as string) : '',
-          status: null,
-        }));
+        .map((e) => obj(e.data))
+        .filter((d) => typeof d.taskId === 'string');
+      const taskRows = taskIds.length
+        ? await tx.task.findMany({
+            where: { id: { in: taskIds.map((d) => d.taskId as string) } },
+            select: { id: true, status: true },
+          })
+        : [];
+      const ts = new Map(taskRows.map((t) => [t.id, t.status]));
+      const taskFollowUps = taskIds.map((d) => ({
+        kind: 'TASK' as const,
+        id: d.taskId as string,
+        date: typeof d.date === 'string' ? d.date : '',
+        status: ts.get(d.taskId as string) ?? null,
+      }));
       let planItem: Out<typeof VisitDetail>['planItem'] = null;
       if (visit.planItemId) {
         const item = await tx.planItem.findUnique({ where: { id: visit.planItemId } });

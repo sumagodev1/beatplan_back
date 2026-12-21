@@ -4,7 +4,7 @@ import { AttendanceContext } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { dateToDay, todayIn } from '../common/dates.js';
+import { addDays, dateToDay, startOfDayIn, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { VisitActionPayload } from '../contracts/records.js';
@@ -25,6 +25,7 @@ import { blocked, reject } from '../sync/sync-outcome.js';
 import type { VisitPatch, VisitRow } from '../sync/sync.types.js';
 import type { VisitHookCtx, VisitRules, VisitTransitionRef } from '../sync/visit-hooks.js';
 import { VisitEventsHub } from '../sync/visit-events.js';
+import { TasksService } from '../tasks/tasks.service.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -65,6 +66,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     private readonly scope: ScopeService,
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
+    private readonly tasks: TasksService,
   ) {}
 
   onModuleInit(): void {
@@ -465,8 +467,18 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         issues: [{ path: 'payload.followUp.date', code: 'MIN', params: { min: today } }],
       });
     if (f.kind === 'TASK') {
-      // Tasks arrive with module 7 (§7); until then the follow-up is kept on the visit trail (nothing is lost).
-      await this.event(tx, c, v.id, 'FOLLOW_UP_CREATED', { data: { ...f, taskId: null } });
+      // a task for the visit owner, due at the end of that day in the organization's time zone
+      const tz = await this.ctx.tz(tx, c.tenantId);
+      const dueAt = new Date(startOfDayIn(addDays(f.date, 1), tz).getTime() - 60_000);
+      const t = await this.tasks.createFollowUp(tx, c.tenantId, c.actor.userId, {
+        userId: v.userId,
+        customerId: v.customerId,
+        visitId: v.id,
+        dueAt,
+        categoryCode: f.taskCategoryCode ?? null,
+        note: f.note ?? null,
+      });
+      await this.event(tx, c, v.id, 'FOLLOW_UP_CREATED', { data: { ...f, taskId: t.id } });
       return;
     }
     if (f.purposeCode && !(await this.masterMeta(tx, 'visit_purpose', f.purposeCode)))
