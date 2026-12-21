@@ -20,6 +20,7 @@ import {
   type PlanItem,
 } from '../generated/prisma/client.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { customerActiveSql } from '../beats/beat-records.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
@@ -27,9 +28,9 @@ import type { Candidate } from './generation-rules.js';
 import { periodBounds, periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
-import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import { capacityOf, escalateAfterOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob } from './planning-job.js';
-import { PlansService } from './plans.service.js';
+import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ActionInput = Omit<In<typeof ExceptionActionRequest>, 'version'>;
@@ -64,6 +65,11 @@ const notFound = () => new AppError('NOT_FOUND', 'Exception not found');
  * informational exception. Repeated carry-forward escalates at policy `planning.carryForwardEscalateAfter`.
  * Carry-forward goes through the approval engine when a rule on entity `carry_forward` matches.
  */
+/** Does `to` fall in a later week than `from`? */
+export function crossesWeek(from: IsoDay, to: IsoDay, weekStart: number): boolean {
+  return to > periodBounds('WEEK', from, weekStart).end;
+}
+
 @Injectable()
 export class ExceptionsService implements OnModuleInit {
   private readonly escalations: EscalationListener[] = [];
@@ -85,7 +91,7 @@ export class ExceptionsService implements OnModuleInit {
     this.hub.onTransition((tx, e) => this.visitTransitioned(tx, e));
     this.plans.setOriginProvider((tx, items) => this.origins(tx, items));
     this.generation.registerInputs((tx, owner, from, to) => this.pendingInputs(tx, owner, from, to));
-    this.generation.registerAfterGenerate((tx, planId) => this.linkInputs(tx, planId));
+    this.generation.registerAfterGenerate((tx, planId, links) => this.linkInputs(tx, planId, links));
     this.approvals.registerCore('carry_forward', {
       decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
     });
@@ -302,33 +308,64 @@ export class ExceptionsService implements OnModuleInit {
     actorId: string | null,
     shift: number,
     today: IsoDay,
-  ): Promise<number> {
-    // the target weeks must exist as periods (same weekday + shift, or today)
-    const targetDays = await tx.$queryRaw<{ d: Date }[]>`
-      SELECT DISTINCT GREATEST(e.date + ${shift}::int, ${today}::date) AS d FROM exception_events e
-       WHERE e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.plan_item_id IS NOT NULL
-         AND e.approval_request_id IS NULL AND e.date BETWEEN ${from}::date AND ${to}::date`;
-    if (!targetDays.length) return 0;
+  ): Promise<{ carried: number; kept: number; overCapacity: number; duplicates: number; visitsCancelled: number }> {
+    const none = { carried: 0, kept: 0, overCapacity: 0, duplicates: 0, visitsCancelled: 0 };
+    // open work of the week; inactive customers / employees keep their exception OPEN for a person to decide (H2)
+    const open = await tx.$queryRaw<{ id: string; user_id: string; d: Date; movable: boolean }[]>`
+      SELECT e.id::text, e.user_id::text, GREATEST(e.date + ${shift}::int, ${today}::date) AS d,
+             (u.status = 'ACTIVE' AND (c.id IS NULL OR (c.deleted_at IS NULL AND ${customerActiveSql(Prisma.sql`c`)}))) AS movable
+        FROM exception_events e JOIN users u ON u.id = e.user_id LEFT JOIN customers c ON c.id = e.customer_id
+       WHERE e.tenant_id = ${tenantId}::uuid AND e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE')
+         AND e.plan_item_id IS NOT NULL AND e.approval_request_id IS NULL
+         AND e.date BETWEEN ${from}::date AND ${to}::date`;
+    const movable = open.filter((o) => o.movable);
+    if (!movable.length) return { ...none, kept: open.length };
     const org = await this.plans.systemCtx(tx, tenantId, actorId);
-    for (const t of targetDays) await this.periods.ensure(tx, tenantId, 'WEEK', dateToDay(t.d), org.settings.weekStart);
+    // the new day = the employee's first working day on or after (same weekday + shift, not before today)
+    const newDate = new Map<string, IsoDay>();
+    const byUser = new Map<string, typeof movable>();
+    for (const o of movable) byUser.set(o.user_id, [...(byUser.get(o.user_id) ?? []), o]);
+    for (const [u, list] of byUser) {
+      const first = list.map((o) => dateToDay(o.d)).sort()[0]!;
+      const last = list
+        .map((o) => dateToDay(o.d))
+        .sort()
+        .pop()!;
+      const cal = await this.generation.calendarOf(tx, tenantId, u, first, addDays(last, 21));
+      const days = [...cal.working].sort();
+      for (const o of list) {
+        const d = dateToDay(o.d);
+        newDate.set(o.id, days.find((x) => x >= d) ?? d);
+      }
+    }
+    const ids = movable.map((o) => o.id);
+    const dates = ids.map((i) => newDate.get(i)!);
+    for (const d of new Set(dates)) await this.periods.ensure(tx, tenantId, 'WEEK', d, org.settings.weekStart);
     const remark = 'Week closure';
     const pol = await this.store.policyOf(tx, tenantId, null);
-    const limit = Number(pol.carryForwardEscalateAfter);
+    const limit = escalateAfterOf(pol);
     // One statement, driven by the week's open exceptions (rows with planner statistics) — never by rows written
     // earlier in this transaction: record ids and new item ids are generated up front, the new items go into the live
     // weekly plan of the target week (sequence appended per day; none → the record waits for that week's generation).
-    const [r] = await tx.$queryRaw<{ n: number; hot: string[] | null }[]>`
-      WITH ex AS (
+    const [r] = await tx.$queryRaw<
+      {
+        n: number;
+        hot: string[] | null;
+        new_items: string[] | null;
+        plans: string[] | null;
+        originals: string[] | null;
+      }[]
+    >`
+      WITH nd AS (SELECT * FROM unnest(${ids}::uuid[], ${dates}::date[]) AS nd(id, d)),
+      ex AS (
         SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code,
-               COALESCE(i.origin_item_id, i.id) AS root, p.period_id,
-               GREATEST(e.date + ${shift}::int, ${today}::date) AS new_date,
-               (SELECT pp.id FROM planning_periods pp WHERE pp.kind = 'WEEK'
-                   AND pp.start_date <= GREATEST(e.date + ${shift}::int, ${today}::date)
-                   AND pp.end_date >= GREATEST(e.date + ${shift}::int, ${today}::date) LIMIT 1) AS new_period_id,
+               COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date,
+               (SELECT pp.id FROM planning_periods pp WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK'
+                   AND pp.start_date <= nd.d AND pp.end_date >= nd.d LIMIT 1) AS new_period_id,
                i.beat_id, i.purpose, i.priority, i.time_from, i.time_to, i.expected_outcome
-          FROM exception_events e JOIN plan_items i ON i.id = e.plan_item_id JOIN plans p ON p.id = i.plan_id
-         WHERE e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.plan_item_id IS NOT NULL
-           AND e.approval_request_id IS NULL AND e.date BETWEEN ${from}::date AND ${to}::date
+          FROM exception_events e JOIN nd ON nd.id = e.id
+          JOIN plan_items i ON i.id = e.plan_item_id JOIN plans p ON p.id = i.plan_id
+         WHERE e.status = 'OPEN' AND e.approval_request_id IS NULL
          FOR UPDATE OF e),
       prior AS (
         SELECT r.origin_item_id, count(*) AS n, count(*) FILTER (WHERE r.decision = 'CARRY_FORWARD') AS cf
@@ -355,7 +392,7 @@ export class ExceptionsService implements OnModuleInit {
                ex.time_from, ex.time_to, ex.purpose, ex.priority, ex.expected_outcome, 'CARRY_FORWARD', ex.root,
                ${actorId}::uuid
           FROM tgt JOIN ex ON ex.id = tgt.ex_id
-        RETURNING id),
+        RETURNING id, plan_id),
       recs AS (
         INSERT INTO carry_forward_records (id, tenant_id, origin_item_id, from_item_id, to_item_id, exception_id, decision,
                                            customer_id, original_user_id, original_date, original_period_id, new_user_id,
@@ -391,11 +428,70 @@ export class ExceptionsService implements OnModuleInit {
       SELECT (SELECT count(*) FROM recs)::int AS n,
              (SELECT array_agg(ex.id::text) FROM ex LEFT JOIN prior ON prior.origin_item_id = ex.root
                WHERE ${limit}::int > 0 AND COALESCE(prior.cf, 0) + 1 >= ${limit}::int) AS hot,
-             (SELECT count(*) FROM newitems)::int AS ni, (SELECT count(*) FROM items)::int AS i,
+             (SELECT array_agg(id::text) FROM newitems) AS new_items,
+             (SELECT array_agg(DISTINCT plan_id::text) FROM newitems) AS plans,
+             (SELECT array_agg(plan_item_id::text) FROM ex) AS originals,
+             (SELECT count(*) FROM items)::int AS i,
              (SELECT count(*) FROM exu)::int AS e, (SELECT count(*) FROM acts)::int AS a,
              (SELECT count(*) FROM notes)::int AS o`;
     const n = r?.n ?? 0;
-    if (!n) return 0;
+    if (!n) return { ...none, kept: open.length - movable.length };
+    const newItems = r?.new_items ?? [];
+    const weekPlans = r?.plans ?? [];
+    // the moved work also reaches live daily plans of its new day (published → visits), review H2
+    const dayRows = newItems.length
+      ? await tx.$queryRaw<{ id: string; published: boolean }[]>`
+          WITH src AS (
+            SELECT i.*, d.id AS day_plan_id, d.published_at IS NOT NULL AS published,
+                   row_number() OVER (PARTITION BY d.id ORDER BY i.sequence, i.id) AS rn
+              FROM plan_items i
+              JOIN plans w ON w.id = i.plan_id
+              JOIN planning_periods dp ON dp.tenant_id = w.tenant_id AND dp.kind = 'DAY' AND dp.start_date = i.date
+              JOIN plans d ON d.period_id = dp.id AND d.owner_user_id = w.owner_user_id AND d.kind = 'DAY'
+                          AND d.deleted_at IS NULL AND d.live
+             WHERE i.id = ANY(${newItems}::uuid[])),
+          ins AS (
+            INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
+                                    time_from, time_to, purpose, priority, expected_outcome, source, origin_item_id,
+                                    source_item_id, created_by)
+            SELECT gen_random_uuid(), src.tenant_id, src.day_plan_id, src.item_type, src.user_id, src.customer_id,
+                   src.beat_id, src.date,
+                   COALESCE((SELECT max(s.sequence) FROM plan_items s WHERE s.plan_id = src.day_plan_id
+                               AND s.deleted_at IS NULL), 0) + src.rn,
+                   src.time_from, src.time_to, src.purpose, src.priority, src.expected_outcome, src.source,
+                   src.origin_item_id, src.id, ${actorId}::uuid
+              FROM src
+            RETURNING plan_id)
+          SELECT DISTINCT ins.plan_id::text AS id, src.published FROM ins JOIN src ON src.day_plan_id = ins.plan_id`
+      : [];
+    const published = dayRows.filter((d) => d.published).map((d) => d.id);
+    if (published.length) await this.generation.createVisitsFor(tx, tenantId, published, actorId);
+    // the original open visits (not checked in) are cancelled in bulk by the visit workflow (review H2)
+    const visitsCancelled = await this.cancelOpenVisitsOf(
+      tx,
+      r?.originals ?? [],
+      actorId,
+      'Carried forward at week close',
+    );
+    // versions + trail of every plan the closure added work to
+    const touched = [...weekPlans, ...dayRows.map((d) => d.id)];
+    if (touched.length) {
+      await tx.$executeRaw`
+        UPDATE plans SET version = version + 1, updated_at = now() WHERE id = ANY(${touched}::uuid[])`;
+      await this.generation.bulkTrail(tx, tenantId, touched, 'CARRY_FORWARD_IN', actorId, 'Week closure carry-forward');
+    }
+    // capacity / duplicates are warnings (never skip carried work)
+    const [w] = weekPlans.length
+      ? await tx.$queryRaw<{ over: number; dup: number }[]>`
+          WITH d AS (
+            SELECT i.plan_id, i.date, count(*) AS n, count(*) - count(DISTINCT i.customer_id) AS dup
+              FROM plan_items i
+             WHERE i.plan_id = ANY(${weekPlans}::uuid[]) AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+               AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
+             GROUP BY i.plan_id, i.date)
+          SELECT count(*) FILTER (WHERE n > ${capacityOf(pol)}::int)::int AS over,
+                 COALESCE(sum(dup), 0)::int AS dup FROM d`
+      : [];
     // escalation of chains at the organization limit
     for (const id of r?.hot ?? []) {
       const ex = await tx.exceptionEvent.findUniqueOrThrow({ where: { id } });
@@ -409,6 +505,28 @@ export class ExceptionsService implements OnModuleInit {
       entityId: tenantId,
       after: { from, to, count: n, shift },
     });
+    return {
+      carried: n,
+      kept: open.length - movable.length,
+      overCapacity: w?.over ?? 0,
+      duplicates: pol.allowDuplicateVisits ? 0 : (w?.dup ?? 0),
+      visitsCancelled,
+    };
+  }
+
+  /** Open (not checked-in) visits of the items and their daily copies → the visit workflow's `cancel` (bulk). */
+  async cancelOpenVisitsOf(tx: Tx, itemIds: string[], actorId: string | null, note: string): Promise<number> {
+    if (!itemIds.length) return 0;
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    if (!wf) return 0;
+    let n = 0;
+    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel'))
+      n += await tx.$executeRaw`
+        UPDATE visits v SET status = ${t.to}, notes = COALESCE(v.notes, ${note}), version = v.version + 1,
+               updated_by = ${actorId}::uuid, updated_at = now()
+          FROM plan_items i
+         WHERE (i.id = ANY(${itemIds}::uuid[]) OR i.source_item_id = ANY(${itemIds}::uuid[]))
+           AND i.visit_id = v.id AND v.status = ${t.from} AND v.check_in_at IS NULL AND v.deleted_at IS NULL`;
     return n;
   }
 
@@ -748,7 +866,8 @@ export class ExceptionsService implements OnModuleInit {
         throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
     }
     const params = { action: move, date, userId, reason: a.reason ?? null, remark: a.remark ?? null };
-    if (move === 'CARRY_FORWARD') {
+    // SEC8-M6: a reschedule / reassign into a later week is a carry-forward for approval routing and counting
+    if (move === 'CARRY_FORWARD' || crossesWeek(dateToDay(ex.date), date, c.settings.weekStart)) {
       const req = await this.approvals.requestCore(tx, {
         auth: c.auth,
         entityKey: 'carry_forward',
@@ -891,11 +1010,16 @@ export class ExceptionsService implements OnModuleInit {
       customerId: item.customerId,
       date,
     });
-    // repeated carry-forward of the same work escalates (policy of the employee who now has it)
-    if (move === 'CARRY_FORWARD') {
+    // repeated carry-forward of the same work escalates (policy of the employee who now has it); every move into a
+    // later week counts (SEC8-M6)
+    if (move === 'CARRY_FORWARD' || crossesWeek(dateToDay(ex.date), date, c.settings.weekStart)) {
       const pol = await this.store.policyOf(tx, c.tenantId, userId);
-      const carried = await tx.carryForwardRecord.count({ where: { originItemId: root, decision: 'CARRY_FORWARD' } });
-      const limit = Number(pol.carryForwardEscalateAfter);
+      const [cnt] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM carry_forward_records r
+         WHERE r.origin_item_id = ${root}::uuid
+           AND (r.decision = 'CARRY_FORWARD' OR r.new_period_id IS DISTINCT FROM r.original_period_id)`;
+      const carried = cnt?.n ?? 0;
+      const limit = escalateAfterOf(pol);
       if (limit > 0 && carried >= limit) {
         saved = await this.escalate(
           tx,
@@ -1163,7 +1287,9 @@ export class ExceptionsService implements OnModuleInit {
   /** Moved work waiting for a week without a plan → candidates of that week's generation (ranked first). */
   private async pendingInputs(tx: Tx, owner: string, from: IsoDay, to: IsoDay): Promise<Candidate[]> {
     const recs = await tx.carryForwardRecord.findMany({
-      where: { toItemId: null, newUserId: owner, newDate: { gte: dayToDate(from), lte: dayToDate(to) } },
+      // no lower bound (review H1): work due before `from` (a week generated mid-week, a closure after the week began)
+      // is placed on the first working day ≥ `from`, never lost
+      where: { toItemId: null, newUserId: owner, newDate: { lte: dayToDate(to) } },
       orderBy: [{ newDate: 'asc' }, { createdAt: 'asc' }],
     });
     const items = await tx.planItem.findMany({
@@ -1181,6 +1307,7 @@ export class ExceptionsService implements OnModuleInit {
         source: MOVE_SOURCE[r.decision as MoveAction] ?? 'CARRY_FORWARD',
         beatId: null,
         originItemId: r.originItemId,
+        recordId: r.id,
         purpose: im.get(r.fromItemId)?.purpose ?? null,
         priority: im.get(r.fromItemId)?.priority ?? null,
         timeFrom: im.get(r.fromItemId)?.timeFrom ?? null,
@@ -1188,18 +1315,12 @@ export class ExceptionsService implements OnModuleInit {
       }));
   }
 
-  /** After generation: waiting records point at the items generated for them. */
-  private async linkInputs(tx: Tx, planId: string): Promise<void> {
+  /** After generation: waiting records point at the items generated for them (by record id — the date may differ). */
+  private async linkInputs(tx: Tx, _planId: string, links: { recordId: string; itemId: string }[]): Promise<void> {
+    if (!links.length) return;
     await tx.$executeRaw`
-      UPDATE carry_forward_records r SET to_item_id = i.id
-        FROM plan_items i JOIN plans p ON p.id = i.plan_id
-       WHERE r.to_item_id IS NULL AND i.plan_id = ${planId}::uuid AND i.deleted_at IS NULL
-         AND i.origin_item_id = r.origin_item_id AND i.date = r.new_date AND i.customer_id = r.customer_id
-         AND p.owner_user_id = r.new_user_id`;
-  }
-
-  /** Next day helper for callers (week closure, absence). */
-  nextDay(d: IsoDay): IsoDay {
-    return addDays(d, 1);
+      UPDATE carry_forward_records r SET to_item_id = x.item_id
+        FROM unnest(${links.map((l) => l.recordId)}::uuid[], ${links.map((l) => l.itemId)}::uuid[]) AS x(rec_id, item_id)
+       WHERE r.id = x.rec_id AND r.to_item_id IS NULL`;
   }
 }

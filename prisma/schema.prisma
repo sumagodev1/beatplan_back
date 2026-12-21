@@ -1055,6 +1055,9 @@ model MasterValue {
 
   list MasterList @relation(fields: [tenantId, listId], references: [tenantId, id])
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, listId, code])
   @@unique([tenantId, id])
   @@index([tenantId, updatedAt, id])
@@ -1071,6 +1074,9 @@ model TenantTerminology {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, key])
   @@index([tenantId, updatedAt, id])
@@ -1168,6 +1174,9 @@ model Customer {
   deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   visits Visit[]
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
   @@unique([tenantId, code])
@@ -1317,6 +1326,9 @@ model Visit {
 
   customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id])
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, id])
   @@index([tenantId, userId, updatedAt, id])
   @@index([tenantId, userId, plannedDate])
@@ -1340,6 +1352,9 @@ model AttendanceDay {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
   @@unique([tenantId, userId, date])
@@ -2838,6 +2853,9 @@ model Beat {
   updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, id])
   @@index([tenantId, territoryNodeId])
   @@index([tenantId, updatedAt, id])
@@ -2960,6 +2978,11 @@ model Plan {
   updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt  @default(0) @map("sync_xid")
+  /// Not deleted and not in a CANCELLED-category state (trigger; one live DAY plan per owner and day)
+  live    Boolean @default(true)
+
   @@unique([tenantId, id])
   @@index([tenantId, periodId])
   @@index([tenantId, ownerUserId, updatedAt, id])
@@ -3025,6 +3048,9 @@ model PlanItem {
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
   @@index([tenantId, planId, date, sequence])
@@ -3124,7 +3150,7 @@ model Target {
   /// master target_type code
   typeCode          String    @map("type_code")
   value             Decimal   @db.Decimal(18, 2)
-  /// DRAFT | PENDING_APPROVAL | PUBLISHED (technical lifecycle)
+  /// State of the published `target` workflow (seed: DRAFT | PENDING_APPROVAL | PUBLISHED)
   status            String    @default("DRAFT")
   notes             String?
   approvalRequestId String?   @map("approval_request_id") @db.Uuid
@@ -3136,6 +3162,9 @@ model Target {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Version of the published `target` workflow the status belongs to
+  workflowVersion Int @default(1) @map("workflow_version")
 
   @@unique([tenantId, id])
   @@index([tenantId, periodId])
@@ -3234,6 +3263,9 @@ model KpiSnapshot {
   gap            Decimal? @db.Decimal(18, 2)
   achievementPct Decimal? @map("achievement_pct") @db.Decimal(9, 2)
   computedAt     DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  /// Written by the week closure: never rewritten afterwards
+  frozen Boolean @default(false)
 
   @@unique([tenantId, periodId, subjectKind, subjectId, kpiCode])
   @@map("kpi_snapshots")

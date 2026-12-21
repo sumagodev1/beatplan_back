@@ -25,13 +25,22 @@ import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
-import { KpiEngine, type KpiDef, type Subject } from './kpi-engine.js';
+import { KpiEngine, type KpiDef, type Measures, type Subject, subjectKey } from './kpi-engine.js';
 import { periodBounds, periodLabel, type PeriodKind } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { masterValues } from './planning-masters.js';
 import { PlanningMaintenanceJob } from './planning-job.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
+import {
+  inForce,
+  stateOf,
+  TARGET_WORKFLOW_KEY,
+  targetInForceSql,
+  targetWorkflow,
+  transitionOf,
+  userActions,
+} from './target-workflow.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type TypeInfo = {
@@ -181,6 +190,8 @@ export class TargetsService implements OnModuleInit {
   private async rows(tx: Tx, list: TargetWithPeriod[]) {
     if (!list.length) return [];
     const types = await this.types(tx);
+    const wfs = new Map<number, Awaited<ReturnType<typeof targetWorkflow>>>();
+    for (const v of new Set(list.map((t) => t.workflowVersion))) wfs.set(v, await targetWorkflow(tx, v));
     const nodes = await tx.hierarchyNode.findMany({
       where: { id: { in: [...new Set(list.map((t) => t.nodeId))] } },
       select: { id: true, name: true },
@@ -209,7 +220,17 @@ export class TargetsService implements OnModuleInit {
         value: num(t.value),
         allocated,
         remaining: type.aggregation === 'SUM' ? Math.round((num(t.value) - allocated) * 100) / 100 : null,
-        status: t.status as 'DRAFT',
+        status: t.status,
+        // statuses are the `target` workflow (§11.9): labels, category and the actions from this state
+        statusLabels: stateOf(wfs.get(t.workflowVersion)!, t.status)?.labels ?? {},
+        statusCategory: stateOf(wfs.get(t.workflowVersion)!, t.status)?.category ?? 'OPEN',
+        actions: t.approvalRequestId
+          ? []
+          : userActions(wfs.get(t.workflowVersion)!, t.status).map((x) => ({
+              action: x.action,
+              to: x.to,
+              labels: x.labels ?? {},
+            })),
         notes: t.notes,
         approvalRequestId: t.approvalRequestId,
         publishedAt: t.publishedAt?.toISOString() ?? null,
@@ -419,10 +440,19 @@ export class TargetsService implements OnModuleInit {
       const t = await this.load(tx, c, id, true);
       if (t.version !== input.version) throw versionConflict(t.version, 'target');
       if (!(await this.nodeVisible(c, tx, t.nodeId))) throw targetNotFound();
-      if (t.status === 'PENDING_APPROVAL')
+      if (t.approvalRequestId)
         throw new AppError('CONFLICT', 'The target is waiting for approval', {
           reason: 'APPROVAL_PENDING',
           approvalRequestId: t.approvalRequestId,
+        });
+      // SEC8-M5: the value of a target in force is changed only through unpublish → edit → publish (approval again)
+      if (
+        input.value !== undefined &&
+        input.value !== num(t.value) &&
+        inForce(await targetWorkflow(tx, t.workflowVersion), t.status)
+      )
+        throw new AppError('CONFLICT', 'A published target cannot change its value; unpublish it first', {
+          reason: 'TARGET_PUBLISHED',
         });
       const type = this.typeOf(await this.types(tx), t.typeCode);
       if (input.value !== undefined) {
@@ -473,7 +503,7 @@ export class TargetsService implements OnModuleInit {
         const c = await this.store.ctx(tx, auth, PERM.targetAllocate);
         const t = await this.load(tx, c, id, true);
         if (t.version !== input.version) throw versionConflict(t.version, 'target');
-        if (t.status === 'PENDING_APPROVAL')
+        if (t.approvalRequestId)
           throw new AppError('CONFLICT', 'The target is waiting for approval', {
             reason: 'APPROVAL_PENDING',
             approvalRequestId: t.approvalRequestId,
@@ -641,16 +671,19 @@ export class TargetsService implements OnModuleInit {
       const t = await this.load(tx, c, id, true);
       if (t.version !== input.version) throw versionConflict(t.version, 'target');
       if (!(await this.nodeVisible(c, tx, t.nodeId))) throw targetNotFound();
-      const allowed = t.status === 'DRAFT' ? ['publish'] : t.status === 'PUBLISHED' ? ['unpublish'] : [];
-      if (!allowed.includes(input.action))
+      const wf = await targetWorkflow(tx, t.workflowVersion);
+      const move = transitionOf(wf, t.status, input.action);
+      const allowed = userActions(wf, t.status).map((x) => x.action);
+      if (!move || !allowed.includes(input.action))
         throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
           from: t.status,
           action: input.action,
           allowed,
-          ...(t.status === 'PENDING_APPROVAL' ? { approvalRequestId: t.approvalRequestId } : {}),
+          ...(t.approvalRequestId ? { approvalRequestId: t.approvalRequestId } : {}),
         });
       let saved: Target;
-      if (input.action === 'publish') {
+      if (inForce(wf, move.to)) {
+        // going into force: through the approval engine when a rule matches (→ the workflow's `submit` state)
         const req = await this.approvals.requestCore(tx, {
           auth,
           entityKey: 'target',
@@ -664,19 +697,22 @@ export class TargetsService implements OnModuleInit {
             nodeId: t.nodeId,
             entityVersion: 0,
           } as never,
-          workflowKey: 'target',
-          workflowVersion: 1,
-          transition: { from: 'DRAFT', to: 'PUBLISHED', action: 'publish', labels: {} },
+          workflowKey: TARGET_WORKFLOW_KEY,
+          workflowVersion: wf.version,
+          transition: { from: move.from, to: move.to, action: move.action, labels: move.labels ?? {} },
           comment: input.comment ?? null,
         });
+        const submit = transitionOf(wf, t.status, 'submit');
+        if (req && !submit)
+          throw new AppError('CONFLICT', 'The target workflow has no approval state', { reason: 'WORKFLOW_MISSING' });
         saved = req
           ? await this.bump(tx, t, input.version, {
-              status: 'PENDING_APPROVAL',
+              status: submit!.to,
               approvalRequestId: req.requestId,
               updatedBy: c.actorId,
             })
           : await this.bump(tx, t, input.version, {
-              status: 'PUBLISHED',
+              status: move.to,
               publishedAt: new Date(),
               publishedBy: c.actorId,
               updatedBy: c.actorId,
@@ -692,18 +728,17 @@ export class TargetsService implements OnModuleInit {
         );
       } else {
         saved = await this.bump(tx, t, input.version, {
-          status: 'DRAFT',
-          publishedAt: null,
-          publishedBy: null,
+          status: move.to,
+          ...(inForce(wf, t.status) ? { publishedAt: null, publishedBy: null } : {}),
           updatedBy: c.actorId,
         });
         await this.history(
           tx,
           c,
           saved,
-          'UNPUBLISHED',
+          input.action === 'unpublish' ? 'UNPUBLISHED' : input.action.toUpperCase(),
           { status: t.status },
-          { status: 'DRAFT' },
+          { status: saved.status },
           input.comment ?? null,
         );
       }
@@ -719,12 +754,15 @@ export class TargetsService implements OnModuleInit {
     comment: string | null,
   ): Promise<void> {
     const t = await tx.target.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
-    if (!t || t.status !== 'PENDING_APPROVAL') return;
+    if (!t) return;
+    const wf = await targetWorkflow(tx, t.workflowVersion);
     const ok = outcome === 'APPROVED';
+    const move = transitionOf(wf, t.status, ok ? 'approve' : 'reject');
+    if (!move) return;
     const saved = await tx.target.update({
       where: { id: t.id },
       data: {
-        status: ok ? 'PUBLISHED' : 'DRAFT',
+        status: move.to,
         approvalRequestId: null,
         ...(ok ? { publishedAt: new Date(), publishedBy: actor } : {}),
         version: { increment: 1 },
@@ -752,14 +790,15 @@ export class TargetsService implements OnModuleInit {
     targets: { typeCode: string; value: number | null }[],
     types: Map<string, TypeInfo>,
     defs: KpiDef[],
+    pre?: { m: Measures; commits: Map<string, number> },
   ) {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
-    const m = await this.kpi.measures(tx, s, from, to, defs);
+    const m = pre?.m ?? (await this.kpi.measures(tx, s, from, to, defs));
     const dm = new Map(defs.map((d) => [d.code, d]));
     // planned commitments of the subject's monthly plans (node subjects), by metric
-    const commits = new Map<string, number>();
-    if (s.kind === 'NODE') {
+    const commits = pre?.commits ?? new Map<string, number>();
+    if (!pre && s.kind === 'NODE') {
       const rows = await tx.$queryRaw<{ metric_code: string; v: Prisma.Decimal }[]>`
         SELECT i.metric_code, sum(i.value) AS v FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
          JOIN planning_periods pp ON pp.id = p.period_id
@@ -788,7 +827,7 @@ export class TargetsService implements OnModuleInit {
                CASE WHEN ${s.kind === 'NODE'} AND t.node_id = ${s.id}::uuid THEN t.value END) AS v
         FROM targets t
        WHERE t.period_id = ${periodId}::uuid AND t.deleted_at IS NULL
-         ${publishedOnly ? Prisma.sql`AND t.status = 'PUBLISHED'` : Prisma.empty}
+         ${publishedOnly ? Prisma.sql`AND ${targetInForceSql(Prisma.sql`t`)}` : Prisma.empty}
        ORDER BY t.type_code`;
     return rows.filter((r) => r.v != null).map((r) => ({ typeCode: r.type_code, value: num(r.v) }));
   }
@@ -814,10 +853,29 @@ export class TargetsService implements OnModuleInit {
         s = { kind: 'NODE', id: nodeId };
         name = (await tx.hierarchyNode.findUnique({ where: { id: nodeId }, select: { name: true } }))?.name ?? null;
       }
+      // a GET never creates rows (review H4 / SEC8-M7): an unknown period answers with an empty achievement
+      const b = periodBounds(q.periodKind, q.date ?? c.today, c.settings.weekStart);
       const period = q.periodId
         ? await tx.planningPeriod.findUnique({ where: { id: q.periodId } })
-        : await this.periods.ensure(tx, c.tenantId, q.periodKind, q.date ?? c.today);
-      if (!period) throw new AppError('NOT_FOUND', 'Period not found');
+        : await tx.planningPeriod.findFirst({
+            where: { kind: q.periodKind, startDate: new Date(`${b.start}T00:00:00Z`) },
+          });
+      if (!period && q.periodId) throw new AppError('NOT_FOUND', 'Period not found');
+      if (!period)
+        return {
+          frozen: false,
+          periodId: null,
+          periodKind: q.periodKind,
+          periodStart: b.start,
+          periodEnd: b.end,
+          periodLabel: periodLabel(q.periodKind, b.start),
+          subjectKind: s.kind,
+          subjectId: s.id,
+          subjectName: name,
+          items: [],
+          kpis: [],
+          asOf: new Date().toISOString(),
+        };
       return this.subjectAchievement(tx, s, name, period, false);
     });
   }
@@ -833,9 +891,27 @@ export class TargetsService implements OnModuleInit {
     const defs = await this.kpi.definitions(tx);
     const targets = await this.targetsOf(tx, s, period.id, publishedOnly);
     const r = await this.achievementFor(tx, s, period, targets, types, defs);
-    await this.snapshot(tx, period.id, s, r.items, r.kpis);
+    // reads never write (review H4): snapshots are written by the job / week closure only. A closed period answers
+    // from its frozen snapshots where they exist.
+    const frozen = await tx.kpiSnapshot.findMany({
+      where: { periodId: period.id, subjectKind: s.kind, subjectId: s.id, frozen: true },
+    });
+    if (frozen.length) {
+      const fm = new Map(frozen.map((f) => [f.kpiCode, f]));
+      for (const i of r.items) {
+        const f = i.type.kpiKey ? fm.get(i.type.kpiKey) : undefined;
+        if (!f) continue;
+        i.actual = f.actualValue == null ? null : num(f.actualValue);
+        Object.assign(i, achievementOf(i.target, i.actual));
+      }
+      for (const k of r.kpis) {
+        const f = fm.get(k.code);
+        if (f) k.value = f.actualValue == null ? null : num(f.actualValue);
+      }
+    }
     const start = dateToDay(period.startDate);
     return {
+      frozen: frozen.length > 0,
       periodId: period.id,
       periodKind: period.kind,
       periodStart: start,
@@ -850,9 +926,8 @@ export class TargetsService implements OnModuleInit {
     };
   }
 
-  /** Upserts kpi_snapshots (one row per KPI; target types add target / planned / gap / %). Idempotent. */
-  async snapshot(
-    tx: Tx,
+  /** kpi_snapshots rows of one subject (one row per KPI; target types add target / planned / gap / %). */
+  snapshotValues(
     periodId: string,
     s: Subject,
     items: {
@@ -864,7 +939,7 @@ export class TargetsService implements OnModuleInit {
       achievementPct: number | null;
     }[],
     kpis: { code: string; value: number | null }[],
-  ) {
+  ): Prisma.Sql[] {
     const rows = new Map<
       string,
       { t: number | null; p: number | null; a: number | null; g: number | null; pct: number | null }
@@ -873,12 +948,16 @@ export class TargetsService implements OnModuleInit {
     for (const i of items)
       if (i.type.kpiKey)
         rows.set(i.type.kpiKey, { t: i.target, p: i.planned, a: i.actual, g: i.gap, pct: i.achievementPct });
-    if (!rows.size) return;
-    const values = [...rows.entries()].map(
+    return [...rows.entries()].map(
       ([code, r]) =>
         Prisma.sql`(gen_random_uuid(), current_setting('app.current_tenant_id')::uuid, ${periodId}::uuid, ${s.kind},
                     ${s.id}::uuid, ${code}, ${r.t}::numeric, ${r.p}::numeric, ${r.a}::numeric, ${r.g}::numeric, ${r.pct}::numeric, now())`,
     );
+  }
+
+  /** Upserts snapshot rows; frozen rows (closed weeks) are never rewritten. Idempotent. */
+  private async writeSnapshots(tx: Tx, values: Prisma.Sql[]): Promise<void> {
+    if (!values.length) return;
     await tx.$executeRaw`
       INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, target_value, planned_value,
                                  actual_value, gap, achievement_pct, computed_at)
@@ -886,7 +965,8 @@ export class TargetsService implements OnModuleInit {
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
         SET target_value = EXCLUDED.target_value, planned_value = EXCLUDED.planned_value,
             actual_value = EXCLUDED.actual_value, gap = EXCLUDED.gap, achievement_pct = EXCLUDED.achievement_pct,
-            computed_at = EXCLUDED.computed_at`;
+            computed_at = EXCLUDED.computed_at
+        WHERE NOT kpi_snapshots.frozen`;
   }
 
   /** My published targets of the current period of the kind (phone). */
@@ -921,7 +1001,11 @@ export class TargetsService implements OnModuleInit {
     });
   }
 
-  /** Job step: snapshots of every subject of the published targets of the periods running on `day`. */
+  /**
+   * Job step: snapshots of every subject of the targets in force of the periods running on `day` — set-based (review
+   * H7): measures of all subjects in one pass per source, targets / commitments in one query each, one upsert.
+   * Frozen snapshots (closed weeks) are never rewritten.
+   */
   async recomputeIn(tx: Tx, day: IsoDay): Promise<number> {
     const periods = await tx.planningPeriod.findMany({
       where: {
@@ -930,19 +1014,68 @@ export class TargetsService implements OnModuleInit {
         endDate: { gte: new Date(`${day}T00:00:00Z`) },
       },
     });
+    if (!periods.length) return 0;
+    const types = await this.types(tx);
+    const defs = await this.kpi.definitions(tx);
     let n = 0;
     for (const p of periods) {
-      const subjects = await tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string }[]>`
-        SELECT DISTINCT 'NODE' AS kind, t.node_id::text AS id FROM targets t
-         WHERE t.period_id = ${p.id}::uuid AND t.deleted_at IS NULL AND t.status = 'PUBLISHED'
-        UNION
-        SELECT DISTINCT CASE WHEN x.node_id IS NULL THEN 'USER' ELSE 'NODE' END, COALESCE(x.node_id, x.user_id)::text
+      const from = dateToDay(p.startDate);
+      const to = dateToDay(p.endDate);
+      // subject × target type → value (the node's own target, or the allocation to the node / person)
+      const tv = await tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string; type_code: string; v: Prisma.Decimal }[]>`
+        SELECT 'NODE' AS kind, t.node_id::text AS id, t.type_code, t.value AS v FROM targets t
+         WHERE t.tenant_id = current_setting('app.current_tenant_id')::uuid AND t.period_id = ${p.id}::uuid
+           AND t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)}
+        UNION ALL
+        SELECT CASE WHEN x.node_id IS NULL THEN 'USER' ELSE 'NODE' END, COALESCE(x.node_id, x.user_id)::text,
+               t.type_code, x.value
           FROM target_allocations x JOIN targets t ON t.id = x.target_id
-         WHERE t.period_id = ${p.id}::uuid AND t.deleted_at IS NULL AND t.status = 'PUBLISHED' AND x.deleted_at IS NULL`;
-      for (const s of subjects) {
-        await this.subjectAchievement(tx, s, null, p, true);
+         WHERE t.tenant_id = current_setting('app.current_tenant_id')::uuid AND t.period_id = ${p.id}::uuid
+           AND t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)} AND x.deleted_at IS NULL`;
+      if (!tv.length) continue;
+      const bySubject = new Map<string, { s: Subject; targets: Map<string, number> }>();
+      for (const r of tv) {
+        const s: Subject = { kind: r.kind, id: r.id };
+        const k = subjectKey(s);
+        const e = bySubject.get(k) ?? { s, targets: new Map<string, number>() };
+        // an allocation to the node wins over the node's own target value (same as targetsOf)
+        if (!e.targets.has(r.type_code) || r.kind === 'USER') e.targets.set(r.type_code, num(r.v));
+        bySubject.set(k, e);
+      }
+      const subjects = [...bySubject.values()].map((e) => e.s);
+      const measures = await this.kpi.measuresMany(tx, subjects, from, to, defs);
+      const nodeIds = subjects.filter((s) => s.kind === 'NODE').map((s) => s.id);
+      const commits = new Map<string, Map<string, number>>();
+      if (nodeIds.length) {
+        const rows = await tx.$queryRaw<{ node_id: string; metric_code: string; v: Prisma.Decimal }[]>`
+          SELECT p.node_id::text, i.metric_code, sum(i.value) AS v
+            FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
+            JOIN planning_periods pp ON pp.id = p.period_id
+           WHERE p.kind = 'MONTH' AND p.node_id = ANY(${nodeIds}::uuid[]) AND i.deleted_at IS NULL
+             AND i.item_type = 'COMMITMENT' AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date
+             AND i.metric_code IS NOT NULL
+           GROUP BY p.node_id, i.metric_code`;
+        for (const r of rows) {
+          const m = commits.get(r.node_id) ?? new Map<string, number>();
+          m.set(r.metric_code, num(r.v));
+          commits.set(r.node_id, m);
+        }
+      }
+      const values: Prisma.Sql[] = [];
+      for (const { s, targets } of bySubject.values()) {
+        const r = await this.achievementFor(
+          tx,
+          s,
+          p,
+          [...targets.entries()].sort().map(([typeCode, value]) => ({ typeCode, value })),
+          types,
+          defs,
+          { m: measures.get(subjectKey(s)) ?? {}, commits: commits.get(s.id) ?? new Map<string, number>() },
+        );
+        values.push(...this.snapshotValues(p.id, s, r.items, r.kpis));
         n++;
       }
+      for (let i = 0; i < values.length; i += 2000) await this.writeSnapshots(tx, values.slice(i, i + 2000));
     }
     return n;
   }

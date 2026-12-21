@@ -20,9 +20,8 @@ import { grantToRole } from '../support/rbac.js';
  * real cross-tenant ids in copy / change-request decisions / mixed bulk actions, suspended organization and revoked
  * device on the new mobile routes.
  *
- * Tests named `SEC8-…` that document an OPEN finding use `it.fails`: they assert the SECURE behaviour, so they pass
- * while the hole exists only because vitest inverts them. When the fix lands the test "fails" — switch it to `it`.
- * SEC8-M2 (a race) is `it.skip` for the same reason in the other direction; the sequential control test runs.
+ * Tests named `SEC8-…` assert the SECURE behaviour. They were `it.fails` / `it.skip` while the findings were open and
+ * are plain `it` since the review-fix pass of 2026-12-21 (all findings fixed).
  */
 const api = '/api/v1';
 const shift = (day: string, n: number) => {
@@ -126,68 +125,50 @@ describeDb(
     });
     afterAll(async () => h.close());
 
-    it.fails(
-      'SEC8-H1 (fixed = 409): a WEEK plan cannot skip submit / approval through the DRAFT → publish transition',
-      async () => {
-        // the default weekly approval rule is ACTIVE here: a weekly plan must go through the manager's approval
-        const p = await weekPlan(A.userId, A.customerIds[0]!, mgr);
-        expect(p.status).toBe('DRAFT');
-        const r = await send(
-          'post',
-          `/admin/plans/${p.id}/transitions`,
-          { action: 'publish', version: p.version },
-          mgr,
-        );
-        // record the observed behaviour for the report
-        const row = await h.owner.plan.findUniqueOrThrow({ where: { id: p.id } });
-        expect({
-          status: r.status,
-          planStatus: row.status,
-          submittedAt: row.submittedAt,
-          approvedAt: row.approvedAt,
-        }).toMatchObject({ status: 409 });
-      },
-    );
+    it('SEC8-H1 (fixed = 409): a WEEK plan cannot skip submit / approval through the DRAFT → publish transition', async () => {
+      // the default weekly approval rule is ACTIVE here: a weekly plan must go through the manager's approval
+      const p = await weekPlan(A.userId, A.customerIds[0]!, mgr);
+      expect(p.status).toBe('DRAFT');
+      const r = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'publish', version: p.version }, mgr);
+      // record the observed behaviour for the report
+      const row = await h.owner.plan.findUniqueOrThrow({ where: { id: p.id } });
+      expect({
+        status: r.status,
+        planStatus: row.status,
+        submittedAt: row.submittedAt,
+        approvedAt: row.approvedAt,
+      }).toMatchObject({ status: 409 });
+    });
 
-    it.fails(
-      'SEC8-H1b: the same bypass on a MONTH node plan turns commitments "approved" with no approval',
-      async () => {
-        const m = (
-          await send('post', '/admin/plans', {
-            kind: 'MONTH',
-            date: shift(nextWeekDay, 35),
-            nodeId: A.nodeIds.ORG_REPORTING!.team,
-            items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 5 }],
-          }).expect(200)
-        ).body.data;
-        const r = await send('post', `/admin/plans/${m.id}/transitions`, { action: 'publish', version: m.version });
-        expect(r.status).toBe(409);
-      },
-    );
+    it('SEC8-H1b: the same bypass on a MONTH node plan turns commitments "approved" with no approval', async () => {
+      const m = (
+        await send('post', '/admin/plans', {
+          kind: 'MONTH',
+          date: shift(nextWeekDay, 35),
+          nodeId: A.nodeIds.ORG_REPORTING!.team,
+          items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 5 }],
+        }).expect(200)
+      ).body.data;
+      const r = await send('post', `/admin/plans/${m.id}/transitions`, { action: 'publish', version: m.version });
+      expect(r.status).toBe(409);
+      // leave the month free for the later commitment tests
+      await h.owner.plan.update({ where: { id: m.id }, data: { deletedAt: new Date() } });
+    });
 
-    it.fails(
-      'SEC8-M1 (fixed = 403): the plan OWNER cannot approve their own plan submitted by someone else',
-      async () => {
-        await rulesOff();
-        const p = await weekPlan(A.managerId, A.customerIds[4]!, admin);
-        const s = (
-          await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200)
-        ).body.data;
-        expect(s.status).toBe('SUBMITTED');
-        // the owner (manager) approves the plan about their own week
-        const r = await send(
-          'post',
-          `/admin/plans/${p.id}/transitions`,
-          { action: 'approve', version: s.version },
-          mgr,
-        );
-        expect(r.status).toBe(403);
-      },
-    );
+    it('SEC8-M1 (fixed = 403): the plan OWNER cannot approve their own plan submitted by someone else', async () => {
+      await rulesOff();
+      const p = await weekPlan(A.managerId, A.customerIds[4]!, admin);
+      const s = (
+        await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200)
+      ).body.data;
+      expect(s.status).toBe('SUBMITTED');
+      // the owner (manager) approves the plan about their own week
+      const r = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'approve', version: s.version }, mgr);
+      expect(r.status).toBe(403);
+    });
 
-    // Race: observed 2 × 200 on 2026-12-17 (both submits pass). Skipped because a race test can flip either way;
-    // un-skip after the fix (lock the monthly commitment rows) — it must then always pass.
-    it.skip('SEC8-M2 (fixed = one 409): concurrent weekly submits cannot exceed the approved monthly commitment', async () => {
+    // Race: observed 2 × 200 on 2026-12-17; fixed 2026-12-21 (month commitment rows locked, planned visits summed).
+    it('SEC8-M2 (fixed = one 409): concurrent weekly submits cannot exceed the approved monthly commitment', async () => {
       await rulesOff();
       const day = shift(nextWeekDay, 7);
       const m = (
@@ -215,6 +196,9 @@ describeDb(
       );
       const codes = res.map((r) => `${r.status}:${r.body.error?.code ?? ''}`);
       expect(codes.filter((c) => c.startsWith('200')).length, codes.join(' ')).toBeLessThanOrEqual(1);
+      expect(codes.filter((c) => c === '409:EXCEEDS_PARENT').length, codes.join(' ')).toBeGreaterThanOrEqual(1);
+      // free the month for the later tests (its commitment is used up)
+      await h.owner.plan.update({ where: { id: m.id }, data: { deletedAt: new Date() } });
     });
 
     it('EXCEEDS_PARENT sequential control: the second weekly submit over the monthly commitment is refused', async () => {
@@ -239,59 +223,53 @@ describeDb(
       expect(`${r2.status}:${r2.body.error?.code}`).toBe('409:EXCEEDS_PARENT');
     });
 
-    it.fails(
-      'SEC8-M3 (fixed = 404/400): a recurrence cannot put an out-of-scope customer on a team member’s plan',
-      async () => {
-        // a customer that belongs to the other branch's manager (not in mgr's customer scope)
-        const foreign = A.customerIds[7]!;
-        await h.owner.customer.update({ where: { id: foreign }, data: { assignedUserId: otherMgrId } });
-        const probe = await get(`/admin/customers/${foreign}`, mgr);
-        expect(probe.status).toBe(404); // mgr cannot read this customer directly
-        const r = await send(
-          'post',
-          '/admin/plan-recurrences',
-          { ownerUserId: A.userId, customerId: foreign, pattern: 'WEEKLY', weekday: 3, startDate: nextWeekDay },
-          mgr,
-        );
-        expect(r.status, JSON.stringify(r.body.data ?? r.body.error)).not.toBe(200);
-      },
-    );
+    it('SEC8-M3 (fixed = 404/400): a recurrence cannot put an out-of-scope customer on a team member’s plan', async () => {
+      // a customer that belongs to the other branch's manager (not in mgr's customer scope)
+      const foreign = A.customerIds[7]!;
+      await h.owner.customer.update({ where: { id: foreign }, data: { assignedUserId: otherMgrId } });
+      const probe = await get(`/admin/customers/${foreign}`, mgr);
+      expect(probe.status).toBe(404); // mgr cannot read this customer directly
+      const r = await send(
+        'post',
+        '/admin/plan-recurrences',
+        { ownerUserId: A.userId, customerId: foreign, pattern: 'WEEKLY', weekday: 3, startDate: nextWeekDay },
+        mgr,
+      );
+      expect(r.status, JSON.stringify(r.body.data ?? r.body.error)).not.toBe(200);
+    });
 
-    it.fails(
-      'SEC8-M4 (fixed = 403): a view-only issue permission cannot write comments or run open transitions',
-      async () => {
-        // an organization lets its auditors see issues (read-only role)
-        await h.owner.role.create({
-          data: {
-            tenantId: A.tenantId,
-            key: 'ISSUE_VIEWER',
-            name: 'Issue viewer',
-            permissionKeys: ['portal.org.access', 'issue.record.view'],
-            status: 'ACTIVE',
-            dataScope: 'ORG',
-            calculatedChannel: 'WEB',
-            confirmedChannel: 'WEB',
-            confirmedAt: new Date(),
-          },
-        });
-        await h.owner.tenant.update({ where: { id: A.tenantId }, data: { authzVersion: { increment: 1 } } });
-        await send('post', '/admin/employees', {
-          employeeCode: 'SEC-AUD',
-          name: 'Auditor',
-          mobile: '9822600003',
-          roleKeys: ['ISSUE_VIEWER'],
-          placement: { nodeId: A.nodeIds.ORG_REPORTING!.root },
-          reason: 'security audit',
-        }).expect(200);
-        const auditor = await webOtpLogin(h, A.code, '9822600003');
-        const issue = (await send('post', '/mobile/issues', { title: 'Credit limit' }, field).expect(200)).body.data;
-        expect((await get(`/admin/issues/${issue.id}`, auditor)).status).toBe(200);
-        const c = await send('post', `/admin/issues/${issue.id}/comments`, { body: 'auditor writes' }, auditor);
-        expect(c.status).toBe(403);
-      },
-    );
+    it('SEC8-M4 (fixed = 403): a view-only issue permission cannot write comments or run open transitions', async () => {
+      // an organization lets its auditors see issues (read-only role)
+      await h.owner.role.create({
+        data: {
+          tenantId: A.tenantId,
+          key: 'ISSUE_VIEWER',
+          name: 'Issue viewer',
+          permissionKeys: ['portal.org.access', 'issue.record.view'],
+          status: 'ACTIVE',
+          dataScope: 'ORG',
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+          confirmedAt: new Date(),
+        },
+      });
+      await h.owner.tenant.update({ where: { id: A.tenantId }, data: { authzVersion: { increment: 1 } } });
+      await send('post', '/admin/employees', {
+        employeeCode: 'SEC-AUD',
+        name: 'Auditor',
+        mobile: '9822600003',
+        roleKeys: ['ISSUE_VIEWER'],
+        placement: { nodeId: A.nodeIds.ORG_REPORTING!.root },
+        reason: 'security audit',
+      }).expect(200);
+      const auditor = await webOtpLogin(h, A.code, '9822600003');
+      const issue = (await send('post', '/mobile/issues', { title: 'Credit limit' }, field).expect(200)).body.data;
+      expect((await get(`/admin/issues/${issue.id}`, auditor)).status).toBe(200);
+      const c = await send('post', `/admin/issues/${issue.id}/comments`, { body: 'auditor writes' }, auditor);
+      expect(c.status).toBe(403);
+    });
 
-    it.fails('SEC8-M5 (fixed = 409): a PUBLISHED target changed after its approval needs a new approval', async () => {
+    it('SEC8-M5 (fixed = 409): a PUBLISHED target changed after its approval needs a new approval', async () => {
       // the manager sets and publishes the team target; the organization wants the admin to approve every publish
       await grantToRole(h, A.tenantId, 'MANAGER', ['target.record.edit', 'target.record.publish']);
       const m2 = await webLogin(h, A.code, '9876543211');
@@ -338,59 +316,56 @@ describeDb(
       expect(r.status).toBe(409);
     });
 
-    it.fails(
-      'SEC8-M6 (fixed = approval): RESCHEDULE / REASSIGN cannot move work to a later week around the carry_forward approval rule',
-      async () => {
-        await rulesOff();
-        await send('post', '/admin/studio/approval-rules', {
-          key: 'sec_cf',
-          labels: { en: 'Carry forward', hi: 'Carry forward', mr: 'Carry forward' },
-          entityKey: 'carry_forward',
-          definition: {
-            triggerActions: ['carry_forward'],
-            steps: [{ route: { type: 'USERS', userIds: [A.adminId] }, mode: 'ANY', slaHours: 2 }],
-          },
-          reason: 'security audit',
-        }).expect(201);
-        await send('post', '/admin/studio/approval-rules/sec_cf/publish', { version: 1, reason: 'go' }).expect(201);
-        const today = A.today;
-        await send(
-          'post',
-          '/admin/plans',
-          {
-            kind: 'WEEK',
-            date: today,
-            ownerUserId: e2Id,
-            items: [
-              { itemType: 'VISIT', customerId: A.customerIds[2]!, date: today },
-              { itemType: 'VISIT', customerId: A.customerIds[3]!, date: today },
-            ],
-          },
-          mgr,
-        ).expect(200);
-        const ev = (
-          await send('post', '/admin/replanning-events', { userId: e2Id, fromDate: today, toDate: today }, mgr).expect(
-            200,
-          )
-        ).body.data;
-        expect(ev.affected.length).toBe(2);
-        const [x1, x2] = ev.affected as { id: string; version: number }[];
-        const cf = await send(
-          'post',
-          `/admin/exceptions/${x1!.id}/actions`,
-          { version: x1!.version, action: 'CARRY_FORWARD', date: shift(today, 7) },
-          mgr,
-        ).expect(200);
-        expect(cf.body.data.approvalRequestId).toBeTruthy(); // the rule applies to carry-forward
-        const rs = await send(
-          'post',
-          `/admin/exceptions/${x2!.id}/actions`,
-          { version: x2!.version, action: 'RESCHEDULE', date: shift(today, 7) },
-          mgr,
-        );
-        expect(rs.body.data?.approvalRequestId ?? null, JSON.stringify(rs.body.data?.status)).toBeTruthy();
-      },
-    );
+    it('SEC8-M6 (fixed = approval): RESCHEDULE / REASSIGN cannot move work to a later week around the carry_forward approval rule', async () => {
+      await rulesOff();
+      await send('post', '/admin/studio/approval-rules', {
+        key: 'sec_cf',
+        labels: { en: 'Carry forward', hi: 'Carry forward', mr: 'Carry forward' },
+        entityKey: 'carry_forward',
+        definition: {
+          triggerActions: ['carry_forward'],
+          steps: [{ route: { type: 'USERS', userIds: [A.adminId] }, mode: 'ANY', slaHours: 2 }],
+        },
+        reason: 'security audit',
+      }).expect(201);
+      await send('post', '/admin/studio/approval-rules/sec_cf/publish', { version: 1, reason: 'go' }).expect(201);
+      const today = A.today;
+      await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'WEEK',
+          date: today,
+          ownerUserId: e2Id,
+          items: [
+            { itemType: 'VISIT', customerId: A.customerIds[2]!, date: today },
+            { itemType: 'VISIT', customerId: A.customerIds[3]!, date: today },
+          ],
+        },
+        mgr,
+      ).expect(200);
+      const ev = (
+        await send('post', '/admin/replanning-events', { userId: e2Id, fromDate: today, toDate: today }, mgr).expect(
+          200,
+        )
+      ).body.data;
+      expect(ev.affected.length).toBe(2);
+      const [x1, x2] = ev.affected as { id: string; version: number }[];
+      const cf = await send(
+        'post',
+        `/admin/exceptions/${x1!.id}/actions`,
+        { version: x1!.version, action: 'CARRY_FORWARD', date: shift(today, 7) },
+        mgr,
+      ).expect(200);
+      expect(cf.body.data.approvalRequestId).toBeTruthy(); // the rule applies to carry-forward
+      const rs = await send(
+        'post',
+        `/admin/exceptions/${x2!.id}/actions`,
+        { version: x2!.version, action: 'RESCHEDULE', date: shift(today, 7) },
+        mgr,
+      );
+      expect(rs.body.data?.approvalRequestId ?? null, JSON.stringify(rs.body.data?.status)).toBeTruthy();
+    });
 
     // ───────────────────────── checks expected to pass (regression guards) ─────────────────────────
 

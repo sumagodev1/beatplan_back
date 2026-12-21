@@ -322,28 +322,29 @@ describeDb('Phase 8 module 1 — periods, plans, workflow, approvals (engine), l
       admin,
     ).expect(200);
     let p = created.body.data as Plan;
-    p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }).expect(200))
-      .body.data;
+    // the owner (manager) submits their own plan: neither the owner nor the submitter may decide it (SEC8-M1)
+    p = (
+      await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }, mgr).expect(200)
+    ).body.data;
     expect(p).toMatchObject({ status: 'SUBMITTED', approvalRequestId: null });
-    const self = await send('post', `/admin/plans/${p.id}/transitions`, {
-      action: 'approve',
-      version: p.version,
-    }).expect(403);
-    expect(self.body.error.details.reason).toBe('SELF_APPROVAL_FORBIDDEN');
-    const noReason = await send(
+    const self = await send(
       'post',
       `/admin/plans/${p.id}/transitions`,
-      { action: 'reject', version: p.version },
+      { action: 'approve', version: p.version },
       mgr,
-    ).expect(400);
+    ).expect(403);
+    expect(self.body.error.details.reason).toBe('SELF_APPROVAL_FORBIDDEN');
+    const noReason = await send('post', `/admin/plans/${p.id}/transitions`, {
+      action: 'reject',
+      version: p.version,
+    }).expect(400);
     expect(noReason.body.error.details[0]).toMatchObject({ path: 'comment', code: 'REQUIRED' });
     p = (
-      await send(
-        'post',
-        `/admin/plans/${p.id}/transitions`,
-        { action: 'reject', version: p.version, comment: 'Too many visits' },
-        mgr,
-      ).expect(200)
+      await send('post', `/admin/plans/${p.id}/transitions`, {
+        action: 'reject',
+        version: p.version,
+        comment: 'Too many visits',
+      }).expect(200)
     ).body.data;
     expect(p.status).toBe('REJECTED');
     p = (await send('post', `/admin/plans/${p.id}/transitions`, { action: 'reopen', version: p.version }).expect(200))

@@ -188,7 +188,7 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     labels: L('Completed visits', 'पूर्ण विज़िट', 'पूर्ण भेटी'),
     unit: 'COUNT',
     aggregation: 'SUM',
-    definition: { source: 'VISITS', category: 'DONE' },
+    definition: { source: 'VISITS', category: 'DONE', plannedSource: 'PLANNED_VISITS' },
   },
   {
     code: 'visit_adherence_pct',
@@ -214,7 +214,12 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     labels: L('Coverage %', 'कवरेज %', 'कव्हरेज %'),
     unit: 'PERCENT',
     aggregation: 'RATIO',
-    definition: { source: 'RATIO', numerator: 'customers_visited', denominator: 'customers_in_scope' },
+    definition: {
+      source: 'RATIO',
+      numerator: 'customers_visited',
+      denominator: 'customers_in_scope',
+      plannedSource: 'CUSTOMERS_PLANNED_PCT',
+    },
   },
   {
     code: 'missed_visits',
@@ -277,7 +282,7 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     labels: L('Activities done', 'पूर्ण गतिविधियाँ', 'पूर्ण उपक्रम'),
     unit: 'COUNT',
     aggregation: 'SUM',
-    definition: { source: 'PLAN_ITEMS', itemType: 'ACTIVITY', state: 'EXECUTED' },
+    definition: { source: 'PLAN_ITEMS', itemType: 'ACTIVITY', state: 'EXECUTED', plannedSource: 'PLANNED_ACTIVITIES' },
   },
   {
     code: 'target_achievement_pct',

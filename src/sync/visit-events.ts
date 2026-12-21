@@ -40,11 +40,10 @@ export class VisitEventsHub {
 export type PullProvider = (
   tx: Tx,
   auth: AuthContext,
-  pos: { ts: string; id: string } | null,
-  upTo: Date,
+  pos: { x: string; id: string } | null,
   take: number,
 ) => Promise<
-  { entity: string; id: string; version: number; deleted: boolean; ts: Date; record?: Record<string, unknown> }[]
+  { entity: string; id: string; version: number; deleted: boolean; x: string; record?: Record<string, unknown> }[]
 >;
 
 /** Registry of pull datasets owned by other modules (planning registers `plans`; avoids a sync → planning import). */

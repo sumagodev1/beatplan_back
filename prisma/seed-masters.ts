@@ -28,6 +28,16 @@ const v = (code: string, sort: number, labels: L3, extra: Omit<MasterValueSeed, 
   ...extra,
 });
 
+const MOVE_KINDS = ['MISSED', 'PENDING', 'ABSENCE'];
+const ALL_KINDS = [...MOVE_KINDS, 'PRESENT_NO_VISIT'];
+const xa = (kinds: string[], o: { dateRequired?: boolean; userRequired?: boolean; reasonRequired?: boolean } = {}) => ({
+  enabled: true,
+  kinds,
+  dateRequired: !!o.dateRequired,
+  userRequired: !!o.userRequired,
+  reasonRequired: !!o.reasonRequired,
+});
+
 /**
  * Phase 7 lists (PHASE7_CONTRACT §0: departments, designations, grades, employment types, holiday types, customer
  * types, priorities, customer statuses, verification reasons, duplicate-override reasons are master lists). Appended
@@ -283,8 +293,12 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     values: [
       // Phase 8 (PHASE8_CONTRACT §4): unit CURRENCY / COUNT / PERCENT, aggregation SUM (children add up to at most the
       // parent) / AVG (each child at most 100 %), kpiKey = the KPI definition that measures Planned / Actual.
-      v('SALES', 1, L('Sales', 'बिक्री', 'विक्री'), { metadata: { unit: 'CURRENCY', aggregation: 'SUM', kpiKey: 'sales_value' } }),
-      v('VISIT', 2, L('Visit', 'विज़िट', 'भेट'), { metadata: { unit: 'COUNT', aggregation: 'SUM', kpiKey: 'completed_visits' } }),
+      v('SALES', 1, L('Sales', 'बिक्री', 'विक्री'), {
+        metadata: { unit: 'CURRENCY', aggregation: 'SUM', kpiKey: 'sales_value' },
+      }),
+      v('VISIT', 2, L('Visit', 'विज़िट', 'भेट'), {
+        metadata: { unit: 'COUNT', aggregation: 'SUM', kpiKey: 'completed_visits' },
+      }),
       v('COLLECTION', 3, L('Collection', 'वसूली', 'वसुली'), {
         metadata: { unit: 'CURRENCY', aggregation: 'SUM', kpiKey: 'collection_value' },
       }),
@@ -411,6 +425,28 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     ],
   },
   ...PHASE7_MASTERS,
+  {
+    // Phase 8 review (M9): exception actions — code = technical action; labels, order, active and metadata (enabled,
+    // kinds, reasonRequired, dateRequired, userRequired) are organization data.
+    key: 'exception_action',
+    labels: L('Exception action', 'अपवाद कार्रवाई', 'अपवाद कृती'),
+    values: [
+      v('RESCHEDULE', 1, L('Reschedule', 'दूसरे दिन करें', 'दुसऱ्या दिवशी करा'), {
+        metadata: xa(MOVE_KINDS, { dateRequired: true }),
+      }),
+      v('REASSIGN', 2, L('Reassign', 'दूसरे को सौंपें', 'दुसऱ्याला सोपवा'), {
+        metadata: xa(MOVE_KINDS, { userRequired: true }),
+      }),
+      v('CARRY_FORWARD', 3, L('Carry forward', 'आगे बढ़ाएँ', 'पुढे न्या'), {
+        metadata: xa(MOVE_KINDS, { dateRequired: true }),
+      }),
+      v('CANCEL', 4, L('Cancel the work', 'काम रद्द करें', 'काम रद्द करा'), {
+        metadata: xa(MOVE_KINDS, { reasonRequired: true }),
+      }),
+      v('ESCALATE', 5, L('Escalate', 'ऊपर भेजें', 'वरिष्ठांकडे पाठवा'), { metadata: xa(ALL_KINDS) }),
+      v('CLOSE', 6, L('Close', 'बंद करें', 'बंद करा'), { metadata: xa(ALL_KINDS, { reasonRequired: true }) }),
+    ],
+  },
 ];
 
 /**

@@ -165,6 +165,39 @@ describeDb('Phase 8 attack suite — cross-tenant, out-of-scope, module off, cha
       ).expect(200)
     ).body.data.id;
     id.period = plan.periodId;
+    // an approved plan with a real pending change request (the change-request routes get real ids + bodies)
+    const nextWeek = await h.owner.$queryRaw<{ d: string }[]>`SELECT (${A.today}::date + 7)::text AS d`;
+    let ap = (
+      await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'WEEK',
+          date: nextWeek[0]!.d,
+          ownerUserId: A.userId,
+          items: [{ itemType: 'VISIT', customerId: A.customerIds[0], date: nextWeek[0]!.d }],
+        },
+        mgr,
+      ).expect(200)
+    ).body.data;
+    ap = (
+      await send('post', `/admin/plans/${ap.id}/transitions`, { action: 'submit', version: ap.version }, mgr).expect(
+        200,
+      )
+    ).body.data;
+    ap = (
+      await send('post', `/admin/plans/${ap.id}/transitions`, { action: 'approve', version: ap.version }).expect(200)
+    ).body.data;
+    id.approved = ap.id;
+    id.approvedItem = ap.items[0].id;
+    id.cr = (
+      await send(
+        'post',
+        `/admin/plans/${ap.id}/change-requests`,
+        { version: ap.version, reason: 'attack suite', remove: [ap.items[0].id] },
+        mgr,
+      ).expect(200)
+    ).body.data.id;
 
     const P = 'beat_planning' as const;
     const TG = 'targets' as const;
@@ -206,9 +239,9 @@ describeDb('Phase 8 attack suite — cross-tenant, out-of-scope, module off, cha
       { m: 'get', path: '/admin/plans/:plan/versions/1', mod: P },
       {
         m: 'post',
-        path: '/admin/plans/:plan/change-requests',
+        path: '/admin/plans/:approved/change-requests',
         mod: P,
-        body: () => ({ changes: [{ kind: 'REMOVE', itemId: id.item }], reason: 'x' }),
+        body: () => ({ version: 3, reason: 'x', remove: [id.approvedItem] }),
       },
       { m: 'get', path: '/admin/plan-change-requests', mod: P, list: true },
       {
@@ -222,7 +255,7 @@ describeDb('Phase 8 attack suite — cross-tenant, out-of-scope, module off, cha
       { m: 'post', path: '/admin/plans/:plan/generate', mod: P, body: () => ({ ...v }) },
       { m: 'get', path: '/admin/plans/:plan/impact', mod: P },
       { m: 'get', path: '/admin/plans/:plan/candidates', mod: P },
-      { m: 'post', path: '/admin/plans/:plan/copy', mod: P, body: () => ({ ...v, fromPlanId: id.plan }) },
+      { m: 'post', path: '/admin/plans/:plan/copy', mod: P, body: () => ({ ...v, sourcePlanId: id.approved }) },
       { m: 'post', path: '/admin/plans/:plan/apply-template', mod: P, body: () => ({ ...v, templateId: id.template }) },
       {
         m: 'post',
@@ -324,9 +357,9 @@ describeDb('Phase 8 attack suite — cross-tenant, out-of-scope, module off, cha
     { m: 'get', path: '/mobile/plans', mod: 'beat_planning' },
     {
       m: 'post',
-      path: '/mobile/plans/:plan/change-requests',
+      path: '/mobile/plans/:approved/change-requests',
       mod: 'beat_planning',
-      body: () => ({ changes: [], reason: 'x' }),
+      body: () => ({ version: 3, reason: 'x', remove: [id.approvedItem] }),
     },
     { m: 'get', path: '/mobile/plans/week-summary', mod: 'beat_planning' },
     { m: 'get', path: '/mobile/targets/me', mod: 'targets' },

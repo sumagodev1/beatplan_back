@@ -54,6 +54,8 @@ export type Candidate = {
   source: string;
   beatId: string | null;
   originItemId?: string | null;
+  /** carry_forward_records row this input comes from (linked to the generated item) */
+  recordId?: string | null;
   purpose?: string | null;
   priority?: string | null;
   timeFrom?: string | null;
@@ -77,8 +79,10 @@ export function placeCandidates(
     maxPerDay: number;
     allowDuplicates: boolean;
     existing: readonly { customerId: string; date: IsoDay }[];
+    /** first day work may be placed on (today when the week has begun); carried inputs roll to it */
+    start?: IsoDay;
   },
-): { placed: Candidate[]; skipped: Skip[] } {
+): { placed: Candidate[]; skipped: Skip[]; warnings: GenerationWarning[]; waiting: Candidate[] } {
   const load = new Map<IsoDay, number>();
   const seen = new Set<string>();
   for (const e of opts.existing) {
@@ -87,7 +91,29 @@ export function placeCandidates(
   }
   const placed: Candidate[] = [];
   const skipped: Skip[] = [];
-  const sorted = [...candidates].sort(
+  const warnings: GenerationWarning[] = [];
+  const waiting: Candidate[] = [];
+  // carried-forward / pending work first, never skipped (review H1)
+  const carried = candidates
+    .filter((c) => c.rank === 0)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.sequence - b.sequence);
+  const working = [...opts.workingDays].sort();
+  for (const c of carried) {
+    const r = placeCarried(c, {
+      start: opts.start ?? working[0] ?? c.date,
+      workingDays: working,
+      maxPerDay: opts.maxPerDay,
+      allowDuplicates: opts.allowDuplicates,
+      load,
+      seen,
+    });
+    if (!r) waiting.push(c);
+    else {
+      placed.push({ ...c, date: r.date });
+      warnings.push(...r.warnings);
+    }
+  }
+  const sorted = [...candidates.filter((c) => c.rank !== 0)].sort(
     (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.rank - b.rank || a.sequence - b.sequence,
   );
   for (const c of sorted) {
@@ -103,5 +129,49 @@ export function placeCandidates(
       load.set(c.date, (load.get(c.date) ?? 0) + 1);
     }
   }
-  return { placed, skipped };
+  return { placed, skipped, warnings, waiting };
+}
+
+export type GenerationWarning = {
+  customerId: string;
+  /** the day the work was placed on */
+  date: IsoDay;
+  /** day it was due (carried-forward / pending input) */
+  fromDate: IsoDay;
+  reason: 'MOVED' | 'OVER_CAPACITY' | 'DUPLICATE';
+};
+
+/**
+ * Carried-forward / pending work (rank 0, review H1) is never skipped: it goes on its own day when that day is a working
+ * day of the window (≥ `start`) with room and without the same customer; otherwise on the first later working day that
+ * has room and no duplicate; otherwise on the first working day ≥ its date (over capacity / duplicate → warning).
+ * Earlier dates roll to `start`. Returns null when no working day is left in the window (the input keeps waiting for
+ * the next week — never lost). `load` / `seen` are updated.
+ */
+export function placeCarried(
+  c: Candidate,
+  opts: {
+    start: IsoDay;
+    workingDays: readonly IsoDay[];
+    maxPerDay: number;
+    allowDuplicates: boolean;
+    load: Map<IsoDay, number>;
+    seen: Set<string>;
+  },
+): { date: IsoDay; warnings: GenerationWarning[] } | null {
+  const from = c.date < opts.start ? opts.start : c.date;
+  const days = opts.workingDays.filter((d) => d >= from).sort();
+  if (!days.length) return null;
+  const fits = (d: IsoDay) =>
+    (opts.load.get(d) ?? 0) < opts.maxPerDay && (opts.allowDuplicates || !opts.seen.has(`${d}|${c.customerId}`));
+  const date = days.find(fits) ?? days[0]!;
+  const warnings: GenerationWarning[] = [];
+  if (date !== c.date) warnings.push({ customerId: c.customerId, date, fromDate: c.date, reason: 'MOVED' });
+  if ((opts.load.get(date) ?? 0) >= opts.maxPerDay)
+    warnings.push({ customerId: c.customerId, date, fromDate: c.date, reason: 'OVER_CAPACITY' });
+  if (!opts.allowDuplicates && opts.seen.has(`${date}|${c.customerId}`))
+    warnings.push({ customerId: c.customerId, date, fromDate: c.date, reason: 'DUPLICATE' });
+  opts.load.set(date, (opts.load.get(date) ?? 0) + 1);
+  opts.seen.add(`${date}|${c.customerId}`);
+  return { date, warnings };
 }

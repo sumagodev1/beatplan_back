@@ -49,9 +49,13 @@ export class PlanChangesService implements OnModuleInit {
 
   // ───────────────────────────── reads ─────────────────────────────
 
-  private async rowsOf(tx: Tx, f: { planId?: string; ids?: string[] }) {
+  private async rowsOf(tx: Tx, f: { planId?: string; planIds?: string[]; ids?: string[] }) {
     const rows = await tx.planChangeRequest.findMany({
-      where: { ...(f.planId ? { planId: f.planId } : {}), ...(f.ids ? { id: { in: f.ids } } : {}) },
+      where: {
+        ...(f.planId ? { planId: f.planId } : {}),
+        ...(f.planIds ? { planId: { in: f.planIds } } : {}),
+        ...(f.ids ? { id: { in: f.ids } } : {}),
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     return this.views(tx, rows);
@@ -279,6 +283,9 @@ export class PlanChangesService implements OnModuleInit {
           { skipCheck: true },
         );
       if (plan.kind !== 'MONTH') await this.plans.checkLoad(tx, c, plan);
+      // SEC8-M2: added work of a submitted / approved week still fits the approved monthly commitments
+      if (plan.kind === 'WEEK' && (plan.submittedAt || plan.approvedAt))
+        await this.plans.checkWithinCommitments(tx, plan);
     } catch (e) {
       if (e instanceof AppError && (e.code === 'VALIDATION_FAILED' || e.code === 'CONFLICT'))
         throw new AppError('CONFLICT', 'The plan changed since the request; it cannot be applied as is', {
@@ -325,7 +332,8 @@ export class PlanChangesService implements OnModuleInit {
             reason: 'APPROVAL_PENDING',
             approvalRequestId: cr.approvalRequestId,
           });
-        if (cr.requestedBy === c.actorId)
+        const target = (await this.plans.withPeriods(tx, [cr.planId]))[0];
+        if (cr.requestedBy === c.actorId || (target && (await this.plans.isOwnPlan(tx, c, target))))
           throw new AppError('FORBIDDEN', 'You cannot decide your own request', { reason: 'SELF_APPROVAL_FORBIDDEN' });
         if (input.decision === 'REJECT' && !input.comment)
           throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);

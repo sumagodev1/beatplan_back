@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { applyLogic } from '../form-engine/index.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
@@ -18,7 +20,13 @@ import type {
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { customerActiveSql, onUsersBeatSql } from '../beats/beat-records.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
-import { Prisma, type ApprovalRequest, type Plan, type PlanItem } from '../generated/prisma/client.js';
+import {
+  Prisma,
+  type ApprovalRequest,
+  type Plan,
+  type PlanItem,
+  type PlanVersion,
+} from '../generated/prisma/client.js';
 import { REPORTING_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -28,6 +36,9 @@ import { PeriodsService, periodView } from './periods.service.js';
 import { masterIssues } from './planning-masters.js';
 import {
   type Authz,
+  capacityOf,
+  type PlanPolicyView,
+  policyView,
   PLAN_WORKFLOW_KEY,
   planNotFound,
   type PlanCtx,
@@ -53,6 +64,8 @@ const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
 };
 /** Item states that still count as planned work (capacity, duplicates, commitments). */
 export const LIVE_ITEM_STATES = ['PLANNED', 'EXECUTED', 'MISSED', 'PENDING'];
+/** Plans sync window (days after a period ended that the phone still receives it; §11.7). */
+export const PLANS_PULL_WINDOW_DAYS = 35;
 
 /** Origin (carry-forward / reassign history) provider: registered by the exceptions module (PHASE8 §5). */
 export type OriginProvider = (tx: Tx, items: PlanItem[]) => Promise<Map<string, unknown>>;
@@ -85,8 +98,8 @@ export class PlansService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.pullProviders.provide('plans', async (tx, auth, pos, upTo, take) =>
-      (await this.pullOwn(tx, auth, pos, upTo, take)).map((r) => ({ entity: 'plan', ...r })),
+    this.pullProviders.provide('plans', async (tx, auth, pos, take) =>
+      (await this.pullOwn(tx, auth, pos, take)).map((r) => ({ entity: 'plan', ...r })),
     );
     this.approvals.registerCore('plan', {
       decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
@@ -288,6 +301,7 @@ export class PlansService implements OnModuleInit {
     const items = await this.itemViews(tx, [plan.id]);
     const versions = await this.versionEntries(tx, plan.id);
     const changes = await this.changeRows(tx, { planId: plan.id });
+    const policy = (await this.policyViews(tx, c.tenantId, [plan])).get(plan.id)!;
     return {
       ...row!,
       notes: plan.notes,
@@ -295,6 +309,7 @@ export class PlansService implements OnModuleInit {
       items,
       actions: authz ? await this.actionsFor(c, authz, plan, spec) : [],
       editable: lock.editable,
+      policy,
       changeRequests: changes,
       versions,
     };
@@ -305,6 +320,8 @@ export class PlansService implements OnModuleInit {
     const out = [];
     for (const t of spec.transitions.filter((x) => x.from === plan.status)) {
       if (plan.approvalRequestId && (t.action === 'approve' || t.action === 'reject')) continue;
+      if (this.skipsApproval(plan, t.action) || !this.guardPasses(t, plan)) continue;
+      if ((t.action === 'approve' || t.action === 'reject') && (await this.isOwnPlan(null, c, plan))) continue;
       if (t.permissions?.length && !(await this.store.passing(c.auth, authz, t.permissions)).length) continue;
       out.push({ action: t.action, to: t.to, labels: lab(t.labels), reasonRequired: !!t.reasonRequired });
     }
@@ -318,7 +335,11 @@ export class PlansService implements OnModuleInit {
       select: { id: true, name: true },
     });
     const name = new Map(users.map((u) => [u.id, u.name]));
-    return rows.map((r) => ({
+    return rows.map((r) => this.versionEntry(r, name));
+  }
+
+  versionEntry(r: PlanVersion, name: Map<string, string>) {
+    return {
       version: r.version,
       action: r.action,
       status: r.status,
@@ -329,7 +350,26 @@ export class PlansService implements OnModuleInit {
       itemCount: Array.isArray((r.snapshot as { items?: unknown[] })?.items)
         ? (r.snapshot as { items: unknown[] }).items.length
         : 0,
-    }));
+    };
+  }
+
+  /**
+   * Effective planning rules of each plan's owner (organization layer for node plans) — the web never guesses
+   * capacity / duplicates / escalation (§11.9 `PlanPolicyView`).
+   */
+  async policyViews(tx: Tx, tenantId: string, plans: Pick<Plan, 'id' | 'ownerUserId'>[]) {
+    const byOwner = new Map<string, Awaited<ReturnType<PlanStore['policyOf']>>>();
+    const out = new Map<string, PlanPolicyView>();
+    for (const p of plans) {
+      const k = p.ownerUserId ?? '';
+      let pol = byOwner.get(k);
+      if (!pol) {
+        pol = await this.store.policyOf(tx, tenantId, p.ownerUserId);
+        byOwner.set(k, pol);
+      }
+      out.set(p.id, policyView(pol));
+    }
+    return out;
   }
 
   async versions(auth: AuthContext, id: string) {
@@ -353,7 +393,7 @@ export class PlansService implements OnModuleInit {
   }
 
   /** Change requests (rows) of a plan / the caller's scope — implemented in PlanChangesService (registered). */
-  changeRows: (tx: Tx, f: { planId?: string }) => Promise<unknown[]> = () => Promise.resolve([]);
+  changeRows: (tx: Tx, f: { planId?: string; planIds?: string[] }) => Promise<unknown[]> = () => Promise.resolve([]);
 
   /** GET /mobile/plans — the caller's weekly and daily plan covering `date` (default today), items with history. */
   async mine(auth: AuthContext, date?: IsoDay) {
@@ -620,27 +660,59 @@ export class PlansService implements OnModuleInit {
     // Customers: live, active status, and reachable for the owner (assigned, on their beat that day, or in the
     // actor's customer scope)
     const owner = plan.ownerUserId;
-    const custVisible = this.store.scope.visible(c.auth, [PERM.customerView, PERM.planEdit, PERM.planCreate], 'any');
-    for (const i of items) {
-      const cid = i.input.customerId;
-      if (!cid) continue;
-      const d = i.input.date ?? start;
-      const [row] = await tx.$queryRaw<{ active: boolean; reach: boolean }[]>`
-        SELECT ${customerActiveSql(Prisma.sql`c`)} AS active,
-               (${this.store.scope.customerSql(custVisible, 'c')}
-                ${owner ? Prisma.sql`OR c.assigned_user_id = ${owner}::uuid OR ${onUsersBeatSql(Prisma.sql`c.id`, owner, d)}` : Prisma.empty}) AS reach
-          FROM customers c WHERE c.id = ${cid}::uuid AND c.deleted_at IS NULL`;
-      if (!row || !row.reach) issues.push({ path: `${i.path}.customerId`, code: 'NOT_FOUND' });
-      else if (!row.active) issues.push({ path: `${i.path}.customerId`, code: 'INACTIVE' });
-    }
-    for (const i of items) {
-      if (!i.input.beatId) continue;
-      const b = await tx.beat.findFirst({ where: { id: i.input.beatId, deletedAt: null }, select: { id: true } });
-      if (!b) issues.push({ path: `${i.path}.beatId`, code: 'NOT_FOUND' });
+    issues.push(
+      ...(await this.reachIssues(
+        tx,
+        c,
+        owner,
+        items.map((i) => ({ ...i, date: i.input.date ?? start })),
+      )),
+    );
+    const beatIds = [...new Set(items.map((i) => i.input.beatId).filter((x): x is string => !!x))];
+    if (beatIds.length) {
+      const found = new Set(
+        (await tx.beat.findMany({ where: { id: { in: beatIds }, deletedAt: null }, select: { id: true } })).map(
+          (b) => b.id,
+        ),
+      );
+      for (const i of items)
+        if (i.input.beatId && !found.has(i.input.beatId)) issues.push({ path: `${i.path}.beatId`, code: 'NOT_FOUND' });
     }
     if (issues.length) throw invalid('Some plan items are invalid', issues);
     if (opts.skipLoad || kind === 'MONTH') return;
     await this.checkLoad(tx, c, plan);
+  }
+
+  /**
+   * Customers of items (one statement): live, active status, and reachable for the owner — in the actor's customer
+   * scope, assigned to the owner, or on the owner's beat that day. Used by manual items, recurrences and templates
+   * (SEC8-M3 / L3).
+   */
+  async reachIssues(
+    tx: Tx,
+    c: PlanCtx,
+    owner: string | null,
+    items: { input: { customerId?: string | null }; path: string; date: IsoDay }[],
+    opts: { beats?: boolean } = {},
+  ): Promise<FieldIssue[]> {
+    const withCustomer = items.filter((i) => i.input.customerId);
+    if (!withCustomer.length) return [];
+    const custVisible = this.store.scope.visible(c.auth, [PERM.customerView, PERM.planEdit, PERM.planCreate], 'any');
+    const rows = await tx.$queryRaw<{ idx: bigint; found: boolean; active: boolean | null; reach: boolean | null }[]>`
+      SELECT x.idx, c.id IS NOT NULL AS found, ${customerActiveSql(Prisma.sql`c`)} AS active,
+             (${this.store.scope.customerSql(custVisible, 'c')}
+              ${owner ? Prisma.sql`OR c.assigned_user_id = ${owner}::uuid` : Prisma.empty}
+              ${owner && opts.beats !== false ? Prisma.sql`OR ${onUsersBeatSql(Prisma.sql`c.id`, owner, Prisma.sql`x.d`)}` : Prisma.empty}) AS reach
+        FROM unnest(${withCustomer.map((i) => i.input.customerId!)}::uuid[], ${withCustomer.map((i) => i.date)}::date[])
+             WITH ORDINALITY AS x(cid, d, idx)
+        LEFT JOIN customers c ON c.id = x.cid AND c.deleted_at IS NULL`;
+    const out: FieldIssue[] = [];
+    for (const r of rows) {
+      const i = withCustomer[Number(r.idx) - 1]!;
+      if (!r.found || !r.reach) out.push({ path: `${i.path}.customerId`, code: 'NOT_FOUND' });
+      else if (!r.active) out.push({ path: `${i.path}.customerId`, code: 'INACTIVE' });
+    }
+    return out;
   }
 
   /** Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction). */
@@ -652,7 +724,7 @@ export class PlansService implements OnModuleInit {
          AND state = ANY(${LIVE_ITEM_STATES}::text[]) AND customer_id IS NOT NULL AND date IS NOT NULL`;
     const load = loadIssues(
       visits.map((v): DayLoad => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id })),
-      { maxPerDay: Number(pol.maxVisitsPerDay), allowDuplicates: !!pol.allowDuplicateVisits },
+      { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits },
     );
     const issues: FieldIssue[] = [
       ...load.capacity.map((x) => ({
@@ -678,45 +750,55 @@ export class PlansService implements OnModuleInit {
     source: string,
     opts: { skipCheck?: boolean } = {},
   ): Promise<PlanItem[]> {
-    const created: PlanItem[] = [];
-    for (const it of items) {
+    // sequences appended per day in memory (one query for the current maxima), one insert
+    const days = [
+      ...new Set(items.filter((i) => i.itemType === 'VISIT' && i.sequence == null && i.date).map((i) => i.date!)),
+    ];
+    const maxSeq = new Map<string, number>();
+    if (days.length) {
+      const rows = await tx.$queryRaw<{ d: Date; m: number | null }[]>`
+        SELECT date AS d, max(sequence)::int AS m FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
+           AND item_type = 'VISIT' AND date = ANY(${days}::date[]) GROUP BY date`;
+      for (const r of rows) maxSeq.set(dateToDay(r.d), r.m ?? 0);
+    }
+    const data = items.map((it) => {
       let seq = it.sequence ?? null;
       if (it.itemType === 'VISIT' && seq == null && it.date) {
-        const [m] = await tx.$queryRaw<{ m: number | null }[]>`
-          SELECT max(sequence)::int AS m FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
-             AND date = ${it.date}::date AND item_type = 'VISIT'`;
-        seq = (m?.m ?? 0) + 1;
+        seq = (maxSeq.get(it.date) ?? 0) + 1;
+        maxSeq.set(it.date, seq);
       }
-      created.push(
-        await tx.planItem.create({
-          data: {
-            tenantId: c.tenantId,
-            planId: plan.id,
-            itemType: it.itemType,
-            userId: it.userId ?? plan.ownerUserId,
-            customerId: it.customerId ?? null,
-            beatId: it.beatId ?? null,
-            date: it.date ? dayToDate(it.date) : null,
-            endDate: it.endDate ? dayToDate(it.endDate) : null,
-            sequence: seq,
-            timeFrom: it.timeFrom ?? null,
-            timeTo: it.timeTo ?? null,
-            purpose: it.purposeCode ?? null,
-            priority: it.priorityCode ?? null,
-            expectedOutcome: it.expectedOutcome ?? null,
-            taskRef: it.taskRef ?? null,
-            targetRef: it.targetRef ?? null,
-            metricCode: it.metricCode ?? null,
-            value: it.value ?? null,
-            title: it.title ?? null,
-            source,
-            originItemId: it.originItemId ?? null,
-            sourceItemId: it.sourceItemId ?? null,
-            createdBy: c.actorId,
-          },
-        }),
-      );
-    }
+      return {
+        id: randomUUID(),
+        tenantId: c.tenantId,
+        planId: plan.id,
+        itemType: it.itemType,
+        userId: it.userId ?? plan.ownerUserId,
+        customerId: it.customerId ?? null,
+        beatId: it.beatId ?? null,
+        date: it.date ? dayToDate(it.date) : null,
+        endDate: it.endDate ? dayToDate(it.endDate) : null,
+        sequence: seq,
+        timeFrom: it.timeFrom ?? null,
+        timeTo: it.timeTo ?? null,
+        purpose: it.purposeCode ?? null,
+        priority: it.priorityCode ?? null,
+        expectedOutcome: it.expectedOutcome ?? null,
+        taskRef: it.taskRef ?? null,
+        targetRef: it.targetRef ?? null,
+        metricCode: it.metricCode ?? null,
+        value: it.value ?? null,
+        title: it.title ?? null,
+        source,
+        originItemId: it.originItemId ?? null,
+        sourceItemId: it.sourceItemId ?? null,
+        createdBy: c.actorId,
+      };
+    });
+    if (data.length) await tx.planItem.createMany({ data });
+    const byId = new Map(
+      (await tx.planItem.findMany({ where: { id: { in: data.map((d) => d.id) } } })).map((r) => [r.id, r]),
+    );
+    const created: PlanItem[] = data.map((d) => byId.get(d.id)!);
     if (!opts.skipCheck)
       await this.checkItems(
         tx,
@@ -872,6 +954,16 @@ export class PlansService implements OnModuleInit {
         action,
         allowed: spec.transitions.filter((x) => x.from === plan.status).map((x) => x.action),
       });
+    // SEC8-H1: weekly / monthly plans never reach a running state without approval (floor under the workflow guard)
+    if (this.skipsApproval(plan, action) || !this.guardPasses(t, plan))
+      throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
+        from: plan.status,
+        action,
+        allowed: spec.transitions
+          .filter((x) => x.from === plan.status && !this.skipsApproval(plan, x.action) && this.guardPasses(x, plan))
+          .map((x) => x.action),
+        reason: 'APPROVAL_REQUIRED',
+      });
     if (authz) {
       if (t.permissions?.length) {
         const perms = await this.store.passing(c.auth, authz, t.permissions);
@@ -891,7 +983,10 @@ export class PlansService implements OnModuleInit {
           reason: 'APPROVAL_PENDING',
           approvalRequestId: plan.approvalRequestId,
         });
-      if ((action === 'approve' || action === 'reject') && plan.submittedBy === c.actorId)
+      if (
+        (action === 'approve' || action === 'reject') &&
+        (plan.submittedBy === c.actorId || (await this.isOwnPlan(tx, c, plan)))
+      )
         throw new AppError('FORBIDDEN', 'You cannot decide your own plan', { reason: 'SELF_APPROVAL_FORBIDDEN' });
     }
     if (t.reasonRequired && !comment) throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);
@@ -912,6 +1007,12 @@ export class PlansService implements OnModuleInit {
     if (action === 'withdraw' && plan.approvalRequestId && authz)
       await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
     let saved = await this.store.bump(tx, plan, plan.version, data);
+    // L7: a plan in a CANCELLED-category state keeps no planned work (commitments, last-planned, capacity)
+    if (spec.states.find((s) => s.code === t.to)?.category === 'CANCELLED' && action === 'cancel')
+      await tx.planItem.updateMany({
+        where: { planId: plan.id, deletedAt: null, state: 'PLANNED' },
+        data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
+      });
     await this.store.trail(tx, authz ? c.actorId : null, saved, action.toUpperCase(), comment, { status: plan.status });
     let next: PlanWithPeriod = { ...saved, period: plan.period };
     await this.notify(tx, c, next, action);
@@ -1000,6 +1101,51 @@ export class PlansService implements OnModuleInit {
     if (outcome === 'APPROVED' && actor) await tx.plan.update({ where: { id: moved.id }, data: { approvedBy: actor } });
   }
 
+  /**
+   * SEC8-H1: `publish` / `start` of a weekly or monthly plan that never passed `approve` would skip the approval
+   * engine, self-approval and the commitment / capacity checks. Only daily plans publish from a draft.
+   */
+  skipsApproval(plan: Pick<Plan, 'kind' | 'approvedAt'>, action: string): boolean {
+    return (action === 'publish' || action === 'start') && plan.kind !== 'DAY' && !plan.approvedAt;
+  }
+
+  /** JSONLogic guard of a plan transition (organization data), evaluated on the plan's facts. */
+  guardPasses(t: { guard?: unknown }, plan: PlanWithPeriod | Plan): boolean {
+    if (t.guard === undefined || t.guard === null) return true;
+    const facts = {
+      kind: plan.kind,
+      status: plan.status,
+      ownerUserId: plan.ownerUserId,
+      nodeId: plan.nodeId,
+      submitted: !!plan.submittedAt,
+      approved: !!plan.approvedAt,
+      published: !!plan.publishedAt,
+      periodStart: 'period' in plan ? dateToDay(plan.period.startDate) : null,
+      periodEnd: 'period' in plan ? dateToDay(plan.period.endDate) : null,
+    };
+    try {
+      const v = applyLogic(t.guard, { ...facts, record: facts, state: plan.status });
+      return !!v && !(Array.isArray(v) && v.length === 0);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * SEC8-M1: the plan is about the actor — its owner, or (node plans) the actor's own primary reporting node. Nobody
+   * decides a plan about themselves. `tx` null = only the owner check (cheap, for action lists).
+   */
+  async isOwnPlan(tx: Tx | null, c: Pick<PlanCtx, 'actorId'>, plan: Pick<Plan, 'ownerUserId' | 'nodeId'>) {
+    if (plan.ownerUserId) return plan.ownerUserId === c.actorId;
+    if (!plan.nodeId || !tx) return false;
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM node_user_assignments a WHERE a.user_id = ${c.actorId}::uuid
+                        AND a.node_id = ${plan.nodeId}::uuid AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+                        AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+                        AND (a.effective_to IS NULL OR a.effective_to >= CURRENT_DATE)) AS ok`;
+    return !!r?.ok;
+  }
+
   /** Context for system work (approval outcomes, jobs): ORG visibility, actor = the deciding person or null. */
   async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
     const auth = { tenantId, tenantCode: '', userId: actorId ?? '00000000-0000-0000-0000-000000000000', sessionId: '' };
@@ -1015,11 +1161,13 @@ export class PlansService implements OnModuleInit {
   async checkWithinCommitments(tx: Tx, plan: PlanWithPeriod): Promise<void> {
     if (!plan.ownerUserId) return;
     const weekStart = dateToDay(plan.period.startDate);
+    // (b) commitments summed per monthly plan + metric (a split by campaign is one commitment)
     const commitments = await tx.$queryRaw<
-      { node_id: string; metric_code: string; value: number; start_date: Date; end_date: Date }[]
-    >`SELECT mp.node_id::text, i.metric_code, i.value::float8 AS value, pp.start_date, pp.end_date
+      { plan_id: string; node_id: string; metric_code: string; value: number; start_date: Date; end_date: Date }[]
+    >`SELECT mp.id::text AS plan_id, mp.node_id::text, i.metric_code, sum(i.value)::float8 AS value, pp.start_date, pp.end_date
         FROM plans mp JOIN planning_periods pp ON pp.id = mp.period_id
         JOIN plan_items i ON i.plan_id = mp.id AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+                          AND i.state <> 'CANCELLED'
         JOIN master_values mv ON mv.code = i.metric_code AND mv.deleted_at IS NULL
         JOIN master_lists ml ON ml.id = mv.list_id AND ml.key = 'target_type' AND ml.deleted_at IS NULL
         JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = mp.workflow_version
@@ -1031,14 +1179,27 @@ export class PlansService implements OnModuleInit {
          AND mp.node_id IN (SELECT hc.ancestor_id FROM hierarchy_closure hc
                               JOIN node_user_assignments a ON a.node_id = hc.descendant_id
                              WHERE a.user_id = ${plan.ownerUserId}::uuid AND a.tree_key = ${REPORTING_TREE}
-                               AND a.is_primary AND ${validOn('a', weekStart)})`;
+                               AND a.is_primary AND ${validOn('a', weekStart)})
+       GROUP BY mp.id, mp.node_id, i.metric_code, pp.start_date, pp.end_date
+       ORDER BY mp.id, i.metric_code`;
+    if (!commitments.length) return;
+    // (a) serialise weekly submits under the same commitment: lock the monthly plans (id order: no deadlock)
+    const monthIds = [...new Set(commitments.map((c) => c.plan_id))].sort();
+    await tx.$queryRaw`SELECT id FROM plans WHERE id = ANY(${monthIds}::uuid[]) ORDER BY id FOR UPDATE`;
     for (const cm of commitments) {
+      // (c) weekly plans that still count: this plan, live plans waiting for a decision (a state with an `approve`
+      // action) or approved / running / done — never rejected, cancelled or drafts
       const [row] = await tx.$queryRaw<{ n: number }[]>`
         SELECT count(*)::int AS n FROM plan_items i JOIN plans p ON p.id = i.plan_id
          WHERE p.kind = 'WEEK' AND p.deleted_at IS NULL AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
            AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
            AND i.date BETWEEN ${cm.start_date}::date AND ${cm.end_date}::date
-           AND (p.id = ${plan.id}::uuid OR p.submitted_at IS NOT NULL)
+           AND (p.id = ${plan.id}::uuid OR (p.live AND EXISTS (
+                  SELECT 1 FROM workflow_definitions wd WHERE wd.key = 'plan' AND wd.version = p.workflow_version
+                     AND (EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                                   WHERE s ->> 'code' = p.status AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+                          OR EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'transitions') t
+                                      WHERE t ->> 'from' = p.status AND t ->> 'action' = 'approve')))))
            AND p.owner_user_id IN (SELECT a.user_id FROM node_user_assignments a JOIN hierarchy_closure hc
                                      ON hc.descendant_id = a.node_id
                                    WHERE hc.ancestor_id = ${cm.node_id}::uuid AND a.tree_key = ${REPORTING_TREE}
@@ -1050,7 +1211,8 @@ export class PlansService implements OnModuleInit {
           nodeId: cm.node_id,
           parentValue: cm.value,
           allocated: planned,
-          remaining: Math.max(0, cm.value - (planned - 0)),
+          // §11.0 / §11.3: negative when over
+          remaining: cm.value - planned,
         });
     }
   }
@@ -1079,46 +1241,72 @@ export class PlansService implements OnModuleInit {
   async pullOwn(
     tx: Tx,
     auth: AuthContext,
-    pos: { ts: string; id: string } | null,
-    upTo: Date,
+    pos: { x: string; id: string } | null,
     take: number,
-  ): Promise<{ id: string; version: number; deleted: boolean; ts: Date; record?: Record<string, unknown> }[]> {
+  ): Promise<{ id: string; version: number; deleted: boolean; x: string; record?: Record<string, unknown> }[]> {
     const c = {
       ...(await this.store.ctx(tx, auth, PERM.planView)),
       visible: { scope: 'OWN' as const, actorId: auth.userId },
     };
+    const windowDays = PLANS_PULL_WINDOW_DAYS;
+    // commit-ordered (review H6): position = the newest transaction that wrote the plan or one of its items
     const after = pos
-      ? Prisma.sql`AND (x.ts > ${new Date(pos.ts)} OR (x.ts = ${new Date(pos.ts)} AND x.id > ${pos.id}::uuid))`
+      ? Prisma.sql`AND (x.x > ${pos.x}::bigint OR (x.x = ${pos.x}::bigint AND x.id > ${pos.id}::uuid))`
       : Prisma.empty;
-    const rows = await tx.$queryRaw<{ id: string; ts: Date; cancelled: boolean; deleted: boolean }[]>`
-      SELECT x.id::text, x.ts, x.cancelled, x.deleted FROM (
-        SELECT p.id, GREATEST(p.updated_at, COALESCE((SELECT max(i.updated_at) FROM plan_items i WHERE i.plan_id = p.id),
-                                                      p.updated_at)) AS ts,
-               EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-                        WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
-                          AND s ->> 'category' = 'CANCELLED') AS cancelled,
+    const rows = await tx.$queryRaw<{ id: string; x: string; version: number; cancelled: boolean; deleted: boolean }[]>`
+      SELECT x.id::text, x.x::text AS x, x.version, x.cancelled, x.deleted FROM (
+        SELECT p.id, p.version, GREATEST(p.sync_xid, COALESCE((SELECT max(i.sync_xid) FROM plan_items i WHERE i.plan_id = p.id),
+                                                       p.sync_xid)) AS x,
+               NOT p.live AND p.deleted_at IS NULL AS cancelled,
                p.deleted_at IS NOT NULL AS deleted
           FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
          WHERE p.owner_user_id = ${auth.userId}::uuid AND p.kind IN ('WEEK', 'DAY')
-           AND pp.end_date >= ${c.today}::date - 35) x
-       WHERE x.ts <= ${upTo} ${after}
-       ORDER BY x.ts, x.id LIMIT ${take}`;
+           AND pp.end_date >= ${c.today}::date - ${windowDays}::int) x
+       WHERE x.x < pg_snapshot_xmin(pg_current_snapshot())::text::bigint ${after}
+       ORDER BY x.x, x.id LIMIT ${take}`;
     const live = rows.filter((r) => !r.cancelled && !r.deleted).map((r) => r.id);
-    const plans = new Map((await this.withPeriods(tx, live)).map((p) => [p.id, p]));
-    const out: { id: string; version: number; deleted: boolean; ts: Date; record?: Record<string, unknown> }[] = [];
-    for (const r of rows) {
-      const p = plans.get(r.id);
-      if (!p) {
-        const v = await tx.plan.findUnique({ where: { id: r.id }, select: { version: true } });
-        out.push({ id: r.id, version: v?.version ?? 0, deleted: true, ts: r.ts });
-        continue;
-      }
+    const plans = await this.withPeriods(tx, live);
+    const details = new Map((await this.detailsOf(tx, c, plans)).map((d) => [d.id, d]));
+    return rows.map((r) => {
+      const d = details.get(r.id);
+      return d
+        ? { id: r.id, version: d.version, deleted: false, x: r.x, record: d as unknown as Record<string, unknown> }
+        : { id: r.id, version: r.version, deleted: true, x: r.x };
+    });
+  }
+
+  /** Plan details of many plans with batched reads (sync pull: no query per plan). */
+  async detailsOf(tx: Tx, c: PlanCtx, plans: PlanWithPeriod[]) {
+    if (!plans.length) return [];
+    const ids = plans.map((p) => p.id);
+    const [rows, items, versions, policies] = await Promise.all([
+      this.rows(tx, c, plans),
+      this.itemViews(tx, ids),
+      tx.planVersion.findMany({ where: { planId: { in: ids } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+      this.policyViews(tx, c.tenantId, plans),
+    ]);
+    const changes = (await this.changeRows(tx, { planIds: ids })) as { planId: string }[];
+    const actorIds = [...new Set(versions.map((v) => v.actorUserId).filter((x): x is string => !!x))];
+    const names = new Map(
+      (await tx.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })).map((u) => [
+        u.id,
+        u.name,
+      ]),
+    );
+    const out = [];
+    for (const [n, p] of plans.entries()) {
+      const { spec } = await this.store.spec(tx, c.tenantId, p.workflowVersion);
+      const lock = this.store.lockState(c, p, spec);
       out.push({
-        id: r.id,
-        version: p.version,
-        deleted: false,
-        ts: r.ts,
-        record: await this.detailOf(tx, c, null, p),
+        ...rows[n]!,
+        notes: p.notes,
+        customData: (p.customData ?? {}) as Record<string, unknown>,
+        items: items.filter((i) => i.planId === p.id),
+        actions: [] as { action: string; to: string; labels: Record<string, string>; reasonRequired: boolean }[],
+        editable: lock.editable,
+        policy: policies.get(p.id)!,
+        changeRequests: changes.filter((x) => x.planId === p.id),
+        versions: versions.filter((v) => v.planId === p.id).map((r) => this.versionEntry(r, names)),
       });
     }
     return out;

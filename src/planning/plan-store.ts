@@ -36,6 +36,31 @@ export const PLANNING_POLICY_FALLBACK = {
 };
 export type PlanningPolicy = typeof PLANNING_POLICY_FALLBACK & { approvalRequired: boolean };
 
+/** Planning rules the clients show / apply as warnings (§11.9): from the effective policy, never guessed. */
+export type PlanPolicyView = {
+  maxVisitsPerDay: number;
+  allowDuplicateVisits: boolean;
+  carryForwardEscalateAfter: number;
+  reapproveOnEdit: boolean;
+};
+/** L6: capacity is a positive integer; a bad policy value falls back to the default instead of NaN (no capacity). */
+export function capacityOf(pol: { maxVisitsPerDay?: unknown }): number {
+  const n = Number(pol.maxVisitsPerDay);
+  return Number.isInteger(n) && n > 0 ? n : PLANNING_POLICY_FALLBACK.maxVisitsPerDay;
+}
+export function escalateAfterOf(pol: { carryForwardEscalateAfter?: unknown }): number {
+  const n = Number(pol.carryForwardEscalateAfter);
+  return Number.isInteger(n) && n >= 0 ? n : PLANNING_POLICY_FALLBACK.carryForwardEscalateAfter;
+}
+export function policyView(pol: PlanningPolicy): PlanPolicyView {
+  return {
+    maxVisitsPerDay: capacityOf(pol),
+    allowDuplicateVisits: pol.allowDuplicateVisits === true,
+    carryForwardEscalateAfter: escalateAfterOf(pol),
+    reapproveOnEdit: pol.reapproveOnEdit !== false,
+  };
+}
+
 export type PlanCtx = {
   auth: AuthContext;
   tenantId: string;

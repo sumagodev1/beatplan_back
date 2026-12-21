@@ -19,6 +19,7 @@ import { PlanGenerationService } from './plan-generation.service.js';
 import { type PlanCtx, PlanStore } from './plan-store.js';
 import { PlanningMaintenanceJob } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
+import { targetInForceSql } from './target-workflow.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -41,6 +42,31 @@ const SNAPSHOT_KPIS: [string, string][] = [
 ];
 
 /** Derived week figures (percentages, achievement, gap) from summed counts. */
+/** Shortest transition path from `from` to any DONE state (BFS over the workflow graph); null when none. */
+export function pathToDone(
+  transitions: readonly { from: string; to: string; action: string }[],
+  from: string,
+  done: ReadonlySet<string>,
+): { from: string; to: string; action: string }[] | null {
+  const prev = new Map<string, { from: string; to: string; action: string }>();
+  const queue = [from];
+  const seen = new Set([from]);
+  while (queue.length) {
+    const s = queue.shift()!;
+    if (done.has(s) && s !== from) {
+      const path = [];
+      for (let x = s; x !== from; x = prev.get(x)!.from) path.unshift(prev.get(x)!);
+      return path;
+    }
+    for (const t of transitions.filter((x) => x.from === s && !seen.has(x.to))) {
+      seen.add(t.to);
+      prev.set(t.to, t);
+      queue.push(t.to);
+    }
+  }
+  return null;
+}
+
 export function weekFigures(t: Record<string, number | null | string>) {
   const g = (k: string) => num(t[k]);
   const target = t.target == null ? null : num(t.target);
@@ -202,7 +228,22 @@ export class WeekClosureService implements OnModuleInit {
              COALESCE(sum(carried_forward), 0) AS carried_forward, COALESCE(sum(sales), 0) AS sales,
              COALESCE(sum(collection), 0) AS collection
         FROM week_summaries WHERE closure_id = ${closure.id}::uuid`;
-    const totals = { ...Object.fromEntries(Object.entries(t ?? {}).map(([k, v]) => [k, num(v)])), timings };
+    // weekly plans of the week never approved (draft / waiting / rejected) are reported, not summarised (review M5)
+    const [ua] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM plans p
+       WHERE p.period_id = ${periodId}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
+                          WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND st ->> 'code' = p.status
+                            AND st ->> 'category' IN ('IN_PROGRESS', 'DONE', 'CANCELLED'))`;
+    const totals = {
+      ...Object.fromEntries(Object.entries(t ?? {}).map(([k, v]) => [k, num(v)])),
+      unapprovedPlans: ua?.n ?? 0,
+      carryKept: carried.kept,
+      carryOverCapacity: carried.overCapacity,
+      carryDuplicates: carried.duplicates,
+      visitsCancelled: carried.visitsCancelled,
+      timings,
+    };
     const done = await tx.weekClosure.update({
       where: { id: closure.id },
       data: {
@@ -210,7 +251,7 @@ export class WeekClosureService implements OnModuleInit {
         finishedAt: new Date(),
         employees,
         pendingFlagged: pending,
-        carriedForward: carried,
+        carriedForward: carried.carried,
         plansCompleted: completed,
         durationMs: Date.now() - started,
         totals,
@@ -222,18 +263,23 @@ export class WeekClosureService implements OnModuleInit {
       action: 'planning.week_closed',
       entity: 'planning_period',
       entityId: periodId,
-      after: { from, to, employees, pending, carried, completed, totals },
+      after: { from, to, employees, pending, carried: carried.carried, completed, totals },
     });
     await this.outbox.enqueue(tx, {
       tenantId,
       aggregateType: 'planning_period',
       aggregateId: periodId,
       eventType: 'planning.week_closed',
-      payload: { periodId, closureId: closure.id, from, to, employees, carried },
+      payload: { periodId, closureId: closure.id, from, to, employees, carried: carried.carried },
     });
     return done;
   }
 
+  /**
+   * Running plans of the week → a DONE state (review M5): every workflow version in use, each plan moved along its own
+   * version's shortest path of transitions from its IN_PROGRESS state to a DONE state. Plans never approved stay as
+   * they are (reported as `unapprovedPlans`).
+   */
   private async completePlans(
     tx: Tx,
     tenantId: string,
@@ -242,23 +288,34 @@ export class WeekClosureService implements OnModuleInit {
     to: IsoDay,
     actorId: string | null,
   ) {
-    const { version, spec } = await this.store.spec(tx, tenantId);
-    const doneStates = new Set(spec.states.filter((s) => s.category === 'DONE').map((s) => s.code));
-    const running = new Set(spec.states.filter((s) => s.category === 'IN_PROGRESS').map((s) => s.code));
-    const moves = spec.transitions.filter((t) => running.has(t.from) && doneStates.has(t.to));
-    const ids: string[] = [];
-    for (const t of moves) {
-      const rows = await tx.$queryRaw<{ id: string }[]>`
-        UPDATE plans p SET status = ${t.to}, version = p.version + 1, updated_by = ${actorId}::uuid, updated_at = now()
-          FROM planning_periods pp
-         WHERE pp.id = p.period_id AND p.deleted_at IS NULL AND p.status = ${t.from} AND p.workflow_version = ${version}
-           AND p.kind IN ('WEEK', 'DAY') AND (p.period_id = ${periodId}::uuid
-                OR (p.kind = 'DAY' AND pp.start_date BETWEEN ${from}::date AND ${to}::date))
-        RETURNING p.id::text`;
-      ids.push(...rows.map((r) => r.id));
+    const scope = Prisma.sql`p.tenant_id = ${tenantId}::uuid AND p.deleted_at IS NULL AND p.kind IN ('WEEK', 'DAY')
+      AND (p.period_id = ${periodId}::uuid OR (p.kind = 'DAY' AND p.period_id IN (
+           SELECT pp.id FROM planning_periods pp WHERE pp.kind = 'DAY' AND pp.start_date BETWEEN ${from}::date AND ${to}::date)))`;
+    const ids = new Set<string>();
+    for (const v of await this.generation.versionsOf(tx, scope, 'p')) {
+      const { spec } = await this.store.spec(tx, tenantId, v);
+      const done = new Set(spec.states.filter((x) => x.category === 'DONE').map((x) => x.code));
+      for (const st of spec.states.filter((x) => x.category === 'IN_PROGRESS')) {
+        const path = pathToDone(spec.transitions, st.code, done);
+        if (!path) continue;
+        let current = st.code;
+        let moving: string[] | null = null;
+        for (const t of path) {
+          const rows: { id: string }[] = await tx.$queryRaw`
+            UPDATE plans p SET status = ${t.to}, version = p.version + 1, updated_by = ${actorId}::uuid, updated_at = now()
+             WHERE ${scope} AND p.workflow_version = ${v} AND p.status = ${current}
+               ${moving ? Prisma.sql`AND p.id = ANY(${moving}::uuid[])` : Prisma.empty}
+            RETURNING p.id::text`;
+          moving = rows.map((r) => r.id);
+          current = t.to;
+          if (!moving.length) break;
+        }
+        for (const id of moving ?? []) ids.add(id);
+      }
     }
-    if (ids.length) await this.generation.bulkTrail(tx, tenantId, ids, 'WEEK_CLOSED', actorId, 'Week closed');
-    return ids.length;
+    const list = [...ids];
+    if (list.length) await this.generation.bulkTrail(tx, tenantId, list, 'WEEK_CLOSED', actorId, 'Week closed');
+    return list.length;
   }
 
   /** week_summaries (one row per employee with a weekly plan in the week) + kpi_snapshots (USER, WEEK). */
@@ -268,6 +325,8 @@ export class WeekClosureService implements OnModuleInit {
     closureId: string,
     period: PlanningPeriod,
     table: 'week_summaries' | 'week_preview' = 'week_summaries',
+    /** preview only: the employees to compute (scope / node / user filter applied inside the CTE — review H5) */
+    users: Prisma.Sql | null = null,
   ): Promise<number> {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
@@ -290,9 +349,15 @@ export class WeekClosureService implements OnModuleInit {
       .filter((v) => (v.metadata as Record<string, unknown> | null)?.kpiKey === 'completed_visits')
       .map((v) => v.code);
     const n = await tx.$executeRaw`
-      WITH emp AS (
-        SELECT DISTINCT p.owner_user_id AS user_id FROM plans p
-         WHERE p.period_id = ${period.id}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL),
+      WITH live AS (
+        -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
+        SELECT p.id, p.owner_user_id FROM plans p
+         WHERE p.period_id = ${period.id}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
+                        WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND st ->> 'code' = p.status
+                          AND st ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+           ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}),
+      emp AS (SELECT DISTINCT owner_user_id AS user_id FROM live),
       items AS (
         SELECT i.user_id,
                -- planned work once: a moved item counts unless its follow-up is in the same weekly plan
@@ -312,8 +377,8 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE i.state = 'REASSIGNED') AS reassigned,
                count(*) FILTER (WHERE i.state = 'CANCELLED') AS cancelled,
                count(DISTINCT i.customer_id) FILTER (WHERE i.state <> 'CANCELLED') AS customers_planned
-          FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.kind = 'WEEK' AND p.deleted_at IS NULL
-         WHERE p.period_id = ${period.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+          FROM plan_items i JOIN live p ON p.id = i.plan_id
+         WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT'
          GROUP BY i.user_id),
       done AS (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
@@ -324,10 +389,19 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM plan_items pi WHERE pi.visit_id = v.id AND pi.deleted_at IS NULL)) AS unplanned,
                count(*) FILTER (WHERE v.outcome = ANY(${productive}::text[])) AS productive,
                count(DISTINCT v.customer_id) AS customers_visited,
-               COALESCE(sum(CASE WHEN (fs.data ->> ${salesField}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (fs.data ->> ${salesField})::numeric END), 0) AS sales,
-               COALESCE(sum(CASE WHEN (fs.data ->> ${collField}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (fs.data ->> ${collField})::numeric END), 0) AS collection
+               COALESCE(sum(sv.v), 0) AS sales, COALESCE(sum(cv.v), 0) AS collection
           FROM visits v JOIN emp ON emp.user_id = v.user_id
-          LEFT JOIN form_submissions fs ON fs.record_id = v.id AND fs.entity_key = 'visit'
+          -- one value per visit (review H3): the latest submission carrying the field, whatever the number of forms
+          LEFT JOIN LATERAL (
+            SELECT (fs.data ->> ${salesField})::numeric AS v FROM form_submissions fs
+             WHERE fs.record_id = v.id AND fs.entity_key = 'visit'
+               AND (fs.data ->> ${salesField}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
+             ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1) sv ON TRUE
+          LEFT JOIN LATERAL (
+            SELECT (fs.data ->> ${collField})::numeric AS v FROM form_submissions fs
+             WHERE fs.record_id = v.id AND fs.entity_key = 'visit'
+               AND (fs.data ->> ${collField}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
+             ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1) cv ON TRUE
          WHERE v.deleted_at IS NULL AND v.planned_date BETWEEN ${from}::date AND ${to}::date
            AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
          GROUP BY v.user_id),
@@ -343,7 +417,8 @@ export class WeekClosureService implements OnModuleInit {
       tgt AS (
         SELECT a.user_id, sum(a.value) AS target
           FROM target_allocations a JOIN targets t ON t.id = a.target_id AND t.deleted_at IS NULL
-         WHERE t.period_id = ${period.id}::uuid AND t.status = 'PUBLISHED' AND a.deleted_at IS NULL AND a.user_id IS NOT NULL
+         WHERE t.period_id = ${period.id}::uuid AND ${targetInForceSql(Prisma.sql`t`)}
+           AND a.deleted_at IS NULL AND a.user_id IS NOT NULL
            AND t.type_code = ANY(${visitType}::text[])
          GROUP BY a.user_id),
       node AS (
@@ -363,7 +438,9 @@ export class WeekClosureService implements OnModuleInit {
              COALESCE(cust.customers, 0), COALESCE(vis.customers_visited, 0),
              CASE WHEN COALESCE(cust.customers, 0) > 0 THEN round(100.0 * COALESCE(vis.customers_visited, 0) / cust.customers, 2) END,
              CASE WHEN COALESCE(vis.completed, 0) > 0 THEN round(100.0 * vis.productive / vis.completed, 2) END,
-             CASE WHEN COALESCE(it.planned, 0) > 0 THEN round(100.0 * COALESCE(it.completed_planned, 0) / it.planned, 2) END,
+             -- one adherence definition (review M6): (completed − unplanned) / planned, as weekFigures()
+             CASE WHEN COALESCE(it.planned, 0) > 0
+                  THEN round(100.0 * GREATEST(COALESCE(vis.completed, 0) - COALESCE(vis.unplanned, 0), 0) / it.planned, 2) END,
              tgt.target,
              CASE WHEN tgt.target > 0 THEN round(100.0 * COALESCE(vis.completed, 0) / tgt.target, 2) END,
              CASE WHEN tgt.target IS NOT NULL THEN tgt.target - COALESCE(vis.completed, 0) END
@@ -378,16 +455,17 @@ export class WeekClosureService implements OnModuleInit {
     );
     await tx.$executeRaw`
       INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, actual_value, target_value,
-                                 gap, achievement_pct, computed_at)
+                                 gap, achievement_pct, computed_at, frozen)
       SELECT gen_random_uuid(), s.tenant_id, s.period_id, 'USER', s.user_id, k.code, k.v,
              CASE WHEN k.code = 'completed_visits' THEN s.target END,
              CASE WHEN k.code = 'completed_visits' THEN s.gap END,
-             CASE WHEN k.code = 'completed_visits' THEN s.achievement_pct END, now()
+             CASE WHEN k.code = 'completed_visits' THEN s.achievement_pct END, now(), TRUE
         FROM week_summaries s CROSS JOIN LATERAL (VALUES ${values}) AS k(code, v)
        WHERE s.closure_id = ${closureId}::uuid
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
         SET actual_value = EXCLUDED.actual_value, target_value = EXCLUDED.target_value, gap = EXCLUDED.gap,
-            achievement_pct = EXCLUDED.achievement_pct, computed_at = EXCLUDED.computed_at`;
+            achievement_pct = EXCLUDED.achievement_pct, computed_at = EXCLUDED.computed_at, frozen = TRUE
+        WHERE NOT kpi_snapshots.frozen`;
     return n;
   }
 
@@ -417,7 +495,7 @@ export class WeekClosureService implements OnModuleInit {
           (e): e is [string, number] => typeof e[1] === 'number',
         ),
       ),
-      timings: ((w.totals as { timings?: Record<string, number> } | null)?.timings ?? {}),
+      timings: (w.totals as { timings?: Record<string, number> } | null)?.timings ?? {},
     };
   }
 
@@ -477,7 +555,20 @@ export class WeekClosureService implements OnModuleInit {
           // live preview: compute into a temp table with the same SQL (not frozen)
           await tx.$executeRaw`CREATE TEMP TABLE IF NOT EXISTS week_preview (LIKE week_summaries INCLUDING DEFAULTS) ON COMMIT DROP`;
           await tx.$executeRaw`DELETE FROM week_preview`;
-          await this.freeze(tx, c.tenantId, randomUUID(), period, 'week_preview');
+          // only the employees the caller may see are computed (scope / node / user inside the CTE — review H5)
+          const users = Prisma.join(
+            [
+              opts.self ? Prisma.sql`u.id = ${c.actorId}::uuid` : this.store.scope.sql(c.visible, Prisma.sql`u.id`),
+              q.userId && !opts.self ? Prisma.sql`u.id = ${q.userId}::uuid` : Prisma.sql`TRUE`,
+              q.nodeId && !opts.self
+                ? Prisma.sql`u.id IN (SELECT a.user_id FROM node_user_assignments a
+                     JOIN hierarchy_closure hc ON hc.descendant_id = a.node_id
+                    WHERE hc.ancestor_id = ${q.nodeId}::uuid AND a.tree_key = ${REPORTING_TREE} AND a.is_primary)`
+                : Prisma.sql`TRUE`,
+            ],
+            ' AND ',
+          );
+          await this.freeze(tx, c.tenantId, randomUUID(), period, 'week_preview', users);
           source = Prisma.sql`SELECT * FROM week_preview`;
         }
         const cols = Prisma.sql`count(*)::int AS employees, COALESCE(sum(planned), 0)::int AS planned,

@@ -715,7 +715,12 @@ export const TargetRow = z
     value: z.number(),
     allocated: z.number(),
     remaining: z.number().nullable(),
-    status: z.enum(TARGET_STATUSES),
+    /** a state of the `target` workflow (data; the seeded default has DRAFT, PENDING_APPROVAL, PUBLISHED) */
+    status: z.string(),
+    statusLabels: z.record(z.string(), z.string()),
+    /** OPEN | IN_PROGRESS (= in force) | DONE | CANCELLED */
+    statusCategory: z.string(),
+    actions: z.array(z.object({ action: z.string(), to: z.string(), labels: z.record(z.string(), z.string()) })),
     notes: z.string().nullable(),
     approvalRequestId: z.string().nullable(),
     publishedAt: z.string().nullable(),
@@ -737,7 +742,7 @@ export const TargetsQuery = z.object({
   date: IsoDate.optional(),
   nodeId: z.uuid().optional(),
   typeCode: MasterCode.optional(),
-  status: z.enum(TARGET_STATUSES).optional(),
+  status: z.string().min(1).max(64).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
@@ -777,7 +782,7 @@ export const TargetAllocateRequest = z
   .strict()
   .meta({ id: 'TargetAllocateRequest' });
 export const TargetTransitionRequest = z
-  .object({ action: z.enum(['publish', 'unpublish']), version: Version, comment: Reason.optional() })
+  .object({ action: z.string().min(1).max(64), version: Version, comment: Reason.optional() })
   .strict()
   .meta({ id: 'TargetTransitionRequest' });
 export const TargetHistoryEntry = z
@@ -807,7 +812,10 @@ export const AchievementQuery = z
   .refine((q) => !(q.nodeId && q.userId), { message: 'nodeId or userId' });
 export const AchievementResult = z
   .object({
-    periodId: z.string(),
+    /** true = values of a closed week read from its frozen snapshots (never recomputed) */
+    frozen: z.boolean(),
+    /** null when the period does not exist yet (a read never creates it) */
+    periodId: z.string().nullable(),
     periodKind: z.string(),
     periodStart: z.string(),
     periodEnd: z.string(),
@@ -1108,6 +1116,8 @@ export const IssueSummary = z
   .meta({ id: 'IssueSummary' });
 export const IssueList = z.array(IssueSummary).meta({ id: 'IssueList' });
 export const IssueDetail = IssueSummary.extend({
+  /** I may reply (SEC8-M4) */
+  canComment: z.boolean(),
   /** workflow actions I may run now */
   actions: z.array(
     z.object({
@@ -1139,6 +1149,14 @@ export const IssuesQuery = z.object({
   overdue: z.enum(['true', 'false']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+/** GET /mobile/issues (§11.9): my inbox — all = raised by me or routed to me (raisedBy null = System escalation). */
+export const MobileIssuesQuery = z.object({
+  box: z.enum(['all', 'raised', 'assigned']).default('all'),
+  status: z.string().max(60).optional(),
+  open: z.enum(['true', 'false']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
 export const IssueCreateRequest = z
   .object({

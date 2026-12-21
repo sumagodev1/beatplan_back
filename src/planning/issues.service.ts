@@ -1,3 +1,4 @@
+import { onUsersBeatSql } from '../beats/beat-records.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -101,7 +102,20 @@ export class IssuesService implements OnModuleInit {
     }));
   }
 
-  private async detailOf(tx: Tx, i: Issue, perms: ReadonlySet<string>) {
+  /**
+   * SEC8-M4: who may write on an issue (view-only holders never): the raiser, the owner (routed to me), or an
+   * issue.record.respond holder who sees it. A transition with permissions needs one of them; a permission-less
+   * transition (reopen / close of the raiser's own issue) only the raiser.
+   */
+  private canComment(i: Issue, actorId: string, perms: ReadonlySet<string>): boolean {
+    return i.raisedByUserId === actorId || i.ownerUserId === actorId || perms.has(PERM.issueRespond);
+  }
+  private canRun(i: Issue, t: { permissions?: string[] | null }, actorId: string, perms: ReadonlySet<string>) {
+    if (t.permissions?.length) return t.permissions.some((k) => perms.has(k));
+    return i.raisedByUserId === actorId;
+  }
+
+  private async detailOf(tx: Tx, i: Issue, perms: ReadonlySet<string>, actorId = '') {
     const [row] = await this.rows(tx, [i]);
     const cs = await tx.issueComment.findMany({
       where: { issueId: i.id },
@@ -114,7 +128,7 @@ export class IssuesService implements OnModuleInit {
     const un = new Map(users.map((u) => [u.id, u.name]));
     const wf = await loadPublishedWorkflow(tx, 'issue');
     const actions = (wf?.definition.transitions ?? [])
-      .filter((t) => t.from === i.status && (!t.permissions?.length || t.permissions.some((k) => perms.has(k))))
+      .filter((t) => t.from === i.status && this.canRun(i, t, actorId, perms))
       .map((t) => ({
         action: t.action,
         to: t.to,
@@ -124,6 +138,7 @@ export class IssuesService implements OnModuleInit {
     return {
       ...row!,
       actions,
+      canComment: this.canComment(i, actorId, perms),
       comments: cs.map((x) => ({
         id: x.id,
         kind: x.kind,
@@ -135,7 +150,7 @@ export class IssuesService implements OnModuleInit {
     };
   }
 
-  async list(auth: AuthContext, q: In<typeof IssuesQuery>) {
+  async list(auth: AuthContext, q: In<typeof IssuesQuery> & { box?: 'all' | 'raised' | 'assigned' }) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, ISSUE_PERMS);
       const conds = [this.visibleSql(c)];
@@ -145,6 +160,11 @@ export class IssuesService implements OnModuleInit {
       if (q.raisedByUserId) conds.push(Prisma.sql`i.raised_by_user_id = ${q.raisedByUserId}::uuid`);
       if (q.mine === 'raised') conds.push(Prisma.sql`i.raised_by_user_id = ${c.actorId}::uuid`);
       if (q.mine === 'owned') conds.push(Prisma.sql`i.owner_user_id = ${c.actorId}::uuid`);
+      // phone inbox (§11.9): all = raised by me or routed to me; raised; assigned (routed to me)
+      if (q.box === 'all')
+        conds.push(Prisma.sql`(i.raised_by_user_id = ${c.actorId}::uuid OR i.owner_user_id = ${c.actorId}::uuid)`);
+      if (q.box === 'raised') conds.push(Prisma.sql`i.raised_by_user_id = ${c.actorId}::uuid`);
+      if (q.box === 'assigned') conds.push(Prisma.sql`i.owner_user_id = ${c.actorId}::uuid`);
       if (q.open === 'true')
         conds.push(Prisma.sql`NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
           WHERE wd.key = 'issue' AND wd.version = i.workflow_version AND s ->> 'code' = i.status AND s ->> 'category' = 'DONE')`);
@@ -169,7 +189,7 @@ export class IssuesService implements OnModuleInit {
   async detail(auth: AuthContext, perms: ReadonlySet<string>, id: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, ISSUE_PERMS);
-      return this.detailOf(tx, await this.load(tx, c, id), perms);
+      return this.detailOf(tx, await this.load(tx, c, id), perms, c.actorId);
     });
   }
 
@@ -198,17 +218,19 @@ export class IssuesService implements OnModuleInit {
         if (!owner)
           throw new AppError('CONFLICT', 'You have no reporting manager to raise this to', { reason: 'NO_MANAGER' });
       }
+      // SEC8-L3: the visit / customer must be mine or in my scope (same rule as reading them)
       if (input.visitId) {
         const v = await tx.visit.findFirst({ where: { id: input.visitId, deletedAt: null }, select: { userId: true } });
-        if (!v || (v.userId !== c.actorId && c.visible.scope === 'OWN'))
+        if (!v || (v.userId !== c.actorId && !(await this.store.scope.isVisible(tx, c.visible, v.userId))))
           throw invalid('Unknown visit', [{ path: 'visitId', code: 'NOT_FOUND' }]);
       }
       if (input.customerId) {
-        const cu = await tx.customer.findFirst({
-          where: { id: input.customerId, deletedAt: null },
-          select: { id: true },
-        });
-        if (!cu) throw invalid('Unknown customer', [{ path: 'customerId', code: 'NOT_FOUND' }]);
+        const [cu] = await tx.$queryRaw<{ ok: boolean }[]>`
+          SELECT (c.assigned_user_id = ${c.actorId}::uuid
+                  OR ${onUsersBeatSql(Prisma.sql`c.id`, c.actorId, c.today)}
+                  OR ${this.store.scope.customerSql(c.visible, 'c')}) AS ok
+            FROM customers c WHERE c.id = ${input.customerId}::uuid AND c.deleted_at IS NULL`;
+        if (!cu?.ok) throw invalid('Unknown customer', [{ path: 'customerId', code: 'NOT_FOUND' }]);
       }
       const issue = await this.insert(tx, c.tenantId, {
         typeCode: input.typeCode ?? null,
@@ -220,7 +242,7 @@ export class IssuesService implements OnModuleInit {
         visitId: input.visitId ?? null,
         exceptionId: null,
       });
-      return this.detailOf(tx, issue, perms);
+      return this.detailOf(tx, issue, perms, c.actorId);
     });
   }
 
@@ -289,6 +311,11 @@ export class IssuesService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, ISSUE_PERMS);
       const issue = await this.load(tx, c, id, true);
+      if (!this.canComment(issue, c.actorId, perms))
+        throw new AppError('FORBIDDEN', 'You may not reply on this issue', {
+          permission: PERM.issueRespond,
+          anyOf: [PERM.issueCreate, PERM.issueRespond],
+        });
       await this.thread(tx, issue, 'COMMENT', c.actorId, input.body, {});
       const saved = await tx.issue.update({
         where: { id: issue.id },
@@ -297,7 +324,7 @@ export class IssuesService implements OnModuleInit {
       const others = [saved.raisedByUserId, saved.ownerUserId].filter((u): u is string => !!u && u !== c.actorId);
       await this.exceptions.notify(tx, c.tenantId, 'issue.comment', others, { issueId: issue.id });
       await this.event(tx, saved, 'issue.commented');
-      return this.detailOf(tx, saved, perms);
+      return this.detailOf(tx, saved, perms, c.actorId);
     });
   }
 
@@ -319,10 +346,11 @@ export class IssuesService implements OnModuleInit {
           action: input.action,
           allowed: (wf?.definition.transitions ?? []).filter((x) => x.from === issue.status).map((x) => x.action),
         });
-      if (t.permissions?.length && !t.permissions.some((k) => perms.has(k)))
+      if (!this.canRun(issue, t, c.actorId, perms))
         throw new AppError('FORBIDDEN', 'You may not run this action', {
-          permission: t.permissions[0],
-          anyOf: t.permissions,
+          permission: t.permissions?.[0] ?? PERM.issueCreate,
+          anyOf: t.permissions?.length ? t.permissions : [PERM.issueCreate],
+          ...(t.permissions?.length ? {} : { reason: 'RAISER_ONLY' }),
         });
       if (t.reasonRequired && !input.comment) throw invalid('Add a comment', [{ path: 'comment', code: 'REQUIRED' }]);
       const category = wf.definition.states.find((s) => s.code === t.to)?.category;
@@ -357,7 +385,7 @@ export class IssuesService implements OnModuleInit {
       const others = [saved.raisedByUserId, saved.ownerUserId].filter((u): u is string => !!u && u !== c.actorId);
       await this.exceptions.notify(tx, c.tenantId, `issue.${t.action}`, others, { issueId: issue.id });
       await this.event(tx, saved, `issue.${t.action}`);
-      return this.detailOf(tx, saved, perms);
+      return this.detailOf(tx, saved, perms, c.actorId);
     });
   }
 
@@ -371,7 +399,7 @@ export class IssuesService implements OnModuleInit {
       const saved = await this.escalateIn(tx, c.tenantId, issue, c.actorId, input.comment ?? null, false);
       if (!saved)
         throw new AppError('CONFLICT', 'There is nobody above to escalate to', { reason: 'NO_HIGHER_MANAGER' });
-      return this.detailOf(tx, saved, perms);
+      return this.detailOf(tx, saved, perms, c.actorId);
     });
   }
 

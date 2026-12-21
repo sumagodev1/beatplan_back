@@ -10,6 +10,7 @@ import {
   IssueCreateRequest,
   IssueEscalateRequest,
   IssuesQuery,
+  MobileIssuesQuery,
   IssueTransitionRequest,
   ReplanningCreateRequest,
   ReplanningEventsQuery,
@@ -164,12 +165,14 @@ export class MobileIssuesController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Issues I raised or own (newest change first)' })
-  @ApiZodQuery(IssuesQuery)
+  @ApiOperation({
+    summary: 'My issues: box=all (raised by me or routed to me) | raised | assigned; newest change first',
+  })
+  @ApiZodQuery(MobileIssuesQuery)
   @ApiEnvelope('IssueList', { paginated: true })
   async list(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.issues));
-    const q = parseOrThrow(IssuesQuery, query);
+    const q = parseOrThrow(MobileIssuesQuery, query);
     const r = await this.s.list(auth, q);
     return paged(r.items, q.page, q.pageSize, r.total);
   }

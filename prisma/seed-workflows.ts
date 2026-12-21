@@ -157,8 +157,10 @@ const PLAN: WorkflowDefinition = {
     tr('REJECTED', 'reopen', 'DRAFT', L('Correct and resubmit', 'सुधारें और फिर जमा करें', 'दुरुस्त करून पुन्हा सादर करा'), {
       permissions: ['plan.record.edit', 'plan.record.submit'],
     }),
+    // only daily plans are published straight from DRAFT (weekly / monthly plans go through submit → approve)
     tr('DRAFT', 'publish', 'IN_PROGRESS', L('Publish', 'प्रकाशित करें', 'प्रकाशित करा'), {
       permissions: ['plan.record.publish'],
+      guard: { '==': [{ var: 'kind' }, 'DAY'] },
     }),
     tr('APPROVED', 'publish', 'IN_PROGRESS', L('Publish', 'प्रकाशित करें', 'प्रकाशित करा'), {
       permissions: ['plan.record.publish'],
@@ -201,6 +203,35 @@ const ISSUE: WorkflowDefinition = {
   ],
 };
 
+/**
+ * Phase 8 review (M9): target lifecycle as a workflow. DRAFT —publish→ PUBLISHED (no approval rule) or —submit→
+ * PENDING_APPROVAL (a rule on entity `target`, action `publish`, matched) —approve / reject (engine outcome)→ PUBLISHED /
+ * DRAFT; PUBLISHED —unpublish→ DRAFT. Action keys are the contract; states, labels, permissions are organization data.
+ * "In force" = a state of category IN_PROGRESS.
+ */
+const TARGET: WorkflowDefinition = {
+  states: [
+    st('DRAFT', 'OPEN', L('Draft', 'ड्राफ़्ट', 'मसुदा'), { initial: true }),
+    st('PENDING_APPROVAL', 'OPEN', L('Waiting for approval', 'अनुमोदन की प्रतीक्षा', 'मंजुरीच्या प्रतीक्षेत'), {
+      color: '#D97706',
+    }),
+    st('PUBLISHED', 'IN_PROGRESS', L('Published', 'प्रकाशित', 'प्रकाशित'), { color: '#16A34A' }),
+  ],
+  transitions: [
+    tr('DRAFT', 'publish', 'PUBLISHED', L('Publish', 'प्रकाशित करें', 'प्रकाशित करा'), {
+      permissions: ['target.record.publish'],
+    }),
+    tr('DRAFT', 'submit', 'PENDING_APPROVAL', L('Send for approval', 'अनुमोदन के लिए भेजें', 'मंजुरीसाठी पाठवा'), {
+      permissions: ['target.record.publish'],
+    }),
+    tr('PENDING_APPROVAL', 'approve', 'PUBLISHED', L('Approve', 'स्वीकृत करें', 'मंजूर करा')),
+    tr('PENDING_APPROVAL', 'reject', 'DRAFT', L('Reject', 'अस्वीकार करें', 'नाकारा')),
+    tr('PUBLISHED', 'unpublish', 'DRAFT', L('Unpublish', 'अप्रकाशित करें', 'अप्रकाशित करा'), {
+      permissions: ['target.record.publish'],
+    }),
+  ],
+};
+
 /** key → labels + definition (visit excluded: see the file comment). */
 export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; definition: WorkflowDefinition }[] = [
   { key: 'beat_plan', labels: L('Beat plan', 'बीट प्लान', 'बीट प्लॅन'), definition: BEAT_PLAN },
@@ -215,5 +246,6 @@ export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; def
   // Phase 8
   { key: 'plan', labels: L('Plan', 'प्लान', 'प्लॅन'), definition: PLAN },
   { key: 'issue', labels: L('Issue', 'समस्या', 'अडचण'), definition: ISSUE },
+  { key: 'target', labels: L('Target', 'लक्ष्य', 'लक्ष्य'), definition: TARGET },
 ];
 export const VISIT_WORKFLOW_LABELS = L('Visit', 'विज़िट', 'भेट');

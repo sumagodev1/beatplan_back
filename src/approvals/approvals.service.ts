@@ -78,6 +78,15 @@ type Totals = {
   delegatesAdded: number;
   cancelled: number;
 };
+/**
+ * People who may not decide a request when the rule forbids self-approval: the requester and, for core planning
+ * objects (plans, plan changes, targets, carry-forward), the person the record is about (SEC8-M1).
+ */
+const CORE_SELF_KEYS = new Set(['plan', 'plan_change', 'target', 'carry_forward']);
+const selfIds = (r: ApprovalRequest, def: { selfApproval?: string }): string[] =>
+  def.selfApproval === 'FORBIDDEN'
+    ? [r.requesterUserId, ...(CORE_SELF_KEYS.has(r.entityKey) && r.ownerUserId ? [r.ownerUserId] : [])]
+    : [];
 const targetOf = (r: ApprovalRequest): ScopeTarget => ({
   ownerUserId: r.ownerUserId ?? r.requesterUserId,
   nodeId: r.nodeId,
@@ -281,7 +290,7 @@ export class ApprovalsService implements OnModuleInit {
 
   /** Adds approver rows (+ their active delegates when the rule allows); returns the user ids added. */
   private async addApprovers(tx: Tx, req: ApprovalRequest, def: RuleDef, step: ApprovalStep, people: Resolved[]) {
-    const exclude = def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : [];
+    const exclude = selfIds(req, def);
     const existing = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
     const have = new Set(existing.map((e) => `${e.userId}/${e.delegatedFromUserId ?? ''}`));
     const delegates = def.delegationAllowed
@@ -449,7 +458,7 @@ export class ApprovalsService implements OnModuleInit {
       return this.result(req, input.action);
     }
     // APPROVE / REJECT / RETURN / DELEGATE: an approver of the current step, still allowed to decide.
-    if (isRequester && def.selfApproval === 'FORBIDDEN') {
+    if (selfIds(req, def).includes(auth.userId)) {
       throw forbidden('SELF_APPROVAL_FORBIDDEN', 'You cannot decide your own request');
     }
     if (!authz.permissions.has(PERM.approvalAct)) {
@@ -474,7 +483,7 @@ export class ApprovalsService implements OnModuleInit {
         throw new AppError('VALIDATION_FAILED', 'Choose the person', [{ path: 'delegateToUserId', code: 'REQUIRED' }]);
       if (
         to === auth.userId ||
-        (to === req.requesterUserId && def.selfApproval === 'FORBIDDEN') ||
+        selfIds(req, def).includes(to) ||
         !(await this.routing.canDecide(tx, to, targetOf(req)))
       ) {
         throw new AppError('VALIDATION_FAILED', 'This person cannot approve this request', [
@@ -904,7 +913,7 @@ export class ApprovalsService implements OnModuleInit {
       const mineNow = approvers.find((a) => a.stepId === cur?.id && a.userId === auth.userId && a.status === 'PENDING');
       const def = await this.ruleDef(tx, r);
       const pending = r.status === 'PENDING';
-      const selfBlocked = r.requesterUserId === auth.userId && def.selfApproval === 'FORBIDDEN';
+      const selfBlocked = selfIds(r, def).includes(auth.userId);
       const canDecide =
         pending &&
         !!mineNow &&
@@ -1123,7 +1132,7 @@ export class ApprovalsService implements OnModuleInit {
       if (req.status !== 'PENDING' || step.status !== 'PENDING') continue;
       const def = await this.ruleDef(tx, req);
       if (!def.delegationAllowed) continue;
-      const exclude = def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : [];
+      const exclude = selfIds(req, def);
       const dels = await this.routing.delegatesOf(tx, [fromUserId], req.entityKey, exclude, targetOf(req));
       n += (await this.addApprovers(tx, req, { ...def, delegationAllowed: false }, step, dels)).length;
     }
@@ -1390,10 +1399,7 @@ export class ApprovalsService implements OnModuleInit {
          AND due_at <= ${now}`;
     if (!claimed) return 0;
     const current = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
-    const exclude = [
-      ...(def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : []),
-      ...current.map((c) => c.userId),
-    ];
+    const exclude = [...selfIds(req, def), ...current.map((c) => c.userId)];
     let target: Resolved[] = [];
     if (s.escalation === 'NEXT_LEVEL') {
       const nodes = [...new Set(current.map((a) => a.nodeId).filter((x): x is string => !!x))];

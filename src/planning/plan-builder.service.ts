@@ -25,7 +25,7 @@ import { type Candidate, placeCandidates, recurrenceDays, type Skip } from './ge
 import { eachDay } from './period-math.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { masterIssues, masterValues } from './planning-masters.js';
-import { type Authz, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
+import { type Authz, capacityOf, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -84,7 +84,7 @@ export class PlanBuilderService {
       const conds: Prisma.Sql[] = [Prisma.sql`c.deleted_at IS NULL`, customerActiveSql(Prisma.sql`c`)];
       const ownerBeat = owner
         ? Prisma.sql`EXISTS (SELECT 1 FROM generate_series(${from}::date, ${to}::date, interval '1 day') g(d)
-             WHERE ${onUsersBeatSql(Prisma.sql`c.id`, owner, Prisma.sql`g.d::date` as never)})`
+             WHERE ${onUsersBeatSql(Prisma.sql`c.id`, owner, Prisma.sql`g.d::date`)})`
         : Prisma.sql`FALSE`;
       conds.push(
         Prisma.sql`(${this.store.scope.customerSql(custVisible, 'c')}
@@ -225,7 +225,7 @@ export class PlanBuilderService {
         });
         const placed = placeCandidates(usable, {
           workingDays: cal.working,
-          maxPerDay: Number(pol.maxVisitsPerDay),
+          maxPerDay: capacityOf(pol),
           allowDuplicates: !!pol.allowDuplicateVisits,
           existing: existing
             .filter((e) => e.customerId && e.date)
@@ -419,7 +419,7 @@ export class PlanBuilderService {
     });
   }
 
-  private async checkTemplateItems(tx: Tx, items: TemplateItem[]): Promise<void> {
+  private async checkTemplateItems(tx: Tx, c: PlanCtx, items: TemplateItem[]): Promise<void> {
     const issues = await masterIssues(
       tx,
       items.flatMap((i, n) => [
@@ -427,15 +427,19 @@ export class PlanBuilderService {
         { list: 'priority', code: i.priorityCode, path: `items.${n}.priorityCode` },
       ]),
     );
-    const ids = [...new Set(items.map((i) => i.customerId))];
-    const found = new Set(
-      (await tx.customer.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true } })).map(
-        (r) => r.id,
-      ),
+    // SEC8-M3 / L3: template customers must be in my customer scope (no owner yet; applying re-checks the owner)
+    issues.push(
+      ...(
+        await this.plans.reachIssues(
+          tx,
+          c,
+          null,
+          items.map((i, n) => ({ input: { customerId: i.customerId }, path: `items.${n}`, date: c.today })),
+        )
+      )
+        .filter((i) => i.code === 'NOT_FOUND')
+        .map((i) => ({ ...i, params: i.params ?? {} })),
     );
-    items.forEach((i, n) => {
-      if (!found.has(i.customerId)) issues.push({ path: `items.${n}.customerId`, code: 'NOT_FOUND', params: {} });
-    });
     if (issues.length) throw invalid('Some template items are invalid', issues);
   }
 
@@ -467,7 +471,7 @@ export class PlanBuilderService {
             expectedOutcome: i.expectedOutcome,
           }));
       }
-      await this.checkTemplateItems(tx, items);
+      await this.checkTemplateItems(tx, c, items);
       const t = await tx.planTemplate.create({
         data: {
           tenantId: c.tenantId,
@@ -502,7 +506,7 @@ export class PlanBuilderService {
       const c = await this.store.ctx(tx, auth, PERM.planTemplateManage);
       const t = await this.loadTemplate(tx, c, id, true);
       if (t.version !== input.version) throw versionConflict(t.version, 'template');
-      if (input.items) await this.checkTemplateItems(tx, input.items);
+      if (input.items) await this.checkTemplateItems(tx, c, input.items);
       const saved = await tx.planTemplate.update({
         where: { id },
         data: {
@@ -646,11 +650,19 @@ export class PlanBuilderService {
           { list: 'priority', code: input.priorityCode, path: 'priorityCode' },
         ])),
       );
-      const [cust] = await tx.$queryRaw<{ active: boolean }[]>`
-        SELECT ${customerActiveSql(Prisma.sql`c`)} AS active FROM customers c
-         WHERE c.id = ${input.customerId}::uuid AND c.deleted_at IS NULL`;
-      if (!cust) issues.push({ path: 'customerId', code: 'NOT_FOUND' });
-      else if (!cust.active) issues.push({ path: 'customerId', code: 'INACTIVE' });
+      // SEC8-M3: the customer must be in my customer scope or assigned to the owner (beats change over time; the
+      // generation re-checks every day it places)
+      issues.push(
+        ...(
+          await this.plans.reachIssues(
+            tx,
+            c,
+            input.ownerUserId,
+            [{ input: { customerId: input.customerId }, path: '', date: input.startDate }],
+            { beats: false },
+          )
+        ).map((i) => ({ ...i, path: 'customerId' })),
+      );
       if (issues.length) throw invalid('The recurrence is invalid', issues);
       const r = await tx.planRecurrence.create({
         data: {
@@ -709,6 +721,18 @@ export class PlanBuilderService {
           { list: 'visit_purpose', code: input.purposeCode, path: 'purposeCode' },
           { list: 'priority', code: input.priorityCode, path: 'priorityCode' },
         ])),
+      );
+      // SEC8-M3: re-checked on every update (the customer must still be reachable)
+      issues.push(
+        ...(
+          await this.plans.reachIssues(
+            tx,
+            c,
+            r.ownerUserId,
+            [{ input: { customerId: r.customerId }, path: '', date: merged.startDate }],
+            { beats: false },
+          )
+        ).map((i) => ({ ...i, path: 'customerId' })),
       );
       if (issues.length) throw invalid('The recurrence is invalid', issues);
       const saved = await tx.planRecurrence.update({

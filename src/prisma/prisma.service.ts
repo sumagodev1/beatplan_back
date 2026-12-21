@@ -4,6 +4,15 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 
+/**
+ * `sync_xid` columns (commit-ordered sync, review H6) are BigInt in Prisma rows; a row that reaches JSON (audit, outbox,
+ * snapshots, responses) serialises them as decimal strings instead of throwing.
+ */
+const bigintProto = BigInt.prototype as unknown as { toJSON?: () => string };
+bigintProto.toJSON ??= function (this: bigint) {
+  return this.toString();
+};
+
 export type Tx = Prisma.TransactionClient;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

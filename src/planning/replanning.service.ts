@@ -17,7 +17,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
-import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import { capacityOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob } from './planning-job.js';
 import { LIVE_ITEM_STATES } from './plans.service.js';
 
@@ -198,7 +198,7 @@ export class ReplanningService implements OnModuleInit {
     }[] = [];
     for (const t of team) {
       const pol = await this.store.policyOf(tx, c.tenantId, t.id);
-      const cap = Number(pol.maxVisitsPerDay);
+      const cap = capacityOf(pol);
       const off = await this.absentDays(tx, t.id, from, horizon);
       availability.push({
         userId: t.id,
