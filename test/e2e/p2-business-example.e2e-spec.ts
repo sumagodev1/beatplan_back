@@ -675,11 +675,18 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
         )
       ).body.data;
     }
-    // B's 3 visits carried forward on Wednesday were waiting for that week: generating his plan takes them in
+    // B's 3 visits carried forward on Wednesday were waiting for that week: his new plan takes them in at creation
+    // (moved work never waits unseen), generating afterwards adds nothing twice
+    const carriedIn = (plans.nextB as unknown as { items: { source: string }[] }).items.filter(
+      (i) => i.source !== 'GENERATED' && i.source !== 'MANUAL',
+    );
+    expect(carriedIn.length).toBeGreaterThanOrEqual(3);
     const gB = (
       await send('post', `/admin/plans/${plans.nextB!.id}/generate`, { version: plans.nextB!.version }, sm1).expect(200)
-    ).body.data as { added: number };
-    expect(gB.added).toBeGreaterThanOrEqual(3);
+    ).body.data as { added: number; plan: { items: { source: string }[] } };
+    expect(gB.plan.items.filter((i) => i.source !== 'GENERATED' && i.source !== 'MANUAL')).toHaveLength(
+      carriedIn.length,
+    );
     const job = h.app.get(PlanningMaintenanceJob);
     const r = await job.runTenant(T.tenantId, weekEnd, '23:30');
     expect(r.weeksClosed).toBe(1);
