@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const SYNC_MAX_OPERATIONS = 100;
-export const SYNC_ENTITIES = ['customer', 'visit', 'attendance'] as const;
+export const SYNC_ENTITIES = ['customer', 'visit', 'attendance', 'attendance_correction'] as const;
 export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
 export const SYNC_RESULT_STATUSES = [
   'ACCEPTED',
@@ -43,6 +43,8 @@ export const SyncPushRequest = z
       .array(z.looseObject({ operationId: z.uuid() }))
       .min(1)
       .max(SYNC_MAX_OPERATIONS),
+    /** Phase 9 (§3.2, optional): the phone's clock when it sent the batch — skew correction of late offline times */
+    deviceTime: z.iso.datetime({ offset: true }).optional(),
   })
   .meta({ id: 'SyncPushRequest', description: 'operations: SyncOperation[] (max 100)' });
 
@@ -58,7 +60,7 @@ export const SyncPushResult = z
         message: z.string(),
         /** Phase 4: `{ permission }` (FORBIDDEN, missing permission) or `{ reason: 'LOCATION_DISCLOSURE' }` */
         details: z
-          .object({
+          .looseObject({
             permission: z.string().optional(),
             reason: z.string().optional(),
             /**
@@ -75,6 +77,11 @@ export const SyncPushResult = z
             missing: z.array(z.string()).optional(),
             /** Phase 7: FORBIDDEN on a visit transition — any of these permissions */
             anyOf: z.array(z.string()).optional(),
+            /** Phase 9: OPEN_DAY_EXISTS { dayId, date }; OUTSIDE_GEOFENCE / OUT_OF_RADIUS { distanceM, radiusM } */
+            dayId: z.string().optional(),
+            date: z.string().optional(),
+            distanceM: z.number().optional(),
+            radiusM: z.number().optional(),
           })
           .optional(),
       })

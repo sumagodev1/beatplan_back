@@ -1,0 +1,288 @@
+import { z } from 'zod';
+import { IsoDate } from './common.js';
+import { FileMeta } from './files.js';
+import { AttendanceRecord } from './records.js';
+
+/** PHASE9_CONTRACT §3 (attendance + corrections). Shapes recorded in §11.3. */
+
+const Labels = z.record(z.string(), z.string());
+const Month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-MM');
+
+export const MobileAttendanceToday = z
+  .object({
+    date: IsoDate,
+    day: AttendanceRecord.nullable(),
+    shift: z
+      .object({ code: z.string(), start: z.string(), end: z.string(), graceMinutes: z.number().int() })
+      .nullable(),
+    policy: z.object({
+      selfieRequired: z.boolean(),
+      selfieMissingAction: z.string(),
+      geofenceRequired: z.boolean(),
+      anchor: z.string(),
+      radiusM: z.number(),
+      outsideAction: z.string(),
+      offlineAllowed: z.boolean(),
+      autoCheckoutTime: z.string(),
+      trackBreaks: z.boolean(),
+    }),
+    anchors: z.array(
+      z.object({ kind: z.string(), name: z.string(), lat: z.number(), lng: z.number(), radiusM: z.number() }),
+    ),
+    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF', 'LEAVE']), label: z.string() }).nullable(),
+  })
+  .meta({ id: 'MobileAttendanceToday' });
+
+export const DaySummaryQuery = z.object({ date: IsoDate.optional() });
+export const DaySummary = z
+  .object({
+    date: IsoDate,
+    checkInAt: z.string().nullable(),
+    workedMinutes: z.number().int().nullable(),
+    visits: z.object({
+      planned: z.number().int(),
+      completed: z.number().int(),
+      missed: z.number().int(),
+      pending: z.number().int(),
+      unplanned: z.number().int(),
+      productive: z.number().int(),
+    }),
+    /** null until the tasks module (Phase 9 module 7) */
+    tasks: z.object({ due: z.number().int(), done: z.number().int(), overdue: z.number().int() }).nullable(),
+    /** null until GPS tracking (module 5) */
+    distanceKm: z.number().nullable(),
+    openExceptions: z.number().int(),
+    /** null until expenses (module 8) */
+    draftExpenseAmount: z.number().nullable(),
+  })
+  .meta({ id: 'DaySummary' });
+
+export const AttendanceHistoryQuery = z.object({ month: Month });
+
+// ───────────────────────────── corrections (§3.4) ─────────────────────────────
+
+export const CORRECTION_KINDS = [
+  'MISSED_CHECK_IN',
+  'MISSED_CHECK_OUT',
+  'WRONG_TIME',
+  'MARK_PRESENT',
+  'WORK_TYPE',
+] as const;
+export const AttendanceCorrectionCreate = z
+  .object({
+    /** client id (offline sync CREATE uses the operation's entityId); optional online */
+    id: z.uuid().optional(),
+    date: IsoDate,
+    kind: z.enum(CORRECTION_KINDS),
+    requestedCheckInAt: z.iso.datetime({ offset: true }).nullish(),
+    requestedCheckOutAt: z.iso.datetime({ offset: true }).nullish(),
+    workTypeCode: z.string().max(64).nullish(),
+    reasonCode: z.string().min(1).max(64),
+    remark: z.string().max(2000).nullish(),
+    evidenceFileIds: z.array(z.uuid()).max(5).optional(),
+  })
+  .meta({ id: 'AttendanceCorrectionCreate' });
+
+export const AttendanceCorrectionRow = z
+  .object({
+    id: z.uuid(),
+    userId: z.uuid(),
+    userName: z.string().nullable(),
+    date: IsoDate,
+    dayId: z.uuid().nullable(),
+    kind: z.enum(CORRECTION_KINDS),
+    requested: z.object({
+      checkInAt: z.string().nullable(),
+      checkOutAt: z.string().nullable(),
+      workTypeCode: z.string().nullable(),
+    }),
+    original: z.object({
+      checkInAt: z.string().nullable(),
+      checkOutAt: z.string().nullable(),
+      workTypeCode: z.string().nullable(),
+      statusCode: z.string().nullable(),
+    }),
+    reasonCode: z.string(),
+    reasonLabels: Labels,
+    remark: z.string().nullable(),
+    evidenceFileIds: z.array(z.uuid()),
+    status: z.string(),
+    statusLabels: Labels,
+    approvalRequestId: z.uuid().nullable(),
+    decidedBy: z.uuid().nullable(),
+    decidedByName: z.string().nullable(),
+    decidedAt: z.string().nullable(),
+    decisionComment: z.string().nullable(),
+    version: z.number().int(),
+    createdAt: z.string(),
+  })
+  .meta({ id: 'AttendanceCorrectionRow' });
+export type AttendanceCorrectionRow = z.infer<typeof AttendanceCorrectionRow>;
+
+export const CorrectionDecisionRequest = z
+  .object({
+    decision: z.enum(['APPROVE', 'REJECT']),
+    version: z.number().int().min(1),
+    comment: z.string().max(2000).nullish(),
+  })
+  .meta({ id: 'CorrectionDecisionRequest' });
+export const CorrectionCancelRequest = z
+  .object({ version: z.number().int().min(1), comment: z.string().max(2000).nullish() })
+  .meta({ id: 'CorrectionCancelRequest' });
+
+export const CorrectionListQuery = z.object({
+  status: z.string().max(32).optional(),
+  userId: z.uuid().optional(),
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+// ───────────────────────────── web reads (§3.5) ─────────────────────────────
+
+export const AttendanceRegisterQuery = z.object({
+  from: IsoDate,
+  to: IsoDate,
+  userId: z.uuid().optional(),
+  nodeId: z.uuid().optional(),
+  teamId: z.uuid().optional(),
+  statusCode: z.string().max(64).optional(),
+  flag: z.string().max(64).optional(),
+  q: z.string().max(100).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+export const AttendanceRegisterRow = z
+  .object({
+    userId: z.uuid(),
+    userName: z.string(),
+    employeeCode: z.string().nullable(),
+    nodeName: z.string().nullable(),
+    days: z.array(
+      z.object({
+        date: IsoDate,
+        dayId: z.uuid().nullable(),
+        statusCode: z.string().nullable(),
+        statusCodes: z.array(z.string()),
+        checkInAt: z.string().nullable(),
+        checkOutAt: z.string().nullable(),
+        workedMinutes: z.number().int().nullable(),
+        lateMinutes: z.number().int().nullable(),
+        flags: z.array(z.string()),
+        correctionPending: z.boolean(),
+        leaveTypeCode: z.string().nullable(),
+      }),
+    ),
+    totals: z.object({
+      present: z.number().int(),
+      absent: z.number().int(),
+      late: z.number().int(),
+      earlyExit: z.number().int(),
+      halfDay: z.number().int(),
+      leave: z.number().int(),
+      weeklyOff: z.number().int(),
+      holiday: z.number().int(),
+      onDuty: z.number().int(),
+      workedMinutes: z.number().int(),
+    }),
+  })
+  .meta({ id: 'AttendanceRegisterRow' });
+
+export const TEAM_DAY_STATES = [
+  'NOT_STARTED',
+  'CHECKED_IN',
+  'ON_BREAK',
+  'CHECKED_OUT',
+  'ON_LEAVE',
+  'OFF_DAY',
+  'ABSENT',
+] as const;
+export const AttendanceTeamTodayQuery = z.object({
+  nodeId: z.uuid().optional(),
+  teamId: z.uuid().optional(),
+  state: z.enum(TEAM_DAY_STATES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(200),
+});
+export const AttendanceTeamToday = z
+  .object({
+    date: IsoDate,
+    counts: z.object({
+      checkedIn: z.number().int(),
+      notCheckedIn: z.number().int(),
+      onBreak: z.number().int(),
+      checkedOut: z.number().int(),
+      onLeave: z.number().int(),
+      offDay: z.number().int(),
+      late: z.number().int(),
+      absent: z.number().int(),
+    }),
+    people: z.array(
+      z.object({
+        userId: z.uuid(),
+        userName: z.string(),
+        state: z.enum(TEAM_DAY_STATES),
+        checkInAt: z.string().nullable(),
+        lateMinutes: z.number().int().nullable(),
+        flags: z.array(z.string()),
+        workTypeCode: z.string().nullable(),
+      }),
+    ),
+    total: z.number().int(),
+    page: z.number().int(),
+    pageSize: z.number().int(),
+  })
+  .meta({ id: 'AttendanceTeamToday' });
+
+export const AttendanceEventRow = z
+  .object({
+    id: z.uuid(),
+    kind: z.string(),
+    at: z.string(),
+    serverAt: z.string(),
+    clientAt: z.string().nullable(),
+    lat: z.number().nullable(),
+    lng: z.number().nullable(),
+    accuracyM: z.number().nullable(),
+    geofence: z.record(z.string(), z.unknown()).nullable(),
+    source: z.string(),
+    actorUserId: z.uuid().nullable(),
+    data: z.record(z.string(), z.unknown()),
+  })
+  .meta({ id: 'AttendanceEventRow' });
+
+export const AttendanceDayDetail = z
+  .object({
+    day: AttendanceRecord,
+    userId: z.uuid(),
+    userName: z.string(),
+    events: z.array(AttendanceEventRow),
+    corrections: z.array(AttendanceCorrectionRow),
+    selfie: FileMeta.nullable(),
+    visits: z.object({ planned: z.number().int(), completed: z.number().int() }),
+  })
+  .meta({ id: 'AttendanceDayDetail' });
+
+export const AttendanceExportRequest = z
+  .object({
+    from: IsoDate,
+    to: IsoDate,
+    nodeId: z.uuid().optional(),
+    /** CSV only in this build (XLSX: GAPS) */
+    format: z.enum(['CSV']).default('CSV'),
+    profile: z.string().max(64).optional(),
+  })
+  .meta({ id: 'AttendanceExportRequest' });
+export const ExportJobView = z
+  .object({
+    id: z.uuid(),
+    kind: z.string(),
+    status: z.string(),
+    rowCount: z.number().int(),
+    fileId: z.uuid().nullable(),
+    fileName: z.string().nullable(),
+    createdAt: z.string(),
+    finishedAt: z.string().nullable(),
+  })
+  .meta({ id: 'ExportJobView' });

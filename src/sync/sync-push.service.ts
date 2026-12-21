@@ -4,7 +4,6 @@ import type { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
-import type { ErrorCode } from '../contracts/error-codes.js';
 import {
   AttendanceCreatePayload,
   AttendanceUpdatePayload,
@@ -24,7 +23,8 @@ import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
-import { SyncUnitOfWork } from './sync.types.js';
+import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
+import { blocked, OpOutcome, reject } from './sync-outcome.js';
 
 /**
  * `authz` = the caller's effective permissions + location-disclosure state (set by the controller from the request;
@@ -40,21 +40,12 @@ type Actor = {
     gates: ReadonlyMap<string, readonly string[]>;
   };
 };
-type Row = CustomerRow | VisitRow | AttendanceRow;
+type Row = CustomerRow | VisitRow | AttendanceRow | SyncHandlerRow;
 /** Subscription + module state of the organization, read once per push. */
 type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
 
-/** Business outcome of one operation (thrown inside the transaction to stop processing). */
-class OpOutcome extends Error {
-  constructor(readonly result: Omit<SyncPushResult, 'operationId'>) {
-    super(result.status);
-  }
-}
-const reject = (code: ErrorCode, message: string, details?: NonNullable<SyncPushResult['error']>['details']) =>
-  new OpOutcome({ status: 'REJECTED', error: { code, message, ...(details ? { details } : {}) } });
-
 /** A business error of the shared customer writer → the operation's REJECTED result (other ops go on). */
-function rejectFrom(e: AppError): OpOutcome {
+export function rejectFrom(e: AppError): OpOutcome {
   if (e.code === 'VALIDATION_FAILED' && Array.isArray(e.details)) {
     const issues = e.details as { path: string; code?: string }[];
     return reject('VALIDATION_FAILED', issues.map((x) => `${x.path}: ${x.code ?? 'invalid'}`).join('; ') || e.message, {
@@ -75,8 +66,6 @@ function rejectFrom(e: AppError): OpOutcome {
     ...(d.reason ? { reason: d.reason } : {}),
   });
 }
-const blocked = (message: string) =>
-  new OpOutcome({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN', message } });
 
 /** Strips server-internal fields before a record is sent to the client. */
 export function toClientRecord(row: Row): Record<string, unknown> {
@@ -108,12 +97,23 @@ export class SyncPushService {
     @Optional() private readonly entitlements?: EntitlementService,
   ) {}
 
-  async push(actor: Actor, operations: unknown[], now: () => Date = () => new Date()): Promise<SyncPushResult[]> {
+  /**
+   * `deviceTime` (Phase 9 §3.2): the phone's clock when it sent the batch; skew = deviceTime − server receipt, used by
+   * entity handlers to correct the client times of late offline operations.
+   */
+  async push(
+    actor: Actor,
+    operations: unknown[],
+    now: () => Date = () => new Date(),
+    opts: { deviceTime?: string | null } = {},
+  ): Promise<SyncPushResult[]> {
     // Entitlements are read once per push (cached by entitlement_version); null = not wired (unit tests).
     const policy = await this.policy(actor.tenantId);
+    const received = now();
+    const skewMs = opts.deviceTime ? Date.parse(opts.deviceTime) - received.getTime() : null;
     const results: SyncPushResult[] = [];
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now(), policy));
+      results.push(await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null));
     }
     return results;
   }
@@ -183,7 +183,13 @@ export class SyncPushService {
     return null;
   }
 
-  async pushOne(actor: Actor, raw: unknown, now: Date, policy: PushPolicy | null = null): Promise<SyncPushResult> {
+  async pushOne(
+    actor: Actor,
+    raw: unknown,
+    now: Date,
+    policy: PushPolicy | null = null,
+    skewMs: number | null = null,
+  ): Promise<SyncPushResult> {
     const rawId = (raw as { operationId?: unknown }).operationId;
     const operationId = typeof rawId === 'string' ? rawId : '';
     const parsed = SyncOperation.safeParse(raw);
@@ -214,8 +220,10 @@ export class SyncPushService {
         await store.lockOperation(op.operationId);
         const prior = await store.findProcessed(op.operationId);
         if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
+        // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
+        await store.savepoint?.();
         try {
-          const row = await this.apply(store, actor, op, now);
+          const row = await this.apply(store, actor, op, now, skewMs);
           await store.insertProcessed({
             operationId: op.operationId,
             entity: op.entity,
@@ -234,7 +242,11 @@ export class SyncPushService {
             serverRecord: toClientRecord(row),
           };
         } catch (e) {
-          if (e instanceof OpOutcome) return { operationId: op.operationId, ...e.result };
+          if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
+            await store.rollbackToSavepoint?.();
+            const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
+            return { operationId: op.operationId, ...r };
+          }
           throw e;
         }
       });
@@ -275,8 +287,10 @@ export class SyncPushService {
     entityId: string,
     serverVersion: number | null,
   ): Promise<SyncPushResult> {
-    const current =
-      entity === 'customer'
+    const h = store.handler?.(entity);
+    const current = h
+      ? await h.get(entityId)
+      : entity === 'customer'
         ? await store.getCustomer(entityId)
         : entity === 'visit'
           ? await store.getVisit(entityId)
@@ -346,7 +360,22 @@ export class SyncPushService {
     }
   }
 
-  private async apply(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<Row> {
+  private async apply(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null,
+  ): Promise<Row> {
+    // Phase 9: entities owned by a module handler (attendance rules, corrections, leave, tasks, claims)
+    const h = store.handler?.(op.entity);
+    if (h)
+      return h.apply({
+        op,
+        now,
+        skewMs,
+        actor: { tenantId: actor.tenantId, userId: actor.userId, permissions: actor.authz?.permissions ?? null },
+      });
     switch (op.entity) {
       case 'customer':
         return this.applyCustomer(store, actor, op);
@@ -354,6 +383,8 @@ export class SyncPushService {
         return this.applyVisit(store, actor, op, now);
       case 'attendance':
         return this.applyAttendance(store, actor, op, now);
+      default:
+        throw reject('FORBIDDEN', `${op.entity} is not supported here`);
     }
   }
 

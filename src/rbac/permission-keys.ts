@@ -1,3 +1,4 @@
+import type { SyncEntity } from '../contracts/sync.js';
 /**
  * Permission keys the CODE refers to (route decorators, sync entity checks, recipients). They are contract
  * identifiers of the permission catalogue (platform data, prisma/seed-rbac.ts), like error codes: which ROLE holds
@@ -107,6 +108,7 @@ export const PERM = {
   attCorrectionApprove: 'att.correction.approve',
   leaveRequestCreate: 'leave.request.create',
   leaveRequestApprove: 'leave.request.approve',
+  leaveBalanceManage: 'leave.balance.manage',
   visitJoint: 'visit.joint.create',
   taskView: 'task.record.view',
   taskCreate: 'task.record.create',
@@ -139,6 +141,8 @@ export const GATE = {
   targets: 'mobile.targets',
   issues: 'mobile.issues',
   planChange: 'mobile.plan.change',
+  // Phase 9 (§10.5)
+  attendanceCorrection: 'mobile.attendance.correction',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -162,7 +166,7 @@ export const TREE_ACTION_ANY: Record<TreeAction, readonly PermKey[]> = {
 };
 
 /** Gate of each sync push operation (entity × op). */
-export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record<string, GateKey>> = {
+export const SYNC_PUSH_GATES: Record<SyncEntity, Record<string, GateKey>> = {
   customer: {
     CREATE: GATE.customerCreate,
     UPDATE: GATE.customerEdit,
@@ -175,6 +179,12 @@ export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record
     UPDATE: GATE.attendanceMark,
     DELETE: GATE.attendanceMark,
     ACTION: GATE.attendanceMark,
+  },
+  attendance_correction: {
+    CREATE: GATE.attendanceCorrection,
+    UPDATE: GATE.attendanceCorrection,
+    DELETE: GATE.attendanceCorrection,
+    ACTION: GATE.attendanceCorrection,
   },
 };
 /** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */

@@ -35,6 +35,7 @@ import type {
   VisitRow,
 } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
+import { SyncHandlerRegistry } from './sync-handlers.js';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const day = (d: Date) => d.toISOString().slice(0, 10);
@@ -128,6 +129,28 @@ export const attendanceRow = (a: AttendanceDay): AttendanceRow => ({
   checkOutLat: a.checkOutLat,
   checkOutLng: a.checkOutLng,
   version: a.version,
+  // Phase 9 (§3.3): computed status and evidence (labels: master attendance_status in the masters dataset)
+  statusCode: a.statusCode,
+  statusCodes: a.statusCodes,
+  workTypeCode: a.workTypeCode,
+  expectedStart: iso(a.expectedStart),
+  expectedEnd: iso(a.expectedEnd),
+  lateMinutes: a.lateMinutes,
+  earlyExitMinutes: a.earlyExitMinutes,
+  workedMinutes: a.workedMinutes,
+  breakMinutes: a.breakMinutes,
+  onBreakSince: iso(a.onBreakSince),
+  checkInAccuracyM: a.checkInAccuracyM,
+  checkOutAccuracyM: a.checkOutAccuracyM,
+  checkInGeofence: (a.checkInGeofence as Record<string, unknown> | null) ?? null,
+  checkOutGeofence: (a.checkOutGeofence as Record<string, unknown> | null) ?? null,
+  selfieFileId: a.selfieFileId,
+  flags: a.flags,
+  autoCheckedOut: a.autoCheckedOut,
+  clientCheckInAt: iso(a.clientCheckInAt),
+  clientCheckOutAt: iso(a.clientCheckOutAt),
+  source: a.source,
+  leaveTypeCode: a.leaveTypeCode,
   userId: a.userId,
   deletedAt: iso(a.deletedAt),
 });
@@ -145,8 +168,24 @@ export class PrismaSyncStore implements SyncStore {
     private readonly writer?: CustomerWriter,
     private readonly scope?: ScopeService,
     private readonly visitEvents?: VisitEventsHub,
+    private readonly handlers?: SyncHandlerRegistry,
   ) {
     if (writer) this.customerRules = this.rules(writer);
+  }
+
+  handler(entity: string) {
+    const h = this.handlers?.get(entity);
+    if (!h) return null;
+    return {
+      get: (id: string) => h.get(this.tx, id),
+      apply: (ctx: Parameters<typeof h.apply>[1]) => h.apply(this.tx, ctx),
+    };
+  }
+  async savepoint() {
+    await this.tx.$executeRawUnsafe('SAVEPOINT sync_op');
+  }
+  async rollbackToSavepoint() {
+    await this.tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sync_op');
   }
 
   async visitTransitioned(before: VisitRow, after: VisitRow, category: string | null): Promise<void> {
@@ -469,6 +508,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly writer: CustomerWriter,
     private readonly scope: ScopeService,
     @Optional() private readonly visitEvents?: VisitEventsHub,
+    @Optional() private readonly handlers?: SyncHandlerRegistry,
   ) {
     super();
   }
@@ -487,6 +527,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
           this.writer,
           this.scope,
           this.visitEvents,
+          this.handlers,
         ),
       ),
     );

@@ -438,6 +438,33 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     integer: true,
     orgOnly: true,
   },
+  // ── Added 2026-12-21 (Phase 9 §3.2 / §10.6): attendance rules ──
+  {
+    path: 'attendance.outsideGeofenceAction',
+    kind: 'select',
+    default: 'FLAG',
+    label: 'Check-in outside the geofence',
+    options: ['FLAG', 'BLOCK'],
+  },
+  { path: 'attendance.trackBreaks', kind: 'bool', default: false, label: 'Track breaks' },
+  {
+    path: 'attendance.clockSkewToleranceMin',
+    kind: 'number',
+    default: 10,
+    label: 'Phone clock difference tolerated',
+    min: 1,
+    max: 120,
+    unit: 'min',
+    integer: true,
+  },
+  {
+    // Phones without a camera module (until the Phase 10 build) cannot send a selfie: FLAG keeps them working
+    path: 'attendance.selfieMissingAction',
+    kind: 'select',
+    default: 'FLAG',
+    label: 'Check-in without the required selfie',
+    options: ['FLAG', 'BLOCK'],
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

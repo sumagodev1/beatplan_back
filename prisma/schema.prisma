@@ -1350,6 +1350,31 @@ model AttendanceDay {
   checkOutAt  DateTime? @map("check_out_at") @db.Timestamptz(3)
   checkOutLat Float?    @map("check_out_lat")
   checkOutLng Float?    @map("check_out_lng")
+  /// Phase 9 (§3.1): computed by the server (master attendance_status code; kinds in metadata)
+  statusCode        String?   @map("status_code")
+  statusCodes       String[]  @default([]) @map("status_codes")
+  workTypeCode      String?   @map("work_type_code")
+  shiftId           String?   @map("shift_id") @db.Uuid
+  expectedStart     DateTime? @map("expected_start") @db.Timestamptz(3)
+  expectedEnd       DateTime? @map("expected_end") @db.Timestamptz(3)
+  lateMinutes       Int?      @map("late_minutes")
+  earlyExitMinutes  Int?      @map("early_exit_minutes")
+  workedMinutes     Int?      @map("worked_minutes")
+  breakMinutes      Int       @default(0) @map("break_minutes")
+  onBreakSince      DateTime? @map("on_break_since") @db.Timestamptz(3)
+  checkInAccuracyM  Float?    @map("check_in_accuracy_m")
+  checkOutAccuracyM Float?    @map("check_out_accuracy_m")
+  checkInGeofence   Json?     @map("check_in_geofence")
+  checkOutGeofence  Json?     @map("check_out_geofence")
+  selfieFileId      String?   @map("selfie_file_id") @db.Uuid
+  flags             String[]  @default([])
+  clientCheckInAt   DateTime? @map("client_check_in_at") @db.Timestamptz(3)
+  clientCheckOutAt  DateTime? @map("client_check_out_at") @db.Timestamptz(3)
+  /// SYNC | LEAVE | CALENDAR | JOB | CORRECTION
+  source            String    @default("SYNC")
+  autoCheckedOut    Boolean   @default(false) @map("auto_checked_out")
+  leaveTypeCode     String?   @map("leave_type_code")
+  note              String?
   version     Int       @default(1)
   createdBy   String?   @map("created_by") @db.Uuid
   updatedBy   String?   @map("updated_by") @db.Uuid
@@ -2670,6 +2695,8 @@ model EmployeeProfile {
   joiningDate        DateTime? @map("joining_date") @db.Date
   /// { fields: string[], note, requestedAt, status: OPEN | RESOLVED, resolvedAt?, resolvedBy?, resolution? }
   correctionRequest  Json?     @map("correction_request")
+  /// Phase 9 (§3.2): the employee's office geofence (attendance anchor OFFICE)
+  officeGeofenceId   String?   @map("office_geofence_id") @db.Uuid
   version            Int       @default(1)
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
@@ -2821,6 +2848,8 @@ model Geofence {
   maxLng          Float     @map("max_lng")
   customerId      String?   @map("customer_id") @db.Uuid
   territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  /// Phase 9: master geofence_type code (metadata attendanceAnchor marks office anchors)
+  typeCode        String?   @map("type_code")
   active          Boolean   @default(true)
   version         Int       @default(1)
   createdBy       String?   @map("created_by") @db.Uuid
@@ -3696,4 +3725,64 @@ model PushToken {
   @@unique([tenantId, tokenHash])
   @@index([tenantId, userId])
   @@map("push_tokens")
+}
+
+/// Phase 9 (§3.1): append-only attendance event log (server time = authority, client time = evidence)
+model AttendanceEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  dayId       String    @map("day_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  date        DateTime  @db.Date
+  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
+  kind        String
+  at          DateTime  @db.Timestamptz(3)
+  serverAt    DateTime  @default(now()) @map("server_at") @db.Timestamptz(3)
+  clientAt    DateTime? @map("client_at") @db.Timestamptz(3)
+  lat         Float?
+  lng         Float?
+  accuracyM   Float?    @map("accuracy_m")
+  geofence    Json?
+  source      String
+  actorUserId String?   @map("actor_user_id") @db.Uuid
+  operationId String?   @map("operation_id") @db.Uuid
+  data        Json      @default("{}")
+
+  @@index([tenantId, userId, date])
+  @@index([tenantId, dayId])
+  @@map("attendance_events")
+}
+
+/// Phase 9 (§3.4): attendance correction requests (workflow attendance_correction; approval engine core object)
+model AttendanceCorrection {
+  id                    String    @id @db.Uuid
+  tenantId              String    @map("tenant_id") @db.Uuid
+  userId                String    @map("user_id") @db.Uuid
+  date                  DateTime  @db.Date
+  dayId                 String?   @map("day_id") @db.Uuid
+  /// MISSED_CHECK_IN | MISSED_CHECK_OUT | WRONG_TIME | MARK_PRESENT | WORK_TYPE
+  kind                  String
+  requestedCheckInAt    DateTime? @map("requested_check_in_at") @db.Timestamptz(3)
+  requestedCheckOutAt   DateTime? @map("requested_check_out_at") @db.Timestamptz(3)
+  requestedWorkTypeCode String?   @map("requested_work_type_code")
+  original              Json      @default("{}")
+  reasonCode            String    @map("reason_code")
+  remark                String?
+  evidenceFileIds       String[]  @default([]) @map("evidence_file_ids") @db.Uuid
+  status                String    @default("PENDING")
+  approvalRequestId     String?   @map("approval_request_id") @db.Uuid
+  decidedBy             String?   @map("decided_by") @db.Uuid
+  decidedAt             DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment       String?   @map("decision_comment")
+  version               Int       @default(1)
+  createdBy             String?   @map("created_by") @db.Uuid
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  syncXid               BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, userId, syncXid, id])
+  @@map("attendance_corrections")
 }

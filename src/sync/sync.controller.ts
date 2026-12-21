@@ -43,7 +43,7 @@ export class SyncController {
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')
   async push(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request): Promise<SyncPushResponse> {
-    const { operations } = parseOrThrow(SyncPushRequest, body);
+    const { operations, deviceTime } = parseOrThrow(SyncPushRequest, body);
     const authz = authzOf(req);
     const actor = {
       ...auth,
@@ -53,7 +53,7 @@ export class SyncController {
         gates: await this.gates.gates(),
       },
     };
-    return { results: await this.pushService.push(actor, operations) };
+    return { results: await this.pushService.push(actor, operations, undefined, { deviceTime }) };
   }
 
   @Get('pull')

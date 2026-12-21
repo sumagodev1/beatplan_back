@@ -233,6 +233,24 @@ const TARGET: WorkflowDefinition = {
 };
 
 /** key → labels + definition (visit excluded: see the file comment). */
+/**
+ * Phase 9 (§3.4): an attendance correction request. The approval engine routes `request` (PENDING → APPROVED); the
+ * labels of the states and actions are data (the request has no editable life of its own beyond these).
+ */
+const ATTENDANCE_CORRECTION: WorkflowDefinition = {
+  states: [
+    st('PENDING', 'OPEN', L('Pending', 'लंबित', 'प्रलंबित'), { initial: true }),
+    st('APPROVED', 'DONE', L('Approved', 'स्वीकृत', 'मंजूर'), { terminal: true }),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
+  ],
+  transitions: [
+    tr('PENDING', 'request', 'APPROVED', L('Correct attendance', 'उपस्थिति सुधारें', 'उपस्थिती दुरुस्त करा')),
+    tr('PENDING', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('PENDING', 'cancel', 'CANCELLED', L('Cancel', 'रद्द करें', 'रद्द करा')),
+  ],
+};
+
 export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; definition: WorkflowDefinition }[] = [
   { key: 'beat_plan', labels: L('Beat plan', 'बीट प्लान', 'बीट प्लॅन'), definition: BEAT_PLAN },
   { key: 'task', labels: L('Task', 'कार्य', 'कार्य'), definition: TASK },
@@ -247,5 +265,11 @@ export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; def
   { key: 'plan', labels: L('Plan', 'प्लान', 'प्लॅन'), definition: PLAN },
   { key: 'issue', labels: L('Issue', 'समस्या', 'अडचण'), definition: ISSUE },
   { key: 'target', labels: L('Target', 'लक्ष्य', 'लक्ष्य'), definition: TARGET },
+  // Phase 9
+  {
+    key: 'attendance_correction',
+    labels: L('Attendance correction', 'उपस्थिति सुधार', 'उपस्थिती दुरुस्ती'),
+    definition: ATTENDANCE_CORRECTION,
+  },
 ];
 export const VISIT_WORKFLOW_LABELS = L('Visit', 'विज़िट', 'भेट');

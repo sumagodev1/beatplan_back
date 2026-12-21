@@ -53,6 +53,8 @@ const LATER_KEYS = new Set([
   ...ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter((k) =>
     /^(plan|target|exception|replan|issue|period)\./.test(k),
   ),
+  // Phase 9 (migration 20270116200000)
+  'leave.balance.manage',
 ]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),

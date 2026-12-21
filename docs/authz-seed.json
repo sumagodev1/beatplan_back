@@ -1536,6 +1536,18 @@
         "hi": "योजना सप्ताह बंद करें",
         "mr": "नियोजन आठवडा बंद करणे"
       }
+    },
+    {
+      "key": "leave.balance.manage",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage leave balances (opening, adjustments)",
+        "hi": "छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)",
+        "mr": "रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)"
+      }
     }
   ],
   "groups": [
@@ -1804,6 +1816,10 @@
       "plan.change.request",
       "visit.record.create"
     ],
+    "mobile.attendance.correction": [
+      "att.correction.request",
+      "att.record.mark"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -1825,7 +1841,11 @@
     "attendance/CREATE": "mobile.attendance.mark",
     "attendance/UPDATE": "mobile.attendance.mark",
     "attendance/DELETE": "mobile.attendance.mark",
-    "attendance/ACTION": "mobile.attendance.mark"
+    "attendance/ACTION": "mobile.attendance.mark",
+    "attendance_correction/CREATE": "mobile.attendance.correction",
+    "attendance_correction/UPDATE": "mobile.attendance.correction",
+    "attendance_correction/DELETE": "mobile.attendance.correction",
+    "attendance_correction/ACTION": "mobile.attendance.correction"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
@@ -1957,6 +1977,25 @@
       "order": 40,
       "permissionKeys": [
         "notify.center.view",
+        "notify.template.manage",
+        "notify.channel.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "notifications"
+    },
+    {
+      "key": "org-notification-templates",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Notification settings",
+        "hi": "सूचना सेटिंग",
+        "mr": "सूचना सेटिंग्ज"
+      },
+      "icon": "BellRing",
+      "route": "/org/notifications/settings",
+      "order": 50,
+      "permissionKeys": [
         "notify.template.manage",
         "notify.channel.manage"
       ],
@@ -2111,6 +2150,25 @@
       "moduleKey": "gps_tracking"
     },
     {
+      "key": "org-tracking-compliance",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Tracking compliance",
+        "hi": "ट्रैकिंग अनुपालन",
+        "mr": "ट्रॅकिंग अनुपालन"
+      },
+      "icon": "ShieldCheck",
+      "route": "/org/tracking/compliance",
+      "order": 80,
+      "permissionKeys": [
+        "gps.live.view",
+        "gps.alert.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "gps_tracking"
+    },
+    {
       "key": "org-attendance",
       "surface": "WEB_ORG",
       "parentKey": "org.field",
@@ -2121,9 +2179,28 @@
       },
       "icon": "CalendarCheck",
       "route": "/org/attendance",
-      "order": 80,
+      "order": 90,
       "permissionKeys": [
         "att.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "org-leave",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Leave",
+        "hi": "छुट्टी",
+        "mr": "रजा"
+      },
+      "icon": "CalendarOff",
+      "route": "/org/leave",
+      "order": 100,
+      "permissionKeys": [
+        "leave.request.approve",
+        "leave.balance.manage"
       ],
       "gateKey": null,
       "moduleKey": "attendance"
@@ -2139,7 +2216,7 @@
       },
       "icon": "ClipboardCheck",
       "route": "/org/visits",
-      "order": 90,
+      "order": 110,
       "permissionKeys": [
         "visit.record.view"
       ],
@@ -2157,7 +2234,7 @@
       },
       "icon": "ListTodo",
       "route": "/org/tasks",
-      "order": 100,
+      "order": 120,
       "permissionKeys": [
         "task.record.view"
       ],
@@ -2175,9 +2252,27 @@
       },
       "icon": "Receipt",
       "route": "/org/expenses",
-      "order": 110,
+      "order": 130,
       "permissionKeys": [
         "exp.claim.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
+    },
+    {
+      "key": "org-expense-policies",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Expense policies",
+        "hi": "खर्च नीतियाँ",
+        "mr": "खर्च धोरणे"
+      },
+      "icon": "FileCog",
+      "route": "/org/expenses/policies",
+      "order": 140,
+      "permissionKeys": [
+        "exp.policy.manage"
       ],
       "gateKey": null,
       "moduleKey": "expenses"
@@ -2996,6 +3091,24 @@
       "moduleKey": "attendance"
     },
     {
+      "key": "mgr-leave",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Leave",
+        "hi": "छुट्टी",
+        "mr": "रजा"
+      },
+      "icon": "CalendarOff",
+      "route": "/mgr/leave",
+      "order": 50,
+      "permissionKeys": [
+        "leave.request.approve"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
       "key": "mgr.work",
       "surface": "WEB_MANAGER",
       "parentKey": null,
@@ -3198,6 +3311,25 @@
       ],
       "gateKey": null,
       "moduleKey": "tasks"
+    },
+    {
+      "key": "mgr-expenses",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Team expenses",
+        "hi": "टीम खर्च",
+        "mr": "टीम खर्च"
+      },
+      "icon": "Receipt",
+      "route": "/mgr/expenses",
+      "order": 110,
+      "permissionKeys": [
+        "exp.claim.view",
+        "exp.claim.approve"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
     },
     {
       "key": "mgr.performance",
@@ -4716,6 +4848,76 @@
       "labels": {
         "en": "Evidence not uploaded after this many hours is marked missing"
       }
+    },
+    {
+      "path": "attendance.outsideGeofenceAction",
+      "section": "attendance",
+      "type": "select",
+      "options": [
+        "FLAG",
+        "BLOCK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Check-in outside the geofence"
+      }
+    },
+    {
+      "path": "attendance.trackBreaks",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Track breaks"
+      }
+    },
+    {
+      "path": "attendance.clockSkewToleranceMin",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 120,
+      "integer": true,
+      "unit": "min",
+      "default": 10,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Phone clock difference tolerated"
+      }
+    },
+    {
+      "path": "attendance.selfieMissingAction",
+      "section": "attendance",
+      "type": "select",
+      "options": [
+        "FLAG",
+        "BLOCK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Check-in without the required selfie"
+      }
     }
   ],
   "roleTemplates": [
@@ -4893,7 +5095,8 @@
         "issue.record.view",
         "issue.record.create",
         "issue.record.respond",
-        "period.record.close"
+        "period.record.close",
+        "leave.balance.manage"
       ],
       "calculatedChannel": "BOTH",
       "platformOnly": false,
@@ -5459,7 +5662,8 @@
         "issue.record.view",
         "issue.record.create",
         "issue.record.respond",
-        "period.record.close"
+        "period.record.close",
+        "leave.balance.manage"
       ]
     }
   ],
@@ -5622,6 +5826,7 @@
         "att.record.view",
         "att.correction.approve",
         "leave.request.approve",
+        "leave.balance.manage",
         "approval.inbox.view",
         "approval.request.act",
         "notify.center.view"

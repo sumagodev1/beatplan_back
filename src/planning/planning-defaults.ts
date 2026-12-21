@@ -10,7 +10,14 @@ type L3 = { en: string; hi: string; mr: string };
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
 
 /** Core (non dynamic-entity) objects the approval engine routes (approval_requests.record_id has no entity record). */
-export const CORE_APPROVAL_ENTITIES = ['plan', 'plan_change', 'target', 'carry_forward'] as const;
+export const CORE_APPROVAL_ENTITIES = [
+  'plan',
+  'plan_change',
+  'target',
+  'carry_forward',
+  // Phase 9
+  'attendance_correction',
+] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
   (CORE_APPROVAL_ENTITIES as readonly string[]).includes(k);
@@ -107,6 +114,32 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
           mode: 'ANY',
           slaHours: 8,
           reminderHours: [4],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§3.4)
+  {
+    key: 'attendance_correction_manager',
+    labels: L(
+      'Attendance correction — reporting manager approves',
+      'उपस्थिति सुधार — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'उपस्थिती दुरुस्ती — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'attendance_correction',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
           escalation: 'NEXT_LEVEL',
         },
       ],

@@ -329,15 +329,26 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'attendance_status',
     labels: L('Attendance status', 'उपस्थिति स्थिति', 'उपस्थिती स्थिती'),
     values: [
-      v('PRESENT', 1, L('Present', 'उपस्थित', 'उपस्थित'), { color: '#16A34A' }),
-      v('ABSENT', 2, L('Absent', 'अनुपस्थित', 'अनुपस्थित'), { color: '#DC2626' }),
-      v('LATE', 3, L('Late', 'देर से', 'उशिरा'), { color: '#D97706' }),
-      v('EARLY_EXIT', 4, L('Early exit', 'जल्दी निकले', 'लवकर निघाले'), { color: '#D97706' }),
-      v('HALF_DAY', 5, L('Half-day', 'आधा दिन', 'अर्धा दिवस'), { color: '#CA8A04' }),
-      v('LEAVE', 6, L('Leave', 'छुट्टी', 'रजा'), { color: '#2563EB' }),
-      v('WEEKLY_OFF', 7, L('Weekly off', 'साप्ताहिक अवकाश', 'साप्ताहिक सुट्टी'), { color: '#64748B' }),
-      v('HOLIDAY', 8, L('Holiday', 'अवकाश', 'सुट्टी'), { color: '#64748B' }),
-      v('ON_DUTY', 9, L('On duty / field', 'ड्यूटी पर / फ़ील्ड', 'कामावर / फील्ड'), { color: '#0F766E' }),
+      // Phase 9 (§3.1): metadata.kind = the technical meaning the status computation reads (organizations rename,
+      // recolour or add codes; a code without a kind is never computed, only set by a correction)
+      v('PRESENT', 1, L('Present', 'उपस्थित', 'उपस्थित'), { color: '#16A34A', metadata: { kind: 'PRESENT' } }),
+      v('ABSENT', 2, L('Absent', 'अनुपस्थित', 'अनुपस्थित'), { color: '#DC2626', metadata: { kind: 'ABSENT' } }),
+      v('LATE', 3, L('Late', 'देर से', 'उशिरा'), { color: '#D97706', metadata: { kind: 'LATE' } }),
+      v('EARLY_EXIT', 4, L('Early exit', 'जल्दी निकले', 'लवकर निघाले'), {
+        color: '#D97706',
+        metadata: { kind: 'EARLY_EXIT' },
+      }),
+      v('HALF_DAY', 5, L('Half-day', 'आधा दिन', 'अर्धा दिवस'), { color: '#CA8A04', metadata: { kind: 'HALF_DAY' } }),
+      v('LEAVE', 6, L('Leave', 'छुट्टी', 'रजा'), { color: '#2563EB', metadata: { kind: 'LEAVE' } }),
+      v('WEEKLY_OFF', 7, L('Weekly off', 'साप्ताहिक अवकाश', 'साप्ताहिक सुट्टी'), {
+        color: '#64748B',
+        metadata: { kind: 'WEEKLY_OFF' },
+      }),
+      v('HOLIDAY', 8, L('Holiday', 'अवकाश', 'सुट्टी'), { color: '#64748B', metadata: { kind: 'HOLIDAY' } }),
+      v('ON_DUTY', 9, L('On duty / field', 'ड्यूटी पर / फ़ील्ड', 'कामावर / फील्ड'), {
+        color: '#0F766E',
+        metadata: { kind: 'ON_DUTY' },
+      }),
     ],
   },
   {
@@ -430,6 +441,42 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     ],
   },
   ...PHASE7_MASTERS,
+  // ── Phase 9 (§3.1 / §10.7): attendance ──
+  {
+    // statusKind = the attendance status kind of a normal day of this work type; geofenceAnchor overrides the policy
+    key: 'work_type',
+    labels: L('Work type', 'कार्य का प्रकार', 'कामाचा प्रकार'),
+    values: [
+      v('FIELD', 1, L('Field work', 'फ़ील्ड कार्य', 'फील्ड काम'), {
+        metadata: { statusKind: 'ON_DUTY', geofenceAnchor: 'FIRST_CUSTOMER' },
+      }),
+      v('OFFICE', 2, L('Office', 'ऑफ़िस', 'ऑफिस'), { metadata: { statusKind: 'PRESENT', geofenceAnchor: 'OFFICE' } }),
+    ],
+  },
+  {
+    key: 'attendance_correction_reason',
+    labels: L('Attendance correction reason', 'उपस्थिति सुधार का कारण', 'उपस्थिती दुरुस्तीचे कारण'),
+    values: [
+      v('FORGOT_CHECK_IN', 1, L('Forgot to check in', 'चेक-इन करना भूल गए', 'चेक-इन करायला विसरलो')),
+      v('FORGOT_CHECK_OUT', 2, L('Forgot to check out', 'चेक-आउट करना भूल गए', 'चेक-आउट करायला विसरलो')),
+      v('APP_PROBLEM', 3, L('App / device problem', 'ऐप / डिवाइस समस्या', 'ॲप / डिव्हाइस अडचण')),
+      v('NO_NETWORK', 4, L('No network', 'नेटवर्क नहीं', 'नेटवर्क नाही')),
+      v('WRONG_TIME', 5, L('Wrong time recorded', 'गलत समय दर्ज', 'चुकीची वेळ नोंदली')),
+      v('OFFICIAL_DUTY', 6, L('On official duty', 'आधिकारिक ड्यूटी पर', 'अधिकृत कामावर')),
+      v('OTHER', 7, L('Other', 'अन्य', 'इतर'), { metadata: { remarkRequired: true } }),
+    ],
+  },
+  {
+    // attendanceAnchor: geofences of this type are the OFFICE anchor of attendance (territory node or an ancestor)
+    key: 'geofence_type',
+    labels: L('Geofence type', 'जियोफ़ेंस प्रकार', 'जिओफेन्स प्रकार'),
+    values: [
+      v('OFFICE', 1, L('Office', 'ऑफ़िस', 'ऑफिस'), { metadata: { attendanceAnchor: true } }),
+      v('CUSTOMER', 2, L('Customer', 'ग्राहक', 'ग्राहक')),
+      v('TERRITORY', 3, L('Territory', 'क्षेत्र', 'क्षेत्र')),
+      v('OTHER', 4, L('Other', 'अन्य', 'इतर')),
+    ],
+  },
   {
     // Phase 8 review (M9): exception actions — code = technical action; labels, order, active and metadata (enabled,
     // kinds, reasonRequired, dateRequired, userRequired) are organization data.

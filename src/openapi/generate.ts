@@ -22,11 +22,17 @@ const { NestFactory } = await import('@nestjs/core');
 const { AppModule } = await import('../app.module.js');
 const { configureApp } = await import('../app.factory.js');
 const { buildOpenApiDocument } = await import('./document.js');
+const { unresolvedRefs } = await import('./refs.js');
 
 const app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
 configureApp(app);
 await app.init();
 const doc = buildOpenApiDocument(app);
+const dangling = unresolvedRefs(doc);
+if (dangling.length) {
+  await app.close();
+  throw new Error(`OpenAPI document has unresolved $ref: ${dangling.join(', ')}`);
+}
 const out = path.resolve(import.meta.dirname, '..', '..', 'docs', 'openapi.json');
 mkdirSync(path.dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(doc, null, 2) + '\n');

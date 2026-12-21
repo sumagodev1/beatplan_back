@@ -1,10 +1,26 @@
 import type { AttendanceRecord, CustomerRecord, VisitRecord } from '../contracts/records.js';
 import type { TenantPolicies, WorkflowDefinition } from '../contracts/bootstrap.js';
-import type { SyncEntity } from '../contracts/sync.js';
+import type { SyncEntity, SyncOperation } from '../contracts/sync.js';
 
 export type CustomerRow = CustomerRecord & { assignedUserId: string | null; deletedAt: string | null };
 export type VisitRow = VisitRecord & { userId: string; deletedAt: string | null };
 export type AttendanceRow = AttendanceRecord & { userId: string; deletedAt: string | null };
+
+/** A record of a module-owned sync entity (Phase 9): what the push returns as serverRecord (userId / deletedAt stripped). */
+export type SyncHandlerRow = { id: string; version: number; deletedAt?: string | null } & Record<string, unknown>;
+export type SyncHandlerContext = {
+  op: SyncOperation;
+  /** server receipt time of the operation (authority) */
+  now: Date;
+  /** phone clock − server clock of the batch (ms), null when the phone sent no deviceTime */
+  skewMs: number | null;
+  actor: { tenantId: string; userId: string; permissions: ReadonlySet<string> | null };
+};
+/** Module handler of one sync entity, bound to the operation's transaction (throws OpOutcome / AppError). */
+export type BoundSyncHandler = {
+  get(id: string): Promise<SyncHandlerRow | null>;
+  apply(ctx: SyncHandlerContext): Promise<SyncHandlerRow>;
+};
 
 export type ProcessedOp = { operationId: string; entity: SyncEntity; entityId: string; serverVersion: number | null };
 
@@ -13,13 +29,23 @@ export type TenantSyncSettings = { policies: TenantPolicies; timezone: string };
 /** Mutable columns per entity (server-owned fields — id, version, owner, deletedAt — are handled by the store). */
 export type CustomerPatch = Partial<Omit<CustomerRecord, 'id' | 'version'>> & { deleted?: boolean };
 export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & { deleted?: boolean };
-export type AttendancePatch = Partial<Omit<AttendanceRecord, 'id' | 'version'>> & { deleted?: boolean };
+export type AttendancePatch = Partial<
+  Pick<
+    AttendanceRecord,
+    'date' | 'checkInAt' | 'checkInLat' | 'checkInLng' | 'checkOutAt' | 'checkOutLat' | 'checkOutLng'
+  >
+> & { deleted?: boolean };
 
 /**
  * Persistence port used by SyncService inside ONE tenant transaction (RLS context already set).
  * Implemented with Prisma (PrismaSyncStore) and with an in-memory fake in unit tests.
  */
 export interface SyncStore {
+  /** Phase 9: module handler of an entity (null / absent = the built-in rules of this engine). */
+  handler?(entity: string): BoundSyncHandler | null;
+  /** Phase 9: savepoint before an operation's writes; rolled back when it ends in a business outcome. */
+  savepoint?(): Promise<void>;
+  rollbackToSavepoint?(): Promise<void>;
   findProcessed(operationId: string): Promise<ProcessedOp | null>;
   /**
    * Serializes concurrent processing of one operation id (transaction-scoped lock; released at commit / rollback).

@@ -8,6 +8,7 @@ export const SYNC_ENTITY_MODULE: Record<SyncEntity, string> = {
   customer: 'customers',
   visit: 'visits',
   attendance: 'attendance',
+  attendance_correction: 'attendance',
 };
 
 /**

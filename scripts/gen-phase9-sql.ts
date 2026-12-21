@@ -3,12 +3,27 @@
  *   npx tsx scripts/gen-phase9-sql.ts --part masters --lists notification_event,work_type
  *   npx tsx scripts/gen-phase9-sql.ts --part policy --paths attendance.trackBreaks,gps.maxSpeedKmh
  *   npx tsx scripts/gen-phase9-sql.ts --part notifications
+ *   npx tsx scripts/gen-phase9-sql.ts --part workflows --keys attendance_correction
+ *   npx tsx scripts/gen-phase9-sql.ts --part rules --keys attendance_correction_manager
+ *   npx tsx scripts/gen-phase9-sql.ts --part authz --keys leave.balance.manage --roles ORG_ADMIN --parents org.field,mgr.work
+ *     (permission rows + system roles of those templates gain the keys + role templates re-synced + permission gates +
+ *      navigation rows of the given parents re-synced + authz_version bump)
  * Masters: missing lists / values are created for every organization, seed metadata keys an organization does not have
  * yet are merged in (organization values win), and the STANDARD template bundle gets the full seeded list.
  */
 import { MASTER_DEFAULTS } from '../prisma/seed-masters.js';
 import { POLICY_FIELDS, policyFieldRow } from '../prisma/seed-policy.js';
 import { NOTIFICATION_CATALOGUE, NOTIFICATION_LOCALES } from '../src/notifications/catalogue.js';
+import { DEFAULT_WORKFLOWS } from '../prisma/seed-workflows.js';
+import {
+  navigationRows,
+  PERMISSION_CATALOGUE_VERSION,
+  PERMISSION_GATES,
+  PERMISSIONS,
+  ROLE_TEMPLATES,
+  templateChannel,
+} from '../prisma/seed-rbac.js';
+import { DEFAULT_PLAN_APPROVAL_RULES } from '../src/planning/planning-defaults.js';
 
 const q = (s: string | null | undefined) => (s == null ? 'NULL' : `'${s.replace(/'/g, "''")}'`);
 const j = (v: unknown) => `${q(JSON.stringify(v))}::jsonb`;
@@ -26,7 +41,9 @@ if (part === 'masters') {
   out.push('ALTER TABLE "master_values" NO FORCE ROW LEVEL SECURITY;');
   for (const m of lists) {
     const t = `"_p9_${m.key}"`;
-    out.push(`CREATE TEMP TABLE ${t} ("code" TEXT PRIMARY KEY, "sort_order" INT, "labels" JSONB, "color" TEXT, "metadata" JSONB);`);
+    out.push(
+      `CREATE TEMP TABLE ${t} ("code" TEXT PRIMARY KEY, "sort_order" INT, "labels" JSONB, "color" TEXT, "metadata" JSONB);`,
+    );
     out.push(
       `INSERT INTO ${t} VALUES\n` +
         m.values
@@ -77,6 +94,54 @@ if (part === 'policy') {
   );
 }
 
+if (part === 'workflows') {
+  const keys = new Set(arg('keys').split(','));
+  const rows = DEFAULT_WORKFLOWS.filter((w) => keys.has(w.key));
+  out.push('CREATE TEMP TABLE "_p9_workflows" ("key" TEXT PRIMARY KEY, "labels" JSONB, "definition" JSONB);');
+  out.push(
+    `INSERT INTO "_p9_workflows" VALUES\n${rows.map((w) => `  (${q(w.key)}, ${j(w.labels)}, ${j(w.definition)})`).join(',\n')};`,
+  );
+  out.push(`ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
+INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
+SELECT gen_random_uuid(), t."id", w."key", 1, true, w."definition", w."labels", 'Phase 9 default workflow'
+  FROM "tenants" t CROSS JOIN "_p9_workflows" w
+ WHERE NOT EXISTS (SELECT 1 FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key");
+ALTER TABLE "workflow_definitions" FORCE ROW LEVEL SECURITY;
+UPDATE "tenant_templates" tt
+   SET "bundle" = jsonb_set(tt."bundle", '{workflows}',
+         COALESCE(tt."bundle"->'workflows', '[]'::jsonb) || COALESCE((
+           SELECT jsonb_agg(jsonb_build_object('key', w."key", 'labels', w."labels", 'definition', w."definition") ORDER BY w."key")
+             FROM "_p9_workflows" w
+            WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(tt."bundle"->'workflows', '[]'::jsonb)) e WHERE e->>'key' = w."key")
+         ), '[]'::jsonb))
+ WHERE tt."key" = 'STANDARD';
+DROP TABLE "_p9_workflows";`);
+}
+
+if (part === 'rules') {
+  const keys = new Set(arg('keys').split(','));
+  const rows = DEFAULT_PLAN_APPROVAL_RULES.filter((r) => keys.has(r.key));
+  out.push(
+    'CREATE TEMP TABLE "_p9_rules" ("key" TEXT PRIMARY KEY, "labels" JSONB, "entity_key" TEXT, "definition" JSONB);',
+  );
+  out.push(
+    `INSERT INTO "_p9_rules" VALUES\n${rows.map((r) => `  (${q(r.key)}, ${j(r.labels)}, ${q(r.entityKey)}, ${j(r.definition)})`).join(',\n')};`,
+  );
+  out.push(`ALTER TABLE "approval_rules" NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE "approval_rule_versions" NO FORCE ROW LEVEL SECURITY;
+INSERT INTO "approval_rules" ("id", "tenant_id", "key", "labels", "entity_key", "status", "published_version", "draft", "draft_dirty", "updated_at")
+SELECT gen_random_uuid(), t."id", r."key", r."labels", r."entity_key", 'ACTIVE', 1, r."definition", false, CURRENT_TIMESTAMP
+  FROM "tenants" t CROSS JOIN "_p9_rules" r
+ WHERE NOT EXISTS (SELECT 1 FROM "approval_rules" x WHERE x."tenant_id" = t."id" AND x."key" = r."key");
+INSERT INTO "approval_rule_versions" ("id", "tenant_id", "rule_id", "rule_key", "version", "definition", "reason")
+SELECT gen_random_uuid(), ar."tenant_id", ar."id", ar."key", 1, r."definition", 'Sumago default (Phase 9)'
+  FROM "approval_rules" ar JOIN "_p9_rules" r ON r."key" = ar."key"
+ WHERE NOT EXISTS (SELECT 1 FROM "approval_rule_versions" v WHERE v."tenant_id" = ar."tenant_id" AND v."rule_key" = ar."key" AND v."version" = 1);
+ALTER TABLE "approval_rules" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "approval_rule_versions" FORCE ROW LEVEL SECURITY;
+DROP TABLE "_p9_rules";`);
+}
+
 if (part === 'notifications') {
   out.push(
     'INSERT INTO "notification_template_catalogue" ("template_key", "event_code", "variables", "push_variables", "deep_link", "recipients_hint", "mandatory", "urgent") VALUES',
@@ -97,6 +162,86 @@ if (part === 'notifications') {
       rows.push(`  (${q(c.key)}, 'PUSH', ${q(l)}, ${q(c.title[l])}, ${q(pushBody)}, CURRENT_TIMESTAMP)`);
     }
   out.push(rows.join(',\n') + '\nON CONFLICT ("key", "channel", "locale") DO NOTHING;');
+}
+
+if (part === 'authz') {
+  const keys = arg('keys').split(',').filter(Boolean);
+  const roles = arg('roles').split(',').filter(Boolean);
+  const parents = arg('parents').split(',').filter(Boolean);
+  const perms = PERMISSIONS.map((p, i) => ({ p, sort: (i + 1) * 10 })).filter((x) => keys.includes(x.p.key));
+  if (perms.length) {
+    out.push(
+      'INSERT INTO "permission_catalogue" ("key", "group_key", "module_key", "labels", "description_labels", "channel", "sensitive", "sort_order", "catalogue_version", "updated_at") VALUES',
+    );
+    out.push(
+      perms
+        .map(
+          ({ p, sort }) =>
+            `  (${q(p.key)}, ${q(p.group)}, ${q(p.module)}, ${j(p.labels)}, '{}'::jsonb, ${q(p.channel)}, ${!!p.sensitive}, ${sort}, ${PERMISSION_CATALOGUE_VERSION}, CURRENT_TIMESTAMP)`,
+        )
+        .join(',\n') + '\nON CONFLICT ("key") DO NOTHING;',
+    );
+  }
+  for (const t of ROLE_TEMPLATES.filter((r) => roles.includes(r.key)))
+    out.push(
+      `UPDATE "role_templates" SET "permission_keys" = ${arr(t.permissionKeys)}, "calculated_channel" = ${q(templateChannel(t))}, "updated_at" = CURRENT_TIMESTAMP WHERE "key" = ${q(t.key)};`,
+    );
+  if (roles.length && keys.length) {
+    out.push(`ALTER TABLE "roles" NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE "role_versions" NO FORCE ROW LEVEL SECURITY;
+CREATE TEMP TABLE "_p9_role_add" ("role_id" UUID PRIMARY KEY);
+INSERT INTO "_p9_role_add"
+SELECT r."id" FROM "roles" r
+ WHERE r."key" IN (${roles.map(q).join(', ')}) AND r."is_system_role" AND r."deleted_at" IS NULL
+   AND NOT (r."permission_keys" @> ${arr(keys)});
+UPDATE "roles" r
+   SET "permission_keys" = ARRAY(SELECT DISTINCT k FROM unnest(r."permission_keys" || ${arr(keys)}) AS k ORDER BY k),
+       "version" = r."version" + 1, "updated_at" = CURRENT_TIMESTAMP
+  FROM "_p9_role_add" c WHERE r."id" = c."role_id";
+INSERT INTO "role_versions" ("id", "tenant_id", "role_id", "version", "action", "snapshot", "actor_user_id", "reason")
+SELECT gen_random_uuid(), r."tenant_id", r."id", r."version", 'permissions_changed',
+       jsonb_build_object(
+         'key', r."key", 'name', r."name", 'description', r."description", 'status', r."status",
+         'dataScope', r."data_scope", 'scopeMaxDepth', r."scope_max_depth",
+         'permissionKeys', (SELECT to_jsonb(array_agg(k ORDER BY k)) FROM unnest(r."permission_keys") AS k),
+         'calculatedChannel', r."calculated_channel", 'confirmedChannel', r."confirmed_channel",
+         'policyPriority', r."policy_priority", 'version', r."version"),
+       NULL, ${q(`Sumago seed update (Phase 9): + ${keys.join(', ')}`)}
+  FROM "roles" r JOIN "_p9_role_add" c ON c."role_id" = r."id";
+ALTER TABLE "roles" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "role_versions" FORCE ROW LEVEL SECURITY;
+DROP TABLE "_p9_role_add";`);
+  }
+  const gates = PERMISSION_GATES.filter((g) => arg('gates').split(',').includes(g.key));
+  if (gates.length) {
+    out.push('INSERT INTO "permission_gates" ("key", "any_of", "description") VALUES');
+    out.push(
+      gates.map((g) => `  (${q(g.key)}, ${arr(g.anyOf)}, ${q(g.description)})`).join(',\n') +
+        '\nON CONFLICT ("key") DO UPDATE SET "any_of" = EXCLUDED."any_of", "description" = EXCLUDED."description";',
+    );
+  }
+  const nav = navigationRows().filter((n) => n.parentKey && parents.includes(n.parentKey));
+  if (nav.length) {
+    out.push(
+      'INSERT INTO "navigation_items" ("key", "surface", "parent_key", "labels", "icon", "route", "order", "permission_keys", "gate_key", "module_key", "is_active", "updated_at") VALUES',
+    );
+    out.push(
+      nav
+        .map(
+          (n) =>
+            `  (${q(n.key)}, ${q(n.surface)}, ${q(n.parentKey)}, ${j(n.labels)}, ${q(n.icon)}, ${q(n.route)}, ${n.order}, ${arr(n.permissionKeys)}, ${q(n.gateKey)}, ${q(n.moduleKey)}, TRUE, CURRENT_TIMESTAMP)`,
+        )
+        .join(',\n') +
+        `\nON CONFLICT ("surface", "key") DO UPDATE SET "parent_key" = EXCLUDED."parent_key", "labels" = EXCLUDED."labels",
+  "icon" = EXCLUDED."icon", "route" = EXCLUDED."route", "order" = EXCLUDED."order",
+  "permission_keys" = EXCLUDED."permission_keys", "gate_key" = EXCLUDED."gate_key", "module_key" = EXCLUDED."module_key",
+  "is_active" = TRUE, "updated_at" = CURRENT_TIMESTAMP;`,
+    );
+  }
+  out.push(
+    '-- every organization re-reads its menu and permissions (served with /auth/me + bootstrap, keyed by authz_version)',
+  );
+  out.push('UPDATE "tenants" SET "authz_version" = "authz_version" + 1;');
 }
 
 process.stdout.write(out.join('\n') + '\n');

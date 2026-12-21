@@ -742,6 +742,18 @@ export const PERMISSIONS: PermRow[] = [
     'beat_planning',
     L('Close planning weeks', 'योजना सप्ताह बंद करें', 'नियोजन आठवडा बंद करणे'),
   ),
+  // Phase 9 (PHASE9_CONTRACT §10.5)
+  P(
+    'att',
+    'leave.balance.manage',
+    'WEB',
+    'attendance',
+    L(
+      'Manage leave balances (opening, adjustments)',
+      'छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)',
+      'रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)',
+    ),
+  ),
 ];
 
 /**
@@ -1226,6 +1238,7 @@ export const DEMO_ROLES: DemoRoleSeed[] = [
       'att.record.view',
       'att.correction.approve',
       'leave.request.approve',
+      'leave.balance.manage',
       'approval.inbox.view',
       'approval.request.act',
       'notify.center.view',
@@ -1377,6 +1390,12 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     anyOf: ['plan.change.request', 'visit.record.create'],
     description: 'Propose a change to my approved plan (online; organization policy planning.fieldCanProposeChanges)',
   },
+  // Phase 9 (PHASE9_CONTRACT §10.5): field roles keep only MOBILE keys — the gates open the new field functions
+  {
+    key: 'mobile.attendance.correction',
+    anyOf: ['att.correction.request', 'att.record.mark'],
+    description: 'Request an attendance correction (online or sync attendance_correction)',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {
@@ -1457,6 +1476,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['notify.center.view', 'notify.template.manage', 'notify.channel.manage'],
     module: 'notifications',
   }),
+  N('WEB_ORG', 'org-notification-templates', L('Notification settings', 'सूचना सेटिंग', 'सूचना सेटिंग्ज'), {
+    parent: 'org.overview',
+    icon: 'BellRing',
+    route: '/org/notifications/settings',
+    perms: ['notify.template.manage', 'notify.channel.manage'],
+    module: 'notifications',
+  }),
   N('WEB_ORG', 'org.field', L('Field operations', 'फ़ील्ड संचालन', 'फील्ड कामकाज')),
   N('WEB_ORG', 'org-beat', L('Beat plans', 'बीट प्लान', 'बीट प्लॅन'), {
     parent: 'org.field',
@@ -1508,11 +1534,25 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['gps.live.view', 'gps.timeline.view'],
     module: 'gps_tracking',
   }),
+  N('WEB_ORG', 'org-tracking-compliance', L('Tracking compliance', 'ट्रैकिंग अनुपालन', 'ट्रॅकिंग अनुपालन'), {
+    parent: 'org.field',
+    icon: 'ShieldCheck',
+    route: '/org/tracking/compliance',
+    perms: ['gps.live.view', 'gps.alert.view'],
+    module: 'gps_tracking',
+  }),
   N('WEB_ORG', 'org-attendance', L('Attendance & leave', 'उपस्थिति और छुट्टी', 'उपस्थिती आणि रजा'), {
     parent: 'org.field',
     icon: 'CalendarCheck',
     route: '/org/attendance',
     perms: ['att.record.view'],
+    module: 'attendance',
+  }),
+  N('WEB_ORG', 'org-leave', L('Leave', 'छुट्टी', 'रजा'), {
+    parent: 'org.field',
+    icon: 'CalendarOff',
+    route: '/org/leave',
+    perms: ['leave.request.approve', 'leave.balance.manage'],
     module: 'attendance',
   }),
   N('WEB_ORG', 'org-visits', L('Visits', 'विज़िट', 'भेटी'), {
@@ -1534,6 +1574,13 @@ export const NAVIGATION: NavSeed[] = [
     icon: 'Receipt',
     route: '/org/expenses',
     perms: ['exp.claim.view'],
+    module: 'expenses',
+  }),
+  N('WEB_ORG', 'org-expense-policies', L('Expense policies', 'खर्च नीतियाँ', 'खर्च धोरणे'), {
+    parent: 'org.field',
+    icon: 'FileCog',
+    route: '/org/expenses/policies',
+    perms: ['exp.policy.manage'],
     module: 'expenses',
   }),
   N('WEB_ORG', 'org.customers', L('Customers & territory', 'ग्राहक और क्षेत्र', 'ग्राहक आणि क्षेत्र')),
@@ -1797,6 +1844,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['att.record.view'],
     module: 'attendance',
   }),
+  N('WEB_MANAGER', 'mgr-leave', L('Leave', 'छुट्टी', 'रजा'), {
+    parent: 'mgr.team',
+    icon: 'CalendarOff',
+    route: '/mgr/leave',
+    perms: ['leave.request.approve'],
+    module: 'attendance',
+  }),
   N('WEB_MANAGER', 'mgr.work', L('Work', 'काम', 'काम')),
   N('WEB_MANAGER', 'mgr-approvals', L('Approvals inbox', 'अनुमोदन इनबॉक्स', 'मंजुरी इनबॉक्स'), {
     parent: 'mgr.work',
@@ -1868,6 +1922,13 @@ export const NAVIGATION: NavSeed[] = [
     route: '/mgr/tasks',
     perms: ['task.record.create', 'task.record.view'],
     module: 'tasks',
+  }),
+  N('WEB_MANAGER', 'mgr-expenses', L('Team expenses', 'टीम खर्च', 'टीम खर्च'), {
+    parent: 'mgr.work',
+    icon: 'Receipt',
+    route: '/mgr/expenses',
+    perms: ['exp.claim.view', 'exp.claim.approve'],
+    module: 'expenses',
   }),
   N('WEB_MANAGER', 'mgr.performance', L('Performance', 'प्रदर्शन', 'कामगिरी')),
   N('WEB_MANAGER', 'mgr-perf', L('Employee performance', 'कर्मचारी प्रदर्शन', 'कर्मचारी कामगिरी'), {
