@@ -261,6 +261,12 @@ export class CustomersService implements OnModuleInit {
           ? Prisma.sql`c.verification_status IS NULL`
           : Prisma.sql`c.verification_status = ${q.verificationStatus}`,
       );
+    if (q.verificationCategory)
+      parts.push(Prisma.sql`c.verification_status IN (
+        SELECT st ->> 'code' FROM workflow_definitions d, jsonb_array_elements(d.definition -> 'states') st
+         WHERE d.key = 'customer_verification' AND d.is_published AND st ->> 'category' = ${q.verificationCategory}
+           AND d.version = (SELECT max(x.version) FROM workflow_definitions x
+                             WHERE x.key = 'customer_verification' AND x.is_published))`);
     if (q.type) parts.push(Prisma.sql`c.customer_type = ${q.type}`);
     if (q.category) parts.push(Prisma.sql`c.category = ${q.category}`);
     if (q.customerClass) parts.push(Prisma.sql`c.customer_class = ${q.customerClass}`);
@@ -520,6 +526,7 @@ export class CustomersService implements OnModuleInit {
       const after = await tx.customer.findUniqueOrThrow({ where: { id } });
       const reason = [body.reasonCode, body.comment].filter(Boolean).join(' — ') || null;
       const action = body.decision === 'APPROVE' ? 'VERIFIED' : 'REJECTED';
+      await this.writer.closeVerificationRequests(tx, id, auth.userId, reason);
       await this.writer.history(
         tx,
         ctx,

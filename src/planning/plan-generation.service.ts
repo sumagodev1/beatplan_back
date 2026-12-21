@@ -518,7 +518,7 @@ export class PlanGenerationService implements OnModuleInit {
          AND (${this.categorySql('w', 'IN_PROGRESS')}
               OR (${this.categorySql('w', 'OPEN')} AND w.approval_request_id IS NULL))
          ${planIds ? Prisma.sql`AND w.id = ANY(${planIds}::uuid[])` : Prisma.empty}
-         AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.customer_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.closed_at IS NULL AND r.customer_id IS NOT NULL
                        AND r.new_user_id = w.owner_user_id AND r.new_date <= pp.end_date)
        ORDER BY pp.start_date, w.id`;
     let added = 0;
@@ -638,7 +638,7 @@ export class PlanGenerationService implements OnModuleInit {
         const max = capacityOf(pol);
         const waiting = plan.ownerUserId
           ? await tx.carryForwardRecord.count({
-              where: { toItemId: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
+              where: { toItemId: null, closedAt: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
             })
           : 0;
         const overTarget = await this.plans.commitmentOverTarget(tx, plan);

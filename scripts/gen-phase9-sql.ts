@@ -122,15 +122,15 @@ if (part === 'rules') {
   const keys = new Set(arg('keys').split(','));
   const rows = DEFAULT_PLAN_APPROVAL_RULES.filter((r) => keys.has(r.key));
   out.push(
-    'CREATE TEMP TABLE "_p9_rules" ("key" TEXT PRIMARY KEY, "labels" JSONB, "entity_key" TEXT, "definition" JSONB);',
+    'CREATE TEMP TABLE "_p9_rules" ("key" TEXT PRIMARY KEY, "labels" JSONB, "entity_key" TEXT, "definition" JSONB, "status" TEXT);',
   );
   out.push(
-    `INSERT INTO "_p9_rules" VALUES\n${rows.map((r) => `  (${q(r.key)}, ${j(r.labels)}, ${q(r.entityKey)}, ${j(r.definition)})`).join(',\n')};`,
+    `INSERT INTO "_p9_rules" VALUES\n${rows.map((r) => `  (${q(r.key)}, ${j(r.labels)}, ${q(r.entityKey)}, ${j(r.definition)}, ${q(r.status ?? 'ACTIVE')})`).join(',\n')};`,
   );
   out.push(`ALTER TABLE "approval_rules" NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE "approval_rule_versions" NO FORCE ROW LEVEL SECURITY;
 INSERT INTO "approval_rules" ("id", "tenant_id", "key", "labels", "entity_key", "status", "published_version", "draft", "draft_dirty", "updated_at")
-SELECT gen_random_uuid(), t."id", r."key", r."labels", r."entity_key", 'ACTIVE', 1, r."definition", false, CURRENT_TIMESTAMP
+SELECT gen_random_uuid(), t."id", r."key", r."labels", r."entity_key", r."status"::"DynamicEntityStatus", 1, r."definition", false, CURRENT_TIMESTAMP
   FROM "tenants" t CROSS JOIN "_p9_rules" r
  WHERE NOT EXISTS (SELECT 1 FROM "approval_rules" x WHERE x."tenant_id" = t."id" AND x."key" = r."key");
 INSERT INTO "approval_rule_versions" ("id", "tenant_id", "rule_id", "rule_key", "version", "definition", "reason")
@@ -220,7 +220,10 @@ DROP TABLE "_p9_role_add";`);
         '\nON CONFLICT ("key") DO UPDATE SET "any_of" = EXCLUDED."any_of", "description" = EXCLUDED."description";',
     );
   }
-  const nav = navigationRows().filter((n) => n.parentKey && parents.includes(n.parentKey));
+  const surfaces = arg('surfaces').split(',').filter(Boolean);
+  const nav = navigationRows().filter(
+    (n) => (n.parentKey && parents.includes(n.parentKey)) || surfaces.includes(n.surface),
+  );
   if (nav.length) {
     out.push(
       'INSERT INTO "navigation_items" ("key", "surface", "parent_key", "labels", "icon", "route", "order", "permission_keys", "gate_key", "module_key", "is_active", "updated_at") VALUES',

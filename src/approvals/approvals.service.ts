@@ -82,7 +82,19 @@ type Totals = {
  * People who may not decide a request when the rule forbids self-approval: the requester and, for core planning
  * objects (plans, plan changes, targets, carry-forward), the person the record is about (SEC8-M1).
  */
-const CORE_SELF_KEYS = new Set(['plan', 'plan_change', 'target', 'carry_forward']);
+const CORE_SELF_KEYS = new Set([
+  'plan',
+  'plan_change',
+  'target',
+  'carry_forward',
+  // Phase 9 (§9): every core object — the person the record is about never decides it
+  'attendance_correction',
+  'leave_request',
+  'expense_claim',
+  'task',
+  'visit',
+  'customer_verification',
+]);
 const selfIds = (r: ApprovalRequest, def: { selfApproval?: string }): string[] =>
   def.selfApproval === 'FORBIDDEN'
     ? [r.requesterUserId, ...(CORE_SELF_KEYS.has(r.entityKey) && r.ownerUserId ? [r.ownerUserId] : [])]
@@ -827,7 +839,18 @@ export class ApprovalsService implements OnModuleInit {
     labels: ReqLabels = EMPTY_LABELS,
   ) {
     const ref = (id: string | null | undefined) => (id ? { id, name: names.get(id) ?? '' } : null);
+    const snap = (r.recordSnapshot ?? {}) as { data?: Record<string, unknown> };
+    const d = snap.data ?? {};
+    const str = (...k: string[]) => k.map((x) => d[x]).find((v): v is string => typeof v === 'string' && !!v) ?? null;
+    const start = str('periodStart', 'periodFrom', 'fromDate', 'date', 'fromDay');
+    const end = str('periodEnd', 'periodTo', 'toDate', 'date', 'toDay') ?? start;
+    const value = typeof d.totalAmount === 'number' ? d.totalAmount : null;
     return {
+      period: start
+        ? { start, end: end!, label: str('periodLabel') ?? (start === end ? start : `${start} – ${end}`) }
+        : null,
+      amount: value !== null && typeof d.currency === 'string' ? { value, currency: d.currency } : null,
+      subject: ref(r.ownerUserId ?? r.requesterUserId),
       id: r.id,
       title: r.title,
       entityKey: r.entityKey,
@@ -914,6 +937,7 @@ export class ApprovalsService implements OnModuleInit {
       ]);
       const names = await this.names(tx, [
         ...reqs.map((r) => r.requesterUserId),
+        ...reqs.map((r) => r.ownerUserId),
         ...mine.map((m) => m.delegatedFromUserId),
       ]);
       const now = new Date();
@@ -973,6 +997,7 @@ export class ApprovalsService implements OnModuleInit {
           : await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: shownVersion } });
       const names = await this.names(tx, [
         r.requesterUserId,
+        r.ownerUserId,
         ...approvers.flatMap((a) => [a.userId, a.delegatedFromUserId]),
         ...actions.flatMap((a) => [a.actorUserId, a.onBehalfOfUserId]),
       ]);
@@ -992,6 +1017,8 @@ export class ApprovalsService implements OnModuleInit {
       const formVersion = shownVersion;
       return {
         ...this.item(r, cur, mineNow, names, now, (await this.labels(tx, [r])).get(r.id)),
+        // rule managers outside the request see metadata only (no amount from the record data)
+        ...(dataSource === 'HIDDEN' ? { amount: null } : {}),
         ruleVersion: r.ruleVersion,
         comment: r.comment,
         decidedAt: r.decidedAt?.toISOString() ?? null,

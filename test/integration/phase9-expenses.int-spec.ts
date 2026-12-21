@@ -221,9 +221,18 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
       id: string;
       entityKey: string;
       version: number;
+      amount: unknown;
+      period: unknown;
+      subject: unknown;
     }[];
     const it = inbox.find((i) => i.id === small.approvalRequestId)!;
     expect(it.entityKey).toBe('expense_claim');
+    // §9 inbox row: amount, period, whose claim
+    expect(it).toMatchObject({
+      amount: { value: small.totalAmount, currency: expect.any(String) as string },
+      period: { start: expect.any(String) as string },
+      subject: { id: A.userId },
+    });
     const misc = small.items.find((i) => i.typeCode === 'MISC')!;
     await send(
       `/approvals/requests/${it.id}/actions`,

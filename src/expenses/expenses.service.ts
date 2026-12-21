@@ -646,6 +646,9 @@ export class ExpensesService implements OnModuleInit {
       after: { status: saved.status, version: saved.version, totalAmount: Number(saved.totalAmount) },
     });
     if (input.action === 'submit') {
+      const byType = await tx.$queryRaw<{ typeCode: string; amount: number }[]>`
+        SELECT type_code AS "typeCode", sum(amount)::float8 AS amount FROM expense_items
+         WHERE claim_id = ${c.id}::uuid GROUP BY type_code ORDER BY type_code`;
       const req = await this.approvals.requestCore(tx, {
         auth: { tenantId: c.tenantId, userId: actor.userId, tenantCode: '', sessionId: '' },
         entityKey: 'expense_claim',
@@ -658,6 +661,8 @@ export class ExpensesService implements OnModuleInit {
             number: saved.number,
             totalAmount: Number(claim.totalAmount),
             violationCount: claim.violationCount,
+            itemCount: await tx.expenseItem.count({ where: { claimId: c.id } }),
+            byType,
             periodFrom: dateToDay(saved.periodFrom),
             periodTo: dateToDay(saved.periodTo),
             currency: saved.currency,

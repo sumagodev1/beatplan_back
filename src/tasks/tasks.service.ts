@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
+import { OutboxDispatcher, type OutboxRow } from '../notifications/outbox-dispatcher.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
@@ -88,9 +89,11 @@ export class TasksService implements OnModuleInit {
     private readonly pull: PullProviders,
     private readonly field: FieldMaintenanceJob,
     private readonly generation: PlanGenerationService,
+    @Optional() private readonly dispatcher?: OutboxDispatcher,
   ) {}
 
   onModuleInit(): void {
+    this.dispatcher?.registerConsumer('workflow.createTask', (tx, row) => this.fromWorkflowEffect(tx, row));
     this.approvals.registerCore('task', {
       decided: (tx, req, outcome, actor, comment) => this.engineDecided(tx, req.recordId, outcome, actor, comment),
     });
@@ -301,6 +304,63 @@ export class TasksService implements OnModuleInit {
    * Follow-up task asked at a visit's completion (§6.2): assigned to the visit owner, due `date` (end of day in the
    * organization's time zone is the caller's choice), category = the given one or the first active task category.
    */
+  /**
+   * Phase 9 (§9) consumer of `workflow.createTask`: one task per outbox row (batchId = row id, so a retried row never
+   * doubles it), assignee by the effect's audience (OWNER / ACTOR / MANAGER of the owner), first active category.
+   */
+  async fromWorkflowEffect(tx: Tx, row: OutboxRow): Promise<void> {
+    const p = row.payload as {
+      entityKey?: string;
+      recordId?: string;
+      ownerUserId?: string | null;
+      actorUserId?: string | null;
+      config?: { title?: string; assignTo?: string; dueInHours?: number };
+    };
+    const cfg = p.config ?? {};
+    if (!cfg.title || (await tx.task.findFirst({ where: { batchId: row.id }, select: { id: true } }))) return;
+    let to: string | null = null;
+    if (cfg.assignTo === 'OWNER') to = p.ownerUserId ?? null;
+    else if (cfg.assignTo === 'ACTOR') to = p.actorUserId ?? null;
+    else if (cfg.assignTo === 'MANAGER' && p.ownerUserId)
+      to = (await tx.user.findUnique({ where: { id: p.ownerUserId }, select: { reportsToUserId: true } }))?.reportsToUserId ?? null;
+    const user = to ? await tx.user.findUnique({ where: { id: to }, select: { status: true } }) : null;
+    if (!to || user?.status !== 'ACTIVE') return;
+    const [cat] = await tx.$queryRaw<{ code: string }[]>`
+      SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'task_category' AND mv.active AND mv.deleted_at IS NULL AND ml.deleted_at IS NULL
+       ORDER BY mv.sort_order, mv.code LIMIT 1`;
+    if (!cat) return;
+    const wf = await this.wf(tx);
+    const initial = wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!;
+    const t = await tx.task.create({
+      data: {
+        tenantId: row.tenantId,
+        batchId: row.id,
+        title: cfg.title.slice(0, 200),
+        categoryCode: cat.code,
+        dueAt: new Date(Date.now() + (cfg.dueInHours ?? 24) * 3_600_000),
+        assigneeUserId: to,
+        assignedByUserId: p.actorUserId ?? null,
+        sourceEntityKey: p.entityKey ?? null,
+        sourceRecordId: p.recordId ?? null,
+        status: initial.code,
+        workflowVersion: wf.version,
+      },
+    });
+    await this.history(tx, t, {
+      kind: 'CREATED',
+      toState: t.status,
+      actorUserId: p.actorUserId ?? null,
+      source: 'SYSTEM',
+      data: { entityKey: p.entityKey ?? null, recordId: p.recordId ?? null },
+    });
+    await this.notify(tx, row.tenantId, [t], 'task.assigned', (x) => [x.assigneeUserId], (x) => ({
+      title: x.title,
+      dueAt: x.dueAt.toISOString(),
+      actorName: '',
+    }));
+  }
+
   async createFollowUp(
     tx: Tx,
     tenantId: string,
@@ -755,7 +815,13 @@ export class TasksService implements OnModuleInit {
           version: saved.version,
           title: t.title,
           stateKey: saved.status,
-          data: { title: t.title, categoryCode: t.categoryCode, dueAt: t.dueAt.toISOString(), subject: t.title },
+          data: {
+            title: t.title,
+            categoryCode: t.categoryCode,
+            dueAt: t.dueAt.toISOString(),
+            assigneeName: (await tx.user.findUnique({ where: { id: t.assigneeUserId }, select: { name: true } }))?.name ?? null,
+            evidenceCount: await tx.fileMetadata.count({ where: { parentType: 'task', parentId: t.id, deletedAt: null } }),
+          },
           ownerUserId: t.assigneeUserId,
           nodeId: null,
           entityVersion: saved.version,

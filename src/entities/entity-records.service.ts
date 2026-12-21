@@ -372,7 +372,7 @@ export class EntityRecordsService {
       const last = items.at(-1);
       const hasMore = ids.length > q.limit;
       return {
-        items: items.map((r) => this.view(r)),
+        items: await this.withSla(tx, items),
         nextCursor: hasMore && last ? encodeCursor(last.updatedAt, last.id) : null,
         hasMore,
       };
@@ -383,7 +383,23 @@ export class EntityRecordsService {
     const perm = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      return this.view(await this.loadVisible(tx, p, this.scope.visible(auth, perm), id));
+      return (await this.withSla(tx, [await this.loadVisible(tx, p, this.scope.visible(auth, perm), id)]))[0]!;
+    });
+  }
+
+  /** Views + the earliest running SLA timer per record (sla_timers, §9). */
+  private async withSla(tx: Tx, rows: EntityRecord[]) {
+    const timers = rows.length
+      ? await tx.slaTimer.findMany({
+          where: { recordId: { in: rows.map((r) => r.id) }, stoppedAt: null },
+          orderBy: { dueAt: 'asc' },
+          select: { recordId: true, dueAt: true },
+        })
+      : [];
+    const now = Date.now();
+    return rows.map((r) => {
+      const t = timers.find((x) => x.recordId === r.id);
+      return { ...this.view(r), sla: t ? { dueAt: t.dueAt.toISOString(), overdue: t.dueAt.getTime() <= now } : null };
     });
   }
 

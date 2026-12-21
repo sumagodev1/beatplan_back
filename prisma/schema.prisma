@@ -3383,32 +3383,38 @@ model ExceptionAction {
 
 /// Append-only carry-forward history: one row per move of planned work (original → new day / employee).
 model CarryForwardRecord {
-  id               String   @id @default(uuid()) @db.Uuid
-  tenantId         String   @map("tenant_id") @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
   /// first item of the chain (the original planned visit)
-  originItemId     String?  @map("origin_item_id") @db.Uuid
-  fromItemId       String?  @map("from_item_id") @db.Uuid
+  originItemId     String?   @map("origin_item_id") @db.Uuid
+  fromItemId       String?   @map("from_item_id") @db.Uuid
   /// item the work moved to (null while it waits as input of a week without a plan)
-  toItemId         String?  @map("to_item_id") @db.Uuid
-  exceptionId      String?  @map("exception_id") @db.Uuid
+  toItemId         String?   @map("to_item_id") @db.Uuid
+  exceptionId      String?   @map("exception_id") @db.Uuid
   /// RESCHEDULE | REASSIGN | CARRY_FORWARD
   /// Phase 9: the visit a FOLLOW_UP was asked on (unplanned visits have no plan item)
-  fromVisitId      String?  @map("from_visit_id") @db.Uuid
+  fromVisitId      String?   @map("from_visit_id") @db.Uuid
   /// Phase 9: purpose of a FOLLOW_UP visit (master visit_purpose)
-  purposeCode      String?  @map("purpose_code")
+  purposeCode      String?   @map("purpose_code")
   decision         String
-  customerId       String?  @map("customer_id") @db.Uuid
-  originalUserId   String   @map("original_user_id") @db.Uuid
-  originalDate     DateTime @map("original_date") @db.Date
-  originalPeriodId String?  @map("original_period_id") @db.Uuid
-  newUserId        String   @map("new_user_id") @db.Uuid
-  newDate          DateTime @map("new_date") @db.Date
-  newPeriodId      String?  @map("new_period_id") @db.Uuid
-  reasonCode       String?  @map("reason_code")
+  customerId       String?   @map("customer_id") @db.Uuid
+  originalUserId   String    @map("original_user_id") @db.Uuid
+  originalDate     DateTime  @map("original_date") @db.Date
+  originalPeriodId String?   @map("original_period_id") @db.Uuid
+  newUserId        String    @map("new_user_id") @db.Uuid
+  newDate          DateTime  @map("new_date") @db.Date
+  newPeriodId      String?   @map("new_period_id") @db.Uuid
+  reasonCode       String?   @map("reason_code")
   remark           String?
-  chainCount       Int      @map("chain_count")
-  actorUserId      String?  @map("actor_user_id") @db.Uuid
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  chainCount       Int       @map("chain_count")
+  actorUserId      String?   @map("actor_user_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Phase 9 (§9): a waiting record reassigned directly is closed and chained to its successor
+  closedAt         DateTime? @map("closed_at") @db.Timestamptz(3)
+  supersededById   String?   @map("superseded_by_id") @db.Uuid
+  /// approval request of a pending direct reassignment
+  pendingRequestId String?   @map("pending_request_id") @db.Uuid
+  pendingAction    Json?     @map("pending_action")
 
   @@index([tenantId, originItemId, createdAt])
   @@index([tenantId, newUserId, newDate])
@@ -4113,6 +4119,9 @@ model Task {
   visitId           String?   @map("visit_id") @db.Uuid
   planItemId        String?   @map("plan_item_id") @db.Uuid
   territoryNodeId   String?   @map("territory_node_id") @db.Uuid
+  /// Phase 9 (§9): record whose workflow side effect `createTask` created the task
+  sourceEntityKey   String?   @map("source_entity_key")
+  sourceRecordId    String?   @map("source_record_id") @db.Uuid
   status            String
   workflowVersion   Int       @default(1) @map("workflow_version")
   customData        Json      @default("{}") @map("custom_data")
@@ -4300,4 +4309,26 @@ model ExpenseExport {
 
   @@index([tenantId, createdAt])
   @@map("expense_exports")
+}
+
+/// Phase 9 (§9): timers started by the workflow side effect `startSla` (one per record + state entry). Stopped when the
+/// record leaves the state; job step `slaTimers` reminds at half time and flags the breach.
+model SlaTimer {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  entityKey     String    @map("entity_key")
+  recordId      String    @map("record_id") @db.Uuid
+  stateKey      String    @map("state_key")
+  /// outbox row that started it (a retried row never doubles the timer)
+  sourceEventId String    @map("source_event_id") @db.Uuid
+  startedAt     DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  dueAt         DateTime  @map("due_at") @db.Timestamptz(3)
+  remindedAt    DateTime? @map("reminded_at") @db.Timestamptz(3)
+  breachedAt    DateTime? @map("breached_at") @db.Timestamptz(3)
+  stoppedAt     DateTime? @map("stopped_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, sourceEventId])
+  @@index([tenantId, recordId, stoppedAt])
+  @@index([tenantId, dueAt])
+  @@map("sla_timers")
 }

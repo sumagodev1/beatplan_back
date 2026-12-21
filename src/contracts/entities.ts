@@ -253,6 +253,8 @@ export const EntityRecord = z
     createdBy: z.uuid().nullable(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    /** Phase 9 (§9): running SLA timer of the current state (workflow side effect startSla); list + detail only */
+    sla: z.object({ dueAt: z.string(), overdue: z.boolean() }).nullable().optional(),
   })
   .meta({ id: 'EntityRecord' });
 export const EntityRecordList = z.array(EntityRecord).meta({ id: 'EntityRecordList' });

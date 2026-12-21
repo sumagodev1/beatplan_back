@@ -241,6 +241,13 @@ export const ApprovalInboxItem = z
     fromStateLabels: LanguageLabels,
     toStateLabels: LanguageLabels,
     ruleLabels: LanguageLabels,
+    /**
+     * Phase 9 (§9): period the request covers (plan, plan change, leave, claim, correction…; from the submitted
+     * snapshot), amount (claims), and whose request it is (the record owner, else the requester).
+     */
+    period: z.object({ start: z.string(), end: z.string(), label: z.string() }).nullable(),
+    amount: z.object({ value: z.number(), currency: z.string() }).nullable(),
+    subject: UserRef.nullable(),
   })
   .meta({ id: 'ApprovalInboxItem' });
 export const ApprovalInboxList = z.array(ApprovalInboxItem).meta({ id: 'ApprovalInboxList' });

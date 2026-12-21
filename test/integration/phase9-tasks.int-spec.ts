@@ -295,7 +295,8 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
       {
         title: 'Plan me',
         categoryCode: 'SURVEY',
-        dueAt: `${A.today}T18:00:00+05:30`,
+        // end of today (a due time earlier today is refused once the clock passes it)
+        dueAt: `${A.today}T23:59:00+05:30`,
         customerId: cust,
         assignees: { userIds: [A.userId] },
       },

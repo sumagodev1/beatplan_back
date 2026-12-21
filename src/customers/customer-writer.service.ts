@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -199,7 +199,7 @@ const statusConfigMissing = () =>
   });
 
 @Injectable()
-export class CustomerWriter {
+export class CustomerWriter implements OnModuleInit {
   private readonly statusListeners: CustomerStatusListener[] = [];
 
   /** Beats (module 6) and later plans (Phase 8) react when customers become inactive / active again. */
@@ -216,6 +216,89 @@ export class CustomerWriter {
     private readonly outbox: OutboxService,
     @Optional() private readonly approvals?: ApprovalsService,
   ) {}
+
+  onModuleInit(): void {
+    // Phase 9 (§9): customer onboarding verification through the approval engine (rule customer_verification_manager,
+    // inactive by default — POST /admin/customers/:id/verify stays the no-rule path)
+    this.approvals?.registerCore('customer_verification', {
+      decided: (tx, req, outcome, actor, comment) => this.verificationDecided(tx, req.recordId, outcome, actor, comment),
+    });
+  }
+
+  /** A direct verification decision closes a pending engine request of the customer (CANCELLED, cause DECIDED_DIRECTLY). */
+  async closeVerificationRequests(tx: Tx, customerId: string, actor: string, comment: string | null) {
+    await this.approvals?.cancelForRecords(tx, 'customer_verification', [customerId], actor, 'DECIDED_DIRECTLY', comment);
+  }
+
+  /** Engine request for a new customer waiting for verification (null when no active rule matches). */
+  private async requestVerification(tx: Tx, ctx: WriterContext, c: Customer): Promise<void> {
+    if (!this.approvals || !ctx.verification || !c.verificationStatus) return;
+    const t = this.verificationTransition(ctx, c.verificationStatus, 'APPROVE');
+    if (!t) return;
+    const creator = await tx.user.findUnique({ where: { id: ctx.actorId }, select: { name: true } });
+    await this.approvals.requestCore(tx, {
+      auth: { tenantId: ctx.tenantId, userId: ctx.actorId, tenantCode: '', sessionId: '' },
+      entityKey: 'customer_verification',
+      record: {
+        id: c.id,
+        version: c.version,
+        title: c.name,
+        stateKey: c.verificationStatus,
+        data: { code: c.code, name: c.name, city: c.city, createdBy: creator?.name ?? null, subject: c.name },
+        ownerUserId: c.assignedUserId ?? ctx.actorId,
+        nodeId: null,
+        entityVersion: c.version,
+      } as never,
+      workflowKey: 'customer_verification',
+      workflowVersion: ctx.verification.version,
+      transition: { from: c.verificationStatus, to: t.to, action: 'request', labels: t.labels ?? {} },
+      comment: null,
+    });
+  }
+
+  /** Engine outcome: APPROVED → the DONE transition, REJECTED → the CANCELLED one; others leave it waiting. */
+  private async verificationDecided(
+    tx: Tx,
+    id: string,
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ) {
+    if (outcome !== 'APPROVED' && outcome !== 'REJECTED') return;
+    const c = await tx.customer.findUnique({ where: { id } });
+    const wf = await loadPublishedWorkflow(tx, VERIFICATION_WORKFLOW);
+    if (!c || !wf || !c.verificationStatus) return;
+    const t = this.verificationTransition(
+      { verification: wf } as WriterContext,
+      c.verificationStatus,
+      outcome === 'APPROVED' ? 'APPROVE' : 'REJECT',
+    );
+    if (!t) return;
+    const now = new Date();
+    const after = await tx.customer.update({
+      where: { id },
+      data: {
+        verificationStatus: t.to,
+        verifiedBy: actor,
+        verifiedAt: now,
+        version: { increment: 1 },
+        updatedBy: actor,
+        updatedAt: now,
+      },
+    });
+    await tx.customerHistory.create({
+      data: {
+        tenantId: c.tenantId,
+        customerId: id,
+        version: after.version,
+        action: outcome === 'APPROVED' ? 'VERIFIED' : 'REJECTED',
+        changes: [{ field: 'verificationStatus', from: c.verificationStatus, to: t.to }] as Prisma.InputJsonValue,
+        reason: comment,
+        source: 'SYSTEM',
+        actorUserId: actor,
+      },
+    });
+  }
 
   async context(
     tx: Tx,
@@ -771,6 +854,7 @@ export class CustomerWriter {
       );
     await this.recordCandidates(tx, ctx, c.id, found, opts.override);
     await this.history(tx, ctx, c, 'CREATED', diffCustomer(null, c), opts.reason ?? null);
+    if (verification) await this.requestVerification(tx, ctx, c);
     await this.trail(tx, ctx, 'customer.created', null, c, opts.reason ?? null, 'customer.created');
     ctx.index?.add({
       id: c.id,

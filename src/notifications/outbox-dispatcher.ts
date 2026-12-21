@@ -7,7 +7,7 @@ import { resolveTemplateKey, scalar } from './catalogue.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
 
-type OutboxRow = {
+export type OutboxRow = {
   id: string;
   tenantId: string;
   aggregateType: string;
@@ -28,6 +28,9 @@ export const NOTIFICATION_EVENT_TYPES = [
   'approval.decided',
   'approval.stuck',
   'workflow.notify',
+  // Phase 9 (§9): workflow side-effect consumers registered by their modules (tasks, SLA timers)
+  'workflow.createTask',
+  'workflow.startSla',
   'security.new_device_login',
   'security.suspicious_login',
   'security.password_reset',
@@ -38,6 +41,9 @@ export const NOTIFICATION_EVENT_TYPES = [
 /** Outbox retry schedule (row processing errors; delivery retries are separate). */
 const OUTBOX_BACKOFF_S = [10, 30, 60, 300, 900, 1800, 3600];
 const OUTBOX_MAX_ATTEMPTS = 8;
+
+/** A module consuming an outbox event type inside the row's transaction (no notification of its own). */
+export type OutboxConsumer = (tx: Tx, row: OutboxRow) => Promise<void>;
 
 const humanize = (k: string) => k.replace(/[_.]/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 
@@ -51,6 +57,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
   private readonly log = new Logger('OutboxDispatcher');
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<unknown> | null = null;
+  private readonly consumers = new Map<string, OutboxConsumer>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -72,6 +79,11 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
   async onModuleDestroy(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     await this.running;
+  }
+
+  /** Registers the consumer of `eventType` (one per type; the type must be in NOTIFICATION_EVENT_TYPES). */
+  registerConsumer(eventType: (typeof NOTIFICATION_EVENT_TYPES)[number], fn: OutboxConsumer): void {
+    this.consumers.set(eventType, fn);
   }
 
   /** One pass over every organization with work (tests call it directly). */
@@ -117,6 +129,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
   private async processOne(tenantId: string, id: string, now: Date): Promise<'done' | 'skip' | 'failed' | 'dead'> {
     let users: string[] = [];
     let notes: string[] = [];
+    let approvers: string[] = [];
     try {
       const r = await this.prisma.withTenant(
         tenantId,
@@ -126,6 +139,14 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
                    event_type AS "eventType", payload, attempts
               FROM outbox_events WHERE id = ${id}::uuid AND status IN ('PENDING', 'FAILED') FOR UPDATE SKIP LOCKED`;
           if (!row) return 'skip' as const;
+          if (row.eventType.startsWith('approval.'))
+            approvers = (
+              await tx.$queryRaw<{ user_id: string }[]>`
+                SELECT DISTINCT user_id::text FROM approval_step_approvers
+                 WHERE request_id::text = ${scalar(row.payload?.requestId ?? row.aggregateId)}`
+            ).map((x) => x.user_id);
+          const consumer = this.consumers.get(row.eventType);
+          if (consumer) await consumer(tx, row);
           for (const req of await this.map(tx, row)) {
             const d = await this.pipeline.deliver(tx, tenantId, { ...req, sourceEventId: row.id }, now);
             users = users.concat(d.userIds);
@@ -138,6 +159,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         { timeoutMs: 120_000 },
       );
       if (users.length) await this.gateway.notifyUsers(tenantId, [...new Set(users)], notes);
+      if (approvers.length) await this.gateway.approvalCounts(tenantId, approvers);
       return r;
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);

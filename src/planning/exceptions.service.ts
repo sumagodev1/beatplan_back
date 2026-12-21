@@ -842,6 +842,117 @@ export class ExceptionsService implements OnModuleInit {
     });
   }
 
+  /**
+   * Phase 9 (§9): reassign a carry-forward that still waits for a plan (`toItemId` null) — same approval rules as an
+   * exception REASSIGN (core entity carry_forward, action `reassign`); applied: a new record in the chain, the old one
+   * closed (`closedAt`, `supersededById`).
+   */
+  async reassignWaiting(
+    auth: AuthContext,
+    id: string,
+    input: { userId: string; date?: IsoDay; reason: string; remark?: string | null },
+  ) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, [PERM.exceptionAction]);
+      const r = await tx.carryForwardRecord.findUnique({ where: { id } });
+      if (!r) throw new AppError('NOT_FOUND', 'Carry-forward not found');
+      await this.store.scope.assertVisible(tx, c.visible, r.newUserId, 'Carry-forward');
+      if (r.toItemId || r.closedAt)
+        throw new AppError('CONFLICT', 'This work is not waiting any more', { reason: 'NOT_WAITING' });
+      if (r.pendingRequestId)
+        throw new AppError('CONFLICT', 'A reassignment waits for approval', { reason: 'APPROVAL_PENDING' });
+      if (input.userId === r.newUserId)
+        throw invalid('Choose another employee', [{ path: 'userId', code: 'SAME_USER' }]);
+      await this.store.scope.assertVisible(tx, c.visible, input.userId, 'Employee');
+      const u = await tx.user.findUnique({ where: { id: input.userId }, select: { status: true } });
+      if (!u || u.status !== 'ACTIVE') throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
+      const date = input.date ?? dateToDay(r.newDate);
+      if (date < c.today) throw invalid('The new day is in the past', [{ path: 'date', code: 'PAST_DAY' }]);
+      const params = { action: 'REASSIGN', userId: input.userId, date, reason: input.reason, remark: input.remark ?? null };
+      const req = await this.approvals.requestCore(tx, {
+        auth,
+        entityKey: 'carry_forward',
+        record: {
+          id: r.id,
+          version: 0,
+          title: `Reassign ${dateToDay(r.newDate)} → ${date}`,
+          stateKey: 'WAITING',
+          data: {
+            ...params,
+            fromDate: dateToDay(r.newDate),
+            fromUserId: r.newUserId,
+            customerId: r.customerId,
+            kind: 'WAITING',
+          },
+          ownerUserId: r.newUserId,
+          nodeId: null,
+          entityVersion: 0,
+        } as never,
+        workflowKey: 'carry_forward',
+        workflowVersion: 1,
+        transition: { from: 'OPEN', to: 'ACTIONED', action: 'reassign', labels: {} },
+        comment: input.remark ?? input.reason,
+      });
+      if (req) {
+        const saved = await tx.carryForwardRecord.update({
+          where: { id: r.id },
+          data: { pendingRequestId: req.requestId, pendingAction: params },
+        });
+        return (await this.recordRows(tx, [saved]))[0]!;
+      }
+      const next = await this.chainWaiting(tx, r, input.userId, date, input.reason, input.remark ?? null, auth.userId);
+      return (await this.recordRows(tx, [next]))[0]!;
+    });
+  }
+
+  private async chainWaiting(
+    tx: Tx,
+    r: CarryForwardRecord,
+    userId: string,
+    date: IsoDay,
+    reason: string,
+    remark: string | null,
+    actor: string | null,
+  ): Promise<CarryForwardRecord> {
+    const next = await tx.carryForwardRecord.create({
+      data: {
+        tenantId: r.tenantId,
+        originItemId: r.originItemId,
+        fromItemId: r.fromItemId,
+        fromVisitId: r.fromVisitId,
+        purposeCode: r.purposeCode,
+        toItemId: null,
+        exceptionId: r.exceptionId,
+        decision: 'REASSIGN',
+        customerId: r.customerId,
+        originalUserId: r.originalUserId,
+        originalDate: r.originalDate,
+        originalPeriodId: r.originalPeriodId,
+        newUserId: userId,
+        newDate: dayToDate(date),
+        newPeriodId: null,
+        reasonCode: reason,
+        remark,
+        chainCount: r.chainCount + 1,
+        actorUserId: actor,
+      },
+    });
+    await tx.carryForwardRecord.update({
+      where: { id: r.id },
+      data: { closedAt: new Date(), supersededById: next.id },
+    });
+    const cust = r.customerId
+      ? await tx.customer.findUnique({ where: { id: r.customerId }, select: { name: true } })
+      : null;
+    await this.notify(tx, r.tenantId, 'planning.carry_forward', [userId], {
+      customerName: cust?.name ?? '',
+      date,
+      count: 1,
+      recordId: next.id,
+    });
+    return next;
+  }
+
   async recordRows(tx: Tx, recs: CarryForwardRecord[]) {
     if (!recs.length) return [];
     const users = await tx.user.findMany({
@@ -898,7 +1009,9 @@ export class ExceptionsService implements OnModuleInit {
       if (q.customerId) conds.push(Prisma.sql`r.customer_id = ${q.customerId}::uuid`);
       if (q.originItemId) conds.push(Prisma.sql`r.origin_item_id = ${q.originItemId}::uuid`);
       if (q.waiting !== undefined)
-        conds.push(q.waiting ? Prisma.sql`r.to_item_id IS NULL` : Prisma.sql`r.to_item_id IS NOT NULL`);
+        conds.push(
+          q.waiting ? Prisma.sql`r.to_item_id IS NULL AND r.closed_at IS NULL` : Prisma.sql`r.to_item_id IS NOT NULL`,
+        );
       if (q.from) conds.push(Prisma.sql`r.original_date >= ${q.from}::date`);
       if (q.to) conds.push(Prisma.sql`r.original_date <= ${q.to}::date`);
       const where = Prisma.join(conds, ' AND ');
@@ -1543,7 +1656,19 @@ export class ExceptionsService implements OnModuleInit {
     comment: string | null,
   ): Promise<void> {
     const ex = await tx.exceptionEvent.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
-    if (!ex) return;
+    if (!ex) {
+      // Phase 9 (§9): a direct reassignment of a waiting carry-forward record
+      const rec = await tx.carryForwardRecord.findFirst({ where: { id: req.recordId, pendingRequestId: req.id } });
+      if (!rec) return;
+      const p = (rec.pendingAction ?? {}) as { userId?: string; date?: string; reason?: string; remark?: string | null };
+      await tx.carryForwardRecord.update({
+        where: { id: rec.id },
+        data: { pendingRequestId: null, pendingAction: Prisma.DbNull },
+      });
+      if (outcome === 'APPROVED' && p.userId && p.date && !rec.closedAt && !rec.toItemId)
+        await this.chainWaiting(tx, rec, p.userId, p.date, p.reason ?? comment ?? '', p.remark ?? null, actor);
+      return;
+    }
     const p = (ex.pendingAction ?? {}) as {
       action?: string;
       date?: string;
@@ -1635,7 +1760,7 @@ export class ExceptionsService implements OnModuleInit {
     const recs = await tx.carryForwardRecord.findMany({
       // no lower bound (review H1): work due before `from` (a week generated mid-week, a closure after the week began)
       // is placed on the first working day ≥ `from`, never lost
-      where: { toItemId: null, newUserId: owner, newDate: { lte: dayToDate(to) } },
+      where: { toItemId: null, closedAt: null, newUserId: owner, newDate: { lte: dayToDate(to) } },
       orderBy: [{ newDate: 'asc' }, { createdAt: 'asc' }],
     });
     const items = await tx.planItem.findMany({
@@ -1667,6 +1792,6 @@ export class ExceptionsService implements OnModuleInit {
     await tx.$executeRaw`
       UPDATE carry_forward_records r SET to_item_id = x.item_id
         FROM unnest(${links.map((l) => l.recordId)}::uuid[], ${links.map((l) => l.itemId)}::uuid[]) AS x(rec_id, item_id)
-       WHERE r.id = x.rec_id AND r.to_item_id IS NULL`;
+       WHERE r.id = x.rec_id AND r.to_item_id IS NULL AND r.closed_at IS NULL`;
   }
 }

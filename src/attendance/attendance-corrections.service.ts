@@ -234,6 +234,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
           requestedCheckInAt: iso(inAt),
           requestedCheckOutAt: iso(outAt),
           workTypeCode: input.workTypeCode ?? null,
+          requested: { checkInAt: iso(inAt), checkOutAt: iso(outAt), workTypeCode: input.workTypeCode ?? null },
           original: row.original,
           remark: input.remark ?? null,
         },

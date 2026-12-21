@@ -21,6 +21,7 @@ export const CORE_APPROVAL_ENTITIES = [
   'visit',
   'task',
   'expense_claim',
+  'customer_verification',
 ] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
@@ -47,6 +48,8 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
   labels: L3;
   entityKey: CoreApprovalEntity;
   definition: Record<string, unknown>;
+  /** default ACTIVE; INACTIVE = shipped for the organization to switch on */
+  status?: 'ACTIVE' | 'INACTIVE';
 }[] = [
   {
     key: 'plan_weekly_manager',
@@ -230,6 +233,25 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       selfApproval: 'FORBIDDEN',
     },
   },
+  {
+    // Phase 9 (§9): onboarding verification through the inbox — off by default (POST /admin/customers/:id/verify)
+    key: 'customer_verification_manager',
+    status: 'INACTIVE',
+    labels: L(
+      'New customer — reporting manager verifies',
+      'नया ग्राहक — रिपोर्टिंग मैनेजर सत्यापित करें',
+      'नवीन ग्राहक — रिपोर्टिंग व्यवस्थापक पडताळणी करतात',
+    ),
+    entityKey: 'customer_verification',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' }],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
 ];
 
 type Db = Pick<Prisma.TransactionClient, 'approvalRule' | 'approvalRuleVersion' | 'kpiDefinition' | 'kpiVersion'>;
@@ -246,7 +268,7 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
         key: r.key,
         labels: r.labels,
         entityKey: r.entityKey,
-        status: 'ACTIVE',
+        status: r.status ?? 'ACTIVE',
         publishedVersion: 1,
         draft: def,
         draftDirty: false,

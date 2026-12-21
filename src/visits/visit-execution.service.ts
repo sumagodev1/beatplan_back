@@ -177,6 +177,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
             customerId: row.customerId,
             customerName: cust?.name ?? null,
             plannedDate: row.plannedDate,
+            date: row.plannedDate,
+            purposeCode: row.purposeCode ?? null,
             periodStart: row.plannedDate,
             periodEnd: row.plannedDate,
           },

@@ -131,6 +131,31 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     }
   }
 
+  /** PHASE9 §9: `approvals.count { mine, overdue }` to the connected users (inbox badges) after an engine event. */
+  async approvalCounts(tenantId: string, userIds: string[]): Promise<void> {
+    const online = [...new Set(userIds)].filter((u) => this.hasListeners(tenantId, u));
+    if (!online.length) return;
+    try {
+      const rows = await this.prisma.withTenant(tenantId, (tx) =>
+        tx.$queryRaw<{ userId: string; mine: number; overdue: number }[]>`
+          SELECT x.user_id::text AS "userId", count(*)::int AS mine, count(*) FILTER (WHERE x.overdue)::int AS overdue
+            FROM (SELECT a.user_id, r.id, bool_or(s.due_at IS NOT NULL AND s.due_at < now()) AS overdue
+                    FROM approval_requests r
+                    JOIN approval_steps s ON s.request_id = r.id AND s.step_index = r.current_step AND s.status = 'PENDING'
+                    JOIN approval_step_approvers a ON a.step_id = s.id AND a.request_id = r.id
+                   WHERE r.status = 'PENDING' AND a.status = 'PENDING' AND a.user_id = ANY(${online}::uuid[])
+                   GROUP BY a.user_id, r.id) x
+           GROUP BY x.user_id`,
+      );
+      for (const u of online) {
+        const r = rows.find((x) => x.userId === u);
+        this.emitTo(tenantId, u, 'approvals.count', { mine: r?.mine ?? 0, overdue: r?.overdue ?? 0 });
+      }
+    } catch (e) {
+      this.log.warn({ err: e }, 'socket approvals count failed');
+    }
+  }
+
   async unread(tenantId: string, userId: string): Promise<number> {
     return this.prisma.withTenant(tenantId, (tx) => tx.notification.count({ where: { userId, readAt: null } }));
   }

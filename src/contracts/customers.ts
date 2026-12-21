@@ -155,6 +155,8 @@ export const CustomersQuery = z.object({
   active: Bool.optional(),
   /** Workflow state code, or NONE (verification not required) */
   verificationStatus: z.string().max(64).optional(),
+  /** Phase 9 (§9): every verification state of this workflow category (several waiting states at once) */
+  verificationCategory: z.enum(['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED']).optional(),
   type: z.string().max(64).optional(),
   category: z.string().max(64).optional(),
   customerClass: z.string().max(64).optional(),

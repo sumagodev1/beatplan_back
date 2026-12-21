@@ -1,3 +1,4 @@
+import { SlaTimersService } from './sla-timers.service.js';
 import { FilesService } from '../files/files.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
@@ -77,6 +78,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
     private readonly forms: FormsService,
     private readonly catalogue: PermissionCatalogueService,
     @Optional() private readonly files?: FilesService,
+    @Optional() private readonly sla?: SlaTimersService,
   ) {}
 
   onModuleInit(): void {
@@ -473,6 +475,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
         updatedAt: new Date(),
       },
     });
+    // §9: SLA timers of the state(s) the record left stop here
+    if (to !== r.stateKey) await this.sla?.stopFor(tx, r.id, to);
     await this.outbox.enqueue(tx, {
       tenantId,
       aggregateType: 'entity_record',

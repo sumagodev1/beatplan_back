@@ -1172,6 +1172,19 @@ export const ExceptionBulkActionResult = z
     }),
   )
   .meta({ id: 'ExceptionBulkActionResult' });
+/** Phase 9 (§9): reassign a carry-forward that still waits for a plan */
+export const CarryForwardReassignRequest = z
+  .object({
+    /** accepted for symmetry; records are append-only (the server checks the record still waits) */
+    version: z.number().int().min(0).optional(),
+    userId: z.uuid(),
+    date: IsoDate.optional(),
+    reason: z.string().trim().min(1).max(500),
+    remark: z.string().trim().max(1000).nullish(),
+  })
+  .strict()
+  .meta({ id: 'CarryForwardReassignRequest' });
+
 export const CarryForwardsQuery = z.object({
   userId: z.uuid().optional(),
   customerId: z.uuid().optional(),

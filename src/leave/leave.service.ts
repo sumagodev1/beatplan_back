@@ -413,6 +413,7 @@ export class LeaveService implements OnModuleInit {
           reason: input.reason,
           plannedVisits: ev.plannedVisits,
           balanceAfter: ev.afterApproval,
+          balanceAvailable: ev.available,
         },
         ownerUserId: actor.userId,
         nodeId: null,
