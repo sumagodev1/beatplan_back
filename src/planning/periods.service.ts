@@ -64,7 +64,7 @@ export class PeriodsService {
     // Fast path: everything exists already
     const [have] = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM planning_periods
-       WHERE (kind, start_date) IN (${Prisma.join(list.map((r) => Prisma.sql`(${r.kind}, ${r.start}::date)`))})`;
+       WHERE tenant_id = ${tenantId}::uuid AND (kind, start_date) IN (${Prisma.join(list.map((r) => Prisma.sql`(${r.kind}, ${r.start}::date)`))})`;
     if (Number(have?.n ?? 0) === list.length) return 0;
     const values = list.map(
       (r) => Prisma.sql`(gen_random_uuid(), ${tenantId}::uuid, ${r.kind}, ${r.start}::date, ${r.end}::date)`,
@@ -73,17 +73,18 @@ export class PeriodsService {
       INSERT INTO planning_periods (id, tenant_id, kind, start_date, end_date)
       VALUES ${Prisma.join(values)}
       ON CONFLICT (tenant_id, kind, start_date) DO NOTHING`;
-    // Parents: a week belongs to the month of its first day, a day to its week
+    // Parents: a week belongs to the month of its first day, a day to its week. Tenant filters are explicit: the DEMO
+    // seed calls this as the schema owner (no RLS) in a database with other organizations
     await tx.$executeRaw`
       UPDATE planning_periods w SET parent_id = m.id
         FROM planning_periods m
-       WHERE w.kind = 'WEEK' AND w.parent_id IS NULL AND m.kind = 'MONTH'
+       WHERE w.tenant_id = ${tenantId}::uuid AND m.tenant_id = ${tenantId}::uuid AND w.kind = 'WEEK' AND w.parent_id IS NULL AND m.kind = 'MONTH'
          AND w.start_date BETWEEN m.start_date AND m.end_date
          AND w.start_date BETWEEN ${from}::date - 7 AND ${through}::date`;
     await tx.$executeRaw`
       UPDATE planning_periods d SET parent_id = w.id
         FROM planning_periods w
-       WHERE d.kind = 'DAY' AND d.parent_id IS NULL AND w.kind = 'WEEK'
+       WHERE d.tenant_id = ${tenantId}::uuid AND w.tenant_id = ${tenantId}::uuid AND d.kind = 'DAY' AND d.parent_id IS NULL AND w.kind = 'WEEK'
          AND d.start_date BETWEEN w.start_date AND w.end_date
          AND d.start_date BETWEEN ${from}::date AND ${through}::date`;
     return created;

@@ -571,33 +571,7 @@ export class ExceptionsService implements OnModuleInit {
     const newItems = r?.new_items ?? [];
     const weekPlans = r?.plans ?? [];
     // the moved work also reaches live daily plans of its new day (published → visits), review H2
-    const dayRows = newItems.length
-      ? await tx.$queryRaw<{ id: string; published: boolean }[]>`
-          WITH src AS (
-            SELECT i.*, d.id AS day_plan_id, d.published_at IS NOT NULL AS published,
-                   row_number() OVER (PARTITION BY d.id ORDER BY i.sequence, i.id) AS rn
-              FROM plan_items i
-              JOIN plans w ON w.id = i.plan_id
-              JOIN planning_periods dp ON dp.tenant_id = w.tenant_id AND dp.kind = 'DAY' AND dp.start_date = i.date
-              JOIN plans d ON d.period_id = dp.id AND d.owner_user_id = w.owner_user_id AND d.kind = 'DAY'
-                          AND d.deleted_at IS NULL AND d.live
-             WHERE i.id = ANY(${newItems}::uuid[])),
-          ins AS (
-            INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
-                                    time_from, time_to, purpose, priority, expected_outcome, source, origin_item_id,
-                                    source_item_id, created_by)
-            SELECT gen_random_uuid(), src.tenant_id, src.day_plan_id, src.item_type, src.user_id, src.customer_id,
-                   src.beat_id, src.date,
-                   COALESCE((SELECT max(s.sequence) FROM plan_items s WHERE s.plan_id = src.day_plan_id
-                               AND s.deleted_at IS NULL), 0) + src.rn,
-                   src.time_from, src.time_to, src.purpose, src.priority, src.expected_outcome, src.source,
-                   src.origin_item_id, src.id, ${actorId}::uuid
-              FROM src
-            RETURNING plan_id)
-          SELECT DISTINCT ins.plan_id::text AS id, src.published FROM ins JOIN src ON src.day_plan_id = ins.plan_id`
-      : [];
-    const published = dayRows.filter((d) => d.published).map((d) => d.id);
-    if (published.length) await this.generation.createVisitsFor(tx, tenantId, published, actorId);
+    const dayPlans = await this.generation.toDailyPlans(tx, tenantId, newItems, actorId);
     // the original open visits (not checked in) are cancelled in bulk by the visit workflow (review H2)
     const visitsCancelled = await this.cancelOpenVisitsOf(
       tx,
@@ -606,7 +580,7 @@ export class ExceptionsService implements OnModuleInit {
       'Carried forward at week close',
     );
     // versions + trail of every plan the closure added work to
-    const touched = [...weekPlans, ...dayRows.map((d) => d.id)];
+    const touched = [...weekPlans, ...dayPlans];
     if (touched.length) {
       await tx.$executeRaw`
         UPDATE plans SET version = version + 1, updated_at = now() WHERE id = ANY(${touched}::uuid[])`;

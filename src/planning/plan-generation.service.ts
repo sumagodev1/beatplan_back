@@ -86,6 +86,13 @@ export class PlanGenerationService implements OnModuleInit {
       plan.kind === 'WEEK' ? (await this.generateWeekIn(tx, c, plan)).added : 0,
     );
     this.plans.onState(async (tx, c, plan, action) => {
+      // B3: a weekly plan that becomes approved / running takes in the moved work waiting for its week
+      if (plan.kind === 'WEEK') {
+        const { spec } = await this.store.spec(tx, plan.tenantId, plan.workflowVersion);
+        if (spec.states.find((s) => s.code === plan.status)?.category === 'IN_PROGRESS')
+          await this.absorbWaitingIn(tx, plan.tenantId, c?.today ?? null, [plan.id], c?.actorId ?? null);
+        return;
+      }
       if (plan.kind !== 'DAY') return;
       if (action === 'publish') await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
       if (action === 'change_applied' && plan.publishedAt) {
@@ -377,16 +384,30 @@ export class PlanGenerationService implements OnModuleInit {
     tx: Tx,
     c: PlanCtx,
     plan: PlanWithPeriod,
-  ): Promise<{ added: number; skipped: Skip[]; warnings: GenerationWarning[]; waiting: number }> {
-    const none = { added: 0, skipped: [], warnings: [], waiting: 0 };
+    opts: { inputsOnly?: boolean } = {},
+  ): Promise<{
+    added: number;
+    skipped: Skip[];
+    warnings: GenerationWarning[];
+    waiting: number;
+    itemIds: string[];
+  }> {
+    const none = { added: 0, skipped: [], warnings: [], waiting: 0, itemIds: [] };
     if (plan.kind !== 'WEEK' || !plan.ownerUserId) return none;
     const from = dateToDay(plan.period.startDate);
     const to = dateToDay(plan.period.endDate);
     const start = from < c.today ? c.today : from;
     if (start > to) return none;
     const cal = await this.calendarOf(tx, c.tenantId, plan.ownerUserId, start, to);
+    const owner = plan.ownerUserId;
     const [{ candidates, notDue }, pol, existing] = await Promise.all([
-      this.weekCandidates(tx, plan.ownerUserId, start, to, cal.working),
+      opts.inputsOnly
+        ? (async () => {
+            const out: Candidate[] = [];
+            for (const p of this.inputs) out.push(...(await p(tx, owner, start, to)));
+            return { candidates: out, notDue: [] as Skip[] };
+          })()
+        : this.weekCandidates(tx, owner, start, to, cal.working),
       this.store.policyOf(tx, c.tenantId, plan.ownerUserId),
       tx.planItem.findMany({
         where: { planId: plan.id, deletedAt: null, itemType: 'VISIT', state: { in: LIVE_ITEM_STATES } },
@@ -407,6 +428,7 @@ export class PlanGenerationService implements OnModuleInit {
           .map((e) => ({ customerId: e.customerId!, date: dateToDay(e.date!) })),
       },
     );
+    const inserted: string[] = [];
     if (placed.length) {
       // sequence after the day's existing items
       const maxSeq = new Map<IsoDay, number>();
@@ -440,9 +462,95 @@ export class PlanGenerationService implements OnModuleInit {
         };
       });
       await tx.planItem.createMany({ data });
+      inserted.push(...data.map((d) => d.id));
       for (const h of this.afterGenerate) await h(tx, plan.id, links);
     }
-    return { added: placed.length, skipped: [...skipped, ...notDue], warnings, waiting: waiting.length };
+    return {
+      added: placed.length,
+      skipped: [...skipped, ...notDue],
+      warnings,
+      waiting: waiting.length,
+      itemIds: inserted,
+    };
+  }
+
+  /**
+   * Waiting moved work (carry-forward / reschedule / reassign records without an item, simulator B3) is appended to the
+   * owner's live weekly plans even when they are approved / running: locking only stops manual edits. Plans = `planIds`
+   * or every running (IN_PROGRESS-category) weekly plan of a week not yet ended with waiting work for its owner. The
+   * items reach live daily plans of their day (published → visits); each plan gets a version row CARRY_FORWARD_IN.
+   */
+  async absorbWaitingIn(
+    tx: Tx,
+    tenantId: string,
+    asOf: IsoDay | null,
+    planIds: string[] | null,
+    actorId: string | null,
+  ): Promise<{ plans: number; items: number }> {
+    const c = await this.plans.systemCtx(tx, tenantId, actorId);
+    const day = asOf && asOf > c.today ? asOf : c.today;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT w.id::text FROM plans w JOIN planning_periods pp ON pp.id = w.period_id
+       WHERE w.tenant_id = ${tenantId}::uuid AND w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.owner_user_id IS NOT NULL
+         AND pp.end_date >= ${day}::date AND ${this.categorySql('w', 'IN_PROGRESS')}
+         ${planIds ? Prisma.sql`AND w.id = ANY(${planIds}::uuid[])` : Prisma.empty}
+         AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.customer_id IS NOT NULL
+                       AND r.new_user_id = w.owner_user_id AND r.new_date <= pp.end_date)
+       ORDER BY pp.start_date, w.id`;
+    let added = 0;
+    if (!rows.length) return { plans: 0, items: 0 };
+    const ctx = { ...c, today: day };
+    let plans = 0;
+    for (const { id } of rows) {
+      await tx.$executeRaw`SELECT id FROM plans WHERE id = ${id}::uuid FOR UPDATE`;
+      const plan = await tx.plan.findUniqueOrThrow({ where: { id } });
+      const period = await tx.planningPeriod.findUniqueOrThrow({ where: { id: plan.periodId } });
+      const r = await this.generateWeekIn(tx, ctx, { ...plan, period }, { inputsOnly: true });
+      if (!r.added) continue;
+      added += r.added;
+      plans++;
+      const saved = await tx.plan.update({
+        where: { id },
+        data: { version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.store.trail(tx, actorId, saved, 'CARRY_FORWARD_IN', 'Waiting moved work added', null);
+      await this.toDailyPlans(tx, tenantId, r.itemIds, actorId);
+    }
+    return { plans, items: added };
+  }
+
+  /**
+   * New weekly items → copies in the owner's live daily plan of their day (when it exists); published days get their
+   * visits. Returns the daily plan ids touched (version + trail CARRY_FORWARD_IN).
+   */
+  async toDailyPlans(tx: Tx, tenantId: string, weekItemIds: string[], actorId: string | null): Promise<string[]> {
+    if (!weekItemIds.length) return [];
+    const dayRows = await tx.$queryRaw<{ id: string; published: boolean }[]>`
+      WITH src AS (
+        SELECT i.*, d.id AS day_plan_id, d.published_at IS NOT NULL AS published,
+               row_number() OVER (PARTITION BY d.id ORDER BY i.sequence, i.id) AS rn
+          FROM plan_items i
+          JOIN plans w ON w.id = i.plan_id
+          JOIN planning_periods dp ON dp.tenant_id = w.tenant_id AND dp.kind = 'DAY' AND dp.start_date = i.date
+          JOIN plans d ON d.period_id = dp.id AND d.owner_user_id = w.owner_user_id AND d.kind = 'DAY'
+                      AND d.deleted_at IS NULL AND d.live
+         WHERE i.id = ANY(${weekItemIds}::uuid[])),
+      ins AS (
+        INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
+                                time_from, time_to, purpose, priority, expected_outcome, source, origin_item_id,
+                                source_item_id, created_by)
+        SELECT gen_random_uuid(), src.tenant_id, src.day_plan_id, src.item_type, src.user_id, src.customer_id,
+               src.beat_id, src.date,
+               COALESCE((SELECT max(s.sequence) FROM plan_items s WHERE s.plan_id = src.day_plan_id
+                           AND s.deleted_at IS NULL), 0) + src.rn,
+               src.time_from, src.time_to, src.purpose, src.priority, src.expected_outcome, src.source,
+               src.origin_item_id, src.id, ${actorId}::uuid
+          FROM src
+        RETURNING plan_id)
+      SELECT DISTINCT ins.plan_id::text AS id, src.published FROM ins JOIN src ON src.day_plan_id = ins.plan_id`;
+    const published = dayRows.filter((d) => d.published).map((d) => d.id);
+    if (published.length) await this.createVisitsFor(tx, tenantId, published, actorId);
+    return dayRows.map((d) => d.id);
   }
 
   async generate(auth: AuthContext, authz: Authz, planId: string, input: In<typeof PlanGenerateRequest>) {

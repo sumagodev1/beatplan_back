@@ -40,6 +40,9 @@ export function namedApprovers(userIds: readonly string[], exclude: readonly str
   return userIds.filter((id, i) => !exclude.includes(id) && userIds.indexOf(id) === i);
 }
 
+/** Core objects about a subject person whose hierarchy routes start from that person (see routeNode). */
+const SUBJECT_ROUTED = new Set(['plan', 'plan_change']);
+
 export const DEFAULT_FALLBACK_ROLE_KEYS: readonly string[] = ['ORG_ADMIN'];
 const granting = Prisma.join(GRANTING_ROLE_STATUSES.map((s) => Prisma.sql`${s}::"RoleStatus"`));
 
@@ -64,6 +67,34 @@ export class ApprovalRoutingService {
          AND ${validOn('a')}
        ORDER BY a.effective_from DESC LIMIT 1`;
     return row ?? null;
+  }
+
+  /**
+   * Node where hierarchy routes start (simulator B1). Objects about a subject person (plan, plan change) start from
+   * the subject's (plan owner's) node: an administrator or another manager submitting an employee's plan routes to the
+   * employee's managers, never "above the submitter". Exception (BUILD_GUIDE P.2 step 3): a submitter who sits above
+   * the owner in the same tree and is not at its top counts the levels from their own node (Sales Manager submits an
+   * executive's week → the Area Manager approves). Everything else starts from the submitter.
+   */
+  async routeNode(
+    tx: Tx,
+    treeKey: string,
+    entityKey: string,
+    requesterUserId: string,
+    ownerUserId: string | null,
+  ): Promise<{ id: string; name: string } | null> {
+    const mine = await this.primaryNode(tx, requesterUserId, treeKey);
+    if (!SUBJECT_ROUTED.has(entityKey) || !ownerUserId || ownerUserId === requesterUserId) return mine;
+    const owner = await this.primaryNode(tx, ownerUserId, treeKey);
+    if (!owner) return mine;
+    if (mine) {
+      const [r] = await tx.$queryRaw<{ above: boolean; root: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM hierarchy_closure c
+                        WHERE c.ancestor_id = ${mine.id}::uuid AND c.descendant_id = ${owner.id}::uuid) AS above,
+               COALESCE((SELECT n.parent_id IS NULL FROM hierarchy_nodes n WHERE n.id = ${mine.id}::uuid), TRUE) AS root`;
+      if (r?.above && !r.root) return mine;
+    }
+    return owner;
   }
 
   /** SQL: user `col` is ACTIVE and holds approval.request.act through a granting role. */

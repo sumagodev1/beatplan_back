@@ -291,6 +291,9 @@ export async function seedDemoPlanning(prisma: PrismaClient, demo: Demo, k: (s: 
     });
     const visitId =
       existing?.id ?? (await visit(k(`visit:${today}:plan:${i.customerId}`), i.customerId, today, j + 1, 'PLANNED'));
+    // a Phase 7 seed visit taken over by the daily plan follows the plan's stop order
+    if (existing && existing.sequence !== j + 1)
+      await prisma.visit.update({ where: { id: existing.id }, data: { sequence: j + 1 } });
     i.visitId = visitId;
     await prisma.planItem.update({ where: { id: i.id }, data: { visitId } });
     dayItems.push({ ...i, id: k(`item:${today}:day:${j}`), sequence: j + 1, visitId });
@@ -299,6 +302,19 @@ export async function seedDemoPlanning(prisma: PrismaClient, demo: Demo, k: (s: 
     parentPlanId: weekId,
     published: true,
     label: today,
+  });
+  // Today = the published daily plan only: Phase 7 seed visits of today that the plan did not take over are removed
+  // (soft delete → sync tombstone), so stop numbers never repeat (simulator report)
+  await prisma.visit.updateMany({
+    where: {
+      tenantId,
+      userId: rahul,
+      plannedDate: day(today),
+      deletedAt: null,
+      status: 'PLANNED',
+      id: { notIn: dayItems.map((d) => d.visitId!).filter(Boolean) },
+    },
+    data: { deletedAt: new Date(), version: { increment: 1 }, updatedAt: new Date() },
   });
   if (dayItems.length)
     await prisma.$executeRaw`

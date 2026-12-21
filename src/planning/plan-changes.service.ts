@@ -14,6 +14,8 @@ import { Prisma, type ApprovalRequest, type PlanChangeRequest } from '../generat
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { type Authz, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
+import { planDisplayTitle, type PeriodKind } from './period-math.js';
+import { PLAN_CHANGE_DISPLAY } from './planning-defaults.js';
 import { PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -43,6 +45,7 @@ export class PlanChangesService implements OnModuleInit {
   onModuleInit(): void {
     this.approvals.registerCore('plan_change', {
       decided: (tx, req, outcome, actor, comment) => this.engineDecided(tx, req, outcome, actor, comment),
+      display: PLAN_CHANGE_DISPLAY,
     });
     this.plans.changeRows = (tx, f) => this.rowsOf(tx, f);
   }
@@ -241,13 +244,22 @@ export class PlanChangesService implements OnModuleInit {
         if (!pol.reapproveOnEdit || (sameDay && sameDayRule === 'ALLOWED')) {
           cr = await this.apply(tx, c, cr, c.actorId, 'AUTO_APPLIED');
         } else {
+          const ownerName = plan.ownerUserId
+            ? ((await tx.user.findUnique({ where: { id: plan.ownerUserId }, select: { name: true } }))?.name ?? null)
+            : null;
           const req = await this.approvals.requestCore(tx, {
             auth: c.auth,
             entityKey: 'plan_change',
             record: {
               id: cr.id,
               version: 0,
-              title: `${plan.kind} ${dateToDay(plan.period.startDate)}${plan.title ? ` — ${plan.title}` : ''}`,
+              // human title (simulator B2): owner + period label
+              title: planDisplayTitle(
+                ownerName ?? (plan.title || null),
+                plan.kind as PeriodKind,
+                dateToDay(plan.period.startDate),
+                dateToDay(plan.period.endDate),
+              ),
               stateKey: 'PENDING',
               data: {
                 planId,
@@ -264,7 +276,8 @@ export class PlanChangesService implements OnModuleInit {
             } as never,
             workflowKey: 'plan',
             workflowVersion: plan.workflowVersion,
-            transition: { from: plan.status, to: plan.status, action: 'request', labels: {} },
+            // the change request's own states (PLAN_CHANGE_DISPLAY), not the plan's
+            transition: { from: 'PENDING', to: 'APPROVED', action: 'request', labels: {} },
             comment: input.reason,
           });
           if (req)

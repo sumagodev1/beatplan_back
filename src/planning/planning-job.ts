@@ -63,9 +63,16 @@ export class PlanningMaintenanceJob implements ScheduledJob {
         order: STEP_ORDER.daily,
         modules: ['beat_planning'],
         run: async (tx, t, day) => {
+          // B3: moved work waiting for running weekly plans is appended first, so the daily plans include it
+          const w = await this.generation.absorbWaitingIn(tx, t, day, null, null);
           const a = await this.generation.generateDailyIn(tx, t, day, null, null);
           const b = await this.generation.generateDailyIn(tx, t, addDays(day, 1), null, null);
-          return { dailyPlans: a.plans + b.plans, dailyItems: a.items + b.items, weeksStarted: a.started + b.started };
+          return {
+            dailyPlans: a.plans + b.plans,
+            dailyItems: a.items + b.items,
+            weeksStarted: a.started + b.started,
+            waitingAbsorbed: w.items,
+          };
         },
       },
     );

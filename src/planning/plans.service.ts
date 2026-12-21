@@ -32,7 +32,14 @@ import { REPORTING_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { PullProviders } from '../sync/visit-events.js';
-import { itemShapeIssues, loadIssues, periodBounds, type DayLoad, type PeriodKind } from './period-math.js';
+import {
+  itemShapeIssues,
+  loadIssues,
+  periodBounds,
+  planDisplayTitle,
+  type DayLoad,
+  type PeriodKind,
+} from './period-math.js';
 import { PeriodsService, periodView } from './periods.service.js';
 import { masterIssues } from './planning-masters.js';
 import {
@@ -1000,6 +1007,33 @@ export class PlansService implements OnModuleInit {
   }
 
   /**
+   * POST /mobile/plans/:id/transitions (simulator B1): the field user's own WEEK plan, actions from a draft-side state
+   * (workflow category OPEN: submit, withdraw, …). The transition's permissions (data: `plan.record.submit` by
+   * default) decide whether the field role may do it; approval routing starts from the owner as for the web.
+   */
+  async transitionMine(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanTransitionRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, [PERM.planView, PERM.planSubmit]);
+        const plan = await this.store.load(tx, c, id, true);
+        if (plan.ownerUserId !== auth.userId || plan.kind !== 'WEEK') throw planNotFound();
+        if (plan.version !== input.version) throw versionConflict(plan.version);
+        const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
+        if (spec.states.find((x) => x.code === plan.status)?.category !== 'OPEN')
+          throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
+            from: plan.status,
+            action: input.action,
+            allowed: [],
+          });
+        const saved = await this.transitionIn(tx, c, authz, plan, input.action, input.comment ?? null);
+        return this.detailOf(tx, c, authz, saved);
+      },
+      { timeoutMs: 120_000 },
+    );
+  }
+
+  /**
    * Runs a workflow action on a locked plan row. `authz` null = system (approval outcome, jobs): no permission check.
    */
   async transitionIn(
@@ -1080,6 +1114,8 @@ export class PlansService implements OnModuleInit {
     await this.store.trail(tx, authz ? c.actorId : null, saved, action.toUpperCase(), comment, { status: plan.status });
     let next: PlanWithPeriod = { ...saved, period: plan.period };
     await this.notify(tx, c, next, action);
+    // listeners may append work (waiting carry-forwards, B3) and bump the version: continue from the stored row
+    next = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period: plan.period };
     // After submit: the approval engine (rule on `plan`) or the owner's policy decides
     if (action === 'submit') {
       next = await this.afterSubmit(tx, c, next, comment);
@@ -1130,7 +1166,12 @@ export class PlansService implements OnModuleInit {
     return {
       id: plan.id,
       version: plan.version - 1,
-      title: plan.title || `${plan.kind} ${dateToDay(plan.period.startDate)}`,
+      title: planDisplayTitle(
+        owner?.name ?? (plan.title || null),
+        plan.kind as PeriodKind,
+        dateToDay(plan.period.startDate),
+        dateToDay(plan.period.endDate),
+      ),
       stateKey: plan.status,
       data: {
         kind: plan.kind,

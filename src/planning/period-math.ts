@@ -42,6 +42,15 @@ export function periodLabel(kind: PeriodKind, start: IsoDay): string {
   return `${w.year}-W${String(w.week).padStart(2, '0')}`;
 }
 
+/**
+ * Human title of a plan for approval inboxes (simulator B2): "<owner> · <period label> (<start> – <end>)"; node plans
+ * without an owner start at the period label.
+ */
+export function planDisplayTitle(ownerName: string | null, kind: PeriodKind, start: IsoDay, end: IsoDay): string {
+  const period = `${periodLabel(kind, start)}${kind === 'DAY' ? '' : ` (${start} – ${end})`}`;
+  return ownerName ? `${ownerName} · ${period}` : period;
+}
+
 /** Every day of [from, to] (inclusive). */
 export function eachDay(from: IsoDay, to: IsoDay): IsoDay[] {
   const out: IsoDay[] = [];

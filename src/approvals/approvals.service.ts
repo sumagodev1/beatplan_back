@@ -127,6 +127,12 @@ export type CoreApprovalHandler = {
     actorUserId: string | null,
     comment: string | null,
   ): Promise<void>;
+  /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
+  display?: {
+    entityLabels: Record<string, string>;
+    actionLabels: Record<string, Record<string, string>>;
+    stateLabels: Record<string, Record<string, string>>;
+  };
 };
 
 @Injectable()
@@ -205,13 +211,13 @@ export class ApprovalsService implements OnModuleInit {
   private async createRequest(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
     const m = await this.match(tx, ctx);
     if (!m) return null;
-    const node = await this.routing.primaryNode(tx, ctx.auth.userId, m.def.treeKey);
     const target = await this.rules.target(
       tx,
       ctx.entityKey,
       ctx.record.ownerUserId ?? ctx.auth.userId,
       ctx.record.nodeId,
     );
+    const node = await this.routing.routeNode(tx, m.def.treeKey, ctx.entityKey, ctx.auth.userId, target.ownerUserId);
     // Every step must have someone who may decide NOW (route or fallback roles): refuse instead of a request that
     // would get stuck at a later step (H6). Later changes are handled by re-routing / the stuck guard.
     const resolved: Resolved[][] = [];
@@ -355,7 +361,7 @@ export class ApprovalsService implements OnModuleInit {
         def,
         s,
         req.requesterUserId,
-        await this.routing.primaryNode(tx, req.requesterUserId, def.treeKey),
+        await this.routing.routeNode(tx, def.treeKey, req.entityKey, req.requesterUserId, req.ownerUserId),
         targetOf(req),
       ));
     await this.addApprovers(tx, req, def, started, people);
@@ -718,7 +724,7 @@ export class ApprovalsService implements OnModuleInit {
       wfKeys.length
         ? tx.workflowDefinition.findMany({
             where: { key: { in: wfKeys } },
-            select: { key: true, version: true, isPublished: true, definition: true },
+            select: { key: true, version: true, isPublished: true, definition: true, labels: true },
           })
         : Promise.resolve([]),
     ]);
@@ -734,12 +740,28 @@ export class ApprovalsService implements OnModuleInit {
       return parsed?.success ? parsed.data : null;
     };
     for (const r of reqs) {
+      const own = this.core.get(r.entityKey)?.display;
+      if (own) {
+        out.set(r.id, {
+          entityLabels: own.entityLabels,
+          actionLabels: own.actionLabels[r.action] ?? {},
+          fromStateLabels: (r.fromState && own.stateLabels[r.fromState]) || {},
+          toStateLabels: (r.toState && own.stateLabels[r.toState]) || {},
+          ruleLabels: ruleOf.get(r.ruleKey) ?? {},
+        });
+        continue;
+      }
       const def = defOf(r.workflowKey, r.workflowVersion);
       const state = (code: string | null) => lab(code ? def?.states.find((x) => x.code === code)?.labels : null);
       const tr =
         def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ?? null;
       out.set(r.id, {
-        entityLabels: entityOf.get(r.entityKey) ?? {},
+        // core objects with a workflow of the same key (plan): the workflow's labels name the object
+        entityLabels:
+          entityOf.get(r.entityKey) ??
+          (r.workflowKey === r.entityKey
+            ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
+            : {}),
         actionLabels: lab(tr?.labels),
         fromStateLabels: state(r.fromState),
         toStateLabels: state(r.toState),
@@ -1496,7 +1518,7 @@ export class ApprovalsService implements OnModuleInit {
     });
     let added: string[] = [];
     if (!left || requesterMoved) {
-      const node = await this.routing.primaryNode(tx, req.requesterUserId, def.treeKey);
+      const node = await this.routing.routeNode(tx, def.treeKey, req.entityKey, req.requesterUserId, req.ownerUserId);
       if (node?.id !== req.requesterNodeId) {
         await tx.approvalRequest.update({ where: { id: req.id }, data: { requesterNodeId: node?.id ?? null } });
       }

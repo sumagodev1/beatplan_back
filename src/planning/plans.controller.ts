@@ -286,6 +286,20 @@ export class MobilePlansController {
     return this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date);
   }
 
+  @Post(':id/transitions')
+  @HttpCode(200)
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'Workflow action on my own weekly plan from a draft-side state (submit, withdraw) — the permission of the transition is checked (plan.record.submit by default)',
+  })
+  @ApiZodBody('PlanTransitionRequest')
+  @ApiEnvelope('WorkPlanDetail')
+  async transitionMine(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    assertAnyHeld(req, await this.gates.anyOf(GATE.plans));
+    return this.s.transitionMine(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanTransitionRequest, body));
+  }
+
   @Post(':id/change-requests')
   @HttpCode(200)
   @Idempotent()
