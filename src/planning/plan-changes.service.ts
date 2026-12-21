@@ -14,7 +14,7 @@ import { Prisma, type ApprovalRequest, type PlanChangeRequest } from '../generat
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { type Authz, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
-import { planDisplayTitle, type PeriodKind } from './period-math.js';
+import { periodLabel, planDisplayTitle, type PeriodKind } from './period-math.js';
 import { PLAN_CHANGE_DISPLAY } from './planning-defaults.js';
 import { PlansService } from './plans.service.js';
 
@@ -258,12 +258,14 @@ export class PlanChangesService implements OnModuleInit {
                 ownerName ?? (plan.title || null),
                 plan.kind as PeriodKind,
                 dateToDay(plan.period.startDate),
-                dateToDay(plan.period.endDate),
               ),
               stateKey: 'PENDING',
               data: {
                 planId,
                 planKind: plan.kind,
+                periodStart: dateToDay(plan.period.startDate),
+                periodEnd: dateToDay(plan.period.endDate),
+                periodLabel: periodLabel(plan.kind as PeriodKind, dateToDay(plan.period.startDate)),
                 added: input.add.length,
                 removed: input.remove.length,
                 updated: input.update.length,

@@ -43,11 +43,12 @@ export function periodLabel(kind: PeriodKind, start: IsoDay): string {
 }
 
 /**
- * Human title of a plan for approval inboxes (simulator B2): "<owner> · <period label> (<start> – <end>)"; node plans
- * without an owner start at the period label.
+ * Human title of a plan for approval inboxes (simulator B2 / B5): "<owner> · <period label>" (ISO week / month / day
+ * code, locale-neutral); node plans without an owner start at the period label. Dates are not in the title: the
+ * request snapshot carries `periodStart` / `periodEnd` / `periodLabel` so clients format them in the org locale.
  */
-export function planDisplayTitle(ownerName: string | null, kind: PeriodKind, start: IsoDay, end: IsoDay): string {
-  const period = `${periodLabel(kind, start)}${kind === 'DAY' ? '' : ` (${start} – ${end})`}`;
+export function planDisplayTitle(ownerName: string | null, kind: PeriodKind, start: IsoDay): string {
+  const period = periodLabel(kind, start);
   return ownerName ? `${ownerName} · ${period}` : period;
 }
 

@@ -36,6 +36,7 @@ import {
   itemShapeIssues,
   loadIssues,
   periodBounds,
+  periodLabel,
   planDisplayTitle,
   type DayLoad,
   type PeriodKind,
@@ -1156,7 +1157,13 @@ export class PlansService implements OnModuleInit {
       record: await this.asRecord(tx, plan),
       workflowKey: PLAN_WORKFLOW_KEY,
       workflowVersion: plan.workflowVersion,
-      transition: spec.transitions.find((t) => t.action === 'submit' && t.to === plan.status) ?? approve,
+      // B5: the request is about the submitted plan becoming approved — action `submit` (what rules trigger on and
+      // what the inbox names), from the current state to the approve target
+      transition: {
+        ...(spec.transitions.find((t) => t.action === 'submit' && t.to === plan.status) ?? approve),
+        from: plan.status,
+        to: approve.to,
+      },
       comment,
     });
     if (req) {
@@ -1191,13 +1198,13 @@ export class PlansService implements OnModuleInit {
         owner?.name ?? (plan.title || null),
         plan.kind as PeriodKind,
         dateToDay(plan.period.startDate),
-        dateToDay(plan.period.endDate),
       ),
       stateKey: plan.status,
       data: {
         kind: plan.kind,
         periodStart: dateToDay(plan.period.startDate),
         periodEnd: dateToDay(plan.period.endDate),
+        periodLabel: periodLabel(plan.kind as PeriodKind, dateToDay(plan.period.startDate)),
         ownerUserId: plan.ownerUserId,
         ownerName: owner?.name ?? null,
         nodeId: plan.nodeId,

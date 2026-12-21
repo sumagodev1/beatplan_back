@@ -781,8 +781,12 @@ export class ApprovalsService implements OnModuleInit {
       }
       const def = defOf(r.workflowKey, r.workflowVersion);
       const state = (code: string | null) => lab(code ? def?.states.find((x) => x.code === code)?.labels : null);
+      // the transition asked for; a core object whose request starts after the transition (a submitted plan, B5)
+      // is named by the action's own labels
       const tr =
-        def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ?? null;
+        def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ??
+        def?.transitions.find((t) => t.action === r.action) ??
+        null;
       out.set(r.id, {
         // core objects with a workflow of the same key (plan): the workflow's labels name the object
         entityLabels:

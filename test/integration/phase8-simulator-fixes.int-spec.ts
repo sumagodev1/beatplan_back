@@ -107,7 +107,14 @@ describeDb('Phase 8 simulator fixes — B1 owner routing + mobile submit, B2 pla
       // B2: the plan request has the plan's labels and a human title (owner + week)
       const d = (await get(`/approvals/requests/${sub.approvalRequestId}`, mgr).expect(200)).body.data;
       expect(d.entityLabels.en).toBe('Plan');
-      expect(d.title).toMatch(/^Field User · \d{4}-W\d{2} \(/);
+      // B5: labelled action (workflow data, en / hi / mr), Submitted → Approved; locale-neutral title + structured period
+      expect(d.action).toBe('submit');
+      expect(d.actionLabels).toMatchObject({ en: 'Submit', hi: 'जमा करें', mr: 'सादर करा' });
+      expect(d.fromStateLabels).toMatchObject({ en: 'Submitted' });
+      expect(d.toStateLabels).toMatchObject({ en: 'Approved' });
+      expect(d.title).toMatch(/^Field User · \d{4}-W\d{2}$/);
+      expect(d.record.data).toMatchObject({ kind: 'WEEK', periodStart: nextWeek, periodEnd: shift(nextWeek, 6) });
+      expect(d.record.data.periodLabel).toBe(d.title.split(' · ')[1]);
     });
 
     it('B1: the manager submits → never her own approval; the field user submits their own week on the phone', async () => {
@@ -214,7 +221,9 @@ describeDb('Phase 8 simulator fixes — B1 owner routing + mobile submit, B2 pla
       expect(d.actionLabels).toMatchObject({ en: 'Request change' });
       expect(d.fromStateLabels).toMatchObject({ en: 'Pending' });
       expect(d.toStateLabels).toMatchObject({ en: 'Approved' });
-      expect(d.title).toMatch(/^Field User · \d{4}-W\d{2} \(\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}\)$/);
+      expect(d.title).toMatch(/^Field User · \d{4}-W\d{2}$/);
+      expect(d.record.data).toMatchObject({ planKind: 'WEEK', periodStart: nextWeek, periodEnd: shift(nextWeek, 6) });
+      expect(d.record.data.periodLabel).toMatch(/^\d{4}-W\d{2}$/);
     });
   });
 
