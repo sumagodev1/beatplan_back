@@ -178,8 +178,6 @@ export const WorkPlanRow = z
     statusLabels: LanguageLabels,
     /** OPEN | IN_PROGRESS | DONE | CANCELLED (workflow category) */
     statusCategory: z.string(),
-    /** TARGET = the whole target; SHARE = the caller's share (value / allocated / remaining are the share's) */
-    viewerScope: z.enum(['TARGET', 'SHARE']),
     workflowVersion: z.number().int(),
     /** Content can no longer be edited directly: approved / published / past the daily lock time → change request */
     locked: z.boolean(),
@@ -787,6 +785,8 @@ export const TargetRow = z
     /** OPEN | IN_PROGRESS (= in force) | DONE | CANCELLED */
     statusCategory: z.string(),
     actions: z.array(z.object({ action: z.string(), to: z.string(), labels: z.record(z.string(), z.string()) })),
+    /** TARGET = the whole target; SHARE = the caller's share (value / allocated / remaining are the share's) */
+    viewerScope: z.enum(['TARGET', 'SHARE']),
     notes: z.string().nullable(),
     approvalRequestId: z.string().nullable(),
     publishedAt: z.string().nullable(),

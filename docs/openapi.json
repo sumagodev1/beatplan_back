@@ -58721,13 +58721,6 @@
           "statusCategory": {
             "type": "string"
           },
-          "viewerScope": {
-            "type": "string",
-            "enum": [
-              "TARGET",
-              "SHARE"
-            ]
-          },
           "workflowVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -58798,7 +58791,6 @@
           "status",
           "statusLabels",
           "statusCategory",
-          "viewerScope",
           "workflowVersion",
           "locked",
           "lockedReason",
@@ -59152,13 +59144,6 @@
           "statusCategory": {
             "type": "string"
           },
-          "viewerScope": {
-            "type": "string",
-            "enum": [
-              "TARGET",
-              "SHARE"
-            ]
-          },
           "workflowVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -59267,7 +59252,6 @@
           "status",
           "statusLabels",
           "statusCategory",
-          "viewerScope",
           "workflowVersion",
           "locked",
           "lockedReason",
@@ -61229,6 +61213,13 @@
               ]
             }
           },
+          "viewerScope": {
+            "type": "string",
+            "enum": [
+              "TARGET",
+              "SHARE"
+            ]
+          },
           "notes": {
             "nullable": true,
             "type": "string"
@@ -61271,6 +61262,7 @@
           "statusLabels",
           "statusCategory",
           "actions",
+          "viewerScope",
           "notes",
           "approvalRequestId",
           "publishedAt",
@@ -61365,6 +61357,13 @@
                 "labels"
               ]
             }
+          },
+          "viewerScope": {
+            "type": "string",
+            "enum": [
+              "TARGET",
+              "SHARE"
+            ]
           },
           "notes": {
             "nullable": true,
@@ -61498,6 +61497,7 @@
           "statusLabels",
           "statusCategory",
           "actions",
+          "viewerScope",
           "notes",
           "approvalRequestId",
           "publishedAt",
