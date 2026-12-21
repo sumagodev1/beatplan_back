@@ -1820,6 +1820,10 @@
       "att.correction.request",
       "att.record.mark"
     ],
+    "mobile.leave": [
+      "leave.request.create",
+      "att.record.mark"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -1845,14 +1849,19 @@
     "attendance_correction/CREATE": "mobile.attendance.correction",
     "attendance_correction/UPDATE": "mobile.attendance.correction",
     "attendance_correction/DELETE": "mobile.attendance.correction",
-    "attendance_correction/ACTION": "mobile.attendance.correction"
+    "attendance_correction/ACTION": "mobile.attendance.correction",
+    "leave_request/CREATE": "mobile.leave",
+    "leave_request/UPDATE": "mobile.leave",
+    "leave_request/DELETE": "mobile.leave",
+    "leave_request/ACTION": "mobile.leave"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
     "visits": "mobile.visits",
     "attendance": "mobile.attendance",
     "beats": "mobile.beats",
-    "plans": "mobile.plans"
+    "plans": "mobile.plans",
+    "leave": "mobile.leave"
   },
   "surfaces": [
     {
@@ -4917,6 +4926,70 @@
       "orgOnly": false,
       "labels": {
         "en": "Check-in without the required selfie"
+      }
+    },
+    {
+      "path": "attendance.noCheckInCutoff",
+      "section": "attendance",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "11:00",
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "No check-in by this time starts absence replanning (empty = off)"
+      }
+    },
+    {
+      "path": "leave.allowNegative",
+      "section": "leave",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Allow leave beyond the balance"
+      }
+    },
+    {
+      "path": "leave.backdateDays",
+      "section": "leave",
+      "type": "number",
+      "options": [],
+      "min": 0,
+      "max": 90,
+      "integer": true,
+      "unit": "days",
+      "default": 7,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Leave can be applied for past days up to"
+      }
+    },
+    {
+      "path": "leave.yearStartMonth",
+      "section": "leave",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 12,
+      "integer": true,
+      "unit": null,
+      "default": 1,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Leave year starts in month"
       }
     }
   ],

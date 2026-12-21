@@ -17,6 +17,7 @@ export const CORE_APPROVAL_ENTITIES = [
   'carry_forward',
   // Phase 9
   'attendance_correction',
+  'leave_request',
 ] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
@@ -130,6 +131,28 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       'उपस्थिती दुरुस्ती — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
     ),
     entityKey: 'attendance_correction',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§4)
+  {
+    key: 'leave_manager',
+    labels: L('Leave — reporting manager approves', 'छुट्टी — रिपोर्टिंग मैनेजर स्वीकृत करें', 'रजा — रिपोर्टिंग व्यवस्थापक मंजूर करतात'),
+    entityKey: 'leave_request',
     definition: {
       triggerActions: ['request'],
       priority: 0,

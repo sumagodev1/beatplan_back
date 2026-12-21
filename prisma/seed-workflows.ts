@@ -251,6 +251,21 @@ const ATTENDANCE_CORRECTION: WorkflowDefinition = {
   ],
 };
 
+const LEAVE_REQUEST: WorkflowDefinition = {
+  states: [
+    st('PENDING', 'OPEN', L('Pending', 'लंबित', 'प्रलंबित'), { initial: true }),
+    st('APPROVED', 'DONE', L('Approved', 'स्वीकृत', 'मंजूर')),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
+  ],
+  transitions: [
+    tr('PENDING', 'request', 'APPROVED', L('Approve leave', 'छुट्टी स्वीकृत करें', 'रजा मंजूर करा')),
+    tr('PENDING', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('PENDING', 'cancel', 'CANCELLED', L('Withdraw', 'वापस लें', 'मागे घ्या')),
+    tr('APPROVED', 'cancel_approved', 'CANCELLED', L('Cancel approved leave', 'स्वीकृत छुट्टी रद्द करें', 'मंजूर रजा रद्द करा')),
+  ],
+};
+
 export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; definition: WorkflowDefinition }[] = [
   { key: 'beat_plan', labels: L('Beat plan', 'बीट प्लान', 'बीट प्लॅन'), definition: BEAT_PLAN },
   { key: 'task', labels: L('Task', 'कार्य', 'कार्य'), definition: TASK },
@@ -271,5 +286,6 @@ export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; def
     labels: L('Attendance correction', 'उपस्थिति सुधार', 'उपस्थिती दुरुस्ती'),
     definition: ATTENDANCE_CORRECTION,
   },
+  { key: 'leave_request', labels: L('Leave request', 'छुट्टी अनुरोध', 'रजा विनंती'), definition: LEAVE_REQUEST },
 ];
 export const VISIT_WORKFLOW_LABELS = L('Visit', 'विज़िट', 'भेट');

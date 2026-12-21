@@ -54,6 +54,7 @@ import { FilesModule } from './files/files.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { SyncHandlersModule } from './sync/sync-handlers.js';
 import { AttendanceModule } from './attendance/attendance.module.js';
+import { LeaveModule } from './leave/leave.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -82,6 +83,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     NotificationsModule,
     SyncHandlersModule,
     AttendanceModule,
+    LeaveModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

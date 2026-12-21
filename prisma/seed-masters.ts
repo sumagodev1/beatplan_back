@@ -355,12 +355,33 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'leave_type',
     labels: L('Leave type', 'छुट्टी का प्रकार', 'रजेचा प्रकार'),
     values: [
-      v('CASUAL', 1, L('Casual', 'आकस्मिक', 'नैमित्तिक'), { metadata: { accrualPerMonth: 1, maxPerYear: 12 } }),
-      v('SICK', 2, L('Sick', 'बीमारी', 'आजारपण'), { metadata: { accrualPerMonth: 0.5, maxPerYear: 6 } }),
-      v('EARNED', 3, L('Earned', 'अर्जित', 'अर्जित'), {
-        metadata: { accrualPerMonth: 1.25, maxPerYear: 15, carryForward: true },
+      // Phase 9 §4: accrual / carry-forward / half-day / document / negative-balance rules are data
+      v('CASUAL', 1, L('Casual', 'आकस्मिक', 'नैमित्तिक'), {
+        metadata: { accrualPerMonth: 1, maxPerYear: 12, carryForward: false, paid: true, halfDayAllowed: true },
       }),
-      v('UNPAID', 4, L('Unpaid', 'अवैतनिक', 'बिनपगारी'), { metadata: { accrualPerMonth: 0, paid: false } }),
+      v('SICK', 2, L('Sick', 'बीमारी', 'आजारपण'), {
+        metadata: {
+          accrualPerMonth: 0.5,
+          maxPerYear: 6,
+          carryForward: false,
+          paid: true,
+          halfDayAllowed: true,
+          documentAfterDays: 2,
+        },
+      }),
+      v('EARNED', 3, L('Earned', 'अर्जित', 'अर्जित'), {
+        metadata: {
+          accrualPerMonth: 1.25,
+          maxPerYear: 15,
+          carryForward: true,
+          carryForwardMax: 30,
+          paid: true,
+          halfDayAllowed: false,
+        },
+      }),
+      v('UNPAID', 4, L('Unpaid', 'अवैतनिक', 'बिनपगारी'), {
+        metadata: { accrualPerMonth: 0, paid: false, halfDayAllowed: true, allowNegative: true },
+      }),
     ],
   },
   {

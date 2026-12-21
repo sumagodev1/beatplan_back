@@ -13,6 +13,8 @@ import { Prisma } from '../generated/prisma/client.js';
 import { FieldMaintenanceJob } from '../jobs/field-jobs.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { blocked, conflictWith, reject } from '../sync/sync-outcome.js';
 import type { SyncHandlerContext } from '../sync/sync.types.js';
@@ -42,8 +44,16 @@ const obj = (v: unknown): Record<string, unknown> =>
  * selfie, mock, accuracy, skew rules; status computed by the server), the auto check-out and day-close job steps, and
  * the phone's online reads (today, day summary, history).
  */
+/** In-transaction listener of a check-in (leave module: a late check-in cancels the NO_CHECK_IN replanning). */
+export type CheckInListener = (tx: Tx, e: { tenantId: string; userId: string; date: IsoDay; actorId: string }) => Promise<void>;
+
 @Injectable()
 export class AttendanceService implements OnModuleInit {
+  private readonly checkInListeners: CheckInListener[] = [];
+  onCheckIn(l: CheckInListener): void {
+    this.checkInListeners.push(l);
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -52,10 +62,64 @@ export class AttendanceService implements OnModuleInit {
     private readonly registry: SyncHandlerRegistry,
     private readonly field: FieldMaintenanceJob,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
+    private readonly scope: ScopeService,
     @Optional() private readonly files?: FilesService,
   ) {}
 
   onModuleInit(): void {
+    // Files (§1): a selfie follows its attendance day; correction evidence follows the correction.
+    const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
+    this.files?.parents.register({
+      type: 'attendance_day',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT a.id::text FROM attendance_days a WHERE a.id = ANY(${list}::uuid[])
+               AND (a.user_id = ${auth.userId}::uuid
+                 OR ${this.scope.sql(this.scope.visible(auth, PERM.attendanceView), Prisma.sql`a.user_id`)})`,
+        ),
+      canAttach: async (tx, auth, id) =>
+        !!(await tx.attendanceDay.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
+      onReady: async (tx, id) => {
+        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        if (d?.flags.includes('EVIDENCE_PENDING_UPLOAD') && !(await this.files!.parentPending(tx, 'attendance_day', id)))
+          await tx.attendanceDay.update({
+            where: { id },
+            data: {
+              flags: d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'),
+              version: { increment: 1 },
+              updatedAt: new Date(),
+            },
+          });
+      },
+      onMissing: async (tx, id) => {
+        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        if (d && !d.flags.includes('EVIDENCE_MISSING'))
+          await tx.attendanceDay.update({
+            where: { id },
+            data: {
+              flags: [...d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
+              version: { increment: 1 },
+              updatedAt: new Date(),
+            },
+          });
+      },
+    });
+    this.files?.parents.register({
+      type: 'attendance_correction',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT c.id::text FROM attendance_corrections c WHERE c.id = ANY(${list}::uuid[])
+               AND (c.user_id = ${auth.userId}::uuid
+                 OR ${this.scope.sql(
+                   this.scope.visible(auth, [PERM.attCorrectionApprove, PERM.attendanceView], 'any'),
+                   Prisma.sql`c.user_id`,
+                 )})`,
+        ),
+      canAttach: async (tx, auth, id) =>
+        !!(await tx.attendanceCorrection.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
+    });
     this.registry.register('attendance', {
       get: async (tx, id) => {
         const a = await tx.attendanceDay.findUnique({ where: { id } });
@@ -153,8 +217,16 @@ export class AttendanceService implements OnModuleInit {
         dayId: open.id,
         date: dateToDay(open.date),
       });
-    const existing = await tx.attendanceDay.findFirst({ where: { userId: actor.userId, date: dayToDate(p.date) } });
-    if (existing && (existing.checkInAt || existing.deletedAt || existing.source === 'CORRECTION'))
+    const existing = await tx.attendanceDay.findFirst({
+      where: { userId: actor.userId, date: dayToDate(p.date), deletedAt: null },
+    });
+    const removedPunch =
+      !existing &&
+      (await tx.attendanceDay.findFirst({
+        where: { userId: actor.userId, date: dayToDate(p.date), deletedAt: { not: null }, checkInAt: { not: null } },
+        select: { id: true },
+      }));
+    if (removedPunch || (existing && (existing.checkInAt || existing.source === 'CORRECTION')))
       throw reject('DUPLICATE', 'Attendance already marked for this date');
     if (p.workTypeCode && !b.masters.workTypes.has(p.workTypeCode))
       throw reject('VALIDATION_FAILED', `payload.workTypeCode: unknown value "${p.workTypeCode}"`);
@@ -220,7 +292,12 @@ export class AttendanceService implements OnModuleInit {
     }
     // A placeholder of the day close (ABSENT / WEEKLY_OFF / HOLIDAY without a check-in) or approved leave is replaced
     // by the phone's record (its id is the phone's entity id); its events stay in the log (user + date).
-    if (existing) await tx.attendanceDay.delete({ where: { id: existing.id } });
+    // soft delete: the phone's attendance pull gets a tombstone for the placeholder (one live row per user + date)
+    if (existing)
+      await tx.attendanceDay.update({
+        where: { id: existing.id },
+        data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor.userId },
+      });
     const row = await tx.attendanceDay.create({
       data: {
         id: op.entityId,
@@ -271,6 +348,8 @@ export class AttendanceService implements OnModuleInit {
     });
     await this.written(tx, actor, op, 'attendance.check_in', null, done, b.masters);
     if (done.lateMinutes && done.lateMinutes > 0) await this.notifyLate(tx, actor.tenantId, done);
+    for (const l of this.checkInListeners)
+      await l(tx, { tenantId: actor.tenantId, userId: actor.userId, date: p.date, actorId: actor.userId });
     return this.ctx.view(done, b.masters, cls?.shift?.code ?? null);
   }
 
@@ -623,7 +702,8 @@ export class AttendanceService implements OnModuleInit {
          WHERE u.status = 'ACTIVE' AND u.created_at < ${dayToDate(addDays(day, 1))}
            AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                         WHERE ur.user_id = u.id AND r.deleted_at IS NULL AND 'att.record.mark' = ANY(r.permission_keys))
-           AND NOT EXISTS (SELECT 1 FROM attendance_days a WHERE a.user_id = u.id AND a.date = ${day}::date)`;
+           AND NOT EXISTS (SELECT 1 FROM attendance_days a
+                            WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL)`;
       if (!people.length) continue;
       const cls = await this.ctx.classify(
         tx,
@@ -635,18 +715,34 @@ export class AttendanceService implements OnModuleInit {
         const c = cls.get(p.id);
         const policy = policyCache.get('org') ?? (await this.ctx.policyOf(tx, tenantId, p.id));
         policyCache.set('org', policy);
-        const created = await tx.attendanceDay.create({
-          data: {
-            id: randomUUID(),
-            tenantId,
-            userId: p.id,
-            date: dayToDate(day),
-            source: c?.nonWorking ? 'CALENDAR' : 'JOB',
-            version: 1,
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
+        // a removed row of the day (cancelled leave) comes back with its id, so phones get an update, not a twin
+        const gone = await tx.attendanceDay.findFirst({ where: { userId: p.id, date: dayToDate(day) } });
+        const created = gone
+          ? await tx.attendanceDay.update({
+              where: { id: gone.id },
+              data: {
+                deletedAt: null,
+                source: c?.nonWorking ? 'CALENDAR' : 'JOB',
+                statusCode: null,
+                statusCodes: [],
+                leaveTypeCode: null,
+                note: null,
+                version: { increment: 1 },
+                updatedAt: now,
+              },
+            })
+          : await tx.attendanceDay.create({
+              data: {
+                id: randomUUID(),
+                tenantId,
+                userId: p.id,
+                date: dayToDate(day),
+                source: c?.nonWorking ? 'CALENDAR' : 'JOB',
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+              },
+            });
         const done = await this.ctx.recompute(tx, created, { tz, policy, masters, cls: c, closed: true, now });
         await this.ctx.event(tx, {
           tenantId,

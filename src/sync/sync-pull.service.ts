@@ -315,7 +315,8 @@ export class SyncPullService {
           })),
         };
       }
-      case 'plans': {
+      case 'plans':
+      case 'leave': {
         const provider = this.providers.get(dataset);
         if (!provider) return { changes: [] };
         const rows = await provider(tx, auth, pos, take);

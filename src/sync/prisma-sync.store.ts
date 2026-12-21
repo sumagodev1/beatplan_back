@@ -414,7 +414,7 @@ export class PrismaSyncStore implements SyncStore {
     return a ? attendanceRow(a) : null;
   }
   async findAttendanceByDate(userId: string, date: string) {
-    const a = await this.tx.attendanceDay.findFirst({ where: { userId, date: toDate(date) } });
+    const a = await this.tx.attendanceDay.findFirst({ where: { userId, date: toDate(date), deletedAt: null } });
     return a ? attendanceRow(a) : null;
   }
   async createAttendance(row: Omit<AttendanceRow, 'version' | 'deletedAt'>, actorId: string) {

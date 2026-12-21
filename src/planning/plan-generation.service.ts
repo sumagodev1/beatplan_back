@@ -52,7 +52,13 @@ export type UnavailableManyProvider = (
   to: IsoDay,
 ) => Promise<Map<string, Set<IsoDay>>>;
 
-export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'NOT_WORKING_DAY' };
+export type NonWorking = {
+  date: IsoDay;
+  reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'LEAVE' | 'NOT_WORKING_DAY';
+};
+/** Pending (not yet decided) leave of an employee overlapping a range — PlanImpact warning (Phase 9 §4). */
+export type PendingLeave = { requestId: string; fromDate: IsoDay; toDate: IsoDay; typeCode: string; days: number };
+export type PendingLeaveProvider = (tx: Tx, userId: string, from: IsoDay, to: IsoDay) => Promise<PendingLeave[]>;
 
 /**
  * Plan generation + daily publish (PHASE8_CONTRACT §2 / §11.2):
@@ -68,7 +74,12 @@ export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABS
 @Injectable()
 export class PlanGenerationService implements OnModuleInit {
   private readonly inputs: WeekInputProvider[] = [];
-  private readonly unavailable: { one: UnavailableProvider; many: UnavailableManyProvider }[] = [];
+  private readonly unavailable: {
+    one: UnavailableProvider;
+    many: UnavailableManyProvider;
+    reason: 'ABSENCE' | 'LEAVE';
+  }[] = [];
+  private readonly pendingLeave: PendingLeaveProvider[] = [];
   private readonly afterGenerate: AfterGenerate[] = [];
 
   constructor(
@@ -105,8 +116,16 @@ export class PlanGenerationService implements OnModuleInit {
   registerInputs(p: WeekInputProvider): void {
     this.inputs.push(p);
   }
-  registerUnavailable(one: UnavailableProvider, many: UnavailableManyProvider): void {
-    this.unavailable.push({ one, many });
+  /** `reason` LEAVE wins over ABSENCE on the same day (approved leave also raises a replanning event). */
+  registerUnavailable(
+    one: UnavailableProvider,
+    many: UnavailableManyProvider,
+    reason: 'ABSENCE' | 'LEAVE' = 'ABSENCE',
+  ): void {
+    this.unavailable.push({ one, many, reason });
+  }
+  registerPendingLeave(p: PendingLeaveProvider): void {
+    this.pendingLeave.push(p);
   }
   /** Runs after a weekly generation inserted items (carry-forward records link to the generated items). */
   registerAfterGenerate(h: AfterGenerate): void {
@@ -132,12 +151,14 @@ export class PlanGenerationService implements OnModuleInit {
        LIMIT 1`;
     const hols = await this.orgSetup.holidaysFor(tx, cal?.calendar.id ?? null, from, to, node?.node_id ?? null);
     const holidayDays = new Set(hols.filter((h) => !h.optional).map((h) => dateToDay(h.date)));
-    const absent = new Set<IsoDay>();
-    for (const p of this.unavailable) for (const d of await p.one(tx, userId, from, to)) absent.add(d);
+    const absent = new Map<IsoDay, 'ABSENCE' | 'LEAVE'>();
+    for (const p of this.unavailable)
+      for (const d of await p.one(tx, userId, from, to)) if (absent.get(d) !== 'LEAVE') absent.set(d, p.reason);
     const working = new Set<IsoDay>();
     const nonWorking: NonWorking[] = [];
     for (const d of eachDay(from, to)) {
-      if (absent.has(d)) nonWorking.push({ date: d, reason: 'ABSENCE' });
+      const a = absent.get(d);
+      if (a) nonWorking.push({ date: d, reason: a });
       else if (holidayDays.has(d)) nonWorking.push({ date: d, reason: 'HOLIDAY' });
       else if (offs.length ? weeklyOffOn(offs, d) === 'FULL' : !settings.workingDays.includes(isoWeekday(d)))
         nonWorking.push({ date: d, reason: offs.length ? 'WEEKLY_OFF' : 'NOT_WORKING_DAY' });
@@ -621,8 +642,12 @@ export class PlanGenerationService implements OnModuleInit {
             })
           : 0;
         const overTarget = await this.plans.commitmentOverTarget(tx, plan);
+        const leavePending: PendingLeave[] = [];
+        if (plan.ownerUserId)
+          for (const p of this.pendingLeave) leavePending.push(...(await p(tx, plan.ownerUserId, from, to)));
         return {
           planId: plan.id,
+          leavePending,
           policy: policyView(pol),
           waitingCarryForwards: waiting,
           targetWarnings: overTarget.map((o) => ({ ...o, blocking: pol.commitmentOverTarget === 'BLOCK' })),

@@ -511,7 +511,7 @@ export const PlanGenerateResult = z
   .object({ added: z.number().int(), skipped: z.array(GenerationSkip), plan: WorkPlanDetail })
   .meta({ id: 'PlanGenerateResult' });
 
-export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'NOT_WORKING_DAY'] as const;
+export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'LEAVE', 'NOT_WORKING_DAY'] as const;
 /** GET /admin/plans/:id/impact — read-only checks before submit / publish. */
 export const PlanImpact = z
   .object({
@@ -520,6 +520,18 @@ export const PlanImpact = z
     policy: PlanPolicyView,
     /** carried-forward / moved work of this owner waiting for a weekly plan up to this week's end (never lost) */
     waitingCarryForwards: z.number().int(),
+    /** Phase 9: leave requests of the owner still waiting for a decision in the plan's range (warning only) */
+    leavePending: z
+      .array(
+        z.object({
+          requestId: z.string(),
+          fromDate: z.string(),
+          toDate: z.string(),
+          typeCode: z.string(),
+          days: z.number(),
+        }),
+      )
+      .optional(),
     days: z.array(
       z.object({
         date: z.string(),
@@ -1185,6 +1197,8 @@ export const ReplanningEventRow = z
     toDate: z.string(),
     /** MANUAL (manager); Phase 9: LEAVE, NO_CHECK_IN */
     trigger: z.string(),
+    /** Phase 9: the approved leave request that raised it (trigger LEAVE) */
+    leaveRequestId: z.string().nullable().optional(),
     reason: z.string().nullable(),
     remark: z.string().nullable(),
     status: z.enum(REPLANNING_STATUSES),

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const SYNC_MAX_OPERATIONS = 100;
-export const SYNC_ENTITIES = ['customer', 'visit', 'attendance', 'attendance_correction'] as const;
+export const SYNC_ENTITIES = ['customer', 'visit', 'attendance', 'attendance_correction', 'leave_request'] as const;
 export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
 export const SYNC_RESULT_STATUSES = [
   'ACCEPTED',
@@ -11,7 +11,16 @@ export const SYNC_RESULT_STATUSES = [
   'BLOCKED_BY_POLICY',
   'DUPLICATE_ALREADY_PROCESSED',
 ] as const;
-export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology', 'beats', 'plans'] as const;
+export const PULL_DATASETS = [
+  'customers',
+  'visits',
+  'attendance',
+  'masters',
+  'terminology',
+  'beats',
+  'plans',
+  'leave',
+] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
 export type SyncEntity = z.infer<typeof SyncEntity>;

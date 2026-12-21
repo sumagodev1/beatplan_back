@@ -34,6 +34,8 @@ export type AttPolicy = {
   accuracyThresholdM: number;
   trackingStart: string;
   trackingEnd: string;
+  /** HH:MM after which a working employee with planned visits and no check-in triggers replanning; null = off */
+  noCheckInCutoff: string | null;
 };
 
 export type AttMasters = {
@@ -90,6 +92,7 @@ export class AttendanceContext {
       accuracyThresholdM: n(g.accuracyThresholdM, 50),
       trackingStart: t(g.trackingStart, '09:00'),
       trackingEnd: t(g.trackingEnd, '19:00'),
+      noCheckInCutoff: a.noCheckInCutoff === '' || a.noCheckInCutoff === null ? null : t(a.noCheckInCutoff, '11:00'),
     };
   }
 

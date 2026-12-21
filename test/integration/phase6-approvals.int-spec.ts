@@ -119,7 +119,7 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
     expect(
       list
         .map((r: { key: string }) => r.key)
-        .filter((k: string) => !k.startsWith('plan_') && !k.startsWith('attendance_')),
+        .filter((k: string) => !k.startsWith('plan_') && !k.startsWith('attendance_') && !k.startsWith('leave_')),
     ).toEqual(['asset_high']); // + Phase 8 / 9 default rules
     await req(h, 'get', '/admin/studio/approval-rules', manager).expect(403);
     await req(h, 'get', '/admin/studio/approval-rules', field).expect(403);

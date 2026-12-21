@@ -1396,6 +1396,11 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     anyOf: ['att.correction.request', 'att.record.mark'],
     description: 'Request an attendance correction (online or sync attendance_correction)',
   },
+  {
+    key: 'mobile.leave',
+    anyOf: ['leave.request.create', 'att.record.mark'],
+    description: 'Leave: balances, apply / withdraw (online or sync leave_request), leave pull dataset',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {

@@ -465,6 +465,35 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     label: 'Check-in without the required selfie',
     options: ['FLAG', 'BLOCK'],
   },
+  // ── Phase 9 §4: leave + no-check-in trigger ──
+  {
+    path: 'attendance.noCheckInCutoff',
+    kind: 'time',
+    default: '11:00',
+    label: 'No check-in by this time starts absence replanning (empty = off)',
+    orgOnly: true,
+  },
+  { path: 'leave.allowNegative', kind: 'bool', default: false, label: 'Allow leave beyond the balance' },
+  {
+    path: 'leave.backdateDays',
+    kind: 'number',
+    default: 7,
+    label: 'Leave can be applied for past days up to',
+    min: 0,
+    max: 90,
+    unit: 'days',
+    integer: true,
+  },
+  {
+    path: 'leave.yearStartMonth',
+    kind: 'number',
+    default: 1,
+    label: 'Leave year starts in month',
+    min: 1,
+    max: 12,
+    integer: true,
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

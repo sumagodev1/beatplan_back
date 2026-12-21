@@ -1340,16 +1340,16 @@ model Visit {
 }
 
 model AttendanceDay {
-  id          String    @id @db.Uuid
-  tenantId    String    @map("tenant_id") @db.Uuid
-  userId      String    @map("user_id") @db.Uuid
-  date        DateTime  @db.Date
-  checkInAt   DateTime? @map("check_in_at") @db.Timestamptz(3)
-  checkInLat  Float?    @map("check_in_lat")
-  checkInLng  Float?    @map("check_in_lng")
-  checkOutAt  DateTime? @map("check_out_at") @db.Timestamptz(3)
-  checkOutLat Float?    @map("check_out_lat")
-  checkOutLng Float?    @map("check_out_lng")
+  id                String    @id @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  date              DateTime  @db.Date
+  checkInAt         DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat        Float?    @map("check_in_lat")
+  checkInLng        Float?    @map("check_in_lng")
+  checkOutAt        DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat       Float?    @map("check_out_lat")
+  checkOutLng       Float?    @map("check_out_lng")
   /// Phase 9 (§3.1): computed by the server (master attendance_status code; kinds in metadata)
   statusCode        String?   @map("status_code")
   statusCodes       String[]  @default([]) @map("status_codes")
@@ -1375,18 +1375,19 @@ model AttendanceDay {
   autoCheckedOut    Boolean   @default(false) @map("auto_checked_out")
   leaveTypeCode     String?   @map("leave_type_code")
   note              String?
-  version     Int       @default(1)
-  createdBy   String?   @map("created_by") @db.Uuid
-  updatedBy   String?   @map("updated_by") @db.Uuid
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
   syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
-  @@unique([tenantId, userId, date])
+  /// one live row per user + date: partial unique index attendance_days_live_user_date (WHERE deleted_at IS NULL)
+  @@index([tenantId, userId, date])
   @@index([tenantId, userId, updatedAt, id])
   @@map("attendance_days")
 }
@@ -3396,24 +3397,26 @@ model CarryForwardRecord {
 
 /// Absence replanning (PHASE8_CONTRACT §5.4): an employee unavailable for a date range → affected planned work.
 model ReplanningEvent {
-  id            String    @id @default(uuid()) @db.Uuid
-  tenantId      String    @map("tenant_id") @db.Uuid
-  userId        String    @map("user_id") @db.Uuid
-  fromDate      DateTime  @map("from_date") @db.Date
-  toDate        DateTime  @map("to_date") @db.Date
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  fromDate       DateTime  @map("from_date") @db.Date
+  toDate         DateTime  @map("to_date") @db.Date
   /// MANUAL (manager marks absent) | LEAVE (Phase 9) | NO_CHECK_IN (Phase 9)
-  trigger       String    @default("MANUAL")
-  reason        String?
-  remark        String?
+  trigger        String    @default("MANUAL")
+  reason         String?
+  remark         String?
   /// OPEN | DONE | CANCELLED
-  status        String    @default("OPEN")
-  ownerUserId   String?   @map("owner_user_id") @db.Uuid
-  affectedCount Int       @default(0) @map("affected_count")
-  version       Int       @default(1)
-  createdBy     String?   @map("created_by") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  closedAt      DateTime? @map("closed_at") @db.Timestamptz(3)
+  status         String    @default("OPEN")
+  ownerUserId    String?   @map("owner_user_id") @db.Uuid
+  affectedCount  Int       @default(0) @map("affected_count")
+  /// Phase 9: approved leave request that raised it (trigger LEAVE)
+  leaveRequestId String?   @map("leave_request_id") @db.Uuid
+  version        Int       @default(1)
+  createdBy      String?   @map("created_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  closedAt       DateTime? @map("closed_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@index([tenantId, userId, fromDate])
@@ -3785,4 +3788,81 @@ model AttendanceCorrection {
   @@index([tenantId, status, createdAt])
   @@index([tenantId, userId, syncXid, id])
   @@map("attendance_corrections")
+}
+
+/// Leave balance of one employee, leave type and leave year (PHASE9_CONTRACT §4). available = opening + accrued +
+/// adjusted − used − pending. Changes only through the ledger (leave_accruals).
+model LeaveBalance {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  typeCode  String   @map("type_code")
+  year      Int
+  opening   Decimal  @default(0) @db.Decimal(7, 2)
+  accrued   Decimal  @default(0) @db.Decimal(7, 2)
+  used      Decimal  @default(0) @db.Decimal(7, 2)
+  pending   Decimal  @default(0) @db.Decimal(7, 2)
+  adjusted  Decimal  @default(0) @db.Decimal(7, 2)
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId, typeCode, year])
+  @@map("leave_balances")
+}
+
+/// Append-only leave ledger: ACCRUAL | USE | RESTORE | ADJUST | CARRY_FORWARD | LAPSE | PENDING_HOLD | PENDING_RELEASE.
+model LeaveAccrual {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  typeCode    String   @map("type_code")
+  year        Int
+  kind        String
+  amount      Decimal  @db.Decimal(7, 2)
+  /// idempotency of job postings (ACCRUAL per month: "2027-03"; CARRY_FORWARD / LAPSE: "YEAR_END")
+  periodKey   String?  @map("period_key")
+  reason      String?
+  requestId   String?  @map("request_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, typeCode, year, createdAt])
+  @@map("leave_accruals")
+}
+
+/// Leave request (workflow `leave_request`), routed by the approvals engine (entity leave_request).
+model LeaveRequest {
+  id                String    @id @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  typeCode          String    @map("type_code")
+  fromDate          DateTime  @map("from_date") @db.Date
+  toDate            DateTime  @map("to_date") @db.Date
+  /// FIRST | SECOND (half day on the first / last day)
+  fromHalf          String?   @map("from_half")
+  toHalf            String?   @map("to_half")
+  days              Decimal   @db.Decimal(6, 2)
+  /// working days of the request with the half flags: [{ date, amount }]
+  dayList           Json      @default("[]") @map("day_list")
+  status            String    @default("PENDING")
+  reason            String
+  documentFileId    String?   @map("document_file_id") @db.Uuid
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  decidedBy         String?   @map("decided_by") @db.Uuid
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment   String?   @map("decision_comment")
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, fromDate])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, userId, syncXid, id])
+  @@map("leave_requests")
 }

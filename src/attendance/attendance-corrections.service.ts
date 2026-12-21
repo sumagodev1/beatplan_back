@@ -394,7 +394,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     const day = dateToDay(c.date);
     const cls = (await this.ctx.classify(tx, day, [c.userId])).get(c.userId);
     const now = new Date();
-    let row = await tx.attendanceDay.findFirst({ where: { userId: c.userId, date: c.date } });
+    let row = await tx.attendanceDay.findFirst({ where: { userId: c.userId, date: c.date, deletedAt: null } });
     const patch: Prisma.AttendanceDayUpdateInput = {
       flags: { set: [...new Set([...(row?.flags ?? []), 'CORRECTED'])] },
     };
