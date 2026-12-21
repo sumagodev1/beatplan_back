@@ -73,7 +73,29 @@ export const PERM = {
   beatView: 'beat.record.view',
   beatManage: 'beat.record.manage',
   beatAssign: 'beat.assignment.manage',
-  planReassign: 'bpl.plan.reassign',
+  /** Transfer group "visits & plans" (Phase 8 rename of bpl.plan.reassign) */
+  planReassign: 'exception.record.action',
+  // Phase 8 (PHASE8_CONTRACT §7)
+  planView: 'plan.record.view',
+  planCreate: 'plan.record.create',
+  planEdit: 'plan.record.edit',
+  planSubmit: 'plan.record.submit',
+  planApprove: 'plan.record.approve',
+  planPublish: 'plan.record.publish',
+  planChangeRequest: 'plan.change.request',
+  planChangeApprove: 'plan.change.approve',
+  planTemplateManage: 'plan.template.manage',
+  targetView: 'target.record.view',
+  targetEdit: 'target.record.edit',
+  targetAllocate: 'target.record.allocate',
+  targetPublish: 'target.record.publish',
+  exceptionView: 'exception.record.view',
+  exceptionAction: 'exception.record.action',
+  replanManage: 'replan.record.manage',
+  issueView: 'issue.record.view',
+  issueCreate: 'issue.record.create',
+  issueRespond: 'issue.record.respond',
+  periodClose: 'period.record.close',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
@@ -92,6 +114,10 @@ export const GATE = {
   visitEdit: 'mobile.visit.edit',
   attendanceMark: 'mobile.attendance.mark',
   beats: 'mobile.beats',
+  plans: 'mobile.plans',
+  targets: 'mobile.targets',
+  issues: 'mobile.issues',
+  planChange: 'mobile.plan.change',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -136,6 +162,7 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   visits: GATE.visits,
   attendance: GATE.attendance,
   beats: GATE.beats,
+  plans: GATE.plans,
 };
 
 /**

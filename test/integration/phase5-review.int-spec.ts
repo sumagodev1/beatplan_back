@@ -714,6 +714,8 @@ describeDb('Phase 5 — review regressions', () => {
             ]) {
               await tx.$executeRawUnsafe(`DELETE FROM "${t}"`);
             }
+            // later-phase rows that point at nodes (Phase 7 holidays, Phase 8 plans / targets / week summaries) go too
+            await tx.$executeRawUnsafe('TRUNCATE week_summaries, target_allocations, targets, plans, holidays CASCADE');
             await tx.$executeRawUnsafe('UPDATE hierarchy_nodes SET parent_id = NULL');
             await tx.$executeRawUnsafe('DELETE FROM hierarchy_nodes');
             await tx.$executeRawUnsafe('DELETE FROM hierarchy_levels');

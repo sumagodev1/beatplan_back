@@ -80,7 +80,7 @@ describeDb('Phase 3 — organizations: onboarding wizard, lifecycle state machin
     expect(rows.roles.map((x) => x.key).sort()).toEqual(['FIELD_EMPLOYEE', 'MANAGER', 'ORG_ADMIN']);
     expect(rows.terms).toBeGreaterThan(0);
     expect(rows.masters).toBeGreaterThan(0);
-    expect(rows.workflows).toBe(6); // visit + the five Phase 6 default workflows
+    expect(rows.workflows).toBe(9); // visit + the five Phase 6 default workflows + plan + issue + target (Phase 8)
     expect(rows.history).toMatchObject([
       { fromStatus: null, toStatus: 'ACTIVE', action: 'create', actorType: 'PLATFORM_USER' },
     ]);

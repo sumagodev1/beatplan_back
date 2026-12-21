@@ -365,7 +365,7 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
     expect(dup.body.error.details.reason).toBe('CURRENT_SUBSCRIPTION_EXISTS');
 
     const other = await onboard();
-    for (const table of ['subscriptionPayment', 'renewalReminder', 'usageDaily', 'interimUserLevel'] as const) {
+    for (const table of ['subscriptionPayment', 'renewalReminder', 'usageDaily'] as const) {
       // Rows of `t` are invisible inside `other`'s RLS context.
       const n = await withTenantTx(app, other.id, (tx) =>
         (tx[table] as unknown as { count: (a: object) => Promise<number> }).count({ where: { tenantId: t.id } }),

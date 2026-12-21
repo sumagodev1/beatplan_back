@@ -48,6 +48,8 @@ function phase7Operations(): { method: string; path: string }[] {
   const out: { method: string; path: string }[] = [];
   for (const [p, item] of Object.entries((openapi as { paths: Record<string, Record<string, unknown>> }).paths)) {
     if (!PHASE7_PATH.test(p)) continue;
+    // display formats (dates / currency / time zone) are readable by every signed-in web user by design (§11.9)
+    if (p === '/api/v1/admin/org-settings/display') continue;
     for (const m of Object.keys(item)) {
       if (['get', 'post', 'put', 'patch', 'delete'].includes(m)) out.push({ method: m, path: p });
     }
@@ -777,7 +779,7 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const mods = (await get('/modules', ae).expect(200)).body.data;
     const bp = mods.modules.find((m: { key: string }) => m.key === 'beat_planning');
     expect(bp).toMatchObject({ inSubscription: true, enabled: true });
-    expect(bp.settings.sections).toEqual(['beat']);
+    expect(bp.settings.sections).toEqual(['beat', 'planning']);
     await send('patch', '/modules/beat_planning', { enabled: false, version: bp.version, reason: 'Pause beats' }, ae)
       .expect(200);
 

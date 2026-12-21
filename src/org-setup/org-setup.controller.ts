@@ -20,7 +20,7 @@ import {
   WeeklyOffsPutRequest,
 } from '../contracts/org-setup.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
+import { AuthenticatedOnly, RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { ACTIVE_SUBSCRIPTION } from '../saas/module-keys.js';
@@ -62,6 +62,18 @@ export class OrgSetupController {
   @ApiEnvelope('OrgSettings')
   updateSettings(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.s.updateSettings(auth, parseOrThrow(OrgSettingsUpdateRequest, body));
+  }
+
+  @Get('org-settings/display')
+  @AuthenticatedOnly()
+  @ApiOperation({
+    summary:
+      'Display formats of the organization for every signed-in web user (date / time format, time zone, currency, ' +
+      'locale, distance unit, week start) — no permission needed (§11.9, UI review M7)',
+  })
+  @ApiEnvelope('OrgDisplaySettings')
+  display(@Auth() auth: AuthContext) {
+    return this.s.displaySettings(auth);
   }
 
   @Get('org-settings/next-codes')

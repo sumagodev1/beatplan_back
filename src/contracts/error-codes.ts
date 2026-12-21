@@ -39,6 +39,14 @@ export const ERROR_CODES = [
   'DUPLICATE_SUSPECTED',
   /** Phase 7: the change touches open future visits / plan items (details.impact); repeat with confirmImpact: true */
   'IMPACT_CONFIRMATION_REQUIRED',
+  /**
+   * Phase 8 (409): something goes beyond its parent. Details by case (review L11):
+   * - target allocation: { key, code, remaining, parentValue, allocated, parentAllocationId, nodeId }
+   * - target value below what is allocated: { reason: 'BELOW_ALLOCATED', key, remaining, parentValue, allocated }
+   * - weekly plan over an approved monthly commitment (submit / change-request apply): { metricCode, nodeId,
+   *   parentValue, allocated (= planned visits of the month incl. this plan), remaining (negative when over) }
+   */
+  'EXCEEDS_PARENT',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -78,4 +86,5 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   PASSWORD_POLICY_FAILED: { status: 422, retryable: false },
   DUPLICATE_SUSPECTED: { status: 409, retryable: false },
   IMPACT_CONFIRMATION_REQUIRED: { status: 409, retryable: false },
+  EXCEEDS_PARENT: { status: 409, retryable: false },
 };

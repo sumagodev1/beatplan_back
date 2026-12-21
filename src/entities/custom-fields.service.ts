@@ -12,7 +12,7 @@ import { TenantConfigService } from '../tenants/tenant-config.service.js';
 
 export type CustomFieldTarget = (typeof CUSTOM_FIELD_TARGETS)[number];
 /** Targets whose create / update paths already validate custom_data (others: their phase wires the hook). */
-export const WIRED_TARGETS: ReadonlySet<CustomFieldTarget> = new Set(['customer', 'user']);
+export const WIRED_TARGETS: ReadonlySet<CustomFieldTarget> = new Set(['customer', 'user', 'plan']);
 
 /**
  * Custom fields of core objects (PHASE6_CONTRACT §2): one form schema per target, versioned append-only

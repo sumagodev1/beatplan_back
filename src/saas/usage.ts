@@ -6,7 +6,7 @@ import { LIMIT_KEYS } from './entitlements.js';
  * Hierarchy level source (BUILD_GUIDE Phase 3 "quotas per tree and level"). Since Phase 5 it reads the dynamic
  * hierarchy: a user is "at level N" when their primary assignment valid today (organization timezone) is on a live
  * node of the N-th live level (1 = top) of the tree; the "used depth" is the largest live level count of a tree (or the
- * deepest quota row, whichever is larger). interim_user_levels is read-only history (GAPS).
+ * deepest quota row, whichever is larger).
  */
 export interface HierarchyLevelSource {
   usersAtLevel(tx: Tx, treeKey: string, levelOrder: number): Promise<number>;

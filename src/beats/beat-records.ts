@@ -27,7 +27,15 @@ export function mergeWindows(periods: Window[]): Window[] {
   }
   return out;
 }
-export type MyBeat = { id: string; version: number; updatedAt: Date; deleted: boolean; record: Rec | null };
+export type MyBeat = {
+  id: string;
+  version: number;
+  updatedAt: Date;
+  /** commit-ordered sync position (bigint as text) */
+  syncXid: string;
+  deleted: boolean;
+  record: Rec | null;
+};
 
 /**
  * The beats of one employee as the phone sees them (PHASE7_CONTRACT §5 / §11.6): every beat they were ever assigned
@@ -38,12 +46,14 @@ export async function beatsOfUser(
   tx: Tx,
   userId: string,
   today: IsoDay,
-  page: { after?: { ts: Date; id: string } | null; upTo?: Date; take?: number; onDate?: IsoDay } = {},
+  page: { after?: { x: string; id: string } | null; committedOnly?: boolean; take?: number; onDate?: IsoDay } = {},
 ): Promise<MyBeat[]> {
   const after = page.after
-    ? Prisma.sql`AND (b.updated_at > ${page.after.ts} OR (b.updated_at = ${page.after.ts} AND b.id > ${page.after.id}::uuid))`
+    ? Prisma.sql`AND (b.sync_xid > ${page.after.x}::bigint OR (b.sync_xid = ${page.after.x}::bigint AND b.id > ${page.after.id}::uuid))`
     : Prisma.empty;
-  const upTo = page.upTo ? Prisma.sql`AND b.updated_at <= ${page.upTo}` : Prisma.empty;
+  const upTo = page.committedOnly
+    ? Prisma.sql`AND b.sync_xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint`
+    : Prisma.empty;
   const limit = page.take ? Prisma.sql`LIMIT ${page.take}` : Prisma.empty;
   const beats = await tx.$queryRaw<
     {
@@ -59,11 +69,12 @@ export async function beatsOfUser(
       active: boolean;
       version: number;
       updated_at: Date;
+      sync_xid: string;
       deleted_at: Date | null;
     }[]
   >`
     SELECT b.id::text, b.code, b.name, b.labels, b.territory_node_id::text, n.name AS territory_name, b.preferred_days,
-           b.frequency, b.priority, b.active, b.version, b.updated_at, b.deleted_at
+           b.frequency, b.priority, b.active, b.version, b.updated_at, b.sync_xid::text, b.deleted_at
       FROM beats b LEFT JOIN hierarchy_nodes n ON n.id = b.territory_node_id
      WHERE EXISTS (SELECT 1 FROM beat_assignments ba WHERE ba.beat_id = b.id
                      AND (ba.user_id = ${userId}::uuid
@@ -71,7 +82,7 @@ export async function beatsOfUser(
                           OR ba.team_id IN (SELECT r.team_id FROM team_membership_removals r
                                              WHERE r.user_id = ${userId}::uuid)))
        ${upTo} ${after}
-     ORDER BY b.updated_at ASC, b.id ASC ${limit}`;
+     ORDER BY b.sync_xid ASC, b.id ASC ${limit}`;
   if (!beats.length) return [];
   const ids = beats.map((b) => b.id);
   // Running assignments of the user: direct, or through a team membership that overlaps it.
@@ -126,7 +137,15 @@ export async function beatsOfUser(
   return beats.map((b) => {
     const windows = mergeWindows(periodsOf.get(b.id) ?? []);
     const deleted = !!b.deleted_at || !windows.length;
-    if (deleted) return { id: b.id, version: b.version, updatedAt: b.updated_at, deleted: true, record: null };
+    if (deleted)
+      return {
+        id: b.id,
+        version: b.version,
+        updatedAt: b.updated_at,
+        syncXid: b.sync_xid,
+        deleted: true,
+        record: null,
+      };
     const customers = custOf.get(b.id) ?? [];
     const assignment =
       windows.find((w) => w.effectiveFrom <= day && (w.effectiveTo === null || w.effectiveTo >= day)) ?? windows[0]!;
@@ -134,6 +153,7 @@ export async function beatsOfUser(
       id: b.id,
       version: b.version,
       updatedAt: b.updated_at,
+      syncXid: b.sync_xid,
       deleted: false,
       record: {
         id: b.id,
@@ -171,21 +191,34 @@ export function customerActiveSql(alias: Prisma.Sql): Prisma.Sql {
 }
 
 /**
- * SQL predicate "customer `customerCol` is on a live, active beat assigned to `userId` (directly, or through a team they
- * belong to) on `day`" — cancelled sentinel rows never count (review M11).
+ * SQL "beat `beatCol` is assigned to the user on `day`" — directly or through a team membership running that day
+ * (cancelled windows, effective_to = effective_from − 1, never count). One rule for generation, checks and candidates.
  */
-export function onUsersBeatSql(customerCol: Prisma.Sql, userId: string, day: IsoDay): Prisma.Sql {
+export function userOnBeatSql(beatCol: Prisma.Sql, userId: string | Prisma.Sql, day: IsoDay | Prisma.Sql): Prisma.Sql {
+  const d = typeof day === 'string' ? Prisma.sql`${day}::date` : day;
+  const u = typeof userId === 'string' ? Prisma.sql`${userId}::uuid` : userId;
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM beat_assignments ba
+     WHERE ba.beat_id = ${beatCol}
+       AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1
+       AND ba.effective_from <= ${d} AND (ba.effective_to IS NULL OR ba.effective_to >= ${d})
+       AND (ba.user_id = ${u}
+            OR (ba.kind = 'TEAM' AND EXISTS (
+                  SELECT 1 FROM team_memberships tm
+                   WHERE tm.team_id = ba.team_id AND tm.user_id = ${u}
+                     AND tm.effective_to IS DISTINCT FROM tm.effective_from - 1
+                     AND tm.effective_from <= ${d}
+                     AND (tm.effective_to IS NULL OR tm.effective_to >= ${d})))))`;
+}
+
+/** SQL "customer `customerCol` is on one of the user's active beats on `day`". */
+export function onUsersBeatSql(
+  customerCol: Prisma.Sql,
+  userId: string | Prisma.Sql,
+  day: IsoDay | Prisma.Sql,
+): Prisma.Sql {
   return Prisma.sql`EXISTS (
     SELECT 1 FROM beat_customers bc
       JOIN beats b ON b.id = bc.beat_id AND b.deleted_at IS NULL AND b.active
-      JOIN beat_assignments ba ON ba.beat_id = bc.beat_id
-     WHERE bc.customer_id = ${customerCol}
-       AND ba.effective_to IS DISTINCT FROM ba.effective_from - 1
-       AND ba.effective_from <= ${day}::date AND (ba.effective_to IS NULL OR ba.effective_to >= ${day}::date)
-       AND (ba.user_id = ${userId}::uuid
-            OR (ba.kind = 'TEAM' AND EXISTS (
-                  SELECT 1 FROM team_memberships tm
-                   WHERE tm.team_id = ba.team_id AND tm.user_id = ${userId}::uuid
-                     AND tm.effective_from <= ${day}::date
-                     AND (tm.effective_to IS NULL OR tm.effective_to >= ${day}::date)))))`;
+     WHERE bc.customer_id = ${customerCol} AND ${userOnBeatSql(Prisma.sql`bc.beat_id`, userId, day)})`;
 }

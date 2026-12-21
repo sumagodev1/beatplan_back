@@ -108,22 +108,22 @@ model TenantTemplate {
 
 /// Catalogue of entitlement keys (data): MODULE (enable/disable), LIMIT (numeric), FEATURE (flag).
 model FeatureCatalogue {
-  key         String   @id
-  kind        String
-  category    String
-  labels      Json
-  description String?
-  unit        String?
-  sortOrder   Int      @default(0) @map("sort_order")
-  isActive    Boolean  @default(true) @map("is_active")
+  key            String   @id
+  kind           String
+  category       String
+  labels         Json
+  description    String?
+  unit           String?
+  sortOrder      Int      @default(0) @map("sort_order")
+  isActive       Boolean  @default(true) @map("is_active")
   /// MODULE only: stored-record metric that tells whether the module holds data (visits | attendance | customers);
   /// used by the downgrade preflight. Data, not code (C-L6).
-  usageMetric String?  @map("usage_metric")
+  usageMetric    String?  @map("usage_metric")
   /// MODULE only: policy sections (policy_fields.section) that are this module's settings on the organization's
   /// module settings screen (OA-25). Data, not code.
   policySections String[] @default([]) @map("policy_sections")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("feature_catalogue")
 }
@@ -1055,6 +1055,9 @@ model MasterValue {
 
   list MasterList @relation(fields: [tenantId, listId], references: [tenantId, id])
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, listId, code])
   @@unique([tenantId, id])
   @@index([tenantId, updatedAt, id])
@@ -1071,6 +1074,9 @@ model TenantTerminology {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, key])
   @@index([tenantId, updatedAt, id])
@@ -1113,19 +1119,19 @@ model WorkflowDefinition {
 // ───────────────────────────── Field data used by mobile sync (RLS) ─────────────────────────────
 
 model Customer {
-  id             String    @id @db.Uuid
-  tenantId       String    @map("tenant_id") @db.Uuid
-  code           String?
-  name           String
-  phone          String?
+  id                 String    @id @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  code               String?
+  name               String
+  phone              String?
   /// master code from list customer_category
-  category       String?
-  address        String?
-  lat            Float?
-  lng            Float?
-  assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  category           String?
+  address            String?
+  lat                Float?
+  lng                Float?
+  assignedUserId     String?   @map("assigned_user_id") @db.Uuid
   /// Organization custom fields (custom_field_schemas target `customer`, Phase 6)
-  customData     Json      @default("{}") @map("custom_data")
+  customData         Json      @default("{}") @map("custom_data")
   // ── Phase 7 (PHASE7_CONTRACT §4 / §11.5); every code is a master value ──
   /// master customer_type
   type               String?   @map("customer_type")
@@ -1160,14 +1166,17 @@ model Customer {
   taxIdNorm          String?   @map("tax_id_norm")
   /// WEB | MOBILE | IMPORT | SYSTEM
   source             String?
-  version        Int       @default(1)
-  createdBy      String?   @map("created_by") @db.Uuid
-  updatedBy      String?   @map("updated_by") @db.Uuid
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
+  version            Int       @default(1)
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   visits Visit[]
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
   @@unique([tenantId, code])
@@ -1255,30 +1264,30 @@ model CustomerNote {
 }
 
 model DuplicateCandidate {
-  id                 String    @id @default(uuid()) @db.Uuid
-  tenantId           String    @map("tenant_id") @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
   /// The customer created / changed despite the warning
-  customerId         String    @map("customer_id") @db.Uuid
+  customerId       String    @map("customer_id") @db.Uuid
   /// The existing customer it resembles
-  candidateId        String    @map("candidate_id") @db.Uuid
-  score              Float?
-  distanceM          Float?    @map("distance_m")
-  matchedOn          String[]  @map("matched_on")
+  candidateId      String    @map("candidate_id") @db.Uuid
+  score            Float?
+  distanceM        Float?    @map("distance_m")
+  matchedOn        String[]  @map("matched_on")
   /// master duplicate_override_reason
-  overrideReason     String?   @map("override_reason")
-  remark             String?
-  source             String
+  overrideReason   String?   @map("override_reason")
+  remark           String?
+  source           String
   /// OPEN | NOT_DUPLICATE | RESOLVED
-  status             String    @default("OPEN")
+  status           String    @default("OPEN")
   /// NOT_DUPLICATE | DEACTIVATE
-  resolution         String?
-  deactivatedId      String?   @map("deactivated_id") @db.Uuid
-  resolutionReason   String?   @map("resolution_reason")
-  resolvedBy         String?   @map("resolved_by") @db.Uuid
-  resolvedAt         DateTime? @map("resolved_at") @db.Timestamptz(3)
-  createdBy          String?   @map("created_by") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  resolution       String?
+  deactivatedId    String?   @map("deactivated_id") @db.Uuid
+  resolutionReason String?   @map("resolution_reason")
+  resolvedBy       String?   @map("resolved_by") @db.Uuid
+  resolvedAt       DateTime? @map("resolved_at") @db.Timestamptz(3)
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@unique([tenantId, customerId, candidateId])
@@ -1317,6 +1326,9 @@ model Visit {
 
   customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id])
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, id])
   @@index([tenantId, userId, updatedAt, id])
   @@index([tenantId, userId, plannedDate])
@@ -1340,6 +1352,9 @@ model AttendanceDay {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
   @@unique([tenantId, userId, date])
@@ -1460,20 +1475,6 @@ model PlatformJobRun {
 
   @@index([jobKey, startedAt])
   @@map("platform_job_runs")
-}
-
-/// TEMPORARY hierarchy level of a user (until Phase 5 node-user assignments): used for per-level user quotas. RLS.
-model InterimUserLevel {
-  id         String   @id @default(uuid()) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  userId     String   @map("user_id") @db.Uuid
-  treeKey    String   @map("tree_key")
-  levelOrder Int      @map("level_order")
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-
-  @@unique([tenantId, userId, treeKey])
-  @@index([tenantId, treeKey, levelOrder])
-  @@map("interim_user_levels")
 }
 
 /// Daily usage per organization (usage-metering job; C.2 #6 billable active users). RLS + platform_access.
@@ -2495,16 +2496,16 @@ model Shift {
 
 /// Weekly offs of a calendar: ISO weekday + optional weeks of the month (empty = every week; [2,4] = 2nd and 4th).
 model WeeklyOff {
-  id         String   @id @default(uuid()) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  calendarId String   @map("calendar_id") @db.Uuid
-  weekday    Int
-  weeks      Int[]    @default([])
-  halfDay    Boolean  @default(false) @map("half_day")
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  calendarId    String    @map("calendar_id") @db.Uuid
+  weekday       Int
+  weeks         Int[]     @default([])
+  halfDay       Boolean   @default(false) @map("half_day")
   /// Review M13: a weekly-off set is effective-dated — a change applies from its day on, past days keep their answer
   effectiveFrom DateTime  @default(dbgenerated("'1900-01-01'::date")) @map("effective_from") @db.Date
   effectiveTo   DateTime? @map("effective_to") @db.Date
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, calendarId, weekday, effectiveFrom])
   @@map("weekly_offs")
@@ -2852,6 +2853,9 @@ model Beat {
   updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
 
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
   @@unique([tenantId, id])
   @@index([tenantId, territoryNodeId])
   @@index([tenantId, updatedAt, id])
@@ -2912,4 +2916,579 @@ model BeatHistory {
   @@unique([tenantId, id])
   @@index([tenantId, beatId, createdAt])
   @@map("beat_history")
+}
+
+// ───────────────────────────── Phase 8: planning, targets, exceptions ─────────────────────────────
+
+/// Planning periods (PHASE8_CONTRACT §1): MONTH → WEEK → DAY per organization (organization day / week start).
+model PlanningPeriod {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  /// MONTH | WEEK | DAY (technical granularity)
+  kind      String
+  startDate DateTime  @map("start_date") @db.Date
+  endDate   DateTime  @map("end_date") @db.Date
+  parentId  String?   @map("parent_id") @db.Uuid
+  /// OPEN | CLOSED (technical lifecycle)
+  status    String    @default("OPEN")
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
+  closedBy  String?   @map("closed_by") @db.Uuid
+  /// Frozen week-closure summary (§6)
+  summary   Json?
+  version   Int       @default(1)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, kind, startDate])
+  @@index([tenantId, kind, endDate])
+  @@map("planning_periods")
+}
+
+/// Monthly / weekly / daily plans (G.7). Status = state of the published `plan` workflow.
+model Plan {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  /// MONTH | WEEK | DAY (= the period kind)
+  kind              String
+  /// Reporting-tree node of a node plan (monthly commitments); null for an employee plan
+  nodeId            String?   @map("node_id") @db.Uuid
+  ownerUserId       String?   @map("owner_user_id") @db.Uuid
+  /// Weekly plan a daily plan was generated from
+  parentPlanId      String?   @map("parent_plan_id") @db.Uuid
+  title             String    @default("")
+  status            String
+  workflowVersion   Int       @map("workflow_version")
+  version           Int       @default(1)
+  lockedAt          DateTime? @map("locked_at") @db.Timestamptz(3)
+  lockedReason      String?   @map("locked_reason")
+  notes             String?
+  customData        Json      @default("{}") @map("custom_data")
+  submittedBy       String?   @map("submitted_by") @db.Uuid
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(3)
+  approvedBy        String?   @map("approved_by") @db.Uuid
+  approvedAt        DateTime? @map("approved_at") @db.Timestamptz(3)
+  publishedBy       String?   @map("published_by") @db.Uuid
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt  @default(0) @map("sync_xid")
+  /// Not deleted and not in a CANCELLED-category state (trigger; one live DAY plan per owner and day)
+  live    Boolean @default(true)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, periodId])
+  @@index([tenantId, ownerUserId, updatedAt, id])
+  @@index([tenantId, nodeId])
+  @@map("plans")
+}
+
+/// Append-only snapshot of a plan per change of state / content (submit, approve, change request, …).
+model PlanVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  planId      String   @map("plan_id") @db.Uuid
+  version     Int
+  action      String
+  status      String
+  snapshot    Json
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId, createdAt])
+  @@map("plan_versions")
+}
+
+/// Plan items: visits (customer, day, sequence), monthly commitments (metric + value) and activities.
+model PlanItem {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  planId          String    @map("plan_id") @db.Uuid
+  /// VISIT | COMMITMENT | ACTIVITY
+  itemType        String    @default("VISIT") @map("item_type")
+  /// Employee who does the work (the plan owner for employee plans)
+  userId          String?   @map("user_id") @db.Uuid
+  customerId      String?   @map("customer_id") @db.Uuid
+  beatId          String?   @map("beat_id") @db.Uuid
+  date            DateTime? @db.Date
+  endDate         DateTime? @map("end_date") @db.Date
+  sequence        Int?
+  timeFrom        String?   @map("time_from")
+  timeTo          String?   @map("time_to")
+  /// master visit_purpose
+  purpose         String?
+  /// master priority
+  priority        String?
+  expectedOutcome String?   @map("expected_outcome")
+  taskRef         String?   @map("task_ref")
+  targetRef       String?   @map("target_ref") @db.Uuid
+  /// COMMITMENT: master target_type + value
+  metricCode      String?   @map("metric_code")
+  value           Decimal?  @db.Decimal(18, 2)
+  title           String?
+  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY
+  source          String    @default("MANUAL")
+  originItemId    String?   @map("origin_item_id") @db.Uuid
+  /// Weekly item a daily item was copied from
+  sourceItemId    String?   @map("source_item_id") @db.Uuid
+  /// PLANNED | EXECUTED | MISSED | PENDING | CARRIED_FORWARD | REASSIGNED | RESCHEDULED | CANCELLED
+  state           String    @default("PLANNED")
+  visitId         String?   @map("visit_id") @db.Uuid
+  version         Int       @default(1)
+  createdBy       String?   @map("created_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
+  syncXid BigInt @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId, date, sequence])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, visitId])
+  @@index([tenantId, originItemId])
+  @@index([tenantId, sourceItemId])
+  @@map("plan_items")
+}
+
+/// Change of a locked (approved / published / past lock time) plan: diff + reason → approval → new plan version.
+model PlanChangeRequest {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  planId            String    @map("plan_id") @db.Uuid
+  /// PENDING | APPROVED | REJECTED | CANCELLED (APPROVED = applied)
+  status            String    @default("PENDING")
+  diff              Json
+  reason            String
+  requestedBy       String    @map("requested_by") @db.Uuid
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  decidedBy         String?   @map("decided_by") @db.Uuid
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment   String?   @map("decision_comment")
+  appliedVersion    Int?      @map("applied_version")
+  planVersion       Int       @map("plan_version")
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, planId])
+  @@index([tenantId, status, createdAt])
+  @@map("plan_change_requests")
+}
+
+/// Reusable weekly patterns (plan builder "save as template" / "apply template"): items by weekday.
+model PlanTemplate {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  name        String
+  labels      Json      @default("{}")
+  /// WEEK (technical; daily / monthly templates later)
+  kind        String    @default("WEEK")
+  /// Owner the template was made for (null = shared in the creator's scope)
+  ownerUserId String?   @map("owner_user_id") @db.Uuid
+  /// [{ weekday 1–7, customerId, sequence?, purposeCode?, priorityCode?, timeFrom?, timeTo?, expectedOutcome? }]
+  items       Json      @default("[]")
+  version     Int       @default(1)
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId])
+  @@map("plan_templates")
+}
+
+/// Recurring visits (weekly pattern, every N weeks, a day of the month) added by weekly generation (source RECURRENCE).
+model PlanRecurrence {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  ownerUserId   String    @map("owner_user_id") @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  /// WEEKLY | EVERY_N_WEEKS | MONTHLY_DAY (technical pattern kinds)
+  pattern       String
+  /// ISO weekday 1–7 (WEEKLY / EVERY_N_WEEKS)
+  weekday       Int?
+  intervalWeeks Int?      @map("interval_weeks")
+  dayOfMonth    Int?      @map("day_of_month")
+  startDate     DateTime  @map("start_date") @db.Date
+  endDate       DateTime? @map("end_date") @db.Date
+  purpose       String?
+  priority      String?
+  timeFrom      String?   @map("time_from")
+  timeTo        String?   @map("time_to")
+  active        Boolean   @default(true)
+  version       Int       @default(1)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId])
+  @@map("plan_recurrences")
+}
+
+/// Target of a reporting-tree node for one target type (master target_type) and period (MONTH / WEEK), cascaded down
+/// the tree by target_allocations (PHASE8_CONTRACT §4 / §11.3).
+model Target {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  periodId          String    @map("period_id") @db.Uuid
+  nodeId            String    @map("node_id") @db.Uuid
+  /// master target_type code
+  typeCode          String    @map("type_code")
+  value             Decimal   @db.Decimal(18, 2)
+  /// State of the published `target` workflow (seed: DRAFT | PENDING_APPROVAL | PUBLISHED)
+  status            String    @default("DRAFT")
+  notes             String?
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  publishedBy       String?   @map("published_by") @db.Uuid
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// Version of the published `target` workflow the status belongs to
+  workflowVersion Int @default(1) @map("workflow_version")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, periodId])
+  @@map("targets")
+}
+
+/// One share of a target: to a child node of the parent's node, or to a person placed at the parent's node.
+model TargetAllocation {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  targetId           String    @map("target_id") @db.Uuid
+  /// null = allocated from the target itself
+  parentAllocationId String?   @map("parent_allocation_id") @db.Uuid
+  nodeId             String?   @map("node_id") @db.Uuid
+  userId             String?   @map("user_id") @db.Uuid
+  value              Decimal   @db.Decimal(18, 2)
+  version            Int       @default(1)
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, targetId])
+  @@index([tenantId, userId])
+  @@map("target_allocations")
+}
+
+/// Append-only history of targets and allocations (values before / after, who, why).
+model TargetHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  targetId     String   @map("target_id") @db.Uuid
+  allocationId String?  @map("allocation_id") @db.Uuid
+  action       String
+  before       Json?
+  after        Json?
+  reason       String?
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, targetId, createdAt])
+  @@map("target_history")
+}
+
+/// Organization KPI definitions (BUILD_GUIDE I.7.1 catalogue as seed; edited in Phase 11).
+model KpiDefinition {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  code        String
+  labels      Json     @default("{}")
+  /// CURRENCY | COUNT | PERCENT | DURATION | DISTANCE
+  unit        String
+  /// SUM | AVG | RATIO
+  aggregation String
+  /// { source, field?, numerator?, denominator?, phase? } — how the value is computed
+  definition  Json     @default("{}")
+  active      Boolean  @default(true)
+  version     Int      @default(1)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@map("kpi_definitions")
+}
+
+/// Append-only versions of a KPI definition.
+model KpiVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  kpiId       String   @map("kpi_id") @db.Uuid
+  version     Int
+  definition  Json
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, kpiId, version])
+  @@map("kpi_versions")
+}
+
+/// Computed KPI values per period and subject (node subtree or person); recomputed idempotently.
+model KpiSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  periodId       String   @map("period_id") @db.Uuid
+  /// NODE | USER
+  subjectKind    String   @map("subject_kind")
+  subjectId      String   @map("subject_id") @db.Uuid
+  kpiCode        String   @map("kpi_code")
+  targetValue    Decimal? @map("target_value") @db.Decimal(18, 2)
+  plannedValue   Decimal? @map("planned_value") @db.Decimal(18, 2)
+  actualValue    Decimal? @map("actual_value") @db.Decimal(18, 2)
+  gap            Decimal? @db.Decimal(18, 2)
+  achievementPct Decimal? @map("achievement_pct") @db.Decimal(9, 2)
+  computedAt     DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  /// Written by the week closure: never rewritten afterwards
+  frozen Boolean @default(false)
+
+  @@unique([tenantId, periodId, subjectKind, subjectId, kpiCode])
+  @@map("kpi_snapshots")
+}
+
+/// Planning exceptions (PHASE8_CONTRACT §5 / §11.4): missed / pending visits, absences, present without visits.
+model ExceptionEvent {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  /// MISSED | PENDING | ABSENCE | PRESENT_NO_VISIT
+  kind              String
+  userId            String    @map("user_id") @db.Uuid
+  customerId        String?   @map("customer_id") @db.Uuid
+  visitId           String?   @map("visit_id") @db.Uuid
+  planItemId        String?   @map("plan_item_id") @db.Uuid
+  date              DateTime  @db.Date
+  /// master missed_reason code
+  reasonCode        String?   @map("reason_code")
+  remark            String?
+  /// OPEN | ACTIONED | CLOSED
+  status            String    @default("OPEN")
+  /// manager responsible (back traversal on the reporting tree; moves up on escalation)
+  ownerUserId       String?   @map("owner_user_id") @db.Uuid
+  escalationLevel   Int       @default(0) @map("escalation_level")
+  /// SYNC | JOB | USER | SYSTEM
+  source            String
+  replanningEventId String?   @map("replanning_event_id") @db.Uuid
+  /// action waiting for approval (carry-forward on the approval engine)
+  pendingAction     Json?     @map("pending_action")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  actionedAt        DateTime? @map("actioned_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, date])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, ownerUserId, status])
+  @@map("exception_events")
+}
+
+/// Append-only actions on an exception (reschedule, reassign, carry forward, cancel, escalate, close).
+model ExceptionAction {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  exceptionId   String    @map("exception_id") @db.Uuid
+  action        String
+  params        Json      @default("{}")
+  newPlanItemId String?   @map("new_plan_item_id") @db.Uuid
+  newVisitId    String?   @map("new_visit_id") @db.Uuid
+  newUserId     String?   @map("new_user_id") @db.Uuid
+  newDate       DateTime? @map("new_date") @db.Date
+  reason        String?
+  remark        String?
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, exceptionId, createdAt])
+  @@map("exception_actions")
+}
+
+/// Append-only carry-forward history: one row per move of planned work (original → new day / employee).
+model CarryForwardRecord {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  /// first item of the chain (the original planned visit)
+  originItemId     String   @map("origin_item_id") @db.Uuid
+  fromItemId       String   @map("from_item_id") @db.Uuid
+  /// item the work moved to (null while it waits as input of a week without a plan)
+  toItemId         String?  @map("to_item_id") @db.Uuid
+  exceptionId      String?  @map("exception_id") @db.Uuid
+  /// RESCHEDULE | REASSIGN | CARRY_FORWARD
+  decision         String
+  customerId       String?  @map("customer_id") @db.Uuid
+  originalUserId   String   @map("original_user_id") @db.Uuid
+  originalDate     DateTime @map("original_date") @db.Date
+  originalPeriodId String?  @map("original_period_id") @db.Uuid
+  newUserId        String   @map("new_user_id") @db.Uuid
+  newDate          DateTime @map("new_date") @db.Date
+  newPeriodId      String?  @map("new_period_id") @db.Uuid
+  reasonCode       String?  @map("reason_code")
+  remark           String?
+  chainCount       Int      @map("chain_count")
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, originItemId, createdAt])
+  @@index([tenantId, newUserId, newDate])
+  @@map("carry_forward_records")
+}
+
+/// Absence replanning (PHASE8_CONTRACT §5.4): an employee unavailable for a date range → affected planned work.
+model ReplanningEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  fromDate      DateTime  @map("from_date") @db.Date
+  toDate        DateTime  @map("to_date") @db.Date
+  /// MANUAL (manager marks absent) | LEAVE (Phase 9) | NO_CHECK_IN (Phase 9)
+  trigger       String    @default("MANUAL")
+  reason        String?
+  remark        String?
+  /// OPEN | DONE | CANCELLED
+  status        String    @default("OPEN")
+  ownerUserId   String?   @map("owner_user_id") @db.Uuid
+  affectedCount Int       @default(0) @map("affected_count")
+  version       Int       @default(1)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  closedAt      DateTime? @map("closed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, fromDate])
+  @@index([tenantId, status, fromDate])
+  @@map("replanning_events")
+}
+
+/// Coordination issues (PHASE8_CONTRACT §5.5): raised by anyone, routed along the reporting line, workflow `issue`.
+model Issue {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  /// master issue_type
+  typeCode        String?   @map("type_code")
+  title           String
+  description     String?
+  status          String
+  workflowVersion Int       @map("workflow_version")
+  raisedByUserId  String?   @map("raised_by_user_id") @db.Uuid
+  ownerUserId     String?   @map("owner_user_id") @db.Uuid
+  customerId      String?   @map("customer_id") @db.Uuid
+  visitId         String?   @map("visit_id") @db.Uuid
+  exceptionId     String?   @map("exception_id") @db.Uuid
+  escalationLevel Int       @default(0) @map("escalation_level")
+  slaDueAt        DateTime? @map("sla_due_at") @db.Timestamptz(3)
+  remindedAt      DateTime? @map("reminded_at") @db.Timestamptz(3)
+  resolvedAt      DateTime? @map("resolved_at") @db.Timestamptz(3)
+  commentCount    Int       @default(0) @map("comment_count")
+  version         Int       @default(1)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ownerUserId, status])
+  @@index([tenantId, raisedByUserId, createdAt])
+  @@index([tenantId, status, slaDueAt])
+  @@map("issues")
+}
+
+/// Append-only issue thread: comments, state changes, escalations, re-routing.
+model IssueComment {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  issueId      String   @map("issue_id") @db.Uuid
+  /// COMMENT | TRANSITION | ESCALATION | ROUTED | REMINDER
+  kind         String   @default("COMMENT")
+  authorUserId String?  @map("author_user_id") @db.Uuid
+  body         String
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, issueId, createdAt])
+  @@map("issue_comments")
+}
+
+/// Week closure run (PHASE8_CONTRACT §6 / §11.6): one per WEEK period.
+model WeekClosure {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  periodId       String    @map("period_id") @db.Uuid
+  /// RUNNING | DONE
+  status         String
+  /// null = the planning.maintenance job
+  closedBy       String?   @map("closed_by") @db.Uuid
+  startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
+  durationMs     Int?      @map("duration_ms")
+  employees      Int       @default(0)
+  pendingFlagged Int       @default(0) @map("pending_flagged")
+  carriedForward Int       @default(0) @map("carried_forward")
+  plansCompleted Int       @default(0) @map("plans_completed")
+  totals         Json      @default("{}")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, periodId])
+  @@map("week_closures")
+}
+
+/// Frozen per-employee week summary (append-only).
+model WeekSummary {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  closureId        String   @map("closure_id") @db.Uuid
+  periodId         String   @map("period_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  /// primary reporting node during the week
+  nodeId           String?  @map("node_id") @db.Uuid
+  planned          Int      @default(0)
+  completed        Int      @default(0)
+  missed           Int      @default(0)
+  pending          Int      @default(0)
+  carriedForward   Int      @default(0) @map("carried_forward")
+  rescheduled      Int      @default(0)
+  reassigned       Int      @default(0)
+  cancelled        Int      @default(0)
+  unplanned        Int      @default(0)
+  productive       Int      @default(0)
+  sales            Decimal  @default(0) @db.Decimal(18, 2)
+  collection       Decimal  @default(0) @db.Decimal(18, 2)
+  customers        Int      @default(0)
+  customersVisited Int      @default(0) @map("customers_visited")
+  coveragePct      Decimal? @map("coverage_pct") @db.Decimal(9, 2)
+  productivePct    Decimal? @map("productive_pct") @db.Decimal(9, 2)
+  adherencePct     Decimal? @map("adherence_pct") @db.Decimal(9, 2)
+  target           Decimal? @db.Decimal(18, 2)
+  achievementPct   Decimal? @map("achievement_pct") @db.Decimal(9, 2)
+  gap              Decimal? @db.Decimal(18, 2)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, periodId, userId])
+  @@index([tenantId, closureId])
+  @@index([tenantId, periodId, nodeId])
+  @@map("week_summaries")
 }

@@ -4,6 +4,15 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 
+/**
+ * `sync_xid` columns (commit-ordered sync, review H6) are BigInt in Prisma rows; a row that reaches JSON (audit, outbox,
+ * snapshots, responses) serialises them as decimal strings instead of throwing.
+ */
+const bigintProto = BigInt.prototype as unknown as { toJSON?: () => string };
+bigintProto.toJSON ??= function (this: bigint) {
+  return this.toString();
+};
+
 export type Tx = Prisma.TransactionClient;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -23,9 +32,32 @@ export function createPrismaClient(databaseUrl: string): PrismaClient {
 @Injectable()
 export class PrismaService implements OnModuleDestroy {
   readonly client: PrismaClient;
+  private readonly url: string;
 
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
     this.client = createPrismaClient(config.DATABASE_URL);
+    this.url = config.DATABASE_URL;
+  }
+
+  /**
+   * Runs `fn` while holding a SESSION advisory lock on a dedicated connection (no transaction stays open while `fn`
+   * works in its own short transactions — review M7). Returns `{ locked: false }` when someone else holds it.
+   */
+  async withSessionLock<T>(key: string, fn: () => Promise<T>): Promise<{ locked: true; value: T } | { locked: false }> {
+    const { Client } = await import('pg');
+    const conn = new Client({ connectionString: this.url });
+    await conn.connect();
+    try {
+      const r = await conn.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [key]);
+      if (!r.rows[0]?.ok) return { locked: false };
+      try {
+        return { locked: true, value: await fn() };
+      } finally {
+        await conn.query('SELECT pg_advisory_unlock(hashtext($1))', [key]).catch(() => undefined);
+      }
+    } finally {
+      await conn.end().catch(() => undefined);
+    }
   }
 
   /**

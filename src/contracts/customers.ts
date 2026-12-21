@@ -151,6 +151,8 @@ export const CustomersQuery = z.object({
   /** Alias of search */
   q: z.string().trim().max(100).optional(),
   status: z.string().max(64).optional(),
+  /** true = only statuses whose customer_status master value has metadata.active = true (Phase 8 builder); false = the others */
+  active: Bool.optional(),
   /** Workflow state code, or NONE (verification not required) */
   verificationStatus: z.string().max(64).optional(),
   type: z.string().max(64).optional(),

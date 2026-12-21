@@ -30,6 +30,7 @@ import { PlatformGuard } from './platform/platform.guard.js';
 import { PlatformModule } from './platform/platform.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { VisitEventsModule } from './sync/visit-events.js';
 import { TenantsModule } from './tenants/tenants.module.js';
 import { SaasCoreModule } from './saas/saas-core.module.js';
 import { BillingModule } from './saas/billing.module.js';
@@ -47,6 +48,7 @@ import { PeopleModule } from './people/people.module.js';
 import { GeoModule } from './geo/geo.module.js';
 import { CustomersModule } from './customers/customers.module.js';
 import { BeatsModule } from './beats/beats.module.js';
+import { PlanningModule } from './planning/planning.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -69,6 +71,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     GeoModule,
     CustomersModule,
     BeatsModule,
+    PlanningModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {
@@ -130,6 +133,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     AdminModule,
     PlatformModule,
     MobileModule,
+    VisitEventsModule,
     SyncModule,
     TenantsModule,
     BillingModule,

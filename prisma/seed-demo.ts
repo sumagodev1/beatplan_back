@@ -20,7 +20,9 @@ import {
 import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
+import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
+import { seedDemoPlanning } from './seed-demo-planning.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
 import { areaKm2, bboxOf } from '../src/geo/geo.js';
@@ -389,6 +391,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
 
   // Phase 7: settings row + the default calendar (GENERAL shift, Sunday off) — the STANDARD bundle defaults.
   await applyOrgSetup(prisma, tenantId, undefined);
+  // Phase 8: default approval rules of plans / plan changes
+  await applyPlanningDefaults(prisma, tenantId);
   await seedPeople(prisma, tenantId, k, userIds, nodeIds.TERRITORY ?? {});
   await seedBoundaries(prisma, tenantId, k);
 
@@ -1037,5 +1041,7 @@ export async function seedDemo(prisma: PrismaClient) {
     beatId: seedUuid(`${DEMO.orgCode}:beat:NSK-B3`),
     teamCode: 'NSK-FIELD-1',
   });
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 } };
+  // Phase 8: month targets down the tree, Rahul's weekly + daily plans, a carry-forward chain, open exceptions
+  const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning };
 }

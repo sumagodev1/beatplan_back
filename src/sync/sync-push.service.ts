@@ -537,6 +537,14 @@ export class SyncPushService {
       }
       await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
       await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
+      // Phase 8: a missed reason whose master metadata says remarkRequired (seed: OTHER) needs a remark.
+      if (p.missedReason && store.masterMetadata) {
+        const meta = await store.masterMetadata('missed_reason', p.missedReason);
+        if (meta?.remarkRequired === true && !(p.notes ?? p.comment)?.trim())
+          throw reject('VALIDATION_FAILED', 'Add a remark for this reason', {
+            issues: [{ path: 'payload.notes', code: 'REMARK_REQUIRED', params: { reason: p.missedReason } }],
+          });
+      }
       // Phase 7 engine rules on the visit workflow: transition permissions, guard, gps / comment evidence.
       if (t.permissions?.length && actor.authz && !t.permissions.some((k) => actor.authz!.permissions.has(k)))
         throw reject('FORBIDDEN', 'You may not run this action', {
@@ -596,6 +604,7 @@ export class SyncPushService {
       const after =
         (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
         (await this.lostRace(() => store.getVisit(op.entityId)));
+      await store.visitTransitioned?.(before, after, category);
       await this.record(store, op, `visit.${op.action}`, before, after);
       return after;
     }

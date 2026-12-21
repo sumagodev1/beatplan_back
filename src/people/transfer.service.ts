@@ -871,9 +871,22 @@ export const VISITS_GROUP: DependentGroupDef = {
   apply: async (tx, ctx, userId, _mode, toUserId, from) => {
     const open = await openVisitStates(tx);
     if (!open.length) return 0;
-    return tx.$executeRaw`UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
-                    WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
-                      AND planned_date >= ${dayToDate(from)}`;
+    // review M12: plan items stay in step with their moved visits — the work now belongs to the new person, so the
+    // old person's planned items (weekly + daily copies) of those visits end as REASSIGNED (history kept)
+    const [r] = await tx.$queryRaw<{ n: number }[]>`
+      WITH moved AS (
+        UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
+         WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
+           AND planned_date >= ${dayToDate(from)}
+        RETURNING id),
+      items AS (
+        UPDATE plan_items i SET state = 'REASSIGNED', version = i.version + 1, updated_at = now()
+         WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
+           AND (i.visit_id IN (SELECT id FROM moved)
+                OR i.id IN (SELECT d.source_item_id FROM plan_items d WHERE d.visit_id IN (SELECT id FROM moved)))
+        RETURNING i.id)
+      SELECT (SELECT count(*) FROM moved)::int AS n, (SELECT count(*) FROM items)::int AS i`;
+    return r?.n ?? 0;
   },
 };
 

@@ -645,10 +645,6 @@ describeDb('Phase 5 security regression (auditor attack suite)', () => {
           ['DELETE FROM node_user_assignments WHERE tenant_id = $1 AND $2::text IS NOT NULL', 'assignments delete'],
           ['DELETE FROM hierarchy_node_history WHERE tenant_id = $1 AND $2::text IS NOT NULL', 'history delete'],
           ['UPDATE restructure_operations SET reason = $2 WHERE tenant_id = $1', 'ops update'],
-          [
-            'INSERT INTO interim_user_levels (id, tenant_id, user_id, tree_key, level_order) VALUES (gen_random_uuid(), $1, $1, $2, 1)',
-            'interim insert',
-          ],
         ] as const) {
           await c.query('BEGIN');
           await c.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [A.T.tenantId]);

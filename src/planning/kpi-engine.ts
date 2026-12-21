@@ -1,0 +1,286 @@
+import { Injectable } from '@nestjs/common';
+import type { IsoDay } from '../common/dates.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { masterValues } from './planning-masters.js';
+
+export type Subject = { kind: 'NODE' | 'USER'; id: string };
+export type KpiDef = {
+  code: string;
+  labels: Record<string, string>;
+  unit: string;
+  aggregation: string;
+  definition: Record<string, unknown>;
+};
+/** Base measures of a subject and period (one pass of SQL), named as KPI definitions reference them. */
+export type Measures = Record<string, number>;
+
+const n = (v: unknown): number => (v == null ? 0 : Number(v));
+const ratio = (a: number, b: number): number | null => (b > 0 ? Math.round((a / b) * 10000) / 100 : null);
+
+/** SQL "users of the subject during [from, to]" (people placed in the node subtree of the reporting tree, or one person). */
+export function subjectUsersSql(s: Subject, from: IsoDay, to: IsoDay): Prisma.Sql {
+  if (s.kind === 'USER') return Prisma.sql`SELECT ${s.id}::uuid AS id`;
+  return Prisma.sql`SELECT DISTINCT a.user_id AS id FROM node_user_assignments a
+     JOIN hierarchy_closure h ON h.descendant_id = a.node_id AND h.ancestor_id = ${s.id}::uuid
+    WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary
+      AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+      AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`;
+}
+
+export const subjectKey = (s: Subject): string => `${s.kind}:${s.id}`;
+
+/** (k = subjectKey, user_id) of many subjects during [from, to] (one statement). */
+export function subjectUsersManySql(subjects: Subject[], from: IsoDay, to: IsoDay): Prisma.Sql {
+  const users = subjects.filter((s) => s.kind === 'USER');
+  const nodes = subjects.filter((s) => s.kind === 'NODE');
+  return Prisma.sql`
+    SELECT x.k, x.id AS user_id FROM unnest(${users.map(subjectKey)}::text[], ${users.map((s) => s.id)}::uuid[]) AS x(k, id)
+    UNION
+    SELECT x.k, a.user_id FROM unnest(${nodes.map(subjectKey)}::text[], ${nodes.map((s) => s.id)}::uuid[]) AS x(k, id)
+      JOIN hierarchy_closure h ON h.ancestor_id = x.id
+      JOIN node_user_assignments a ON a.node_id = h.descendant_id
+     WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary
+       AND a.effective_to IS DISTINCT FROM a.effective_from - 1
+       AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`;
+}
+
+/**
+ * SQL "planned work counted once" for a VISIT item `i` (one definition for the closure and the KPI engine, review M6):
+ * live states count; a moved item (carried / rescheduled / reassigned) counts unless its follow-up is in the same plan.
+ */
+export function plannedOnceSql(i: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`(${i}.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
+    OR (${i}.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED') AND NOT EXISTS (
+         SELECT 1 FROM plan_items f WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id)
+            AND f.plan_id = ${i}.plan_id AND f.id <> ${i}.id AND f.deleted_at IS NULL
+            AND f.created_at >= ${i}.created_at)))`;
+}
+
+/**
+ * KPI engine (PHASE8_CONTRACT §4, BUILD_GUIDE I.7.1): base measures from plans, visits, visit outcome forms and
+ * customers; every KPI value is derived from its organization definition (`definition.source`). Definitions of later
+ * phases (attendance, tasks, tracking, claims, approvals) answer null until their data exists.
+ */
+@Injectable()
+export class KpiEngine {
+  async definitions(tx: Tx): Promise<KpiDef[]> {
+    const rows = await tx.kpiDefinition.findMany({
+      where: { active: true },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+    });
+    return rows.map((r) => ({
+      code: r.code,
+      labels: (r.labels ?? {}) as Record<string, string>,
+      unit: r.unit,
+      aggregation: r.aggregation,
+      definition: (r.definition ?? {}) as Record<string, unknown>,
+    }));
+  }
+
+  async measures(tx: Tx, s: Subject, from: IsoDay, to: IsoDay, defs: KpiDef[]): Promise<Measures> {
+    return (await this.measuresMany(tx, [s], from, to, defs)).get(subjectKey(s)) ?? {};
+  }
+
+  /**
+   * Base measures of many subjects in one pass per source (review H7): subjects → their users once, every aggregate
+   * grouped by subject. Same definitions as the week closure (review H3 / M6): DONE-category visits, one form value
+   * per visit (latest submission carrying the field), planned work counted once (moved work counts once).
+   */
+  async measuresMany(
+    tx: Tx,
+    subjects: Subject[],
+    from: IsoDay,
+    to: IsoDay,
+    defs: KpiDef[],
+  ): Promise<Map<string, Measures>> {
+    const out = new Map<string, Measures>();
+    if (!subjects.length) return out;
+    for (const s of subjects) out.set(subjectKey(s), {});
+    const su = subjectUsersManySql(subjects, from, to);
+    const productive = [...(await masterValues(tx, 'visit_outcome')).values()]
+      .filter((v) => v.metadata.productive === true)
+      .map((v) => v.code);
+    const outcomeCodes = [
+      ...new Set(
+        defs
+          .filter((d) => d.definition.source === 'VISIT_OUTCOME' && typeof d.definition.outcome === 'string')
+          .map((d) => d.definition.outcome as string),
+      ),
+    ];
+    const add = (rows: Record<string, unknown>[]) => {
+      for (const r of rows) {
+        const m = out.get(String(r.k));
+        if (!m) continue;
+        for (const [k, val] of Object.entries(r)) if (k !== 'k') m[k] = n(val);
+      }
+    };
+    add(
+      await tx.$queryRaw<Record<string, unknown>[]>`
+      WITH su AS (${su}),
+      done AS (
+        SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+         WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
+      vv AS (
+        SELECT v.id, v.user_id, v.customer_id, v.outcome,
+               EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) AS is_done,
+               EXISTS (SELECT 1 FROM plan_items i WHERE i.visit_id = v.id AND i.deleted_at IS NULL) AS planned
+          FROM visits v
+         WHERE v.deleted_at IS NULL AND v.user_id IN (SELECT user_id FROM su)
+           AND v.planned_date BETWEEN ${from}::date AND ${to}::date)
+      SELECT su.k,
+             count(*) FILTER (WHERE is_done) AS completed_visits,
+             count(*) FILTER (WHERE is_done AND planned) AS completed_planned_visits,
+             count(*) FILTER (WHERE is_done AND NOT planned) AS unplanned_visits,
+             count(*) FILTER (WHERE is_done AND outcome = ANY(${productive}::text[])) AS productive_visits,
+             count(DISTINCT customer_id) FILTER (WHERE is_done) AS customers_visited
+        FROM su JOIN vv ON vv.user_id = su.user_id GROUP BY su.k`,
+    );
+    add(
+      await tx.$queryRaw<Record<string, unknown>[]>`
+      WITH su AS (${su}),
+      ii AS (
+        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`)} AS once
+          FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND pl.kind = 'WEEK'
+         WHERE i.deleted_at IS NULL AND i.user_id IN (SELECT user_id FROM su)
+           AND i.date BETWEEN ${from}::date AND ${to}::date
+           AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                        WHERE wd.key = 'plan' AND wd.version = pl.workflow_version AND s ->> 'code' = pl.status
+                          AND s ->> 'category' IN ('IN_PROGRESS', 'DONE')))
+      SELECT su.k,
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.once) AS planned_visits,
+             count(DISTINCT ii.customer_id) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state <> 'CANCELLED') AS customers_planned,
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'MISSED') AS missed_visits,
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'PENDING') AS pending_visits,
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'CARRIED_FORWARD') AS carry_forward_count,
+             count(*) FILTER (WHERE ii.item_type = 'ACTIVITY' AND ii.state <> 'CANCELLED') AS planned_activities,
+             count(*) FILTER (WHERE ii.item_type = 'ACTIVITY' AND ii.state = 'EXECUTED') AS activities_done
+        FROM su JOIN ii ON ii.user_id = su.user_id GROUP BY su.k`,
+    );
+    add(
+      await tx.$queryRaw<Record<string, unknown>[]>`
+      WITH su AS (${su}),
+      vdone AS (
+        SELECT s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+         WHERE wd.key = 'customer_verification' AND s ->> 'category' = 'DONE'),
+      active AS (
+        SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+         WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
+           AND (mv.metadata ->> 'active')::boolean IS TRUE)
+      SELECT su.k,
+             count(*) FILTER (WHERE c.assigned_user_id = su.user_id AND c.status IN (SELECT code FROM active)) AS customers_in_scope,
+             -- the organization's day, not UTC (review M11)
+             count(*) FILTER (WHERE c.created_by = su.user_id
+                                AND (c.created_at AT TIME ZONE (SELECT t.timezone FROM tenants t
+                                       WHERE t.id = current_setting('app.current_tenant_id')::uuid))::date
+                                    BETWEEN ${from}::date AND ${to}::date
+                                AND c.verification_status IN (SELECT code FROM vdone)) AS new_customers
+        FROM su JOIN customers c ON c.deleted_at IS NULL
+                                AND (c.assigned_user_id = su.user_id OR c.created_by = su.user_id)
+       GROUP BY su.k`,
+    );
+    if (outcomeCodes.length) {
+      const rows = await tx.$queryRaw<{ k: string; outcome: string; n: bigint }[]>`
+        WITH su AS (${su})
+        SELECT su.k, v.outcome, count(*) AS n FROM su JOIN visits v ON v.user_id = su.user_id
+         WHERE v.deleted_at IS NULL AND v.completed_at IS NOT NULL
+           AND v.planned_date BETWEEN ${from}::date AND ${to}::date AND v.outcome = ANY(${outcomeCodes}::text[])
+         GROUP BY su.k, v.outcome`;
+      for (const r of rows) out.get(r.k)![`outcome:${r.outcome}`] = Number(r.n);
+    }
+    // numeric fields of visit forms (definition.field) — one value per DONE visit (latest submission with the field)
+    const fields = [
+      ...new Set(
+        defs
+          .filter((d) => d.definition.source === 'VISIT_FORM_FIELD' && typeof d.definition.field === 'string')
+          .map((d) => d.definition.field as string),
+      ),
+    ];
+    for (const f of fields) {
+      const rows = await tx.$queryRaw<{ k: string; s: unknown }[]>`
+        WITH su AS (${su}),
+        done AS (
+          SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+           WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
+        fv AS (
+          SELECT DISTINCT ON (fs.record_id) v.user_id, (fs.data ->> ${f})::numeric AS x
+            FROM form_submissions fs JOIN visits v ON v.id = fs.record_id
+           WHERE fs.entity_key = 'visit' AND v.deleted_at IS NULL AND v.user_id IN (SELECT user_id FROM su)
+             AND v.planned_date BETWEEN ${from}::date AND ${to}::date
+             AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
+             AND (fs.data ->> ${f}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
+           ORDER BY fs.record_id, fs.created_at DESC, fs.id DESC)
+        SELECT su.k, COALESCE(sum(fv.x), 0) AS s FROM su JOIN fv ON fv.user_id = su.user_id GROUP BY su.k`;
+      for (const m of out.values()) m[`field:${f}`] = 0;
+      for (const r of rows) out.get(r.k)![`field:${f}`] = n(r.s);
+    }
+    // a subject with no rows in a source still has zeros for that source's measures
+    const zero = [
+      'completed_visits',
+      'completed_planned_visits',
+      'unplanned_visits',
+      'productive_visits',
+      'customers_visited',
+      'planned_visits',
+      'customers_planned',
+      'missed_visits',
+      'pending_visits',
+      'carry_forward_count',
+      'planned_activities',
+      'activities_done',
+      'customers_in_scope',
+      'new_customers',
+    ];
+    for (const m of out.values()) for (const k of zero) m[k] ??= 0;
+    return out;
+  }
+
+  /** Value of one KPI from the base measures (null = not computable yet). */
+  value(def: KpiDef, m: Measures): number | null {
+    const d = def.definition;
+    switch (d.source) {
+      case 'PLAN_ITEMS': {
+        if (d.itemType === 'ACTIVITY')
+          return d.state === 'EXECUTED' ? (m.activities_done ?? 0) : (m.planned_activities ?? 0);
+        if (d.state === 'MISSED') return m.missed_visits ?? 0;
+        if (d.state === 'PENDING') return m.pending_visits ?? 0;
+        if (d.state === 'CARRIED_FORWARD') return m.carry_forward_count ?? 0;
+        return m.planned_visits ?? 0;
+      }
+      case 'VISITS':
+        return d.planned === false ? (m.unplanned_visits ?? 0) : (m.completed_visits ?? 0);
+      case 'VISIT_OUTCOME':
+        return m[`outcome:${String(d.outcome)}`] ?? 0;
+      case 'VISIT_FORM_FIELD':
+        return m[`field:${String(d.field)}`] ?? 0;
+      case 'CUSTOMERS':
+        return m.new_customers ?? 0;
+      case 'RATIO': {
+        const a = m[String(d.numerator)];
+        const b = m[String(d.denominator)];
+        return a == null || b == null ? null : ratio(a, b);
+      }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * "Planned" side of a KPI used as a target type, from the definition's `plannedSource` (data, review L10):
+   * PLANNED_VISITS | PLANNED_ACTIVITIES | CUSTOMERS_PLANNED_PCT; none → from commitments (null).
+   */
+  planned(def: KpiDef | undefined, m: Measures): number | null {
+    if (!def) return null;
+    switch (def.definition.plannedSource) {
+      case 'PLANNED_VISITS':
+        return m.planned_visits ?? 0;
+      case 'PLANNED_ACTIVITIES':
+        return m.planned_activities ?? 0;
+      case 'CUSTOMERS_PLANNED_PCT':
+        return ratio(m.customers_planned ?? 0, m.customers_in_scope ?? 0);
+      default:
+        return null;
+    }
+  }
+}

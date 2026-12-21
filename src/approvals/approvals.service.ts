@@ -78,6 +78,15 @@ type Totals = {
   delegatesAdded: number;
   cancelled: number;
 };
+/**
+ * People who may not decide a request when the rule forbids self-approval: the requester and, for core planning
+ * objects (plans, plan changes, targets, carry-forward), the person the record is about (SEC8-M1).
+ */
+const CORE_SELF_KEYS = new Set(['plan', 'plan_change', 'target', 'carry_forward']);
+const selfIds = (r: ApprovalRequest, def: { selfApproval?: string }): string[] =>
+  def.selfApproval === 'FORBIDDEN'
+    ? [r.requesterUserId, ...(CORE_SELF_KEYS.has(r.entityKey) && r.ownerUserId ? [r.ownerUserId] : [])]
+    : [];
 const targetOf = (r: ApprovalRequest): ScopeTarget => ({
   ownerUserId: r.ownerUserId ?? r.requesterUserId,
   nodeId: r.nodeId,
@@ -106,8 +115,31 @@ const EMPTY_LABELS: ReqLabels = {
   ruleLabels: {},
 };
 
+/**
+ * Phase 8: a core object (plan, plan change, …) routed by the engine. `decided` runs in the deciding transaction
+ * instead of the workflow runtime's resolveApproval (there is no entity record).
+ */
+export type CoreApprovalHandler = {
+  decided(
+    tx: Tx,
+    req: ApprovalRequest,
+    outcome: Decision,
+    actorUserId: string | null,
+    comment: string | null,
+  ): Promise<void>;
+  /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
+  display?: {
+    /** terminology keys (labels = the organization's terminology, else the platform default) */
+    entityTerm: string;
+    actionTerms: Record<string, string>;
+    stateTerms: Record<string, string>;
+  };
+};
+
 @Injectable()
 export class ApprovalsService implements OnModuleInit {
+  private readonly core = new Map<string, CoreApprovalHandler>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -129,6 +161,28 @@ export class ApprovalsService implements OnModuleInit {
     });
     // Deactivation / exit / transfer of a person: their pending steps are re-routed in the same transaction.
     this.lifecycle?.on((tx, e) => this.rerouteForUser(tx, e.userId, e.change));
+  }
+
+  /** Phase 8: registers the decision handler of a core object (entity key of CORE_APPROVAL_ENTITIES). */
+  registerCore(entityKey: string, handler: CoreApprovalHandler): void {
+    this.core.set(entityKey, handler);
+  }
+
+  /**
+   * Phase 8: raises an approval request for a core object when an ACTIVE rule matches (approvals module on); null
+   * otherwise (the caller applies its own fallback: manual approval by a permission holder). Refuses with 409
+   * NO_APPROVER like entity records.
+   */
+  requestCore(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
+    return this.createRequest(tx, ctx);
+  }
+
+  /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */
+  async cancelCore(tx: Tx, requestId: string, actorUserId: string | null, comment: string | null): Promise<void> {
+    const req = await tx.approvalRequest.findFirst({ where: { id: requestId, status: 'PENDING' } });
+    if (!req) return;
+    await this.log(tx, req, 'CANCEL', actorUserId, comment, null, {});
+    await this.finish(tx, req, 'CANCELLED', actorUserId, comment, true);
   }
 
   /** Is the approvals module enabled for the organization of `tx` (rules are inert when it is off, M6)? */
@@ -158,13 +212,13 @@ export class ApprovalsService implements OnModuleInit {
   private async createRequest(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
     const m = await this.match(tx, ctx);
     if (!m) return null;
-    const node = await this.routing.primaryNode(tx, ctx.auth.userId, m.def.treeKey);
     const target = await this.rules.target(
       tx,
       ctx.entityKey,
       ctx.record.ownerUserId ?? ctx.auth.userId,
       ctx.record.nodeId,
     );
+    const node = await this.routing.routeNode(tx, m.def.treeKey, ctx.entityKey, ctx.auth.userId, target.ownerUserId);
     // Every step must have someone who may decide NOW (route or fallback roles): refuse instead of a request that
     // would get stuck at a later step (H6). Later changes are handled by re-routing / the stuck guard.
     const resolved: Resolved[][] = [];
@@ -243,7 +297,7 @@ export class ApprovalsService implements OnModuleInit {
 
   /** Adds approver rows (+ their active delegates when the rule allows); returns the user ids added. */
   private async addApprovers(tx: Tx, req: ApprovalRequest, def: RuleDef, step: ApprovalStep, people: Resolved[]) {
-    const exclude = def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : [];
+    const exclude = selfIds(req, def);
     const existing = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
     const have = new Set(existing.map((e) => `${e.userId}/${e.delegatedFromUserId ?? ''}`));
     const delegates = def.delegationAllowed
@@ -308,7 +362,7 @@ export class ApprovalsService implements OnModuleInit {
         def,
         s,
         req.requesterUserId,
-        await this.routing.primaryNode(tx, req.requesterUserId, def.treeKey),
+        await this.routing.routeNode(tx, def.treeKey, req.entityKey, req.requesterUserId, req.ownerUserId),
         targetOf(req),
       ));
     await this.addApprovers(tx, req, def, started, people);
@@ -411,7 +465,7 @@ export class ApprovalsService implements OnModuleInit {
       return this.result(req, input.action);
     }
     // APPROVE / REJECT / RETURN / DELEGATE: an approver of the current step, still allowed to decide.
-    if (isRequester && def.selfApproval === 'FORBIDDEN') {
+    if (selfIds(req, def).includes(auth.userId)) {
       throw forbidden('SELF_APPROVAL_FORBIDDEN', 'You cannot decide your own request');
     }
     if (!authz.permissions.has(PERM.approvalAct)) {
@@ -436,7 +490,7 @@ export class ApprovalsService implements OnModuleInit {
         throw new AppError('VALIDATION_FAILED', 'Choose the person', [{ path: 'delegateToUserId', code: 'REQUIRED' }]);
       if (
         to === auth.userId ||
-        (to === req.requesterUserId && def.selfApproval === 'FORBIDDEN') ||
+        selfIds(req, def).includes(to) ||
         !(await this.routing.canDecide(tx, to, targetOf(req)))
       ) {
         throw new AppError('VALIDATION_FAILED', 'This person cannot approve this request', [
@@ -524,7 +578,15 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /** Final decision: steps / approvers closed, request decided (version + 1), workflow moved, audit + outbox. */
-  private async finish(tx: Tx, req: ApprovalRequest, status: Decision, actor: string | null, comment: string | null) {
+  private async finish(
+    tx: Tx,
+    req: ApprovalRequest,
+    status: Decision,
+    actor: string | null,
+    comment: string | null,
+    /** the core object itself cancelled the request: do not call its handler back */
+    quiet = false,
+  ) {
     const now = new Date();
     await tx.approvalStep.updateMany({
       where: { requestId: req.id, status: { in: ['PENDING', 'WAITING'] } },
@@ -538,7 +600,10 @@ export class ApprovalsService implements OnModuleInit {
       where: { id: req.id },
       data: { status, decidedAt: now, version: { increment: 1 }, updatedAt: now },
     });
-    await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
+    const core = this.core.get(req.entityKey);
+    if (core) {
+      if (!quiet) await core.decided(tx, saved, status, actor, comment);
+    } else await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
     await this.audit.record(tx, {
       tenantId: req.tenantId,
       actorUserId: actor,
@@ -660,7 +725,7 @@ export class ApprovalsService implements OnModuleInit {
       wfKeys.length
         ? tx.workflowDefinition.findMany({
             where: { key: { in: wfKeys } },
-            select: { key: true, version: true, isPublished: true, definition: true },
+            select: { key: true, version: true, isPublished: true, definition: true, labels: true },
           })
         : Promise.resolve([]),
     ]);
@@ -675,13 +740,60 @@ export class ApprovalsService implements OnModuleInit {
       const parsed = hit ? WorkflowDefinition.safeParse(hit.definition) : null;
       return parsed?.success ? parsed.data : null;
     };
+    // core objects without an entity / workflow of their own name their parts by terminology keys (P8-S5)
+    const termKeys = new Set<string>();
     for (const r of reqs) {
+      const d = this.core.get(r.entityKey)?.display;
+      if (!d) continue;
+      termKeys.add(d.entityTerm);
+      for (const k of [
+        d.actionTerms[r.action],
+        r.fromState && d.stateTerms[r.fromState],
+        r.toState && d.stateTerms[r.toState],
+      ])
+        if (k) termKeys.add(k);
+    }
+    const terms = new Map<string, Record<string, string>>();
+    if (termKeys.size) {
+      const keys = [...termKeys];
+      const [defs, own] = await Promise.all([
+        tx.terminologyTerm.findMany({ where: { key: { in: keys } }, select: { key: true, labels: true } }),
+        tx.tenantTerminology.findMany({
+          where: { key: { in: keys }, deletedAt: null },
+          select: { key: true, labels: true },
+        }),
+      ]);
+      for (const d of defs) terms.set(d.key, lab(d.labels));
+      for (const o of own) terms.set(o.key, { ...(terms.get(o.key) ?? {}), ...lab(o.labels) });
+    }
+    const term = (k: string | null | undefined) => (k ? (terms.get(k) ?? {}) : {});
+    for (const r of reqs) {
+      const own = this.core.get(r.entityKey)?.display;
+      if (own) {
+        out.set(r.id, {
+          entityLabels: term(own.entityTerm),
+          actionLabels: term(own.actionTerms[r.action]),
+          fromStateLabels: term(r.fromState ? own.stateTerms[r.fromState] : null),
+          toStateLabels: term(r.toState ? own.stateTerms[r.toState] : null),
+          ruleLabels: ruleOf.get(r.ruleKey) ?? {},
+        });
+        continue;
+      }
       const def = defOf(r.workflowKey, r.workflowVersion);
       const state = (code: string | null) => lab(code ? def?.states.find((x) => x.code === code)?.labels : null);
+      // the transition asked for; a core object whose request starts after the transition (a submitted plan, B5)
+      // is named by the action's own labels
       const tr =
-        def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ?? null;
+        def?.transitions.find((t) => t.action === r.action && (!r.fromState || t.from === r.fromState)) ??
+        def?.transitions.find((t) => t.action === r.action) ??
+        null;
       out.set(r.id, {
-        entityLabels: entityOf.get(r.entityKey) ?? {},
+        // core objects with a workflow of the same key (plan): the workflow's labels name the object
+        entityLabels:
+          entityOf.get(r.entityKey) ??
+          (r.workflowKey === r.entityKey
+            ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
+            : {}),
         actionLabels: lab(tr?.labels),
         fromStateLabels: state(r.fromState),
         toStateLabels: state(r.toState),
@@ -829,7 +941,7 @@ export class ApprovalsService implements OnModuleInit {
       );
       const dataSource: 'LIVE' | 'SNAPSHOT' | 'HIDDEN' = !participant
         ? 'HIDDEN'
-        : r.status === 'PENDING' && (r.requesterUserId === auth.userId || pendingApprover)
+        : record && r.status === 'PENDING' && (r.requesterUserId === auth.userId || pendingApprover)
           ? 'LIVE'
           : 'SNAPSHOT';
       const shownVersion =
@@ -855,7 +967,7 @@ export class ApprovalsService implements OnModuleInit {
       const mineNow = approvers.find((a) => a.stepId === cur?.id && a.userId === auth.userId && a.status === 'PENDING');
       const def = await this.ruleDef(tx, r);
       const pending = r.status === 'PENDING';
-      const selfBlocked = r.requesterUserId === auth.userId && def.selfApproval === 'FORBIDDEN';
+      const selfBlocked = selfIds(r, def).includes(auth.userId);
       const canDecide =
         pending &&
         !!mineNow &&
@@ -1074,7 +1186,7 @@ export class ApprovalsService implements OnModuleInit {
       if (req.status !== 'PENDING' || step.status !== 'PENDING') continue;
       const def = await this.ruleDef(tx, req);
       if (!def.delegationAllowed) continue;
-      const exclude = def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : [];
+      const exclude = selfIds(req, def);
       const dels = await this.routing.delegatesOf(tx, [fromUserId], req.entityKey, exclude, targetOf(req));
       n += (await this.addApprovers(tx, req, { ...def, delegationAllowed: false }, step, dels)).length;
     }
@@ -1341,10 +1453,7 @@ export class ApprovalsService implements OnModuleInit {
          AND due_at <= ${now}`;
     if (!claimed) return 0;
     const current = await tx.approvalStepApprover.findMany({ where: { stepId: step.id, status: 'PENDING' } });
-    const exclude = [
-      ...(def.selfApproval === 'FORBIDDEN' ? [req.requesterUserId] : []),
-      ...current.map((c) => c.userId),
-    ];
+    const exclude = [...selfIds(req, def), ...current.map((c) => c.userId)];
     let target: Resolved[] = [];
     if (s.escalation === 'NEXT_LEVEL') {
       const nodes = [...new Set(current.map((a) => a.nodeId).filter((x): x is string => !!x))];
@@ -1441,7 +1550,7 @@ export class ApprovalsService implements OnModuleInit {
     });
     let added: string[] = [];
     if (!left || requesterMoved) {
-      const node = await this.routing.primaryNode(tx, req.requesterUserId, def.treeKey);
+      const node = await this.routing.routeNode(tx, def.treeKey, req.entityKey, req.requesterUserId, req.ownerUserId);
       if (node?.id !== req.requesterNodeId) {
         await tx.approvalRequest.update({ where: { id: req.id }, data: { requesterNodeId: node?.id ?? null } });
       }

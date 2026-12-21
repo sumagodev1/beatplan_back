@@ -40,6 +40,8 @@ export const PERMISSION_GROUPS: { key: string; labels: L3 }[] = [
   { key: 'integration', labels: L('Integrations', 'इंटीग्रेशन', 'एकत्रीकरण') },
   { key: 'audit', labels: L('Audit', 'ऑडिट', 'लेखापरीक्षण') },
   { key: 'platform', labels: L('Platform administration', 'प्लेटफ़ॉर्म प्रशासन', 'प्लॅटफॉर्म प्रशासन') },
+  // Phase 8
+  { key: 'target', labels: L('Targets & KPIs', 'लक्ष्य और KPI', 'लक्ष्य आणि KPI') },
 ];
 
 type PermRow = {
@@ -350,32 +352,21 @@ export const PERMISSIONS: PermRow[] = [
     L('Export customers', 'ग्राहक एक्सपोर्ट करें', 'ग्राहक निर्यात करणे'),
     true,
   ),
-  // Beat plans
-  P('bpl', 'bpl.plan.view', 'BOTH', 'beat_planning', L('View beat plans', 'बीट प्लान देखें', 'बीट प्लॅन पाहणे')),
+  // Beat plans (Phase 8: the Phase 4 `bpl.plan.*` keys were renamed in place to the PHASE8_CONTRACT §7 keys —
+  // migration 20270105100000 maps every role; LEGACY_PLAN_PERMISSION_MAP below)
+  P('bpl', 'plan.record.view', 'BOTH', 'beat_planning', L('View plans', 'प्लान देखें', 'प्लॅन पाहणे')),
+  P('bpl', 'plan.record.create', 'WEB', 'beat_planning', L('Create plans', 'प्लान बनाएँ', 'प्लॅन तयार करणे')),
+  P('bpl', 'plan.record.submit', 'BOTH', 'beat_planning', L('Submit plans', 'प्लान जमा करें', 'प्लॅन सादर करणे')),
+  P('bpl', 'plan.record.approve', 'BOTH', 'beat_planning', L('Approve plans', 'प्लान स्वीकृत करें', 'प्लॅन मंजूर करणे')),
   P(
     'bpl',
-    'bpl.plan.create',
-    'WEB',
-    'beat_planning',
-    L('Create & edit beat plans', 'बीट प्लान बनाएँ और संपादित करें', 'बीट प्लॅन तयार व संपादित करणे'),
-  ),
-  P('bpl', 'bpl.plan.submit', 'BOTH', 'beat_planning', L('Submit beat plans', 'बीट प्लान जमा करें', 'बीट प्लॅन सादर करणे')),
-  P(
-    'bpl',
-    'bpl.plan.approve',
-    'BOTH',
-    'beat_planning',
-    L('Approve beat plans', 'बीट प्लान स्वीकृत करें', 'बीट प्लॅन मंजूर करणे'),
-  ),
-  P(
-    'bpl',
-    'bpl.plan.reassign',
+    'exception.record.action',
     'BOTH',
     'beat_planning',
     L(
-      'Copy / reassign / reschedule plans',
-      'प्लान कॉपी / पुनः असाइन / पुनर्निर्धारित करें',
-      'प्लॅन प्रत / पुन्हा नेमणे / पुनर्नियोजित करणे',
+      'Act on missed / pending work (reschedule, reassign, carry forward, cancel, escalate)',
+      'छूटे / लंबित काम पर कार्रवाई (पुनर्निर्धारण, पुनः सौंपना, आगे बढ़ाना, रद्द, आगे भेजना)',
+      'चुकलेल्या / प्रलंबित कामावर कृती (पुन्हा वेळ, पुन्हा सोपवणे, पुढे नेणे, रद्द, वरिष्ठांकडे)',
     ),
   ),
   // GPS
@@ -674,7 +665,96 @@ export const PERMISSIONS: PermRow[] = [
     true,
   ),
   P('customer', 'customer.note.create', 'WEB', 'customers', L('Add customer notes', 'ग्राहक नोट जोड़ें', 'ग्राहक टीप जोडणे')),
+  // Phase 8 (PHASE8_CONTRACT §7): planning, targets, exceptions, replanning, issues, period closure — appended so the
+  // sort order of the existing rows never moves
+  P('bpl', 'plan.record.edit', 'WEB', 'beat_planning', L('Edit plans', 'प्लान संपादित करें', 'प्लॅन संपादित करणे')),
+  P(
+    'bpl',
+    'plan.record.publish',
+    'BOTH',
+    'beat_planning',
+    L('Publish daily plans', 'दैनिक प्लान प्रकाशित करें', 'दैनंदिन प्लॅन प्रकाशित करणे'),
+  ),
+  P(
+    'bpl',
+    'plan.change.request',
+    'BOTH',
+    'beat_planning',
+    L('Request changes to approved plans', 'स्वीकृत प्लान में बदलाव का अनुरोध', 'मंजूर प्लॅनमध्ये बदलाची विनंती'),
+  ),
+  P(
+    'bpl',
+    'plan.change.approve',
+    'BOTH',
+    'beat_planning',
+    L('Approve plan changes', 'प्लान बदलाव स्वीकृत करें', 'प्लॅन बदल मंजूर करणे'),
+  ),
+  P(
+    'bpl',
+    'plan.template.manage',
+    'WEB',
+    'beat_planning',
+    L('Manage plan templates & recurrences', 'प्लान टेम्पलेट और आवर्तन', 'प्लॅन साचे आणि पुनरावृत्ती'),
+  ),
+  P(
+    'target',
+    'target.record.view',
+    'BOTH',
+    'targets',
+    L('View targets & achievement', 'लक्ष्य और उपलब्धि देखें', 'लक्ष्य आणि साध्य पाहणे'),
+  ),
+  P('target', 'target.record.edit', 'WEB', 'targets', L('Set targets', 'लक्ष्य तय करें', 'लक्ष्य ठरवणे')),
+  P(
+    'target',
+    'target.record.allocate',
+    'WEB',
+    'targets',
+    L('Allocate targets down the tree', 'लक्ष्य नीचे बाँटें', 'लक्ष्य खाली वाटप करणे'),
+  ),
+  P('target', 'target.record.publish', 'WEB', 'targets', L('Publish targets', 'लक्ष्य प्रकाशित करें', 'लक्ष्य प्रकाशित करणे')),
+  P(
+    'bpl',
+    'exception.record.view',
+    'BOTH',
+    'beat_planning',
+    L('View missed / pending work', 'छूटा / लंबित काम देखें', 'चुकलेले / प्रलंबित काम पाहणे'),
+  ),
+  P(
+    'bpl',
+    'replan.record.manage',
+    'WEB',
+    'beat_planning',
+    L('Absence replanning', 'अनुपस्थिति पुनर्योजना', 'गैरहजेरी पुनर्नियोजन'),
+  ),
+  P('bpl', 'issue.record.view', 'BOTH', 'beat_planning', L('View issues', 'समस्याएँ देखें', 'अडचणी पाहणे')),
+  P('bpl', 'issue.record.create', 'BOTH', 'beat_planning', L('Raise issues', 'समस्या उठाएँ', 'अडचण मांडणे')),
+  P(
+    'bpl',
+    'issue.record.respond',
+    'BOTH',
+    'beat_planning',
+    L('Respond to / escalate issues', 'समस्याओं का उत्तर / आगे भेजें', 'अडचणींना उत्तर / वरिष्ठांकडे'),
+  ),
+  P(
+    'bpl',
+    'period.record.close',
+    'WEB',
+    'beat_planning',
+    L('Close planning weeks', 'योजना सप्ताह बंद करें', 'नियोजन आठवडा बंद करणे'),
+  ),
 ];
+
+/**
+ * Phase 8 rename of the Phase 4 beat-plan keys (migration 20270105100000): each old key → the PHASE8_CONTRACT §7 keys
+ * that grant the same functions. Roles, templates, snapshots and navigation are mapped; nothing keeps the old keys.
+ */
+export const LEGACY_PLAN_PERMISSION_MAP: Record<string, string[]> = {
+  'bpl.plan.view': ['plan.record.view'],
+  'bpl.plan.create': ['plan.record.create', 'plan.record.edit', 'plan.template.manage'],
+  'bpl.plan.submit': ['plan.record.submit', 'plan.change.request'],
+  'bpl.plan.approve': ['plan.record.approve', 'plan.change.approve'],
+  'bpl.plan.reassign': ['exception.record.action'],
+};
 
 /**
  * One-time data migration of the Phase 1–3 seed keys (applied by migration 20261215100000; nothing keeps the old keys).
@@ -722,9 +802,9 @@ const TEAM = [
   'dashboard.team.view',
   'employee.record.view',
   'customer.record.view',
-  'bpl.plan.view',
-  'bpl.plan.approve',
-  'bpl.plan.reassign',
+  'plan.record.view',
+  'plan.record.approve',
+  'exception.record.action',
   'gps.live.view',
   'gps.timeline.view',
   'gps.alert.view',
@@ -750,6 +830,22 @@ const TEAM = [
   'geofence.record.view',
   'customer.record.verify',
   'org.calendar.view',
+  // Phase 8 (PHASE8_CONTRACT §7): plan the team's work, act on exceptions, allocate targets, close weeks
+  'plan.record.create',
+  'plan.record.edit',
+  'plan.record.submit',
+  'plan.record.publish',
+  'plan.change.request',
+  'plan.change.approve',
+  'plan.template.manage',
+  'target.record.view',
+  'target.record.allocate',
+  'exception.record.view',
+  'replan.record.manage',
+  'issue.record.view',
+  'issue.record.create',
+  'issue.record.respond',
+  'period.record.close',
 ];
 /**
  * Organization Admin (I.11, UI review H1): every tenant WEB / BOTH key — configuration plus the views and approval
@@ -762,7 +858,6 @@ const TEAM = [
 const ORG_ADMIN_LEFT_OUT = new Set([
   'portal.manager.access',
   'portal.employee.access',
-  'bpl.plan.submit',
   'att.correction.request',
   'leave.request.create',
 ]);
@@ -855,6 +950,9 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'report.builder.use',
       'report.export.run',
       'customer.record.export',
+      // Phase 8: the Business Head sets and publishes the organization's targets (P.2 step 1)
+      'target.record.edit',
+      'target.record.publish',
       // I.11 "Web + Mobile": the BOTH keys calculate Mobile, so the template holds the mobile access key too
       // (Phase 4 audit P4-B2 — a calculated channel always comes with its access key).
       'portal.mobile.access',
@@ -908,6 +1006,13 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'visit.record.view',
       'att.record.view',
       'task.record.create',
+      // Phase 8: the Team Leader publishes the daily plans of the team (P.2 step 4) and follows its exceptions / issues
+      'plan.record.view',
+      'plan.record.publish',
+      'exception.record.view',
+      'issue.record.view',
+      'issue.record.create',
+      'issue.record.respond',
     ],
     platformOnly: false,
     sortOrder: 70,
@@ -938,7 +1043,7 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'portal.employee.access',
       'portal.mobile.access',
       'customer.record.view',
-      'bpl.plan.view',
+      'plan.record.view',
       'visit.record.view',
       'notify.center.view',
     ],
@@ -1011,8 +1116,13 @@ const HEAD = [
   'dashboard.org.view',
   'dashboard.team.view',
   'employee.record.view',
-  'bpl.plan.view',
-  'bpl.plan.approve',
+  'plan.record.view',
+  'plan.record.approve',
+  // Phase 8: target cascade (A2.4 "target cascade" closes GAPS row "Target cascade … permission keys")
+  'target.record.view',
+  'target.record.edit',
+  'target.record.allocate',
+  'target.record.publish',
   'report.standard.view',
   'report.export.run',
   'approval.inbox.view',
@@ -1045,10 +1155,13 @@ export const DEMO_ROLES: DemoRoleSeed[] = [
       'portal.mobile.access',
       'dashboard.team.view',
       'employee.record.view',
-      'bpl.plan.view',
-      'bpl.plan.create',
-      'bpl.plan.approve',
-      'bpl.plan.reassign',
+      'plan.record.view',
+      'plan.record.create',
+      'plan.record.edit',
+      'plan.record.approve',
+      'exception.record.action',
+      'target.record.view',
+      'target.record.allocate',
       'gps.live.view',
       'gps.timeline.view',
       'report.standard.view',
@@ -1246,6 +1359,24 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
   { key: 'mobile.attendance.mark', anyOf: ['att.record.mark'], description: 'Mark attendance (push)' },
   // Phase 7: the Beat screen (assigned beats with their customer sequence, read-only)
   { key: 'mobile.beats', anyOf: ['beat.record.view', 'visit.record.create'], description: 'Beat tab (assigned beats)' },
+  // Phase 8 (PHASE8_CONTRACT §3): a field worker sees their own plans / targets and raises issues without holding the
+  // manager keys (which would make their role Web + Mobile); `visit.record.create` marks the field worker.
+  { key: 'mobile.plans', anyOf: ['plan.record.view', 'visit.record.create'], description: 'My plans (pull + read)' },
+  {
+    key: 'mobile.targets',
+    anyOf: ['target.record.view', 'visit.record.create'],
+    description: 'My targets and achievement (read-only)',
+  },
+  {
+    key: 'mobile.issues',
+    anyOf: ['issue.record.create', 'issue.record.view', 'visit.record.create'],
+    description: 'Raise issues to my manager and read the replies',
+  },
+  {
+    key: 'mobile.plan.change',
+    anyOf: ['plan.change.request', 'visit.record.create'],
+    description: 'Propose a change to my approved plan (online; organization policy planning.fieldCanProposeChanges)',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {
@@ -1331,7 +1462,43 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'org.field',
     icon: 'Route',
     route: '/org/beat-plans',
-    perms: ['bpl.plan.view'],
+    perms: ['plan.record.view'],
+    module: 'beat_planning',
+  }),
+  N('WEB_ORG', 'org-targets', L('Targets', 'लक्ष्य', 'लक्ष्य'), {
+    parent: 'org.field',
+    icon: 'Target',
+    route: '/org/targets',
+    perms: ['target.record.view', 'target.record.edit'],
+    module: 'targets',
+  }),
+  N('WEB_ORG', 'org-exceptions', L('Exceptions centre', 'अपवाद केंद्र', 'अपवाद केंद्र'), {
+    parent: 'org.field',
+    icon: 'AlertTriangle',
+    route: '/org/exceptions',
+    perms: ['exception.record.view', 'exception.record.action'],
+    module: 'beat_planning',
+  }),
+  N('WEB_ORG', 'org-issues', L('Issues', 'समस्याएँ', 'अडचणी'), {
+    parent: 'org.field',
+    icon: 'MessageSquareWarning',
+    route: '/org/issues',
+    perms: ['issue.record.view'],
+    module: 'beat_planning',
+  }),
+  // Phase 8 review (§11.9): daily plan publish has its own item
+  N('WEB_ORG', 'org-daily', L('Daily plan publish', 'दैनिक योजना प्रकाशन', 'दैनिक योजना प्रकाशन'), {
+    parent: 'org.field',
+    icon: 'CalendarCheck',
+    route: '/org/beat-plans/daily',
+    perms: ['plan.record.publish'],
+    module: 'beat_planning',
+  }),
+  N('WEB_ORG', 'org-week-closure', L('Week closure', 'सप्ताह समापन', 'आठवडा समाप्ती'), {
+    parent: 'org.field',
+    icon: 'CalendarCheck2',
+    route: '/org/week-closure',
+    perms: ['plan.record.view', 'period.record.close', 'exception.record.view'],
     module: 'beat_planning',
   }),
   N('WEB_ORG', 'org-tracking', L('Live tracking', 'लाइव ट्रैकिंग', 'थेट ट्रॅकिंग'), {
@@ -1638,11 +1805,54 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['approval.inbox.view', 'approval.request.act'],
     module: 'approvals',
   }),
-  N('WEB_MANAGER', 'mgr-beat', L('Beat plan approval', 'बीट प्लान अनुमोदन', 'बीट प्लॅन मंजुरी'), {
+  // 'mgr-beat' (legacy beat plan approval) retired in the Phase 8 review: the plan builder / approvals replace it
+  N('WEB_MANAGER', 'mgr-plan-builder', L('Plan builder', 'प्लान बिल्डर', 'प्लॅन बिल्डर'), {
     parent: 'mgr.work',
-    icon: 'Route',
-    route: '/mgr/beat-plans',
-    perms: ['bpl.plan.approve', 'bpl.plan.view'],
+    icon: 'CalendarRange',
+    route: '/mgr/plan-builder',
+    perms: ['plan.record.create', 'plan.record.edit'],
+    module: 'beat_planning',
+  }),
+  N('WEB_MANAGER', 'mgr-daily-publish', L('Daily plan publish', 'दैनिक प्लान प्रकाशन', 'दैनंदिन प्लॅन प्रकाशन'), {
+    parent: 'mgr.work',
+    icon: 'Send',
+    route: '/mgr/daily-plans',
+    perms: ['plan.record.publish'],
+    module: 'beat_planning',
+  }),
+  N('WEB_MANAGER', 'mgr-targets', L('Team targets', 'टीम लक्ष्य', 'टीम लक्ष्य'), {
+    parent: 'mgr.work',
+    icon: 'Target',
+    route: '/mgr/targets',
+    perms: ['target.record.view', 'target.record.allocate'],
+    module: 'targets',
+  }),
+  N('WEB_MANAGER', 'mgr-exceptions', L('Exceptions', 'अपवाद', 'अपवाद'), {
+    parent: 'mgr.work',
+    icon: 'AlertTriangle',
+    route: '/mgr/exceptions',
+    perms: ['exception.record.view', 'exception.record.action'],
+    module: 'beat_planning',
+  }),
+  N('WEB_MANAGER', 'mgr-replanning', L('Absence replanning', 'अनुपस्थिति पुनर्योजना', 'गैरहजेरी पुनर्नियोजन'), {
+    parent: 'mgr.work',
+    icon: 'UserX',
+    route: '/mgr/replanning',
+    perms: ['replan.record.manage'],
+    module: 'beat_planning',
+  }),
+  N('WEB_MANAGER', 'mgr-issues', L('Issues', 'समस्याएँ', 'अडचणी'), {
+    parent: 'mgr.work',
+    icon: 'MessageSquareWarning',
+    route: '/mgr/issues',
+    perms: ['issue.record.view', 'issue.record.respond'],
+    module: 'beat_planning',
+  }),
+  N('WEB_MANAGER', 'mgr-week-closure', L('Week closure', 'सप्ताह समापन', 'आठवडा समाप्ती'), {
+    parent: 'mgr.work',
+    icon: 'CalendarCheck2',
+    route: '/mgr/week-closure',
+    perms: ['plan.record.view', 'period.record.close', 'exception.record.view'],
     module: 'beat_planning',
   }),
   N('WEB_MANAGER', 'mgr-visits', L('Visit monitoring', 'विज़िट निगरानी', 'भेटींचे निरीक्षण'), {
@@ -1684,8 +1894,15 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'me.work',
     icon: 'Route',
     route: '/me/beat-plan',
-    perms: ['bpl.plan.view'],
+    perms: ['plan.record.view'],
     module: 'beat_planning',
+  }),
+  N('WEB_EMPLOYEE', 'me-targets', L('My targets', 'मेरे लक्ष्य', 'माझे लक्ष्य'), {
+    parent: 'me.work',
+    icon: 'Target',
+    route: '/me/targets',
+    perms: ['target.record.view'],
+    module: 'targets',
   }),
   N('WEB_EMPLOYEE', 'me-visits', L('My visits', 'मेरी विज़िट', 'माझ्या भेटी'), {
     parent: 'me.work',
@@ -1760,6 +1977,24 @@ export const NAVIGATION: NavSeed[] = [
     icon: 'map',
     route: 'beats',
     gate: 'mobile.beats',
+    module: 'beat_planning',
+  }),
+  N('MOBILE_DRAWER', 'plans', L('My plan', 'मेरा प्लान', 'माझा प्लॅन'), {
+    icon: 'calendar-outline',
+    route: 'plans',
+    gate: 'mobile.plans',
+    module: 'beat_planning',
+  }),
+  N('MOBILE_DRAWER', 'targets', L('My targets', 'मेरे लक्ष्य', 'माझे लक्ष्य'), {
+    icon: 'trophy',
+    route: 'targets',
+    gate: 'mobile.targets',
+    module: 'targets',
+  }),
+  N('MOBILE_DRAWER', 'issues', L('Issues', 'समस्याएँ', 'अडचणी'), {
+    icon: 'chatbubbles',
+    route: 'issues',
+    gate: 'mobile.issues',
     module: 'beat_planning',
   }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),

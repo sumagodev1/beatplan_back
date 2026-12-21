@@ -1,3 +1,4 @@
+import { ORG_SETTINGS_DEFAULTS } from '../org-setup/org-defaults.js';
 import { readBranding } from '../tenants/branding.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { scopesView } from '../rbac/scope.js';
@@ -799,6 +800,8 @@ export class AuthService {
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw unauthenticated('TOKEN_INVALID', 'User not found');
       const authz = await this.authz.resolve(tx, tenant, user.id);
+      const os = await tx.orgSettings.findUnique({ where: { tenantId: tenant.id } });
+      const d = ORG_SETTINGS_DEFAULTS;
       return {
         user: {
           id: user.id,
@@ -814,6 +817,17 @@ export class AuthService {
           orgCode: tenant.code,
           status: tenant.status,
           timezone: tenant.timezone,
+          // §11.9: display formats for every signed-in user (also GET /admin/org-settings/display)
+          formats: {
+            timezone: tenant.timezone,
+            dateFormat: os?.dateFormat ?? d.dateFormat,
+            timeFormat: os?.timeFormat ?? d.timeFormat,
+            currency: os?.currency ?? d.currency,
+            locale: os?.defaultLanguage ?? d.defaultLanguage,
+            language: os?.defaultLanguage ?? d.defaultLanguage,
+            distanceUnit: os?.distanceUnit ?? d.distanceUnit,
+            weekStart: os?.weekStart ?? d.weekStart,
+          },
         },
         channels: authz.channels,
         roles: authz.roles.map((r) => ({
