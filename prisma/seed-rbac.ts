@@ -355,21 +355,9 @@ export const PERMISSIONS: PermRow[] = [
   // Beat plans (Phase 8: the Phase 4 `bpl.plan.*` keys were renamed in place to the PHASE8_CONTRACT §7 keys —
   // migration 20270105100000 maps every role; LEGACY_PLAN_PERMISSION_MAP below)
   P('bpl', 'plan.record.view', 'BOTH', 'beat_planning', L('View plans', 'प्लान देखें', 'प्लॅन पाहणे')),
-  P(
-    'bpl',
-    'plan.record.create',
-    'WEB',
-    'beat_planning',
-    L('Create plans', 'प्लान बनाएँ', 'प्लॅन तयार करणे'),
-  ),
+  P('bpl', 'plan.record.create', 'WEB', 'beat_planning', L('Create plans', 'प्लान बनाएँ', 'प्लॅन तयार करणे')),
   P('bpl', 'plan.record.submit', 'BOTH', 'beat_planning', L('Submit plans', 'प्लान जमा करें', 'प्लॅन सादर करणे')),
-  P(
-    'bpl',
-    'plan.record.approve',
-    'BOTH',
-    'beat_planning',
-    L('Approve plans', 'प्लान स्वीकृत करें', 'प्लॅन मंजूर करणे'),
-  ),
+  P('bpl', 'plan.record.approve', 'BOTH', 'beat_planning', L('Approve plans', 'प्लान स्वीकृत करें', 'प्लॅन मंजूर करणे')),
   P(
     'bpl',
     'exception.record.action',
@@ -708,7 +696,13 @@ export const PERMISSIONS: PermRow[] = [
     'beat_planning',
     L('Manage plan templates & recurrences', 'प्लान टेम्पलेट और आवर्तन', 'प्लॅन साचे आणि पुनरावृत्ती'),
   ),
-  P('target', 'target.record.view', 'BOTH', 'targets', L('View targets & achievement', 'लक्ष्य और उपलब्धि देखें', 'लक्ष्य आणि साध्य पाहणे')),
+  P(
+    'target',
+    'target.record.view',
+    'BOTH',
+    'targets',
+    L('View targets & achievement', 'लक्ष्य और उपलब्धि देखें', 'लक्ष्य आणि साध्य पाहणे'),
+  ),
   P('target', 'target.record.edit', 'WEB', 'targets', L('Set targets', 'लक्ष्य तय करें', 'लक्ष्य ठरवणे')),
   P(
     'target',
@@ -1492,11 +1486,19 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['issue.record.view'],
     module: 'beat_planning',
   }),
+  // Phase 8 review (§11.9): daily plan publish has its own item
+  N('WEB_ORG', 'org-daily', L('Daily plan publish', 'दैनिक योजना प्रकाशन', 'दैनिक योजना प्रकाशन'), {
+    parent: 'org.field',
+    icon: 'CalendarCheck',
+    route: '/org/beat-plans/daily',
+    perms: ['plan.record.publish'],
+    module: 'beat_planning',
+  }),
   N('WEB_ORG', 'org-week-closure', L('Week closure', 'सप्ताह समापन', 'आठवडा समाप्ती'), {
     parent: 'org.field',
     icon: 'CalendarCheck2',
     route: '/org/week-closure',
-    perms: ['period.record.close'],
+    perms: ['plan.record.view', 'period.record.close', 'exception.record.view'],
     module: 'beat_planning',
   }),
   N('WEB_ORG', 'org-tracking', L('Live tracking', 'लाइव ट्रैकिंग', 'थेट ट्रॅकिंग'), {
@@ -1803,13 +1805,7 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['approval.inbox.view', 'approval.request.act'],
     module: 'approvals',
   }),
-  N('WEB_MANAGER', 'mgr-beat', L('Beat plan approval', 'बीट प्लान अनुमोदन', 'बीट प्लॅन मंजुरी'), {
-    parent: 'mgr.work',
-    icon: 'Route',
-    route: '/mgr/beat-plans',
-    perms: ['plan.record.approve', 'plan.record.view'],
-    module: 'beat_planning',
-  }),
+  // 'mgr-beat' (legacy beat plan approval) retired in the Phase 8 review: the plan builder / approvals replace it
   N('WEB_MANAGER', 'mgr-plan-builder', L('Plan builder', 'प्लान बिल्डर', 'प्लॅन बिल्डर'), {
     parent: 'mgr.work',
     icon: 'CalendarRange',
@@ -1856,7 +1852,7 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'mgr.work',
     icon: 'CalendarCheck2',
     route: '/mgr/week-closure',
-    perms: ['period.record.close'],
+    perms: ['plan.record.view', 'period.record.close', 'exception.record.view'],
     module: 'beat_planning',
   }),
   N('WEB_MANAGER', 'mgr-visits', L('Visit monitoring', 'विज़िट निगरानी', 'भेटींचे निरीक्षण'), {

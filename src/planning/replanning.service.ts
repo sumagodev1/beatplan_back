@@ -64,7 +64,25 @@ export class ReplanningService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.generation.registerUnavailable((tx, userId, from, to) => this.absentDays(tx, userId, from, to));
+    this.generation.registerUnavailable(
+      (tx, userId, from, to) => this.absentDays(tx, userId, from, to),
+      async (tx, userIds, from, to) => {
+        const evs = await tx.replanningEvent.findMany({
+          where: {
+            userId: { in: userIds },
+            status: { not: 'CANCELLED' },
+            fromDate: { lte: dayToDate(to) },
+            toDate: { gte: dayToDate(from) },
+          },
+          select: { userId: true, fromDate: true, toDate: true },
+        });
+        const out = new Map<string, Set<IsoDay>>();
+        for (const e of evs)
+          for (const d of eachDay(dateToDay(e.fromDate), dateToDay(e.toDate)))
+            if (d >= from && d <= to) out.set(e.userId, (out.get(e.userId) ?? new Set()).add(d));
+        return out;
+      },
+    );
     this.job.addStep({
       key: 'presentNoVisit',
       order: STEP_ORDER.presentNoVisit,

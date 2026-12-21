@@ -2,11 +2,21 @@ import { PeriodsService } from '../../src/planning/periods.service.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
+import { TargetsService } from '../../src/planning/targets.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
 
-const N = 10_000;
+const N = Number(process.env.PERF_N ?? 10_000);
 const PER = 20;
+// ceilings ≈ 3× the measured times (PROGRESS.md, 2026-12-21); overridable for slow CI machines
+const ceiling = (name: string, ms: number) => Number(process.env[`PERF_${name}_CEILING_MS`] ?? ms);
+// measured 2026-12-21 at 10 000 employees: daily job 12.8 s, publish 22.3 s, closure 47.5 s, KPI 20.8 s, 100 week
+// candidate sets 1.8 s
+const DAILY_CEILING_MS = ceiling('DAILY', 40_000);
+const PUBLISH_CEILING_MS = ceiling('PUBLISH', 70_000);
+const CLOSURE_CEILING_MS = ceiling('CLOSURE', 150_000);
+const KPI_CEILING_MS = ceiling('KPI', 65_000);
+const WEEK_GEN_CEILING_MS = ceiling('WEEK_GEN', 10_000);
 const shift = (day: string, n: number) => {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -18,7 +28,7 @@ const shift = (day: string, n: number) => {
  * (the `planning.maintenance` job: weekly plans start, daily plans + items copied for today and tomorrow) and the
  * daily publish that creates 200 000 planned visits; week closure of 10 000 employees (pending flagged, summaries +
  * KPI snapshots frozen, open work carried to next week, plans completed) as the job's step. Data is inserted in bulk
- * SQL; the measured times are printed and recorded in PROGRESS.md. Thresholds are generous ceilings.
+ * SQL; the measured times are printed and recorded in PROGRESS.md. Ceilings are about 3× the measured times (env PERF_<NAME>_CEILING_MS overrides; PERF_N scales the employees).
  */
 describeDb('Phase 8 stress — daily generation and week closure at 10 000 employees', () => {
   let h: Harness;
@@ -118,8 +128,8 @@ describeDb('Phase 8 stress — daily generation and week closure at 10 000 emplo
     );
     expect(pub.plans).toBeGreaterThanOrEqual(N);
     expect(pub.visits).toBeGreaterThanOrEqual(N * PER);
-    expect(times.dailyGenerationJob).toBeLessThan(300_000);
-    expect(times.dailyPublish).toBeLessThan(300_000);
+    expect(times.dailyGenerationJob).toBeLessThan(DAILY_CEILING_MS);
+    expect(times.dailyPublish).toBeLessThan(PUBLISH_CEILING_MS);
   });
 
   it(`week closure (job step): ${N} employees`, async () => {
@@ -169,6 +179,69 @@ describeDb('Phase 8 stress — daily generation and week closure at 10 000 emplo
       where: { tenantId: tid, periodId: period.id, planned: PER },
     });
     expect(sample).toMatchObject({ planned: 20, completed: 12, missed: 3, pending: 5, carriedForward: 8 });
-    expect(times.weekClosureJobStep).toBeLessThan(300_000);
+    expect(times.weekClosureJobStep).toBeLessThan(CLOSURE_CEILING_MS);
+  });
+
+  it(`KPI step with real allocations: ${N} employees`, async () => {
+    const day = today;
+    const period =
+      (await h.owner.planningPeriod.findFirst({
+        where: {
+          tenantId: tid,
+          kind: 'MONTH',
+          startDate: { lte: new Date(`${day}T00:00:00Z`) },
+          endDate: { gte: new Date(`${day}T00:00:00Z`) },
+        },
+      })) ??
+      (await h.owner.planningPeriod.findFirstOrThrow({
+        where: {
+          tenantId: tid,
+          kind: 'WEEK',
+          startDate: { lte: new Date(`${day}T00:00:00Z`) },
+          endDate: { gte: new Date(`${day}T00:00:00Z`) },
+        },
+      }));
+    await time('seedTargets', async () => {
+      const [t] = await h.owner.$queryRaw<{ id: string }[]>`
+        INSERT INTO targets (id, tenant_id, period_id, node_id, type_code, value, status, workflow_version, updated_at)
+        VALUES (gen_random_uuid(), ${tid}::uuid, ${period.id}::uuid, ${A.nodeIds.ORG_REPORTING!.root}::uuid, 'VISIT',
+                ${N * PER}, 'PUBLISHED', 1, now())
+        RETURNING id::text`;
+      const [team] = await h.owner.$queryRaw<{ id: string }[]>`
+        INSERT INTO target_allocations (id, tenant_id, target_id, node_id, value, updated_at)
+        VALUES (gen_random_uuid(), ${tid}::uuid, ${t!.id}::uuid, ${A.nodeIds.ORG_REPORTING!.team}::uuid, ${N * PER}, now())
+        RETURNING id::text`;
+      await h.owner.$executeRaw`
+        INSERT INTO target_allocations (id, tenant_id, target_id, parent_allocation_id, user_id, value, updated_at)
+        SELECT gen_random_uuid(), ${tid}::uuid, ${t!.id}::uuid, ${team!.id}::uuid, u.id, ${PER}, now()
+          FROM users u WHERE u.tenant_id = ${tid}::uuid AND u.employee_code LIKE 'PF-%'`;
+    });
+    await h.owner.$executeRawUnsafe('ANALYZE targets, target_allocations, kpi_snapshots');
+    const svc = h.app.get(TargetsService);
+    const n = await time('kpiRecomputeStep', () =>
+      h.app.get(PrismaService).withTenant(tid, (tx) => svc.recomputeIn(tx, day), { timeoutMs: 600_000 }),
+    );
+    expect(n).toBeGreaterThanOrEqual(N);
+    expect(times.kpiRecomputeStep).toBeLessThan(KPI_CEILING_MS);
+  });
+
+  it('weekly generation candidates: 100 employees (one plan each, beats + done / planned history)', async () => {
+    const users = await h.owner.user.findMany({
+      where: { tenantId: tid, employeeCode: { startsWith: 'PF-' } },
+      select: { id: true },
+      take: 100,
+    });
+    const gen = h.app.get(PlanGenerationService);
+    const from = shift(today, 7);
+    await time('weekCandidates100', () =>
+      h.app.get(PrismaService).withTenant(
+        tid,
+        async (tx) => {
+          for (const u of users) await gen.weekCandidates(tx, u.id, from, shift(from, 6));
+        },
+        { timeoutMs: 600_000 },
+      ),
+    );
+    expect(times.weekCandidates100).toBeLessThan(WEEK_GEN_CEILING_MS);
   });
 });

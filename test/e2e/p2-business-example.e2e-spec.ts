@@ -633,6 +633,39 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     // B's 3 carried-forward visits arrive in his next week (same weekday)
     const nB = (await get(`/admin/plans/${plans.nextB!.id}`, sm1).expect(200)).body.data as Plan;
     expect(nB.items.filter((i) => i.source === 'CARRY_FORWARD' && i.date === shift(absDay, 7))).toHaveLength(3);
+
+    // review fixes (§11.9): week Target / Planned / Actual / Gap from the frozen snapshots
+    type Ach = {
+      frozen: boolean;
+      items: {
+        typeCode: string;
+        target: number | null;
+        planned: number | null;
+        actual: number | null;
+        gap: number | null;
+      }[];
+    };
+    const wkAch = (await get(`/admin/targets/achievement?periodId=${weekPeriodId}&userId=${ids.A}`, sm1).expect(200))
+      .body.data as Ach;
+    expect(wkAch.frozen).toBe(true);
+    expect(wkAch.items.find((i) => i.typeCode === 'VISIT')).toMatchObject({ target: 20, actual: 15, gap: 5 });
+    // H4: a late change after the closure never rewrites the frozen week (summary or achievement)
+    await h.owner.$executeRaw`
+      UPDATE visits SET status = 'COMPLETED' WHERE tenant_id = ${T.tenantId}::uuid AND user_id = ${ids.A}::uuid
+         AND status = 'MISSED' AND planned_date BETWEEN ${shift(weekEnd, -6)}::date AND ${weekEnd}::date`;
+    await h.app.get(PlanningMaintenanceJob).runTenant(T.tenantId, weekEnd, '23:45');
+    const again = (await get(`/admin/planning/weeks/summary?periodId=${weekPeriodId}&userId=${ids.A}`, sm1).expect(200))
+      .body.data;
+    expect(again.employees.find((e: { userId: string }) => e.userId === ids.A)).toMatchObject({ completed: 15 });
+    const wkAch2 = (await get(`/admin/targets/achievement?periodId=${weekPeriodId}&userId=${ids.A}`, sm1).expect(200))
+      .body.data as Ach;
+    expect(wkAch2.items.find((i) => i.typeCode === 'VISIT')).toMatchObject({ actual: 15 });
+    // monthly Target / Planned / Actual / Gap for the executive (every item carries the four figures)
+    const mAch = (
+      await get(`/admin/targets/achievement?periodKind=MONTH&date=${weekEnd}&userId=${ids.A}`, sm1).expect(200)
+    ).body.data as Ach;
+    for (const i of mAch.items)
+      expect(Object.keys(i)).toEqual(expect.arrayContaining(['target', 'planned', 'actual', 'gap']));
   });
 
   it('10. Org Admin inserts "Zone" between Regional and Area: last week keeps its structure; pending approval continues', async () => {

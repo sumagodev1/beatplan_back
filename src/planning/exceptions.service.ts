@@ -12,6 +12,7 @@ import type {
   ExceptionBulkActionRequest,
   ExceptionsQuery,
 } from '../contracts/planning.js';
+import { EXCEPTION_KINDS } from '../contracts/planning.js';
 import {
   type ApprovalRequest,
   type CarryForwardRecord,
@@ -452,14 +453,17 @@ export class ExceptionsService implements OnModuleInit {
     const newDate = new Map<string, IsoDay>();
     const byUser = new Map<string, typeof movable>();
     for (const o of movable) byUser.set(o.user_id, [...(byUser.get(o.user_id) ?? []), o]);
+    // calendars of all employees in a fixed number of queries (10 000 employees at closure)
+    const allDays = movable.map((o) => dateToDay(o.d)).sort();
+    const cals = await this.generation.calendarsOf(
+      tx,
+      tenantId,
+      [...byUser.keys()],
+      allDays[0]!,
+      addDays(allDays[allDays.length - 1]!, 21),
+    );
     for (const [u, list] of byUser) {
-      const first = list.map((o) => dateToDay(o.d)).sort()[0]!;
-      const last = list
-        .map((o) => dateToDay(o.d))
-        .sort()
-        .pop()!;
-      const cal = await this.generation.calendarOf(tx, tenantId, u, first, addDays(last, 21));
-      const days = [...cal.working].sort();
+      const days = [...(cals.get(u) ?? [])].sort();
       for (const o of list) {
         const d = dateToDay(o.d);
         newDate.set(o.id, days.find((x) => x >= d) ?? d);
@@ -747,6 +751,28 @@ export class ExceptionsService implements OnModuleInit {
     });
   }
 
+  /** §11.9: totals per queue (kind + escalated) in my scope, OPEN by default, + those owned by me — one call. */
+  async counts(auth: AuthContext, status?: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign]);
+      const conds = [this.exSql(c)];
+      if (status) conds.push(Prisma.sql`e.status = ${status}`);
+      const rows = await tx.$queryRaw<{ kind: string; n: number; mine: number; esc: number }[]>`
+        SELECT e.kind, count(*)::int AS n, count(*) FILTER (WHERE e.owner_user_id = ${c.actorId}::uuid)::int AS mine,
+               count(*) FILTER (WHERE e.escalation_level > 0)::int AS esc
+          FROM exception_events e WHERE ${Prisma.join(conds, ' AND ')} GROUP BY e.kind`;
+      const byKind: Record<string, number> = Object.fromEntries(EXCEPTION_KINDS.map((k) => [k, 0]));
+      for (const r of rows) byKind[r.kind] = r.n;
+      return {
+        status: status ?? null,
+        byKind,
+        escalated: rows.reduce((a, r) => a + r.esc, 0),
+        mine: rows.reduce((a, r) => a + r.mine, 0),
+        total: rows.reduce((a, r) => a + r.n, 0),
+      };
+    });
+  }
+
   async listIn(tx: Tx, c: PlanCtx, q: Partial<In<typeof ExceptionsQuery>> & { page: number; pageSize: number }) {
     const conds = [this.exSql(c)];
     if (q.kind) conds.push(Prisma.sql`e.kind = ${q.kind}`);
@@ -776,6 +802,7 @@ export class ExceptionsService implements OnModuleInit {
 
   private async detailOf(tx: Tx, ex: ExceptionEvent) {
     const [row] = await this.rows(tx, [ex]);
+    const pol = await this.store.policyOf(tx, ex.tenantId, ex.userId);
     const acts = await tx.exceptionAction.findMany({
       where: { exceptionId: ex.id },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -818,6 +845,8 @@ export class ExceptionsService implements OnModuleInit {
         at: a.createdAt.toISOString(),
       })),
       chain,
+      /** §11.9: the employee's carry-forward escalation threshold (how many moves before approval) */
+      policy: { carryForwardEscalateAfter: escalateAfterOf(pol) },
     };
   }
 

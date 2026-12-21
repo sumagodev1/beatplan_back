@@ -9,6 +9,7 @@ import {
   CarryForwardsQuery,
   ExceptionActionRequest,
   ExceptionBulkActionRequest,
+  ExceptionCountsQuery,
   ExceptionsQuery,
 } from '../contracts/planning.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
@@ -37,6 +38,15 @@ export class ExceptionsController {
     const q = parseOrThrow(ExceptionsQuery, query);
     const r = await this.s.list(auth, q);
     return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Get('exceptions/counts')
+  @RequireAnyPermission(PERM.exceptionView, PERM.exceptionAction)
+  @ApiOperation({ summary: 'Exception counts per kind in my scope (+ owned by me), optionally for one status' })
+  @ApiZodQuery(ExceptionCountsQuery)
+  @ApiEnvelope('ExceptionCounts')
+  counts(@Auth() auth: AuthContext, @Query() query: unknown) {
+    return this.s.counts(auth, parseOrThrow(ExceptionCountsQuery, query).status ?? 'OPEN');
   }
 
   @Get('carry-forwards')

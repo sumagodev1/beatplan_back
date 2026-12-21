@@ -44,6 +44,13 @@ export type WeekInputProvider = (tx: Tx, ownerUserId: string, from: IsoDay, to: 
 export type AfterGenerate = (tx: Tx, planId: string, links: { recordId: string; itemId: string }[]) => Promise<void>;
 /** Days an employee cannot work (manager-marked absence, module 5; approved leave in Phase 9). */
 export type UnavailableProvider = (tx: Tx, userId: string, from: IsoDay, to: IsoDay) => Promise<Set<IsoDay>>;
+/** Same as UnavailableProvider for many employees at once (bulk paths: week closure, carry-forward). */
+export type UnavailableManyProvider = (
+  tx: Tx,
+  userIds: string[],
+  from: IsoDay,
+  to: IsoDay,
+) => Promise<Map<string, Set<IsoDay>>>;
 
 export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'NOT_WORKING_DAY' };
 
@@ -61,7 +68,7 @@ export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABS
 @Injectable()
 export class PlanGenerationService implements OnModuleInit {
   private readonly inputs: WeekInputProvider[] = [];
-  private readonly unavailable: UnavailableProvider[] = [];
+  private readonly unavailable: { one: UnavailableProvider; many: UnavailableManyProvider }[] = [];
   private readonly afterGenerate: AfterGenerate[] = [];
 
   constructor(
@@ -91,8 +98,8 @@ export class PlanGenerationService implements OnModuleInit {
   registerInputs(p: WeekInputProvider): void {
     this.inputs.push(p);
   }
-  registerUnavailable(p: UnavailableProvider): void {
-    this.unavailable.push(p);
+  registerUnavailable(one: UnavailableProvider, many: UnavailableManyProvider): void {
+    this.unavailable.push({ one, many });
   }
   /** Runs after a weekly generation inserted items (carry-forward records link to the generated items). */
   registerAfterGenerate(h: AfterGenerate): void {
@@ -119,7 +126,7 @@ export class PlanGenerationService implements OnModuleInit {
     const hols = await this.orgSetup.holidaysFor(tx, cal?.calendar.id ?? null, from, to, node?.node_id ?? null);
     const holidayDays = new Set(hols.filter((h) => !h.optional).map((h) => dateToDay(h.date)));
     const absent = new Set<IsoDay>();
-    for (const p of this.unavailable) for (const d of await p(tx, userId, from, to)) absent.add(d);
+    for (const p of this.unavailable) for (const d of await p.one(tx, userId, from, to)) absent.add(d);
     const working = new Set<IsoDay>();
     const nonWorking: NonWorking[] = [];
     for (const d of eachDay(from, to)) {
@@ -130,6 +137,63 @@ export class PlanGenerationService implements OnModuleInit {
       else working.add(d);
     }
     return { working, nonWorking };
+  }
+
+  /**
+   * calendarOf for many employees with a fixed number of queries (perf: week closure carry-forward at 10 000
+   * employees): employees sharing a calendar and territory node share the holiday / weekly-off evaluation.
+   */
+  async calendarsOf(
+    tx: Tx,
+    tenantId: string,
+    userIds: string[],
+    from: IsoDay,
+    to: IsoDay,
+  ): Promise<Map<string, Set<IsoDay>>> {
+    const out = new Map<string, Set<IsoDay>>();
+    if (!userIds.length) return out;
+    const settings = await this.orgSetup.settingsOf(tx, tenantId);
+    const rows = await tx.$queryRaw<{ user_id: string; calendar_id: string | null; node_id: string | null }[]>`
+      WITH u AS (SELECT unnest(${userIds}::uuid[]) AS id),
+      dflt AS (
+        SELECT COALESCE(
+          (SELECT p.calendar_id FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
+            WHERE p.effective_from <= ${from}::date AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1),
+          (SELECT c.id FROM calendars c WHERE c.is_default AND c.deleted_at IS NULL LIMIT 1)) AS id)
+      SELECT u.id::text AS user_id,
+             COALESCE((SELECT ec.calendar_id FROM employee_calendars ec JOIN calendars c ON c.id = ec.calendar_id
+                        WHERE ec.user_id = u.id AND c.deleted_at IS NULL AND ec.effective_from <= ${from}::date
+                          AND (ec.effective_to IS NULL OR ec.effective_to >= ${from}::date)
+                        ORDER BY ec.effective_from DESC LIMIT 1), (SELECT id FROM dflt))::text AS calendar_id,
+             (SELECT a.node_id::text FROM node_user_assignments a
+               WHERE a.user_id = u.id AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary AND ${validOn('a', from)}
+               LIMIT 1) AS node_id
+        FROM u`;
+    const absent = new Map<string, Set<IsoDay>>();
+    for (const p of this.unavailable)
+      for (const [u, days] of await p.many(tx, userIds, from, to))
+        for (const d of days) absent.set(u, (absent.get(u) ?? new Set()).add(d));
+    const groups = new Map<string, { working: IsoDay[] }>();
+    for (const r of rows) {
+      const key = `${r.calendar_id ?? ''}|${r.node_id ?? ''}`;
+      let g = groups.get(key);
+      if (!g) {
+        const offs = r.calendar_id ? await tx.weeklyOff.findMany({ where: { calendarId: r.calendar_id } }) : [];
+        const hols = await this.orgSetup.holidaysFor(tx, r.calendar_id, from, to, r.node_id);
+        const holidayDays = new Set(hols.filter((h) => !h.optional).map((h) => dateToDay(h.date)));
+        g = {
+          working: eachDay(from, to).filter(
+            (d) =>
+              !holidayDays.has(d) &&
+              (offs.length ? weeklyOffOn(offs, d) !== 'FULL' : settings.workingDays.includes(isoWeekday(d))),
+          ),
+        };
+        groups.set(key, g);
+      }
+      const off = absent.get(r.user_id);
+      out.set(r.user_id, new Set(off ? g.working.filter((d) => !off.has(d)) : g.working));
+    }
+    return out;
   }
 
   // ───────────────────────────── weekly generation ─────────────────────────────

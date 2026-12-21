@@ -151,6 +151,17 @@ export const MeResponse = z
       status: z.string(),
       /** IANA time zone of the organization (tenants.timezone) — clients compute the organization day from it (§11.10) */
       timezone: z.string(),
+      /** §11.9 (Phase 8 review): organization display formats, readable by every signed-in user */
+      formats: z.object({
+        timezone: z.string(),
+        dateFormat: z.string(),
+        timeFormat: z.string(),
+        currency: z.string(),
+        locale: z.string(),
+        language: z.string(),
+        distanceUnit: z.string(),
+        weekStart: z.number().int(),
+      }),
     }),
     /** Union of the confirmed channels of the user's ACTIVE / RECONFIRMATION_REQUIRED roles (F.6) */
     channels: z.array(LoginChannel),

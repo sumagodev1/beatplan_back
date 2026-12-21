@@ -235,6 +235,45 @@ describeDb('Phase 8 review fixes — contracts and regressions (§11.9)', () => 
     expect(after.computedAt.getTime()).toBe(snap.computedAt.getTime());
   });
 
+  it('web review: navigation has org-daily, week closure for viewers, no legacy mgr-beat', async () => {
+    type Item = { key: string; permissionKeys?: string[]; children: Item[] };
+    const flat = (xs: Item[]): Item[] => xs.flatMap((x) => [x, ...flat(x.children ?? [])]);
+    const org = flat((await get('/me/navigation?surface=WEB_ORG').expect(200)).body.data as Item[]).map((x) => x.key);
+    expect(org).toEqual(expect.arrayContaining(['org-daily', 'org-week-closure']));
+    const m = flat((await get('/me/navigation?surface=WEB_MANAGER', mgr).expect(200)).body.data as Item[]).map(
+      (x) => x.key,
+    );
+    expect(m).not.toContain('mgr-beat');
+    const row = await h.owner.navigationItem.findUniqueOrThrow({
+      where: { surface_key: { surface: 'WEB_MANAGER', key: 'mgr-week-closure' } },
+    });
+    expect(row.permissionKeys).toEqual(['plan.record.view', 'period.record.close', 'exception.record.view']);
+  });
+
+  it('web review: exception counts per queue (kinds + escalated) in one call, OPEN by default', async () => {
+    const r = (await get('/admin/exceptions/counts').expect(200)).body.data as {
+      status: string;
+      byKind: Record<string, number>;
+      escalated: number;
+      mine: number;
+      total: number;
+    };
+    expect(r.status).toBe('OPEN');
+    expect(Object.keys(r.byKind)).toEqual(expect.arrayContaining(['MISSED', 'PENDING', 'ABSENCE', 'PRESENT_NO_VISIT']));
+    expect(r.total).toBe(Object.values(r.byKind).reduce((a, n) => a + n, 0));
+    expect(r.escalated).toBeLessThanOrEqual(r.total);
+    expect((await get('/admin/exceptions/counts?status=NOPE')).status).toBe(400);
+  });
+
+  it('web review: /auth/me carries tenant.formats for every signed-in user', async () => {
+    for (const s of [admin, mgr, field] as { headers: Record<string, string> }[]) {
+      const me = (await get('/auth/me', s).expect(200)).body.data as { tenant: { formats: Record<string, unknown> } };
+      expect(Object.keys(me.tenant.formats)).toEqual(
+        expect.arrayContaining(['dateFormat', 'timeFormat', 'timezone', 'currency', 'locale', 'distanceUnit']),
+      );
+    }
+  });
+
   it('M1: only one live daily plan per owner and day (partial unique index)', async () => {
     const [idx] = await h.owner.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM pg_indexes WHERE indexname = 'plans_one_live_day_per_owner'`;

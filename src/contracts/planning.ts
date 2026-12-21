@@ -1044,7 +1044,22 @@ export const ExceptionList = z.array(ExceptionRow).meta({ id: 'ExceptionList' })
 export const ExceptionDetail = ExceptionRow.extend({
   actions: z.array(ExceptionActionEntry),
   chain: z.array(CarryForwardRecordRow),
+  policy: z.object({ carryForwardEscalateAfter: z.number().int() }),
 }).meta({ id: 'ExceptionDetail' });
+export const ExceptionCountsQuery = z.object({ status: z.enum(EXCEPTION_STATUSES).optional() });
+export const ExceptionCounts = z
+  .object({
+    /** status counted (OPEN unless ?status= is given) */
+    status: z.string().nullable(),
+    /** one entry per exception kind (MISSED, PENDING, ABSENCE, PRESENT_NO_VISIT), 0 when none */
+    byKind: z.record(z.string(), z.number().int()),
+    /** of those, escalated at least once (escalation_level > 0) */
+    escalated: z.number().int(),
+    /** of those, owned by me */
+    mine: z.number().int(),
+    total: z.number().int(),
+  })
+  .meta({ id: 'ExceptionCounts' });
 
 export const ExceptionsQuery = z.object({
   kind: z.enum(EXCEPTION_KINDS).optional(),

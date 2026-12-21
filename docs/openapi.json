@@ -25873,6 +25873,76 @@
         ]
       }
     },
+    "/api/v1/admin/exceptions/counts": {
+      "get": {
+        "operationId": "ExceptionsController_counts",
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OPEN",
+                "ACTIONED",
+                "CLOSED"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExceptionCounts"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Exception counts per kind in my scope (+ owned by me), optionally for one status",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/carry-forwards": {
       "get": {
         "operationId": "ExceptionsController_carryForwards",
@@ -37033,6 +37103,47 @@
               },
               "timezone": {
                 "type": "string"
+              },
+              "formats": {
+                "type": "object",
+                "properties": {
+                  "timezone": {
+                    "type": "string"
+                  },
+                  "dateFormat": {
+                    "type": "string"
+                  },
+                  "timeFormat": {
+                    "type": "string"
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string"
+                  },
+                  "distanceUnit": {
+                    "type": "string"
+                  },
+                  "weekStart": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "timezone",
+                  "dateFormat",
+                  "timeFormat",
+                  "currency",
+                  "locale",
+                  "language",
+                  "distanceUnit",
+                  "weekStart"
+                ]
               }
             },
             "required": [
@@ -37040,7 +37151,8 @@
               "name",
               "orgCode",
               "status",
-              "timezone"
+              "timezone",
+              "formats"
             ]
           },
           "channels": {
@@ -62257,6 +62369,19 @@
             "items": {
               "$ref": "#/components/schemas/CarryForwardRecordRow"
             }
+          },
+          "policy": {
+            "type": "object",
+            "properties": {
+              "carryForwardEscalateAfter": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "carryForwardEscalateAfter"
+            ]
           }
         },
         "required": [
@@ -62286,7 +62411,47 @@
           "createdAt",
           "updatedAt",
           "actions",
-          "chain"
+          "chain",
+          "policy"
+        ]
+      },
+      "ExceptionCounts": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "nullable": true,
+            "type": "string"
+          },
+          "byKind": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "escalated": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "mine": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "status",
+          "byKind",
+          "escalated",
+          "mine",
+          "total"
         ]
       },
       "ExceptionActionRequest": {

@@ -353,17 +353,22 @@ export class WeekClosureService implements OnModuleInit {
     )
       .filter((v) => (v.metadata as Record<string, unknown> | null)?.kpiKey === 'completed_visits')
       .map((v) => v.code);
+    // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
+    // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
+    const liveStates = await tx.$queryRaw<{ k: string }[]>`
+      SELECT wd.version || ':' || (st ->> 'code') AS k
+        FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
+       WHERE wd.key = 'plan' AND st ->> 'category' IN ('IN_PROGRESS', 'DONE')`;
+    const liveKeys = liveStates.map((r) => r.k);
     const n = await tx.$executeRaw`
-      WITH live AS (
+      WITH live AS NOT MATERIALIZED (
         -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
         SELECT p.id, p.owner_user_id FROM plans p
          WHERE p.tenant_id = ${tenantId}::uuid AND p.period_id = ${period.id}::uuid AND p.kind = 'WEEK'
            AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
-           AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
-                        WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND st ->> 'code' = p.status
-                          AND st ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+           AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
            ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}),
-      emp AS (SELECT DISTINCT owner_user_id AS user_id FROM live),
+      emp AS MATERIALIZED (SELECT DISTINCT owner_user_id AS user_id FROM live),
       items AS (
         SELECT i.user_id,
                -- planned work once: a moved item counts unless its follow-up is in the same weekly plan
@@ -396,7 +401,7 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE v.outcome = ANY(${productive}::text[])) AS productive,
                count(DISTINCT v.customer_id) AS customers_visited,
                COALESCE(sum(sv.v), 0) AS sales, COALESCE(sum(cv.v), 0) AS collection
-          FROM visits v JOIN emp ON emp.user_id = v.user_id
+          FROM visits v
           -- one value per visit (review H3): the latest submission carrying the field, whatever the number of forms
           LEFT JOIN LATERAL (
             SELECT (fs.data ->> ${salesField})::numeric AS v FROM form_submissions fs
@@ -409,6 +414,8 @@ export class WeekClosureService implements OnModuleInit {
                AND (fs.data ->> ${collField}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
              ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1) cv ON TRUE
          WHERE v.deleted_at IS NULL AND v.planned_date BETWEEN ${from}::date AND ${to}::date
+           AND v.tenant_id = ${tenantId}::uuid
+           AND v.user_id IN (SELECT owner_user_id FROM live)
            AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
          GROUP BY v.user_id),
       active AS (
