@@ -14,7 +14,7 @@ Catalogue version 1: 129 keys.
 | Business Head (`BUSINESS_HEAD`) | template | ORG | Web + Mobile | portal.manager.access, portal.org.access | portal.mobile.access | 55 |
 | Regional / Area Manager (`REGIONAL_MANAGER`) | template | TERRITORY_SUBTREE | Web + Mobile | portal.manager.access | portal.mobile.access | 48 |
 | Manager (`MANAGER`) | template | REPORTING_SUBTREE | Web + Mobile | portal.manager.access | portal.mobile.access | 54 |
-| Team Leader (`TEAM_LEADER`) | template | REPORTING_SUBTREE (depth 1) | Web + Mobile | portal.manager.access | portal.mobile.access | 18 |
+| Team Leader (`TEAM_LEADER`) | template | REPORTING_SUBTREE (depth 1) | Web + Mobile | portal.manager.access | portal.mobile.access | 19 |
 | Field Employee (`FIELD_EMPLOYEE`) | template | OWN | Mobile | — | portal.mobile.access | 7 |
 | Dealer / Distributor (`DEALER`) | template | OWN | Web + Mobile | portal.employee.access | portal.mobile.access | 6 |
 | Auditor / Viewer (`AUDITOR`) | template | ORG | Web | portal.org.access | — | 11 |
@@ -103,7 +103,7 @@ Columns: tenant templates (T), system roles (S), A2.4 demo roles (D). `x` = the 
 | `task.record.view` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `task.record.create` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `task.record.execute` | MOBILE |  |  |  |  | x | x | x |  |  |  | x | x |  |  |  |  | x | x | x |  |  |
-| `task.record.close` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
+| `task.record.close` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `exp.claim.view` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `exp.claim.submit` | MOBILE |  |  |  |  | x | x | x |  |  |  | x | x |  |  |  |  | x | x |  |  |  |
 | `exp.claim.approve` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |

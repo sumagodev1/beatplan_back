@@ -113,10 +113,20 @@ export class TerritoryGeoService {
     return this.hierarchy.run(auth, async (ctx) => {
       const v = await this.hierarchy.treeVisible(auth, TERRITORY_TREE, 'view');
       const box = q.bbox ? q.bbox.split(',').map(Number) : null;
-      const withGeometry = (q.geometry ?? (box || q.rootNodeId ? 'full' : 'none')) === 'full';
+      const withGeometry = (q.geometry ?? (box || q.rootNodeId || q.nodeIds?.length ? 'full' : 'none')) === 'full';
       const where = Prisma.sql`b.deleted_at IS NULL AND n.deleted_at IS NULL
            AND ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`n.id`)}
-           ${q.rootNodeId ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${q.rootNodeId}::uuid AND c.descendant_id = n.id)` : Prisma.empty}
+           ${
+             q.rootNodeId
+               ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${q.rootNodeId}::uuid
+                   AND c.descendant_id = n.id ${q.depth !== undefined ? Prisma.sql`AND c.depth = ${q.depth}` : Prisma.empty})`
+               : q.depth !== undefined
+                 ? Prisma.sql`AND (SELECT count(*) FROM hierarchy_closure c JOIN hierarchy_nodes an ON an.id = c.ancestor_id
+                      WHERE c.descendant_id = n.id AND c.depth > 0 AND an.deleted_at IS NULL
+                        AND ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`an.id`)}) = ${q.depth}`
+                 : Prisma.empty
+           }
+           ${q.nodeIds?.length ? Prisma.sql`AND n.id = ANY(${q.nodeIds}::uuid[])` : Prisma.empty}
            ${
              box
                ? Prisma.sql`AND b.min_lng <= ${box[2]} AND b.max_lng >= ${box[0]} AND b.min_lat <= ${box[3]} AND b.max_lat >= ${box[1]}`

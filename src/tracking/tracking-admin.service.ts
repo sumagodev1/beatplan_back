@@ -175,6 +175,47 @@ export class TrackingAdminService implements OnModuleInit {
 
   // ───────────────────────────── live ─────────────────────────────
 
+  /**
+   * Phase 9 §10.1 (team live tree): tracking status, last fix and battery of some people (caller checks scope +
+   * permission; the read is audited as LIVE_VIEW by the caller's request).
+   */
+  async statusOf(tx: Tx, tenantId: string, userIds: string[], now = new Date()) {
+    const out = new Map<string, { status: LiveStatus; lastSeenAt: string | null; batteryPct: number | null; isMock: boolean }>();
+    if (!userIds.length) return out;
+    const tz = await this.att.tz(tx, tenantId);
+    const today = todayIn(tz, now);
+    const p = await this.orgPolicy(tx, tenantId);
+    const { hhmm } = localParts(now, tz);
+    const inWindow = !p.workWindowOnly || inHours(hhmm, p.trackingStart, p.trackingEnd);
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        at: Date | null;
+        battery: number | null;
+        mock: boolean | null;
+        check_in: Date | null;
+        check_out: Date | null;
+        permission: string | null;
+      }[]
+    >`
+      SELECT u.id::text, l.recorded_at AS at, l.battery_pct AS battery, l.is_mock AS mock,
+             d.check_in_at AS check_in, d.check_out_at AS check_out,
+             (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
+               ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission
+        FROM users u
+        LEFT JOIN location_latest l ON l.user_id = u.id
+        LEFT JOIN attendance_days d ON d.user_id = u.id AND d.date = ${today}::date AND d.deleted_at IS NULL
+       WHERE u.id = ANY(${userIds}::uuid[])`;
+    for (const r of rows)
+      out.set(r.id, {
+        status: liveStatus(p, !!r.check_in && !r.check_out, inWindow, r.at, r.permission, r.check_in, now),
+        lastSeenAt: iso(r.at),
+        batteryPct: r.battery,
+        isMock: !!r.mock,
+      });
+    return out;
+  }
+
   async live(auth: AuthContext, q: In<typeof TrackingLiveQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const v = this.scope.visible(auth, PERM.gpsLiveView);

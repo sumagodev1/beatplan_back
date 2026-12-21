@@ -1018,6 +1018,8 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'visit.record.view',
       'att.record.view',
       'task.record.create',
+      // Phase 9 (§10.5): the Team Leader closes / returns the team's submitted tasks
+      'task.record.close',
       // Phase 8: the Team Leader publishes the daily plans of the team (P.2 step 4) and follows its exceptions / issues
       'plan.record.view',
       'plan.record.publish',
@@ -2052,6 +2054,11 @@ export const NAVIGATION: NavSeed[] = [
   }),
   N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync' }),
   N('MOBILE_DRAWER', 'profile', L('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'), { icon: 'person', route: 'profile' }),
+  // Phase 9 (§10.2): in-app notifications list (every signed-in user; /me/notifications needs no key)
+  N('MOBILE_DRAWER', 'notifications', L('Notifications', 'सूचनाएँ', 'सूचना'), {
+    icon: 'notifications',
+    route: 'notifications',
+  }),
   N('MOBILE_DRAWER', 'attendance', L('Attendance', 'उपस्थिति', 'उपस्थिती'), {
     icon: 'calendar',
     route: 'attendance',

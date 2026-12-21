@@ -1,0 +1,230 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { AppError } from '../common/errors/app-error.js';
+import { todayIn } from '../common/dates.js';
+import type { BootstrapTeam, TeamLiveQuery, TeamLiveTree } from '../contracts/monitoring.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../rbac/authz.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { ScopeService } from '../rbac/scope.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
+
+type In<T extends z.ZodType> = z.infer<T>;
+type Person = z.infer<typeof TeamLiveTree>['people'][number];
+type Flag = Person['flags'][number];
+
+/** Who may open the tree at all (each block also needs its own key + module). */
+export const TEAM_LIVE_KEYS = [PERM.gpsLiveView, PERM.attendanceView, PERM.visitView] as const;
+
+/**
+ * PHASE9_CONTRACT §10.1: the reporting tree below a root (reports-to chain, ≤ 6 levels) with today's live blocks.
+ * People outside the caller's scope (any of the three keys) are never listed; each block is shown only when the
+ * caller holds its permission and the organization has its module; the tracking block is audited (LIVE_VIEW).
+ */
+@Injectable()
+export class TeamLiveService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly scope: ScopeService,
+    private readonly entitlements: EntitlementService,
+    private readonly tracking: TrackingAdminService,
+  ) {}
+
+  async tree(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    q: In<typeof TeamLiveQuery>,
+  ): Promise<z.infer<typeof TeamLiveTree>> {
+    const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
+    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
+    const show = {
+      attendance: has(PERM.attendanceView, 'attendance'),
+      tracking: has(PERM.gpsLiveView, 'gps_tracking'),
+      visits: has(PERM.visitView, 'visits'),
+      tasks: has(PERM.taskView, 'tasks'),
+      exceptions: has(PERM.exceptionView, 'beat_planning'),
+    };
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const v = this.scope.visible(auth, TEAM_LIVE_KEYS, 'any');
+      const rootId = q.rootUserId ?? auth.userId;
+      const root = await tx.user.findUnique({ where: { id: rootId }, select: { id: true, name: true } });
+      if (!root || (rootId !== auth.userId && !(await this.scope.isVisible(tx, v, rootId))))
+        throw new AppError('NOT_FOUND', 'Employee not found');
+      const now = new Date();
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const today = todayIn(t.timezone, now);
+      const tree = Prisma.sql`
+        WITH RECURSIVE team AS (
+          SELECT u.id, u.reports_to_user_id AS manager, 1 AS depth FROM users u
+           WHERE u.reports_to_user_id = ${rootId}::uuid AND u.status = 'ACTIVE' AND u.id <> ${rootId}::uuid
+          UNION ALL
+          SELECT u.id, u.reports_to_user_id, t.depth + 1 FROM users u JOIN team t ON u.reports_to_user_id = t.id
+           WHERE u.status = 'ACTIVE' AND t.depth < ${q.depth} AND u.id <> ${rootId}::uuid
+        ), people AS (
+          SELECT id, min(depth) AS depth, (array_agg(manager ORDER BY depth))[1] AS manager FROM team GROUP BY id
+        )`;
+      const visible = this.scope.sql(v, Prisma.sql`p.id`);
+      const [count] = await tx.$queryRaw<{ n: number }[]>`
+        ${tree} SELECT count(*)::int AS n FROM people p WHERE ${visible}`;
+      const rows = await tx.$queryRaw<
+        {
+          id: string;
+          name: string;
+          code: string | null;
+          level: string | null;
+          manager: string | null;
+          depth: number;
+          reports: number;
+        }[]
+      >`
+        ${tree}
+        SELECT p.id::text, u.full_name AS name, u.employee_code AS code, p.manager::text AS manager, p.depth,
+               (SELECT count(*)::int FROM users r WHERE r.reports_to_user_id = p.id AND r.status = 'ACTIVE') AS reports,
+               (SELECT COALESCE(hl.labels ->> 'en', hl.key) FROM node_user_assignments a
+                  JOIN hierarchy_nodes hn ON hn.id = a.node_id JOIN hierarchy_levels hl ON hl.id = hn.level_id
+                 WHERE a.user_id = p.id AND a.is_primary AND a.tree_key = 'ORG_REPORTING' AND a.effective_to IS NULL
+                 LIMIT 1) AS level
+          FROM people p JOIN users u ON u.id = p.id
+         WHERE ${visible}
+         ORDER BY p.depth, u.full_name, p.id
+         LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+      const ids = rows.map((r) => r.id);
+      const [att, trk, vis, tsk, exc] = await Promise.all([
+        show.attendance ? this.attendance(tx, ids, today) : null,
+        show.tracking ? this.tracking.statusOf(tx, auth.tenantId, ids, now) : null,
+        show.visits ? this.visits(tx, ids, today) : null,
+        show.tasks
+          ? this.counts(
+              tx,
+              Prisma.sql`SELECT assignee_user_id AS uid, count(*)::int AS n FROM tasks
+              WHERE assignee_user_id = ANY(${ids}::uuid[]) AND deleted_at IS NULL AND closed_at IS NULL AND due_at < ${now}
+              GROUP BY assignee_user_id`,
+            )
+          : null,
+        show.exceptions
+          ? this.counts(
+              tx,
+              Prisma.sql`SELECT user_id AS uid, count(*)::int AS n FROM exception_events
+              WHERE user_id = ANY(${ids}::uuid[]) AND status = 'OPEN' GROUP BY user_id`,
+            )
+          : null,
+      ]);
+      if (trk && ids.length)
+        await this.tracking.access(
+          tx,
+          auth,
+          'LIVE_VIEW',
+          ids.length === 1 ? ids[0]! : null,
+          { from: today, to: today },
+          ids.length,
+        );
+      const people = rows.map((r): Person => {
+        const a = att
+          ? (att.get(r.id) ?? { state: 'NOT_CHECKED_IN' as const, checkInAt: null, lateMinutes: null })
+          : null;
+        const g = trk?.get(r.id) ?? null;
+        const flags: Flag[] = [];
+        if (a?.state === 'NOT_CHECKED_IN') flags.push('NOT_CHECKED_IN');
+        if (a?.lateMinutes) flags.push('LATE');
+        if (g?.status === 'OFFLINE') flags.push('OFFLINE');
+        if (g?.status === 'GPS_OFF') flags.push('GPS_OFF');
+        if (g?.isMock) flags.push('MOCK_LOCATION');
+        const overdue = tsk ? (tsk.get(r.id) ?? 0) : null;
+        const open = exc ? (exc.get(r.id) ?? 0) : null;
+        if (overdue) flags.push('TASKS_OVERDUE');
+        if (open) flags.push('EXCEPTIONS_OPEN');
+        return {
+          userId: r.id,
+          name: r.name,
+          employeeCode: r.code,
+          levelName: r.level,
+          managerUserId: r.manager,
+          depth: r.depth,
+          directReports: r.reports,
+          attendance: a,
+          tracking: g ? { status: g.status, lastSeenAt: g.lastSeenAt, batteryPct: g.batteryPct } : null,
+          visits: vis ? (vis.get(r.id) ?? { planned: 0, done: 0, missed: 0, inProgress: 0 }) : null,
+          tasks: overdue === null ? null : { overdue },
+          exceptions: open === null ? null : { open },
+          flags,
+        };
+      });
+      return {
+        generatedAt: now.toISOString(),
+        root: { id: root.id, name: root.name },
+        people,
+        total: count?.n ?? 0,
+        page: q.page,
+        pageSize: q.pageSize,
+      };
+    });
+  }
+
+  /** Bootstrap `team` (§10.1): direct reports + everyone below (reports-to chain, active people). */
+  async teamOf(tx: Tx, userId: string): Promise<z.infer<typeof BootstrapTeam>> {
+    const [r] = await tx.$queryRaw<{ direct: number; subtree: number }[]>`
+      WITH RECURSIVE team AS (
+        SELECT u.id, 1 AS depth FROM users u WHERE u.reports_to_user_id = ${userId}::uuid AND u.status = 'ACTIVE'
+           AND u.id <> ${userId}::uuid
+        UNION
+        SELECT u.id, t.depth + 1 FROM users u JOIN team t ON u.reports_to_user_id = t.id
+         WHERE u.status = 'ACTIVE' AND u.id <> ${userId}::uuid AND t.depth < 15
+      )
+      SELECT count(DISTINCT id) FILTER (WHERE depth = 1)::int AS direct, count(DISTINCT id)::int AS subtree FROM team`;
+    const direct = r?.direct ?? 0;
+    const subtree = r?.subtree ?? 0;
+    return { hasTeam: subtree > 0, directCount: direct, subtreeCount: subtree };
+  }
+
+  private async counts(tx: Tx, sql: Prisma.Sql) {
+    const rows = await tx.$queryRaw<{ uid: string; n: number }[]>(sql);
+    return new Map(rows.map((r) => [String(r.uid), r.n]));
+  }
+
+  private async attendance(tx: Tx, ids: string[], today: string) {
+    const rows = await tx.attendanceDay.findMany({
+      where: { userId: { in: ids }, date: new Date(`${today}T00:00:00Z`), deletedAt: null },
+      select: { userId: true, checkInAt: true, checkOutAt: true, onBreakSince: true, lateMinutes: true },
+    });
+    return new Map(
+      rows.map((d) => [
+        d.userId,
+        {
+          state: !d.checkInAt
+            ? ('NOT_CHECKED_IN' as const)
+            : d.checkOutAt
+              ? ('CHECKED_OUT' as const)
+              : d.onBreakSince
+                ? ('ON_BREAK' as const)
+                : ('CHECKED_IN' as const),
+          checkInAt: d.checkInAt?.toISOString() ?? null,
+          lateMinutes: d.lateMinutes,
+        },
+      ]),
+    );
+  }
+
+  private async visits(tx: Tx, ids: string[], today: string) {
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    const by = (cat: string) => (wf?.definition.states ?? []).filter((s) => s.category === cat).map((s) => s.code);
+    const arr = (a: string[]) => (a.length ? a : ['']);
+    const rows = await tx.$queryRaw<{ uid: string; planned: number; done: number; missed: number; active: number }[]>`
+      SELECT u.id::text AS uid,
+             (SELECT count(*)::int FROM plan_items i WHERE i.user_id = u.id AND i.date = ${today}::date
+                AND i.item_type = 'VISIT' AND i.deleted_at IS NULL) AS planned,
+             (SELECT count(*)::int FROM plan_items i WHERE i.user_id = u.id AND i.date = ${today}::date
+                AND i.item_type = 'VISIT' AND i.deleted_at IS NULL AND i.state = 'MISSED') AS missed,
+             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])) AS done,
+             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('IN_PROGRESS'))}::text[])) AS active
+        FROM users u WHERE u.id = ANY(${ids}::uuid[])`;
+    return new Map(
+      rows.map((r) => [r.uid, { planned: r.planned, done: r.done, missed: r.missed, inProgress: r.active }]),
+    );
+  }
+}

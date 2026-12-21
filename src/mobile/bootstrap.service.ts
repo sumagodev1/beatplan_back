@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
 import type { BootstrapResponse } from '../contracts/bootstrap.js';
 import { PolicyService } from '../policy/policy.service.js';
@@ -37,6 +38,7 @@ export class BootstrapService {
     private readonly orgSetup: OrgSetupService,
     private readonly tracking: TrackingService,
     private readonly gates: GatesService,
+    @Optional() private readonly team?: TeamLiveService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -89,6 +91,7 @@ export class BootstrapService {
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
         ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
+        ...(this.team ? { team: await this.team.teamOf(tx, user.id) } : {}),
         tracking:
           modules.includes('gps_tracking') &&
           (await this.gates.anyOf(GATE.tracking)).some((k) => authz.permissions.has(k))

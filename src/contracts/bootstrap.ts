@@ -1,3 +1,4 @@
+import { BootstrapTeam } from './monitoring.js';
 import { z } from 'zod';
 import { BootstrapCalendar, BootstrapOrgSettings } from './org-setup.js';
 import { UserHierarchySummary } from './hierarchy.js';
@@ -169,6 +170,8 @@ export const BootstrapResponse = z
     calendar: BootstrapCalendar.nullable(),
     /** Phase 9 §5.1: GET /mobile/tracking/config at bootstrap time; null = module gps_tracking off or no mobile.tracking gate */
     tracking: TrackingConfig.nullable().optional(),
+    /** Phase 9 (§10.1): whether the user leads anyone (reports-to chain); optional for older clients */
+    team: BootstrapTeam.optional(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

@@ -18968,6 +18968,20 @@
             "schema": {}
           },
           {
+            "name": "nodeIds",
+            "required": false,
+            "in": "query",
+            "description": "comma-separated node ids (≤ 200)",
+            "schema": {}
+          },
+          {
+            "name": "depth",
+            "required": false,
+            "in": "query",
+            "description": "levels below rootNodeId (1 = children only)",
+            "schema": {}
+          },
+          {
             "name": "geometry",
             "required": false,
             "in": "query",
@@ -19875,6 +19889,20 @@
             "schema": {
               "type": "string",
               "maxLength": 64
+            }
+          },
+          {
+            "name": "verificationCategory",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OPEN",
+                "IN_PROGRESS",
+                "DONE",
+                "CANCELLED"
+              ]
             }
           },
           {
@@ -26233,6 +26261,81 @@
           }
         ],
         "summary": "Carry-forward / reschedule / reassign history (original → new day / employee)",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/carry-forwards/{id}/reassign": {
+      "post": {
+        "operationId": "ExceptionsController_reassignWaiting",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CarryForwardReassignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CarryForwardRecordRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reassign a carry-forward still waiting for a plan (new record in the chain, old one closed; approval rules as REASSIGN). 409 NOT_WAITING / APPROVAL_PENDING",
         "tags": [
           "admin"
         ]
@@ -35180,6 +35283,206 @@
         ],
         "tags": [
           "expenses"
+        ]
+      }
+    },
+    "/api/v1/admin/team/live": {
+      "get": {
+        "operationId": "TeamLiveAdminController_live",
+        "parameters": [
+          {
+            "name": "rootUserId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "depth",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TeamLiveTree"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reporting tree below a root (default me, ≤ 6 levels) with today’s attendance / tracking / visits / tasks / exceptions blocks — each only with its permission + module",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/mobile/team/live": {
+      "get": {
+        "operationId": "TeamLiveMobileController_live",
+        "parameters": [
+          {
+            "name": "rootUserId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "depth",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TeamLiveTree"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reporting tree below a root (default me, ≤ 6 levels) with today’s attendance / tracking / visits / tasks / exceptions blocks — each only with its permission + module",
+        "tags": [
+          "mobile"
         ]
       }
     },
@@ -44706,6 +45009,1311 @@
           "$ref": "#/components/schemas/AdminSession"
         }
       },
+      "TrackingConsentState": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "disclosureVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policyHash": {
+            "type": "string"
+          },
+          "accepted": {
+            "type": "boolean"
+          },
+          "acceptedAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "required",
+          "disclosureVersion",
+          "policyHash",
+          "accepted",
+          "acceptedAt"
+        ]
+      },
+      "TrackingConfig": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "DISABLED",
+              "CHECKIN_ONLY",
+              "PERIODIC",
+              "LIVE",
+              "GEOFENCE"
+            ]
+          },
+          "periodicMinutes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "liveSeconds": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "accuracyThresholdM": {
+            "type": "number"
+          },
+          "trackingDays": {
+            "type": "string"
+          },
+          "trackingStart": {
+            "type": "string"
+          },
+          "trackingEnd": {
+            "type": "string"
+          },
+          "workWindowOnly": {
+            "type": "boolean"
+          },
+          "mockLocationAction": {
+            "type": "string",
+            "enum": [
+              "BLOCK",
+              "FLAG"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "inactiveReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "MODE_DISABLED",
+              "CONSENT_REQUIRED",
+              "NOT_TRACKING_DAY",
+              "OUTSIDE_HOURS",
+              "NOT_CHECKED_IN"
+            ]
+          },
+          "consent": {
+            "$ref": "#/components/schemas/TrackingConsentState"
+          },
+          "uploadEveryMinutes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "batchMaxSamples": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "serverTime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "periodicMinutes",
+          "liveSeconds",
+          "accuracyThresholdM",
+          "trackingDays",
+          "trackingStart",
+          "trackingEnd",
+          "workWindowOnly",
+          "mockLocationAction",
+          "active",
+          "inactiveReason",
+          "consent",
+          "uploadEveryMinutes",
+          "batchMaxSamples",
+          "serverTime"
+        ]
+      },
+      "TrackingConsentRequest": {
+        "type": "object",
+        "properties": {
+          "disclosureVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "policyHash": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "disclosureVersion",
+          "policyHash"
+        ]
+      },
+      "TrackingBatch": {
+        "type": "object",
+        "properties": {
+          "batchId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "deviceTime": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "samples": {
+            "minItems": 1,
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "recordedAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                },
+                "lat": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "lng": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                },
+                "accuracyM": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100000
+                },
+                "altitudeM": {
+                  "type": "number"
+                },
+                "speedMps": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "headingDeg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 360
+                },
+                "batteryPct": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "isMock": {
+                  "type": "boolean"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "GPS",
+                    "NETWORK",
+                    "FUSED"
+                  ]
+                },
+                "activity": {
+                  "type": "string",
+                  "enum": [
+                    "STILL",
+                    "WALKING",
+                    "VEHICLE",
+                    "UNKNOWN"
+                  ]
+                },
+                "trigger": {
+                  "type": "string",
+                  "enum": [
+                    "PERIODIC",
+                    "LIVE",
+                    "GEOFENCE",
+                    "CHECK_IN",
+                    "CHECK_OUT",
+                    "VISIT"
+                  ]
+                }
+              },
+              "required": [
+                "recordedAt",
+                "lat",
+                "lng",
+                "accuracyM"
+              ]
+            }
+          }
+        },
+        "required": [
+          "batchId",
+          "deviceTime",
+          "samples"
+        ]
+      },
+      "TrackingBatchResult": {
+        "type": "object",
+        "properties": {
+          "batchId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "received": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "stored": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "dropped": {
+            "type": "object",
+            "properties": {
+              "outsideWorkWindow": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "modeDisabled": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "inaccurate": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "mockBlocked": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "duplicate": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "future": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "tooOld": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "outsideWorkWindow",
+              "modeDisabled",
+              "inaccurate",
+              "mockBlocked",
+              "duplicate",
+              "future",
+              "tooOld"
+            ]
+          },
+          "geofenceEvents": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "inactiveReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "MODE_DISABLED",
+              "CONSENT_REQUIRED",
+              "NOT_TRACKING_DAY",
+              "OUTSIDE_HOURS",
+              "NOT_CHECKED_IN"
+            ]
+          },
+          "serverTime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "batchId",
+          "received",
+          "stored",
+          "dropped",
+          "geofenceEvents",
+          "active",
+          "inactiveReason",
+          "serverTime"
+        ]
+      },
+      "LivePosition": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "employeeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "nodeName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number"
+          },
+          "recordedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "LIVE",
+              "STALE",
+              "OFFLINE",
+              "GPS_OFF",
+              "NOT_TRACKING"
+            ]
+          },
+          "attendanceState": {
+            "type": "string",
+            "enum": [
+              "NOT_CHECKED_IN",
+              "CHECKED_IN",
+              "ON_BREAK",
+              "CHECKED_OUT"
+            ]
+          },
+          "batteryPct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "isMock": {
+            "type": "boolean"
+          },
+          "currentVisit": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "visitId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "customerId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "customerName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "visitId",
+              "customerId",
+              "customerName"
+            ]
+          },
+          "visits": {
+            "type": "object",
+            "properties": {
+              "done": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "planned": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "done",
+              "planned"
+            ]
+          },
+          "speedKmh": {
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "userId",
+          "userName",
+          "employeeCode",
+          "nodeName",
+          "lat",
+          "lng",
+          "accuracyM",
+          "recordedAt",
+          "status",
+          "attendanceState",
+          "batteryPct",
+          "isMock",
+          "currentVisit",
+          "visits",
+          "speedKmh"
+        ]
+      },
+      "TrackingTimeline": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "attendance": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "checkInAt": {
+                "nullable": true,
+                "type": "string"
+              },
+              "checkOutAt": {
+                "nullable": true,
+                "type": "string"
+              },
+              "statusCode": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "checkInAt",
+              "checkOutAt",
+              "statusCode"
+            ]
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lng": {
+                  "type": "number"
+                },
+                "acc": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "mock": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "t",
+                "lat",
+                "lng",
+                "acc",
+                "mock"
+              ]
+            }
+          },
+          "stops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lng": {
+                  "type": "number"
+                },
+                "durationMin": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "visitId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "customerName": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "lat",
+                "lng",
+                "durationMin",
+                "visitId",
+                "customerName"
+              ]
+            }
+          },
+          "visits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "visitId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "customerName": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "checkInAt": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "checkOutAt": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "lat": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "lng": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "distanceFromCustomerM": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "statusCode": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "visitId",
+                "customerName",
+                "checkInAt",
+                "checkOutAt",
+                "lat",
+                "lng",
+                "distanceFromCustomerM",
+                "statusCode"
+              ]
+            }
+          },
+          "geofenceEvents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ENTER",
+                    "EXIT"
+                  ]
+                },
+                "at": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "at",
+                "name"
+              ]
+            }
+          },
+          "distanceKm": {
+            "type": "number"
+          },
+          "rawCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "filteredCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "NO_DATA",
+                    "OFFLINE",
+                    "GPS_OFF"
+                  ]
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "userId",
+          "userName",
+          "date",
+          "attendance",
+          "points",
+          "stops",
+          "visits",
+          "geofenceEvents",
+          "distanceKm",
+          "rawCount",
+          "filteredCount",
+          "gaps"
+        ]
+      },
+      "TrackingDistanceRow": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "distanceKm": {
+            "type": "number"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "SUMMARY",
+              "LIVE"
+            ]
+          }
+        },
+        "required": [
+          "date",
+          "distanceKm",
+          "source"
+        ]
+      },
+      "GeofenceEventRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "geofenceId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ENTER",
+              "EXIT"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lng": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "userId",
+          "userName",
+          "geofenceId",
+          "customerId",
+          "name",
+          "kind",
+          "at",
+          "lat",
+          "lng"
+        ]
+      },
+      "TrackingAlertRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "employeeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "MOCK_LOCATION",
+              "OFFLINE",
+              "GPS_OFF",
+              "OUTSIDE_TERRITORY"
+            ]
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "endedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "durationMinutes": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number"
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "notifiedAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "userId",
+          "userName",
+          "employeeCode",
+          "kind",
+          "startedAt",
+          "endedAt",
+          "open",
+          "durationMinutes",
+          "lat",
+          "lng",
+          "details",
+          "notifiedAt"
+        ]
+      },
+      "TrackingComplianceRow": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "employeeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "consent": {
+            "type": "string",
+            "enum": [
+              "ACCEPTED",
+              "REQUIRED",
+              "NEVER"
+            ]
+          },
+          "acceptedVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "acceptedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "permission": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "trackedMinutes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "expectedMinutes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "coveragePct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "mockCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "userId",
+          "userName",
+          "employeeCode",
+          "consent",
+          "acceptedVersion",
+          "acceptedAt",
+          "permission",
+          "lastSeenAt",
+          "trackedMinutes",
+          "expectedMinutes",
+          "coveragePct",
+          "mockCount"
+        ]
+      },
+      "LocationAccessAuditRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorUserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "actorName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "subjectUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "subjectName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "subjects": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "LIVE_VIEW",
+              "TIMELINE_VIEW",
+              "DISTANCE_VIEW",
+              "DAY_DETAIL",
+              "EXPORT",
+              "VISIT_DETAIL"
+            ]
+          },
+          "rangeFrom": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "rangeTo": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "ip": {
+            "nullable": true,
+            "type": "string"
+          },
+          "channel": {
+            "nullable": true,
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "actorUserId",
+          "actorName",
+          "subjectUserId",
+          "subjectName",
+          "subjects",
+          "kind",
+          "rangeFrom",
+          "rangeTo",
+          "ip",
+          "channel",
+          "at"
+        ]
+      },
+      "TeamLivePerson": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "employeeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "levelName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "managerUserId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "directReports": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "attendance": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "NOT_CHECKED_IN",
+                  "CHECKED_IN",
+                  "ON_BREAK",
+                  "CHECKED_OUT"
+                ]
+              },
+              "checkInAt": {
+                "nullable": true,
+                "type": "string"
+              },
+              "lateMinutes": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "state",
+              "checkInAt",
+              "lateMinutes"
+            ]
+          },
+          "tracking": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "LIVE",
+                  "STALE",
+                  "OFFLINE",
+                  "GPS_OFF",
+                  "NOT_TRACKING"
+                ]
+              },
+              "lastSeenAt": {
+                "nullable": true,
+                "type": "string"
+              },
+              "batteryPct": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "status",
+              "lastSeenAt",
+              "batteryPct"
+            ]
+          },
+          "visits": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "planned": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "done": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "missed": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "inProgress": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "planned",
+              "done",
+              "missed",
+              "inProgress"
+            ]
+          },
+          "tasks": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "overdue": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "overdue"
+            ]
+          },
+          "exceptions": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "open": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "open"
+            ]
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "LATE",
+                "NOT_CHECKED_IN",
+                "OFFLINE",
+                "GPS_OFF",
+                "MOCK_LOCATION",
+                "TASKS_OVERDUE",
+                "EXCEPTIONS_OPEN"
+              ]
+            }
+          }
+        },
+        "required": [
+          "userId",
+          "name",
+          "employeeCode",
+          "levelName",
+          "managerUserId",
+          "depth",
+          "directReports",
+          "attendance",
+          "tracking",
+          "visits",
+          "tasks",
+          "exceptions",
+          "flags"
+        ]
+      },
+      "TeamLiveTree": {
+        "type": "object",
+        "properties": {
+          "generatedAt": {
+            "type": "string"
+          },
+          "root": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamLivePerson"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "generatedAt",
+          "root",
+          "people",
+          "total",
+          "page",
+          "pageSize"
+        ]
+      },
+      "BootstrapTeam": {
+        "type": "object",
+        "properties": {
+          "hasTeam": {
+            "type": "boolean"
+          },
+          "directCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "subtreeCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "hasTeam",
+          "directCount",
+          "subtreeCount"
+        ]
+      },
       "PlanningSettings": {
         "type": "object",
         "properties": {
@@ -46818,1046 +48426,6 @@
           "beatCode"
         ]
       },
-      "TrackingConsentState": {
-        "type": "object",
-        "properties": {
-          "required": {
-            "type": "boolean"
-          },
-          "disclosureVersion": {
-            "nullable": true,
-            "type": "string"
-          },
-          "policyHash": {
-            "type": "string"
-          },
-          "accepted": {
-            "type": "boolean"
-          },
-          "acceptedAt": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "required",
-          "disclosureVersion",
-          "policyHash",
-          "accepted",
-          "acceptedAt"
-        ]
-      },
-      "TrackingConfig": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "DISABLED",
-              "CHECKIN_ONLY",
-              "PERIODIC",
-              "LIVE",
-              "GEOFENCE"
-            ]
-          },
-          "periodicMinutes": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "liveSeconds": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "accuracyThresholdM": {
-            "type": "number"
-          },
-          "trackingDays": {
-            "type": "string"
-          },
-          "trackingStart": {
-            "type": "string"
-          },
-          "trackingEnd": {
-            "type": "string"
-          },
-          "workWindowOnly": {
-            "type": "boolean"
-          },
-          "mockLocationAction": {
-            "type": "string",
-            "enum": [
-              "BLOCK",
-              "FLAG"
-            ]
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "inactiveReason": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "MODE_DISABLED",
-              "CONSENT_REQUIRED",
-              "NOT_TRACKING_DAY",
-              "OUTSIDE_HOURS",
-              "NOT_CHECKED_IN"
-            ]
-          },
-          "consent": {
-            "$ref": "#/components/schemas/TrackingConsentState"
-          },
-          "uploadEveryMinutes": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "batchMaxSamples": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "serverTime": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "mode",
-          "periodicMinutes",
-          "liveSeconds",
-          "accuracyThresholdM",
-          "trackingDays",
-          "trackingStart",
-          "trackingEnd",
-          "workWindowOnly",
-          "mockLocationAction",
-          "active",
-          "inactiveReason",
-          "consent",
-          "uploadEveryMinutes",
-          "batchMaxSamples",
-          "serverTime"
-        ]
-      },
-      "TrackingConsentRequest": {
-        "type": "object",
-        "properties": {
-          "disclosureVersion": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "policyHash": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        "required": [
-          "disclosureVersion",
-          "policyHash"
-        ]
-      },
-      "TrackingBatch": {
-        "type": "object",
-        "properties": {
-          "batchId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "deviceTime": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          },
-          "samples": {
-            "minItems": 1,
-            "maxItems": 500,
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "recordedAt": {
-                  "type": "string",
-                  "format": "date-time",
-                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-                },
-                "lat": {
-                  "type": "number",
-                  "minimum": -90,
-                  "maximum": 90
-                },
-                "lng": {
-                  "type": "number",
-                  "minimum": -180,
-                  "maximum": 180
-                },
-                "accuracyM": {
-                  "type": "number",
-                  "minimum": 0,
-                  "maximum": 100000
-                },
-                "altitudeM": {
-                  "type": "number"
-                },
-                "speedMps": {
-                  "type": "number",
-                  "minimum": 0,
-                  "maximum": 1000
-                },
-                "headingDeg": {
-                  "type": "number",
-                  "minimum": 0,
-                  "maximum": 360
-                },
-                "batteryPct": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 100
-                },
-                "isMock": {
-                  "type": "boolean"
-                },
-                "provider": {
-                  "type": "string",
-                  "enum": [
-                    "GPS",
-                    "NETWORK",
-                    "FUSED"
-                  ]
-                },
-                "activity": {
-                  "type": "string",
-                  "enum": [
-                    "STILL",
-                    "WALKING",
-                    "VEHICLE",
-                    "UNKNOWN"
-                  ]
-                },
-                "trigger": {
-                  "type": "string",
-                  "enum": [
-                    "PERIODIC",
-                    "LIVE",
-                    "GEOFENCE",
-                    "CHECK_IN",
-                    "CHECK_OUT",
-                    "VISIT"
-                  ]
-                }
-              },
-              "required": [
-                "recordedAt",
-                "lat",
-                "lng",
-                "accuracyM"
-              ]
-            }
-          }
-        },
-        "required": [
-          "batchId",
-          "deviceTime",
-          "samples"
-        ]
-      },
-      "TrackingBatchResult": {
-        "type": "object",
-        "properties": {
-          "batchId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "received": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "stored": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "dropped": {
-            "type": "object",
-            "properties": {
-              "outsideWorkWindow": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "modeDisabled": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "inaccurate": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "mockBlocked": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "duplicate": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "future": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "tooOld": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "outsideWorkWindow",
-              "modeDisabled",
-              "inaccurate",
-              "mockBlocked",
-              "duplicate",
-              "future",
-              "tooOld"
-            ]
-          },
-          "geofenceEvents": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "inactiveReason": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "MODE_DISABLED",
-              "CONSENT_REQUIRED",
-              "NOT_TRACKING_DAY",
-              "OUTSIDE_HOURS",
-              "NOT_CHECKED_IN"
-            ]
-          },
-          "serverTime": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "batchId",
-          "received",
-          "stored",
-          "dropped",
-          "geofenceEvents",
-          "active",
-          "inactiveReason",
-          "serverTime"
-        ]
-      },
-      "LivePosition": {
-        "type": "object",
-        "properties": {
-          "userId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userName": {
-            "type": "string"
-          },
-          "employeeCode": {
-            "nullable": true,
-            "type": "string"
-          },
-          "nodeName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "lat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "lng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "accuracyM": {
-            "nullable": true,
-            "type": "number"
-          },
-          "recordedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "LIVE",
-              "STALE",
-              "OFFLINE",
-              "GPS_OFF",
-              "NOT_TRACKING"
-            ]
-          },
-          "attendanceState": {
-            "type": "string",
-            "enum": [
-              "NOT_CHECKED_IN",
-              "CHECKED_IN",
-              "ON_BREAK",
-              "CHECKED_OUT"
-            ]
-          },
-          "batteryPct": {
-            "nullable": true,
-            "type": "number"
-          },
-          "isMock": {
-            "type": "boolean"
-          },
-          "currentVisit": {
-            "nullable": true,
-            "type": "object",
-            "properties": {
-              "visitId": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "customerId": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "customerName": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "visitId",
-              "customerId",
-              "customerName"
-            ]
-          },
-          "visits": {
-            "type": "object",
-            "properties": {
-              "done": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "planned": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "done",
-              "planned"
-            ]
-          },
-          "speedKmh": {
-            "nullable": true,
-            "type": "number"
-          }
-        },
-        "required": [
-          "userId",
-          "userName",
-          "employeeCode",
-          "nodeName",
-          "lat",
-          "lng",
-          "accuracyM",
-          "recordedAt",
-          "status",
-          "attendanceState",
-          "batteryPct",
-          "isMock",
-          "currentVisit",
-          "visits",
-          "speedKmh"
-        ]
-      },
-      "TrackingTimeline": {
-        "type": "object",
-        "properties": {
-          "userId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userName": {
-            "type": "string"
-          },
-          "date": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "attendance": {
-            "nullable": true,
-            "type": "object",
-            "properties": {
-              "checkInAt": {
-                "nullable": true,
-                "type": "string"
-              },
-              "checkOutAt": {
-                "nullable": true,
-                "type": "string"
-              },
-              "statusCode": {
-                "nullable": true,
-                "type": "string"
-              }
-            },
-            "required": [
-              "checkInAt",
-              "checkOutAt",
-              "statusCode"
-            ]
-          },
-          "points": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string"
-                },
-                "lat": {
-                  "type": "number"
-                },
-                "lng": {
-                  "type": "number"
-                },
-                "acc": {
-                  "nullable": true,
-                  "type": "number"
-                },
-                "mock": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "t",
-                "lat",
-                "lng",
-                "acc",
-                "mock"
-              ]
-            }
-          },
-          "stops": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "from": {
-                  "type": "string"
-                },
-                "to": {
-                  "type": "string"
-                },
-                "lat": {
-                  "type": "number"
-                },
-                "lng": {
-                  "type": "number"
-                },
-                "durationMin": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "visitId": {
-                  "nullable": true,
-                  "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                },
-                "customerName": {
-                  "nullable": true,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "from",
-                "to",
-                "lat",
-                "lng",
-                "durationMin",
-                "visitId",
-                "customerName"
-              ]
-            }
-          },
-          "visits": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "visitId": {
-                  "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                },
-                "customerName": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "checkInAt": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "checkOutAt": {
-                  "nullable": true,
-                  "type": "string"
-                },
-                "lat": {
-                  "nullable": true,
-                  "type": "number"
-                },
-                "lng": {
-                  "nullable": true,
-                  "type": "number"
-                },
-                "distanceFromCustomerM": {
-                  "nullable": true,
-                  "type": "number"
-                },
-                "statusCode": {
-                  "nullable": true,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "visitId",
-                "customerName",
-                "checkInAt",
-                "checkOutAt",
-                "lat",
-                "lng",
-                "distanceFromCustomerM",
-                "statusCode"
-              ]
-            }
-          },
-          "geofenceEvents": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "ENTER",
-                    "EXIT"
-                  ]
-                },
-                "at": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "at",
-                "name"
-              ]
-            }
-          },
-          "distanceKm": {
-            "type": "number"
-          },
-          "rawCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "filteredCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "gaps": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "from": {
-                  "type": "string"
-                },
-                "to": {
-                  "type": "string"
-                },
-                "reason": {
-                  "type": "string",
-                  "enum": [
-                    "NO_DATA",
-                    "OFFLINE",
-                    "GPS_OFF"
-                  ]
-                }
-              },
-              "required": [
-                "from",
-                "to",
-                "reason"
-              ]
-            }
-          }
-        },
-        "required": [
-          "userId",
-          "userName",
-          "date",
-          "attendance",
-          "points",
-          "stops",
-          "visits",
-          "geofenceEvents",
-          "distanceKm",
-          "rawCount",
-          "filteredCount",
-          "gaps"
-        ]
-      },
-      "TrackingDistanceRow": {
-        "type": "object",
-        "properties": {
-          "date": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "distanceKm": {
-            "type": "number"
-          },
-          "source": {
-            "type": "string",
-            "enum": [
-              "SUMMARY",
-              "LIVE"
-            ]
-          }
-        },
-        "required": [
-          "date",
-          "distanceKm",
-          "source"
-        ]
-      },
-      "GeofenceEventRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "geofenceId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "customerId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "name": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "ENTER",
-              "EXIT"
-            ]
-          },
-          "at": {
-            "type": "string"
-          },
-          "lat": {
-            "type": "number"
-          },
-          "lng": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "id",
-          "userId",
-          "userName",
-          "geofenceId",
-          "customerId",
-          "name",
-          "kind",
-          "at",
-          "lat",
-          "lng"
-        ]
-      },
-      "TrackingAlertRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "employeeCode": {
-            "nullable": true,
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "MOCK_LOCATION",
-              "OFFLINE",
-              "GPS_OFF",
-              "OUTSIDE_TERRITORY"
-            ]
-          },
-          "startedAt": {
-            "type": "string"
-          },
-          "endedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "open": {
-            "type": "boolean"
-          },
-          "durationMinutes": {
-            "nullable": true,
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "lat": {
-            "nullable": true,
-            "type": "number"
-          },
-          "lng": {
-            "nullable": true,
-            "type": "number"
-          },
-          "details": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "notifiedAt": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "userId",
-          "userName",
-          "employeeCode",
-          "kind",
-          "startedAt",
-          "endedAt",
-          "open",
-          "durationMinutes",
-          "lat",
-          "lng",
-          "details",
-          "notifiedAt"
-        ]
-      },
-      "TrackingComplianceRow": {
-        "type": "object",
-        "properties": {
-          "userId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "userName": {
-            "type": "string"
-          },
-          "employeeCode": {
-            "nullable": true,
-            "type": "string"
-          },
-          "consent": {
-            "type": "string",
-            "enum": [
-              "ACCEPTED",
-              "REQUIRED",
-              "NEVER"
-            ]
-          },
-          "acceptedVersion": {
-            "nullable": true,
-            "type": "string"
-          },
-          "acceptedAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "permission": {
-            "nullable": true,
-            "type": "string"
-          },
-          "lastSeenAt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "trackedMinutes": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "expectedMinutes": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "coveragePct": {
-            "nullable": true,
-            "type": "number"
-          },
-          "mockCount": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "userId",
-          "userName",
-          "employeeCode",
-          "consent",
-          "acceptedVersion",
-          "acceptedAt",
-          "permission",
-          "lastSeenAt",
-          "trackedMinutes",
-          "expectedMinutes",
-          "coveragePct",
-          "mockCount"
-        ]
-      },
-      "LocationAccessAuditRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "actorUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "actorName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "subjectUserId": {
-            "nullable": true,
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "subjectName": {
-            "nullable": true,
-            "type": "string"
-          },
-          "subjects": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "LIVE_VIEW",
-              "TIMELINE_VIEW",
-              "DISTANCE_VIEW",
-              "DAY_DETAIL",
-              "EXPORT",
-              "VISIT_DETAIL"
-            ]
-          },
-          "rangeFrom": {
-            "nullable": true,
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "rangeTo": {
-            "nullable": true,
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "ip": {
-            "nullable": true,
-            "type": "string"
-          },
-          "channel": {
-            "nullable": true,
-            "type": "string"
-          },
-          "at": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "actorUserId",
-          "actorName",
-          "subjectUserId",
-          "subjectName",
-          "subjects",
-          "kind",
-          "rangeFrom",
-          "rangeTo",
-          "ip",
-          "channel",
-          "at"
-        ]
-      },
       "PermissionItem": {
         "type": "object",
         "properties": {
@@ -48592,6 +49160,13 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/TrackingConfig"
+              }
+            ]
+          },
+          "team": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BootstrapTeam"
               }
             ]
           }
@@ -56001,6 +56576,22 @@
           },
           "updatedAt": {
             "type": "string"
+          },
+          "sla": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "dueAt": {
+                "type": "string"
+              },
+              "overdue": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "dueAt",
+              "overdue"
+            ]
           }
         },
         "required": [
@@ -57292,6 +57883,60 @@
           },
           "ruleLabels": {
             "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "period": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "label"
+            ]
+          },
+          "amount": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "currency"
+            ]
+          },
+          "subject": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
           }
         },
         "required": [
@@ -57314,7 +57959,10 @@
           "actionLabels",
           "fromStateLabels",
           "toStateLabels",
-          "ruleLabels"
+          "ruleLabels",
+          "period",
+          "amount",
+          "subject"
         ]
       },
       "ApprovalInboxList": {
@@ -57675,6 +58323,60 @@
           "ruleLabels": {
             "$ref": "#/components/schemas/LanguageLabels"
           },
+          "period": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "label"
+            ]
+          },
+          "amount": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "currency"
+            ]
+          },
+          "subject": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
           "ruleVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -57847,6 +58549,9 @@
           "fromStateLabels",
           "toStateLabels",
           "ruleLabels",
+          "period",
+          "amount",
+          "subject",
           "ruleVersion",
           "comment",
           "decidedAt",
@@ -73226,6 +73931,41 @@
             "error"
           ]
         }
+      },
+      "CarryForwardReassignRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "remark": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "userId",
+          "reason"
+        ],
+        "additionalProperties": false
       },
       "ReplanningEventRow": {
         "type": "object",

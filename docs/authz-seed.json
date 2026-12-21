@@ -3691,6 +3691,22 @@
       "moduleKey": null
     },
     {
+      "key": "notifications",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Notifications",
+        "hi": "सूचनाएँ",
+        "mr": "सूचना"
+      },
+      "icon": "notifications",
+      "route": "notifications",
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
       "key": "attendance",
       "surface": "MOBILE_DRAWER",
       "parentKey": null,
@@ -3701,7 +3717,7 @@
       },
       "icon": "calendar",
       "route": "attendance",
-      "order": 20,
+      "order": 30,
       "permissionKeys": [],
       "gateKey": "mobile.attendance",
       "moduleKey": "attendance"
@@ -3717,7 +3733,7 @@
       },
       "icon": "checkmark-done",
       "route": "approvals",
-      "order": 30,
+      "order": 40,
       "permissionKeys": [
         "approval.inbox.view"
       ],
@@ -3735,7 +3751,7 @@
       },
       "icon": "map",
       "route": "beats",
-      "order": 40,
+      "order": 50,
       "permissionKeys": [],
       "gateKey": "mobile.beats",
       "moduleKey": "beat_planning"
@@ -3751,7 +3767,7 @@
       },
       "icon": "calendar-outline",
       "route": "plans",
-      "order": 50,
+      "order": 60,
       "permissionKeys": [],
       "gateKey": "mobile.plans",
       "moduleKey": "beat_planning"
@@ -3767,7 +3783,7 @@
       },
       "icon": "trophy",
       "route": "targets",
-      "order": 60,
+      "order": 70,
       "permissionKeys": [],
       "gateKey": "mobile.targets",
       "moduleKey": "targets"
@@ -3783,7 +3799,7 @@
       },
       "icon": "chatbubbles",
       "route": "issues",
-      "order": 70,
+      "order": 80,
       "permissionKeys": [],
       "gateKey": "mobile.issues",
       "moduleKey": "beat_planning"
@@ -3799,7 +3815,7 @@
       },
       "icon": "language",
       "route": "language",
-      "order": 80,
+      "order": 90,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3815,7 +3831,7 @@
       },
       "icon": "shield",
       "route": "security",
-      "order": 90,
+      "order": 100,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3831,7 +3847,7 @@
       },
       "icon": "download",
       "route": "updates",
-      "order": 100,
+      "order": 110,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3847,7 +3863,7 @@
       },
       "icon": "info",
       "route": "about",
-      "order": 110,
+      "order": 120,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3863,7 +3879,7 @@
       },
       "icon": "logout",
       "route": "logout",
-      "order": 120,
+      "order": 130,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -5594,6 +5610,7 @@
         "visit.record.view",
         "att.record.view",
         "task.record.create",
+        "task.record.close",
         "plan.record.view",
         "plan.record.publish",
         "exception.record.view",
