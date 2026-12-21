@@ -8,6 +8,7 @@ export const SYNC_ENTITIES = [
   'attendance_correction',
   'leave_request',
   'task',
+  'expense_claim',
 ] as const;
 export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
 export const SYNC_RESULT_STATUSES = [
@@ -28,6 +29,7 @@ export const PULL_DATASETS = [
   'plans',
   'leave',
   'tasks',
+  'expenses',
 ] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);

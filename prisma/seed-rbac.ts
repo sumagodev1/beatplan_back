@@ -1412,6 +1412,16 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     description: 'Tasks assigned to me (pull dataset tasks)',
   },
   {
+    key: 'mobile.expenses',
+    anyOf: ['exp.claim.view', 'exp.claim.submit'],
+    description: 'My expense claims, policy and GPS distance (pull dataset expenses)',
+  },
+  {
+    key: 'mobile.expense.submit',
+    anyOf: ['exp.claim.submit'],
+    description: 'Create / edit / submit / withdraw my expense claims (sync entity expense_claim)',
+  },
+  {
     key: 'mobile.task.execute',
     anyOf: ['task.record.execute'],
     description: 'Accept / start / submit my tasks, progress notes (sync entity task)',

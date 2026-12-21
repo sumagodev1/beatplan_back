@@ -88,22 +88,32 @@ const TASK: WorkflowDefinition = {
   ],
 };
 
+/**
+ * Expense claim workflow v2 (PHASE9_CONTRACT §8): the owner submits / withdraws (exp.claim.submit); approve / reject /
+ * return through the approval engine (core entity expense_claim) or manually (exp.claim.approve); mark_paid
+ * (exp.claim.export). Data, not code.
+ */
+const OWNER = { permissions: ['exp.claim.submit'] };
+const APPROVER = { permissions: ['exp.claim.approve'] };
 const EXPENSE_CLAIM: WorkflowDefinition = {
   states: [
     st('DRAFT', 'OPEN', L('Draft', 'ड्राफ़्ट', 'मसुदा'), { initial: true }),
     st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
     st('APPROVED', 'IN_PROGRESS', L('Approved', 'स्वीकृत', 'मंजूर')),
-    st('RETURNED', 'OPEN', L('Returned', 'लौटाया', 'परत केले')),
+    st('PAID', 'DONE', L('Paid', 'भुगतान हुआ', 'दिले'), { terminal: true }),
     st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
-    st('EXPORTED', 'DONE', L('Exported', 'निर्यात किया', 'निर्यात केले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
   ],
   transitions: [
-    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा')),
-    tr('SUBMITTED', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा')),
-    tr('SUBMITTED', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
-    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
-    tr('RETURNED', 'resubmit', 'SUBMITTED', L('Resubmit', 'फिर जमा करें', 'पुन्हा सादर करा')),
-    tr('APPROVED', 'export', 'EXPORTED', L('Export', 'निर्यात करें', 'निर्यात करा')),
+    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), OWNER),
+    tr('DRAFT', 'withdraw', 'CANCELLED', L('Discard', 'हटाएँ', 'रद्द करा'), OWNER),
+    tr('SUBMITTED', 'withdraw', 'DRAFT', L('Withdraw', 'वापस लें', 'मागे घ्या'), OWNER),
+    tr('SUBMITTED', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा'), APPROVER),
+    tr('SUBMITTED', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { ...APPROVER, reasonRequired: true }),
+    tr('SUBMITTED', 'return', 'DRAFT', L('Return', 'लौटाएँ', 'परत करा'), { ...APPROVER, reasonRequired: true }),
+    tr('APPROVED', 'mark_paid', 'PAID', L('Mark paid', 'भुगतान दर्ज करें', 'दिले म्हणून नोंदवा'), {
+      permissions: ['exp.claim.export'],
+    }),
   ],
 };
 

@@ -1831,6 +1831,13 @@
       "task.record.view",
       "task.record.execute"
     ],
+    "mobile.expenses": [
+      "exp.claim.view",
+      "exp.claim.submit"
+    ],
+    "mobile.expense.submit": [
+      "exp.claim.submit"
+    ],
     "mobile.task.execute": [
       "task.record.execute"
     ],
@@ -1867,7 +1874,11 @@
     "task/CREATE": "mobile.task.execute",
     "task/UPDATE": "mobile.task.execute",
     "task/DELETE": "mobile.task.execute",
-    "task/ACTION": "mobile.task.execute"
+    "task/ACTION": "mobile.task.execute",
+    "expense_claim/CREATE": "mobile.expense.submit",
+    "expense_claim/UPDATE": "mobile.expense.submit",
+    "expense_claim/DELETE": "mobile.expense.submit",
+    "expense_claim/ACTION": "mobile.expense.submit"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
@@ -1876,7 +1887,8 @@
     "beats": "mobile.beats",
     "plans": "mobile.plans",
     "leave": "mobile.leave",
-    "tasks": "mobile.tasks"
+    "tasks": "mobile.tasks",
+    "expenses": "mobile.expenses"
   },
   "surfaces": [
     {
@@ -5137,6 +5149,22 @@
       "orgOnly": true,
       "labels": {
         "en": "A visit is productive when"
+      }
+    },
+    {
+      "path": "expense.submitWithinDays",
+      "section": "expense",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 365,
+      "integer": true,
+      "unit": "days",
+      "default": 30,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Submit expenses within (days after the expense)"
       }
     }
   ],

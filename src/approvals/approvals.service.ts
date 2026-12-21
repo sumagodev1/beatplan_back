@@ -127,6 +127,16 @@ export type CoreApprovalHandler = {
     actorUserId: string | null,
     comment: string | null,
   ): Promise<void>;
+  /**
+   * Phase 9 (§8): per-item adjustments sent with an APPROVE (expense claims). Runs before the decision is logged; throw
+   * an AppError to refuse. Returns what is stored with the approval action.
+   */
+  adjust?(
+    tx: Tx,
+    req: ApprovalRequest,
+    adjustments: { itemId: string; approvedAmount: number; comment?: string | null }[],
+    actorUserId: string,
+  ): Promise<Record<string, unknown>>;
   /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
   display?: {
     /** terminology keys (labels = the organization's terminology, else the platform default) */
@@ -526,7 +536,12 @@ export class ApprovalsService implements OnModuleInit {
       where: { id: { in: rows.map((r) => r.id) } },
       data: { status, decidedAt: now },
     });
-    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, input.operationId, {}, onBehalf);
+    const handler = this.core.get(req.entityKey);
+    const adjusted =
+      input.action === 'APPROVE' && input.itemAdjustments?.length && handler?.adjust
+        ? await handler.adjust(tx, req, input.itemAdjustments, auth.userId)
+        : {};
+    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, input.operationId, adjusted, onBehalf);
     if (input.action !== 'APPROVE') {
       await tx.approvalStep.update({ where: { id: step.id }, data: { status, decidedAt: now } });
       return this.result(await this.finish(tx, req, status, auth.userId, input.comment ?? null), input.action);

@@ -388,11 +388,44 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'expense_type',
     labels: L('Expense type', 'खर्च का प्रकार', 'खर्चाचा प्रकार'),
     values: [
-      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए')),
-      v('FUEL', 2, L('Fuel', 'ईंधन', 'इंधन')),
-      v('LODGING', 3, L('Lodging', 'ठहरना', 'निवास')),
-      v('CLIENT_MEALS', 4, L('Client meals', 'ग्राहक भोजन', 'ग्राहक भोजन')),
-      v('MISC', 5, L('Miscellaneous', 'विविध', 'इतर')),
+      // Phase 9 (§8): distanceBased → GPS distance suggestion; receiptRequired → NO_RECEIPT without a receipt
+      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए'), { metadata: { distanceBased: true, receiptRequired: false } }),
+      v('FUEL', 2, L('Fuel', 'ईंधन', 'इंधन'), { metadata: { distanceBased: true, receiptRequired: false } }),
+      v('LODGING', 3, L('Lodging', 'ठहरना', 'निवास'), { metadata: { distanceBased: false, receiptRequired: true } }),
+      v('CLIENT_MEALS', 4, L('Client meals', 'ग्राहक भोजन', 'ग्राहक भोजन'), {
+        metadata: { distanceBased: false, receiptRequired: true },
+      }),
+      v('MISC', 5, L('Miscellaneous', 'विविध', 'इतर'), { metadata: { distanceBased: false, receiptRequired: false } }),
+    ],
+  },
+  {
+    // Phase 9 (§8): expense export profiles — column lists of the export file (data, editable)
+    key: 'expense_export_profile',
+    labels: L('Expense export profile', 'खर्च निर्यात प्रोफ़ाइल', 'खर्च निर्यात प्रोफाइल'),
+    values: [
+      v('PAYROLL', 1, L('Payroll', 'पेरोल', 'पगार'), {
+        metadata: {
+          level: 'CLAIM',
+          columns: ['employeeCode', 'employeeName', 'claimNumber', 'periodFrom', 'periodTo', 'approvedAmount', 'currency'],
+        },
+      }),
+      v('ACCOUNTING', 2, L('Accounting', 'लेखांकन', 'लेखा'), {
+        metadata: {
+          level: 'ITEM',
+          columns: [
+            'claimNumber',
+            'employeeCode',
+            'employeeName',
+            'date',
+            'typeCode',
+            'amount',
+            'approvedAmount',
+            'distanceKm',
+            'description',
+            'currency',
+          ],
+        },
+      }),
     ],
   },
   {

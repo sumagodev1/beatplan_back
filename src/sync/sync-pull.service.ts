@@ -330,7 +330,8 @@ export class SyncPullService {
       }
       case 'plans':
       case 'leave':
-      case 'tasks': {
+      case 'tasks':
+      case 'expenses': {
         const provider = this.providers.get(dataset);
         if (!provider) return { changes: [] };
         const rows = await provider(tx, auth, pos, take);

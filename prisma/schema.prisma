@@ -4157,3 +4157,147 @@ model TaskHistory {
   @@index([tenantId, taskId, at])
   @@map("task_history")
 }
+
+// ───────────────────────────── Phase 9 module 8: expenses (PHASE9_CONTRACT §8) ─────────────────────────────
+
+/// Expense policy (caps / rates per expense type for roles / grades); versions append-only.
+model ExpensePolicy {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  code                 String
+  name                 String
+  /// master expense_type
+  typeCode             String    @map("type_code")
+  /// { roleIds?: uuid[], gradeCodes?: string[] } — empty = everyone
+  appliesTo            Json      @default("{}") @map("applies_to")
+  /// PER_ITEM | PER_DAY | PER_MONTH
+  period               String
+  capAmount            Decimal?  @map("cap_amount") @db.Decimal(14, 2)
+  ratePerKm            Decimal?  @map("rate_per_km") @db.Decimal(10, 2)
+  receiptRequiredAbove Decimal?  @map("receipt_required_above") @db.Decimal(14, 2)
+  distanceTolerancePct Int       @default(10) @map("distance_tolerance_pct")
+  effectiveFrom        DateTime  @map("effective_from") @db.Date
+  effectiveTo          DateTime? @map("effective_to") @db.Date
+  active               Boolean   @default(true)
+  version              Int       @default(1)
+  createdBy            String?   @map("created_by") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId, typeCode, active])
+  @@map("expense_policies")
+}
+
+model ExpensePolicyVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  policyId    String   @map("policy_id") @db.Uuid
+  version     Int
+  snapshot    Json
+  action      String
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, policyId, version])
+  @@map("expense_policy_versions")
+}
+
+/// Expense claim (workflow `expense_claim`); items in expense_items.
+model ExpenseClaim {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  number            String
+  userId            String    @map("user_id") @db.Uuid
+  periodFrom        DateTime  @map("period_from") @db.Date
+  periodTo          DateTime  @map("period_to") @db.Date
+  title             String?
+  status            String
+  workflowVersion   Int       @default(1) @map("workflow_version")
+  currency          String
+  totalAmount       Decimal   @default(0) @map("total_amount") @db.Decimal(14, 2)
+  approvedAmount    Decimal?  @map("approved_amount") @db.Decimal(14, 2)
+  violationCount    Int       @default(0) @map("violation_count")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(3)
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  paidAt            DateTime? @map("paid_at") @db.Timestamptz(3)
+  exportedAt        DateTime? @map("exported_at") @db.Timestamptz(3)
+  customData        Json      @default("{}") @map("custom_data")
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, number])
+  @@index([tenantId, userId, periodFrom])
+  @@index([tenantId, status])
+  @@map("expense_claims")
+}
+
+model ExpenseItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  claimId        String   @map("claim_id") @db.Uuid
+  /// master expense_type
+  typeCode       String   @map("type_code")
+  date           DateTime @db.Date
+  amount         Decimal  @db.Decimal(14, 2)
+  description    String?
+  distanceKm     Decimal? @map("distance_km") @db.Decimal(10, 2)
+  autoDistanceKm Decimal? @map("auto_distance_km") @db.Decimal(10, 2)
+  ratePerKm      Decimal? @map("rate_per_km") @db.Decimal(10, 2)
+  customerId     String?  @map("customer_id") @db.Uuid
+  visitId        String?  @map("visit_id") @db.Uuid
+  /// [{ code, policyId, params, message }]
+  violations     Json     @default("[]")
+  approvedAmount Decimal? @map("approved_amount") @db.Decimal(14, 2)
+  comment        String?
+  customData     Json     @default("{}") @map("custom_data")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, claimId])
+  @@map("expense_items")
+}
+
+/// Append-only claim trail.
+model ExpenseClaimHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  claimId     String   @map("claim_id") @db.Uuid
+  /// CREATED | SAVED | TRANSITION | ADJUSTED | EXPORTED
+  kind        String
+  action      String?
+  fromState   String?  @map("from_state")
+  toState     String?  @map("to_state")
+  comment     String?
+  data        Json     @default("{}")
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  source      String   @default("WEB")
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, claimId, at])
+  @@map("expense_claim_history")
+}
+
+model ExpenseExport {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  exportJobId  String   @map("export_job_id") @db.Uuid
+  claimIds     String[] @map("claim_ids") @db.Uuid
+  profile      String
+  format       String
+  markExported Boolean  @default(false) @map("mark_exported")
+  createdBy    String?  @map("created_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("expense_exports")
+}

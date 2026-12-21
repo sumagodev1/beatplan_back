@@ -340,6 +340,18 @@ export const ApprovalActionRequest = z
     comment: z.string().trim().max(2000).optional(),
     /** DELEGATE: the person who decides instead of me (this request only) */
     delegateToUserId: z.uuid().optional(),
+    /**
+     * APPROVE of an expense claim (PHASE9 §8): approved amount per item (≤ the item amount; items not listed keep
+     * their amount). Ignored for other objects.
+     */
+    itemAdjustments: z
+      .array(
+        z
+          .object({ itemId: z.uuid(), approvedAmount: z.number().min(0), comment: z.string().max(1000).nullish() })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
   })
   .strict()
   .meta({ id: 'ApprovalActionRequest' });

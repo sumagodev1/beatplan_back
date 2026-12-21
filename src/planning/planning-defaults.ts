@@ -19,6 +19,8 @@ export const CORE_APPROVAL_ENTITIES = [
   'attendance_correction',
   'leave_request',
   'visit',
+  'task',
+  'expense_claim',
 ] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
@@ -185,6 +187,45 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       priority: 0,
       treeKey: 'ORG_REPORTING',
       steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 24, reminderHours: [12], escalation: 'NEXT_LEVEL' }],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§8, P.2 step 9): expense claims — above 5000 two levels (manager, then the manager's manager)
+  {
+    key: 'expense_claim_over_5000',
+    labels: L(
+      'Expense claim above 5000 — two levels approve',
+      '5000 से अधिक व्यय दावा — दो स्तर स्वीकृत करें',
+      '5000 पेक्षा जास्त खर्च दावा — दोन स्तर मंजूर करतात',
+    ),
+    entityKey: 'expense_claim',
+    definition: {
+      triggerActions: ['submit'],
+      condition: { '>': [{ var: 'totalAmount' }, 5000] },
+      priority: 10,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        { route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' },
+        { route: { type: 'LEVELS_UP', levels: 2 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  {
+    key: 'expense_claim_manager',
+    labels: L(
+      'Expense claim — reporting manager approves',
+      'व्यय दावा — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'खर्च दावा — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'expense_claim',
+    definition: {
+      triggerActions: ['submit'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' }],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },

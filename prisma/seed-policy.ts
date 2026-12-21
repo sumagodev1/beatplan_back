@@ -567,6 +567,17 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     options: ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'],
     orgOnly: true,
   },
+  // Phase 9 module 8 (PHASE9_CONTRACT §8)
+  {
+    path: 'expense.submitWithinDays',
+    kind: 'number',
+    default: 30,
+    label: 'Submit expenses within (days after the expense)',
+    min: 1,
+    max: 365,
+    unit: 'days',
+    integer: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

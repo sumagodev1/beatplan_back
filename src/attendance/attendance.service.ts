@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
-import { addDays, dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -45,7 +45,10 @@ const obj = (v: unknown): Record<string, unknown> =>
  * the phone's online reads (today, day summary, history).
  */
 /** In-transaction listener of a check-in (leave module: a late check-in cancels the NO_CHECK_IN replanning). */
-export type CheckInListener = (tx: Tx, e: { tenantId: string; userId: string; date: IsoDay; actorId: string }) => Promise<void>;
+export type CheckInListener = (
+  tx: Tx,
+  e: { tenantId: string; userId: string; date: IsoDay; actorId: string },
+) => Promise<void>;
 
 @Injectable()
 export class AttendanceService implements OnModuleInit {
@@ -82,7 +85,10 @@ export class AttendanceService implements OnModuleInit {
         !!(await tx.attendanceDay.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
       onReady: async (tx, id) => {
         const d = await tx.attendanceDay.findUnique({ where: { id } });
-        if (d?.flags.includes('EVIDENCE_PENDING_UPLOAD') && !(await this.files!.parentPending(tx, 'attendance_day', id)))
+        if (
+          d?.flags.includes('EVIDENCE_PENDING_UPLOAD') &&
+          !(await this.files!.parentPending(tx, 'attendance_day', id))
+        )
           await tx.attendanceDay.update({
             where: { id },
             data: {
@@ -827,6 +833,27 @@ export class AttendanceService implements OnModuleInit {
         ).map((r) => r.code),
       );
       const exc = await tx.exceptionEvent.count({ where: { userId: auth.userId, status: 'OPEN' } });
+      // Phase 9 modules 5 / 7 / 8: tasks of the day, GPS distance (stored summary), open draft expenses of the day
+      const from = startOfDayIn(day, tz);
+      const to = startOfDayIn(addDays(day, 1), tz);
+      const [t] = await tx.$queryRaw<{ due: number; done: number; overdue: number }[]>`
+        SELECT count(*) FILTER (WHERE closed_at IS NULL AND due_at >= ${from} AND due_at < ${to})::int AS due,
+               count(*) FILTER (WHERE closed_at >= ${from} AND closed_at < ${to})::int AS done,
+               count(*) FILTER (WHERE closed_at IS NULL AND overdue_at IS NOT NULL)::int AS overdue
+          FROM tasks WHERE assignee_user_id = ${auth.userId}::uuid AND deleted_at IS NULL`;
+      const dist = await tx.locationDailySummary.findFirst({
+        where: { userId: auth.userId, date: dayToDate(day) },
+        select: { distanceKm: true },
+      });
+      const expWf = await loadPublishedWorkflow(tx, 'expense_claim');
+      const draft = expWf?.definition.states.find((s) => s.initial)?.code ?? null;
+      const [ex] = draft
+        ? await tx.$queryRaw<{ amount: number | null; n: number }[]>`
+            SELECT sum(i.amount)::float8 AS amount, count(*)::int AS n
+              FROM expense_items i JOIN expense_claims c ON c.id = i.claim_id
+             WHERE c.user_id = ${auth.userId}::uuid AND c.status = ${draft} AND c.deleted_at IS NULL
+               AND i.date = ${day}::date`
+        : [];
       const worked =
         row?.checkInAt && !row.checkOutAt
           ? Math.max(0, Math.floor((Date.now() - row.checkInAt.getTime()) / 60_000) - row.breakMinutes)
@@ -843,10 +870,10 @@ export class AttendanceService implements OnModuleInit {
           unplanned: visits.filter((v) => v.sequence === null).length,
           productive: visits.filter((v) => v.outcome && productive.has(v.outcome)).length,
         },
-        tasks: null,
-        distanceKm: null,
+        tasks: t ? { due: t.due, done: t.done, overdue: t.overdue } : null,
+        distanceKm: dist ? Number(dist.distanceKm) : null,
         openExceptions: exc,
-        draftExpenseAmount: null,
+        draftExpenseAmount: ex?.n ? Math.round((ex.amount ?? 0) * 100) / 100 : null,
       };
     });
   }

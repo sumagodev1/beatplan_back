@@ -47,12 +47,12 @@ export const DaySummary = z
       unplanned: z.number().int(),
       productive: z.number().int(),
     }),
-    /** null until the tasks module (Phase 9 module 7) */
+    /** my tasks: due today (open), closed today, overdue (open) */
     tasks: z.object({ due: z.number().int(), done: z.number().int(), overdue: z.number().int() }).nullable(),
-    /** null until GPS tracking (module 5) */
+    /** stored GPS day summary (null until the day is summarised) */
     distanceKm: z.number().nullable(),
     openExceptions: z.number().int(),
-    /** null until expenses (module 8) */
+    /** amount of my draft expense items dated that day (null when none) */
     draftExpenseAmount: z.number().nullable(),
   })
   .meta({ id: 'DaySummary' });
