@@ -24288,6 +24288,81 @@
         ]
       }
     },
+    "/api/v1/admin/plans/{id}/items/move": {
+      "post": {
+        "operationId": "PlansController_moveItems",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanItemsMoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlanItemsMoveResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reassign / reschedule still-planned visits (listed items, or the whole remaining plan) with history; approval when an organization rule asks",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/plans/{id}/versions": {
       "get": {
         "operationId": "PlansController_versions",
@@ -25791,7 +25866,8 @@
                 "MISSED",
                 "PENDING",
                 "ABSENCE",
-                "PRESENT_NO_VISIT"
+                "PRESENT_NO_VISIT",
+                "PLANNED_MOVE"
               ]
             }
           },
@@ -26370,7 +26446,8 @@
                 "MISSED",
                 "PENDING",
                 "ABSENCE",
-                "PRESENT_NO_VISIT"
+                "PRESENT_NO_VISIT",
+                "PLANNED_MOVE"
               ]
             }
           },
@@ -62192,7 +62269,8 @@
               "MISSED",
               "PENDING",
               "ABSENCE",
-              "PRESENT_NO_VISIT"
+              "PRESENT_NO_VISIT",
+              "PLANNED_MOVE"
             ]
           },
           "status": {
@@ -62339,7 +62417,8 @@
               "MISSED",
               "PENDING",
               "ABSENCE",
-              "PRESENT_NO_VISIT"
+              "PRESENT_NO_VISIT",
+              "PLANNED_MOVE"
             ]
           },
           "status": {
@@ -62638,6 +62717,76 @@
           "action"
         ],
         "additionalProperties": false
+      },
+      "PlanItemsMoveRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "REASSIGN",
+              "RESCHEDULE"
+            ]
+          },
+          "itemIds": {
+            "minItems": 1,
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "remark": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "version",
+          "action",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "PlanItemsMoveResult": {
+        "type": "object",
+        "properties": {
+          "moved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExceptionRow"
+            }
+          },
+          "plan": {
+            "$ref": "#/components/schemas/WorkPlanDetail"
+          }
+        },
+        "required": [
+          "moved",
+          "plan"
+        ]
       },
       "ExceptionBulkActionResult": {
         "type": "array",

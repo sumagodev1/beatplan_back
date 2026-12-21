@@ -20,6 +20,7 @@ import {
   PlanItemsUpdateRequest,
   PlansQuery,
   PlanSequenceRequest,
+  PlanItemsMoveRequest,
   PlanTransitionRequest,
   WorkPlanUpdateRequest,
 } from '../contracts/planning.js';
@@ -29,6 +30,7 @@ import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js'
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
+import { ExceptionsService } from './exceptions.service.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanChangesService } from './plan-changes.service.js';
 import { PLANNING_MODULE } from './plan-store.js';
@@ -77,6 +79,7 @@ export class PlansController {
   constructor(
     private readonly s: PlansService,
     private readonly changes: PlanChangesService,
+    private readonly exceptions: ExceptionsService,
   ) {}
 
   @Get()
@@ -191,6 +194,20 @@ export class PlansController {
   @ApiEnvelope('WorkPlanDetail')
   transition(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     return this.s.transition(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanTransitionRequest, body));
+  }
+
+  @Post(':id/items/move')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.planReassign)
+  @ApiOperation({
+    summary:
+      'Reassign / reschedule still-planned visits (listed items, or the whole remaining plan) with history; approval when an organization rule asks',
+  })
+  @ApiZodBody('PlanItemsMoveRequest')
+  @ApiEnvelope('PlanItemsMoveResult')
+  moveItems(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.exceptions.moveItems(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanItemsMoveRequest, body));
   }
 
   @Get(':id/versions')

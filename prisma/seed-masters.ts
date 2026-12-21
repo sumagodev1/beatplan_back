@@ -481,4 +481,15 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'tax_id', group: 'field', labels: L('Tax ID', 'टैक्स आईडी', 'कर क्रमांक') },
   // 2026-12-17: postal code label of customer addresses (mobile + web)
   { key: 'pin_code', group: 'field', labels: L('Postal code', 'पिन कोड', 'पिन कोड') },
+  // Phase 8 (P8-S5): plan change requests in the approval inbox — the request's own name, action and states
+  { key: 'plan_change', group: 'planning', labels: L('Plan change', 'प्लान परिवर्तन', 'प्लॅन बदल') },
+  {
+    key: 'plan_change_request',
+    group: 'planning',
+    labels: L('Request change', 'परिवर्तन का अनुरोध', 'बदलाची विनंती'),
+  },
+  { key: 'plan_change_pending', group: 'planning', labels: L('Pending', 'लंबित', 'प्रलंबित') },
+  { key: 'plan_change_approved', group: 'planning', labels: L('Approved', 'स्वीकृत', 'मंजूर') },
+  { key: 'plan_change_rejected', group: 'planning', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
+  { key: 'plan_change_cancelled', group: 'planning', labels: L('Cancelled', 'रद्द', 'रद्द') },
 ];

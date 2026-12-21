@@ -16,7 +16,7 @@ import { KpiEngine } from './kpi-engine.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
-import { type PlanCtx, PlanStore } from './plan-store.js';
+import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
 import { targetInForceSql } from './target-workflow.js';
@@ -137,7 +137,7 @@ export class WeekClosureService implements OnModuleInit {
       SELECT pp.id::text FROM planning_periods pp
        WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK' AND pp.status = 'OPEN'
          AND (pp.end_date < ${day}::date OR (pp.end_date = ${day}::date AND ${now} >= ${closeAt}))
-         AND pp.end_date >= ${day}::date - 35
+         AND pp.end_date >= ${day}::date - ${intPolicy(pol, 'closureLookbackDays')}::int
          AND EXISTS (SELECT 1 FROM plans p WHERE p.period_id = pp.id AND p.deleted_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM week_closures w WHERE w.period_id = pp.id)
        ORDER BY pp.start_date`;

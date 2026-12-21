@@ -129,9 +129,10 @@ export type CoreApprovalHandler = {
   ): Promise<void>;
   /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
   display?: {
-    entityLabels: Record<string, string>;
-    actionLabels: Record<string, Record<string, string>>;
-    stateLabels: Record<string, Record<string, string>>;
+    /** terminology keys (labels = the organization's terminology, else the platform default) */
+    entityTerm: string;
+    actionTerms: Record<string, string>;
+    stateTerms: Record<string, string>;
   };
 };
 
@@ -739,14 +740,41 @@ export class ApprovalsService implements OnModuleInit {
       const parsed = hit ? WorkflowDefinition.safeParse(hit.definition) : null;
       return parsed?.success ? parsed.data : null;
     };
+    // core objects without an entity / workflow of their own name their parts by terminology keys (P8-S5)
+    const termKeys = new Set<string>();
+    for (const r of reqs) {
+      const d = this.core.get(r.entityKey)?.display;
+      if (!d) continue;
+      termKeys.add(d.entityTerm);
+      for (const k of [
+        d.actionTerms[r.action],
+        r.fromState && d.stateTerms[r.fromState],
+        r.toState && d.stateTerms[r.toState],
+      ])
+        if (k) termKeys.add(k);
+    }
+    const terms = new Map<string, Record<string, string>>();
+    if (termKeys.size) {
+      const keys = [...termKeys];
+      const [defs, own] = await Promise.all([
+        tx.terminologyTerm.findMany({ where: { key: { in: keys } }, select: { key: true, labels: true } }),
+        tx.tenantTerminology.findMany({
+          where: { key: { in: keys }, deletedAt: null },
+          select: { key: true, labels: true },
+        }),
+      ]);
+      for (const d of defs) terms.set(d.key, lab(d.labels));
+      for (const o of own) terms.set(o.key, { ...(terms.get(o.key) ?? {}), ...lab(o.labels) });
+    }
+    const term = (k: string | null | undefined) => (k ? (terms.get(k) ?? {}) : {});
     for (const r of reqs) {
       const own = this.core.get(r.entityKey)?.display;
       if (own) {
         out.set(r.id, {
-          entityLabels: own.entityLabels,
-          actionLabels: own.actionLabels[r.action] ?? {},
-          fromStateLabels: (r.fromState && own.stateLabels[r.fromState]) || {},
-          toStateLabels: (r.toState && own.stateLabels[r.toState]) || {},
+          entityLabels: term(own.entityTerm),
+          actionLabels: term(own.actionTerms[r.action]),
+          fromStateLabels: term(r.fromState ? own.stateTerms[r.fromState] : null),
+          toStateLabels: term(r.toState ? own.stateTerms[r.toState] : null),
           ruleLabels: ruleOf.get(r.ruleKey) ?? {},
         });
         continue;

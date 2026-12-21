@@ -543,6 +543,10 @@ export class TargetsService implements OnModuleInit {
         where: { id: nodeId, treeKey: REPORTING_TREE, deletedAt: null },
       });
       if (!node || !(await this.nodeVisible(c, tx, nodeId))) throw new AppError('NOT_FOUND', 'Node not found');
+      if ((await this.store.notResponsible(tx, [nodeId], 'targetResponsibility')).size)
+        throw invalid('Targets are not set at this level', [
+          { path: 'nodeId', code: 'LEVEL_NOT_RESPONSIBLE', params: { responsibility: 'targetResponsibility' } },
+        ]);
       const dup = await tx.target.findFirst({
         where: { periodId: period.id, nodeId, typeCode: input.typeCode, deletedAt: null },
         select: { id: true },
@@ -683,7 +687,18 @@ export class TargetsService implements OnModuleInit {
                  AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`
           ).map((r) => r.user_id),
         );
+        const offLevel = await this.store.notResponsible(
+          tx,
+          input.allocations.map((a) => a.nodeId).filter((x): x is string => !!x),
+          'targetResponsibility',
+        );
         input.allocations.forEach((a, i) => {
+          if (a.nodeId && offLevel.has(a.nodeId))
+            issues.push({
+              path: `allocations.${i}.nodeId`,
+              code: 'LEVEL_NOT_RESPONSIBLE',
+              params: { responsibility: 'targetResponsibility' },
+            });
           if (a.nodeId && !childNodes.has(a.nodeId))
             issues.push({ path: `allocations.${i}.nodeId`, code: 'NOT_CHILD', params: { parentNodeId: parentNode } });
           if (a.userId && !placed.has(a.userId))

@@ -16,22 +16,19 @@ export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
   (CORE_APPROVAL_ENTITIES as readonly string[]).includes(k);
 
 /**
- * Display labels of a plan change request in the approval engine (simulator B2; seed text, not business rules): the
- * request has its own life (PENDING → APPROVED / REJECTED / CANCELLED), not the plan's workflow states.
+ * Display of a plan change request in the approval engine (simulator B2, P8-S5): terminology keys, so the text is seed
+ * data (TERM_CATALOGUE, organizations rename it in Terminology). The request has its own life (PENDING → APPROVED /
+ * REJECTED / CANCELLED), not the plan's workflow states.
  */
-export const PLAN_CHANGE_DISPLAY: {
-  entityLabels: L3;
-  actionLabels: Record<string, L3>;
-  stateLabels: Record<string, L3>;
-} = {
-  entityLabels: L('Plan change', 'प्लान परिवर्तन', 'प्लॅन बदल'),
-  actionLabels: { request: L('Request change', 'परिवर्तन का अनुरोध', 'बदलाची विनंती') },
-  stateLabels: {
-    PENDING: L('Pending', 'लंबित', 'प्रलंबित'),
-    APPROVED: L('Approved', 'स्वीकृत', 'मंजूर'),
-    REJECTED: L('Rejected', 'अस्वीकृत', 'नाकारले'),
-    CANCELLED: L('Cancelled', 'रद्द', 'रद्द'),
-  },
+export const PLAN_CHANGE_DISPLAY = {
+  entityTerm: 'plan_change',
+  actionTerms: { request: 'plan_change_request' } as Record<string, string>,
+  stateTerms: {
+    PENDING: 'plan_change_pending',
+    APPROVED: 'plan_change_approved',
+    REJECTED: 'plan_change_rejected',
+    CANCELLED: 'plan_change_cancelled',
+  } as Record<string, string>,
 };
 
 export const DEFAULT_PLAN_APPROVAL_RULES: {

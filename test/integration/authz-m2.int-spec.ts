@@ -18,7 +18,7 @@ import {
 
 /**
  * BUILD_GUIDE M.2 mandatory authorization tests 1–12 (Phase 4 exit criteria). One describe per item, named `M.2-#n`.
- * Items 13–24 belong to later phases / other suites.
+ * Items 13–23 belong to later phases / other suites; #24 (Phase 8) is at the end.
  */
 import { placeUnder } from '../support/hierarchy.js';
 
@@ -484,6 +484,60 @@ describeDb('M.2 mandatory authorization tests 1–12', () => {
       expect(p.body.data).toMatchObject({ status: 'RECONFIRMATION_REQUIRED', confirmedChannel: 'BOTH' });
       const d = (await http().get(`${api}/admin/users/${T.userId}`).set(a.headers).expect(200)).body.data;
       expect(d.channels).toEqual(['WEB']);
+    });
+  });
+  // BUILD_GUIDE M.2 #24 (Phase 8, requirements audit P8-S1): S01-086/290, S03-079, S04-318
+  describe('M.2-#24 Approved higher-level commitments cannot change silently', () => {
+    it('an approved monthly commitment is locked, cannot be bypassed and caps the weekly plans below it', async () => {
+      const T = await seedTestTenant(h, 'M224', { customers: 4 });
+      const a: WebSession = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      const send = (path: string, body: object) =>
+        http()
+          .post(`${api}${path}`)
+          .set({ ...a.headers, 'Idempotency-Key': randomUUID() })
+          .send(body);
+      await h.owner.customer.updateMany({ where: { id: { in: T.customerIds } }, data: { assignedUserId: T.userId } });
+      // approvals by policy only (no engine rule): submit = approved
+      await h.owner.approvalRule.updateMany({ where: { tenantId: T.tenantId }, data: { status: 'INACTIVE' } });
+      await h.owner.tenant.update({
+        where: { id: T.tenantId },
+        data: { policyDefaults: { beat: { approvalRequired: false } } },
+      });
+      const team = T.nodeIds.ORG_REPORTING!.team!;
+      // (1) the DRAFT → publish shortcut never approves a commitment
+      const draft = (
+        await send('/admin/plans', {
+          kind: 'MONTH',
+          date: T.today,
+          nodeId: team,
+          items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 1 }],
+        }).expect(200)
+      ).body.data;
+      await send(`/admin/plans/${draft.id}/transitions`, { action: 'publish', version: draft.version }).expect(409);
+      const approved = (
+        await send(`/admin/plans/${draft.id}/transitions`, { action: 'submit', version: draft.version }).expect(200)
+      ).body.data;
+      expect(approved.status).toBe('APPROVED');
+      // (2) the approved commitment cannot be edited in place (only through a change request + approval)
+      const edit = await send(`/admin/plans/${draft.id}/items`, {
+        version: approved.version,
+        items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 50 }],
+      });
+      expect(edit.status).toBe(409);
+      const row = await h.owner.plan.findUniqueOrThrow({ where: { id: draft.id } });
+      expect(row.version).toBe(approved.version);
+      // (3) weekly plans below the node stay within it: 2 visits against a commitment of 1 → EXCEEDS_PARENT
+      const week = (
+        await send('/admin/plans', {
+          kind: 'WEEK',
+          date: T.today,
+          ownerUserId: T.userId,
+          items: T.customerIds.slice(0, 2).map((customerId) => ({ itemType: 'VISIT', customerId, date: T.today })),
+        }).expect(200)
+      ).body.data;
+      const over = await send(`/admin/plans/${week.id}/transitions`, { action: 'submit', version: week.version });
+      expect(over.status).toBe(409);
+      expect(over.body.error.code).toBe('EXCEEDS_PARENT');
     });
   });
 });

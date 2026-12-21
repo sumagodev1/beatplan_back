@@ -563,6 +563,7 @@ export class PlanGenerationService implements OnModuleInit {
         if (plan.kind !== 'WEEK')
           throw invalid('Only weekly plans are generated', [{ path: 'planId', code: 'NOT_WEEKLY' }]);
         await this.plans.assertEditable(tx, c, plan);
+        this.plans.assertWithinHorizon(c, plan.period, 'planId');
         const r = await this.generateWeekIn(tx, c, plan);
         const saved = await this.store.bump(tx, plan, input.version, { updatedBy: c.actorId });
         await this.store.trail(tx, c.actorId, saved, 'GENERATED', null, null, {

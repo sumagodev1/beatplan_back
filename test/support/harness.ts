@@ -89,6 +89,14 @@ export async function seedTestTenant(h: Harness, prefix: string, over: Partial<S
     security: { maxDevicesPerUser: 20 },
     ...over,
   });
+  // Planning horizon (P8-B2, default 7 days ahead): suites plan future weeks / months freely; the horizon itself is
+  // tested with the production default restored (phase8-plans).
+  const os = await h.owner.orgSettings.findUnique({ where: { tenantId: r.tenantId }, select: { planning: true } });
+  if (os)
+    await h.owner.orgSettings.update({
+      where: { tenantId: r.tenantId },
+      data: { planning: { ...((os.planning as object) ?? {}), daysAhead: 90 } },
+    });
   return { ...r, code };
 }
 

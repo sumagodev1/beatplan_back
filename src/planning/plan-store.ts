@@ -33,7 +33,18 @@ export const PLANNING_POLICY_FALLBACK = {
   presentNoVisitCutoff: '14:00',
   weekCloseTime: '23:00',
   issueSlaHours: 24,
+  // operational windows (P8-S4)
+  syncPullWindowDays: 35,
+  pendingLookbackDays: 7,
+  closureLookbackDays: 35,
+  absenceMaxDays: 31,
+  replanSuggestions: 3,
 };
+/** A positive integer policy value, or its fallback (bad / missing values never disable a window). */
+export function intPolicy(pol: Record<string, unknown>, key: keyof typeof PLANNING_POLICY_FALLBACK): number {
+  const n = Number(pol[key]);
+  return Number.isInteger(n) && n > 0 ? n : (PLANNING_POLICY_FALLBACK[key] as number);
+}
 export type PlanningPolicy = typeof PLANNING_POLICY_FALLBACK & { approvalRequired: boolean };
 
 /** Planning rules the clients show / apply as warnings (§11.9): from the effective policy, never guessed. */
@@ -139,6 +150,23 @@ export class PlanStore {
     const plan = await tx.plan.findUniqueOrThrow({ where: { id } });
     const period = await tx.planningPeriod.findUniqueOrThrow({ where: { id: plan.periodId } });
     return { ...plan, period };
+  }
+
+  /**
+   * Nodes whose hierarchy level explicitly turns a responsibility off (P8-B3: `settings.planningResponsibility` /
+   * `targetResponsibility` === false). An absent flag means responsible, so organizations that never set them keep
+   * working unchanged.
+   */
+  async notResponsible(
+    tx: Tx,
+    nodeIds: string[],
+    flag: 'planningResponsibility' | 'targetResponsibility',
+  ): Promise<Set<string>> {
+    if (!nodeIds.length) return new Set();
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT n.id::text FROM hierarchy_nodes n JOIN hierarchy_levels l ON l.id = n.level_id
+       WHERE n.id = ANY(${nodeIds}::uuid[]) AND l.settings ->> ${flag} = 'false'`;
+    return new Set(rows.map((r) => r.id));
   }
 
   /** Workflow spec of a plan version (cached per tenant + version: published versions are immutable). */

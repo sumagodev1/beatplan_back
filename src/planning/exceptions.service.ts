@@ -11,6 +11,7 @@ import type {
   ExceptionActionRequest,
   ExceptionBulkActionRequest,
   ExceptionsQuery,
+  PlanItemsMoveRequest,
 } from '../contracts/planning.js';
 import { EXCEPTION_KINDS } from '../contracts/planning.js';
 import {
@@ -32,7 +33,15 @@ import type { Candidate } from './generation-rules.js';
 import { periodBounds, periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
-import { capacityOf, escalateAfterOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import {
+  type Authz,
+  capacityOf,
+  escalateAfterOf,
+  intPolicy,
+  type PlanCtx,
+  PlanStore,
+  versionConflict,
+} from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
@@ -282,7 +291,7 @@ export class ExceptionsService implements OnModuleInit {
     tx: Tx,
     x: {
       tenantId: string;
-      kind: 'MISSED' | 'PENDING' | 'ABSENCE' | 'PRESENT_NO_VISIT';
+      kind: 'MISSED' | 'PENDING' | 'ABSENCE' | 'PRESENT_NO_VISIT' | 'PLANNED_MOVE';
       userId: string;
       customerId?: string | null;
       visitId?: string | null;
@@ -364,7 +373,8 @@ export class ExceptionsService implements OnModuleInit {
    * PLANNED (not executed, missed or moved) → PENDING exception + item state PENDING (canonical = the weekly item).
    */
   async flagPending(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
-    return this.flagPendingBulk(tx, tenantId, addDays(day, -7), addDays(day, -1));
+    const back = intPolicy(await this.store.policyOf(tx, tenantId, null), 'pendingLookbackDays');
+    return this.flagPendingBulk(tx, tenantId, addDays(day, -back), addDays(day, -1));
   }
 
   /**
@@ -921,6 +931,92 @@ export class ExceptionsService implements OnModuleInit {
     );
   }
 
+  /**
+   * POST /admin/plans/:id/items/move (P8-B4): reassign / reschedule still-PLANNED visits of a plan (the listed items,
+   * or every remaining one from today). Each move is a PLANNED_MOVE exception run through the exception move path: same
+   * carry-forward record, origin link, visit cancellation, follow-up placement and approval routing (same-week
+   * REASSIGN → action `reassign`; later week → `carry_forward`). One transaction; the plan gets a version row.
+   */
+  async moveItems(auth: AuthContext, authz: Authz, planId: string, input: In<typeof PlanItemsMoveRequest>) {
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const c = await this.store.ctx(tx, auth, PERM.planReassign);
+        const plan = await this.store.load(tx, c, planId, true);
+        if (plan.version !== input.version) throw versionConflict(plan.version);
+        if (input.action === 'RESCHEDULE' && !input.date)
+          throw invalid('Give the new day', [{ path: 'date', code: 'REQUIRED' }]);
+        if (input.action === 'REASSIGN' && !input.userId)
+          throw invalid('Choose the employee', [{ path: 'userId', code: 'REQUIRED' }]);
+        const items = await tx.planItem.findMany({
+          where: {
+            planId,
+            deletedAt: null,
+            itemType: 'VISIT',
+            state: 'PLANNED',
+            date: { gte: dayToDate(c.today) },
+            ...(input.itemIds ? { id: { in: input.itemIds } } : {}),
+          },
+          orderBy: [{ date: 'asc' }, { sequence: 'asc' }],
+        });
+        const found = new Set(items.map((i) => i.id));
+        const missing = (input.itemIds ?? []).filter((id) => !found.has(id));
+        if (missing.length)
+          throw invalid(
+            'Only planned visits from today can be moved',
+            missing.map((id) => ({ path: `itemIds.${input.itemIds!.indexOf(id)}`, code: 'NOT_MOVABLE' })),
+          );
+        if (!items.length) throw invalid('Nothing planned to move', [{ path: 'itemIds', code: 'NOTHING_TO_MOVE' }]);
+        const moved: ExceptionEvent[] = [];
+        for (const it of items) {
+          // the canonical work is the weekly item (a daily copy points at it)
+          const canon = it.sourceItemId ? await tx.planItem.findUniqueOrThrow({ where: { id: it.sourceItemId } }) : it;
+          const ex = await this.raise(tx, {
+            tenantId: c.tenantId,
+            kind: 'PLANNED_MOVE',
+            userId: canon.userId ?? plan.ownerUserId!,
+            customerId: canon.customerId,
+            planItemId: canon.id,
+            visitId: it.visitId ?? null,
+            date: dateToDay(canon.date ?? dayToDate(c.today)),
+            remark: input.remark ?? null,
+            reasonCode: null,
+            source: 'MANUAL',
+            createdBy: c.actorId,
+          });
+          if (!ex)
+            throw new AppError('CONFLICT', 'A move of this visit is already waiting for approval', {
+              reason: 'APPROVAL_PENDING',
+              itemId: it.id,
+            });
+          moved.push(
+            await this.moveIn(tx, c, ex, {
+              action: input.action,
+              date: input.date,
+              userId: input.userId,
+              reason: input.reason,
+              remark: input.remark,
+            }),
+          );
+        }
+        // the follow-up may have landed in this same plan (reschedule in the week): continue from the stored version
+        const now = await tx.plan.findUniqueOrThrow({ where: { id: plan.id } });
+        const saved = await this.store.bump(tx, now, now.version, { updatedBy: c.actorId });
+        await this.store.trail(tx, c.actorId, saved, 'ITEMS_MOVED', input.reason, null, {
+          action: input.action,
+          items: items.length,
+          userId: input.userId ?? null,
+          date: input.date ?? null,
+        });
+        return {
+          moved: await this.rows(tx, moved),
+          plan: await this.plans.detailOf(tx, c, authz, { ...saved, period: plan.period }),
+        };
+      },
+      { timeoutMs: 120_000 },
+    );
+  }
+
   /** Bulk actions (absence replanning, exception lists): each item in its own transaction, one result per item. */
   async bulk(auth: AuthContext, input: In<typeof ExceptionBulkActionRequest>) {
     const out: {
@@ -1016,8 +1112,13 @@ export class ExceptionsService implements OnModuleInit {
       await this.logAction(tx, saved, a.action, {}, { reason: a.reason, remark: a.remark ?? null }, c.actorId);
       return saved;
     }
+    return this.moveIn(tx, c, ex, a);
+  }
+
+  /** Moves (RESCHEDULE / REASSIGN / CARRY_FORWARD) of an exception's work: approval routing, then applyMove. */
+  private async moveIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
     // moves: RESCHEDULE / REASSIGN / CARRY_FORWARD
-    const move = a.action;
+    const move = a.action as MoveAction;
     if (!ex.planItemId) throw invalid('Nothing planned to move', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
     const date =
       a.date ?? (move === 'REASSIGN' ? (dateToDay(ex.date) < c.today ? c.today : dateToDay(ex.date)) : undefined);
@@ -1036,8 +1137,10 @@ export class ExceptionsService implements OnModuleInit {
         throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
     }
     const params = { action: move, date, userId, reason: a.reason ?? null, remark: a.remark ?? null };
-    // SEC8-M6: a reschedule / reassign into a later week is a carry-forward for approval routing and counting
-    if (move === 'CARRY_FORWARD' || crossesWeek(dateToDay(ex.date), date, c.settings.weekStart)) {
+    // SEC8-M6: a reschedule / reassign into a later week is a carry-forward for approval routing and counting;
+    // P8-B4: a same-week REASSIGN asks the engine too (action `reassign`) so an organization rule can require approval
+    const later = move === 'CARRY_FORWARD' || crossesWeek(dateToDay(ex.date), date, c.settings.weekStart);
+    if (later || move === 'REASSIGN') {
       const req = await this.approvals.requestCore(tx, {
         auth: c.auth,
         entityKey: 'carry_forward',
@@ -1059,7 +1162,7 @@ export class ExceptionsService implements OnModuleInit {
         } as never,
         workflowKey: 'carry_forward',
         workflowVersion: 1,
-        transition: { from: 'OPEN', to: 'ACTIONED', action: 'carry_forward', labels: {} },
+        transition: { from: 'OPEN', to: 'ACTIONED', action: later ? 'carry_forward' : 'reassign', labels: {} },
         comment: a.remark ?? a.reason ?? null,
       });
       if (req) {
@@ -1372,6 +1475,7 @@ export class ExceptionsService implements OnModuleInit {
     const ex = await tx.exceptionEvent.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
     if (!ex) return;
     const p = (ex.pendingAction ?? {}) as {
+      action?: string;
       date?: string;
       userId?: string;
       reason?: string | null;
@@ -1392,11 +1496,13 @@ export class ExceptionsService implements OnModuleInit {
     }
     const c = await this.plans.systemCtx(tx, ex.tenantId, actor ?? req.requesterUserId);
     const date = p.date < c.today ? c.today : p.date;
+    // the approved move is the one requested (a reassignment stays a reassignment)
+    const move: MoveAction = p.action === 'REASSIGN' || p.action === 'RESCHEDULE' ? p.action : 'CARRY_FORWARD';
     await this.applyMove(
       tx,
       c,
       { ...ex, approvalRequestId: null },
-      'CARRY_FORWARD',
+      move,
       date,
       p.userId,
       p.reason ?? null,

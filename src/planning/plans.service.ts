@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { applyLogic } from '../form-engine/index.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import type {
   WorkPlanCreateRequest,
@@ -45,6 +45,7 @@ import { masterIssues } from './planning-masters.js';
 import {
   type Authz,
   capacityOf,
+  intPolicy,
   type PlanPolicyView,
   policyView,
   PLAN_WORKFLOW_KEY,
@@ -73,7 +74,6 @@ const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
 /** Item states that still count as planned work (capacity, duplicates, commitments). */
 export const LIVE_ITEM_STATES = ['PLANNED', 'EXECUTED', 'MISSED', 'PENDING'];
 /** Plans sync window (days after a period ended that the phone still receives it; §11.7). */
-export const PLANS_PULL_WINDOW_DAYS = 35;
 
 /** Origin (carry-forward / reassign history) provider: registered by the exceptions module (PHASE8 §5). */
 export type OriginProvider = (tx: Tx, items: PlanItem[]) => Promise<Map<string, unknown>>;
@@ -437,6 +437,19 @@ export class PlansService implements OnModuleInit {
     );
   }
 
+  /**
+   * Planning horizon (P8-B2, S01-233 / S05-105 / A2.2): a plan's period must start no later than today +
+   * `org_settings.planning.daysAhead` (MONTH plans by the month's first day) → 400 BEYOND_HORIZON.
+   */
+  assertWithinHorizon(c: PlanCtx, period: { startDate: Date }, path = 'date'): void {
+    const daysAhead = Number(c.settings.planning.daysAhead ?? 7);
+    const last = addDays(c.today, daysAhead);
+    if (dateToDay(period.startDate) > last)
+      throw invalid('This period is beyond the planning horizon', [
+        { path, code: 'BEYOND_HORIZON', params: { daysAhead, lastStartDate: last } },
+      ]);
+  }
+
   /** Creates a plan (+ items / generation) inside a transaction. */
   async createIn(
     tx: Tx,
@@ -464,6 +477,7 @@ export class PlansService implements OnModuleInit {
       throw new AppError('CONFLICT', 'This period is closed', { reason: 'PERIOD_CLOSED' });
     if (dateToDay(period.endDate) < c.today)
       throw invalid('The period has ended', [{ path: input.periodId ? 'periodId' : 'date', code: 'PAST_PERIOD' }]);
+    this.assertWithinHorizon(c, period, input.periodId ? 'periodId' : 'date');
     // Owner / node in scope
     if (input.ownerUserId) {
       const u = await tx.user.findFirst({ where: { id: input.ownerUserId }, select: { id: true } });
@@ -485,6 +499,11 @@ export class PlansService implements OnModuleInit {
       });
       if (!n || n.treeKey !== REPORTING_TREE) throw new AppError('NOT_FOUND', 'Node not found');
       await this.store.scope.assertNodeVisible(tx, c.visible, REPORTING_TREE, input.nodeId);
+      // P8-B3: node plans (monthly commitments) only on levels with planning responsibility
+      if ((await this.store.notResponsible(tx, [input.nodeId], 'planningResponsibility')).size)
+        throw invalid('Plans are not made at this level', [
+          { path: 'nodeId', code: 'LEVEL_NOT_RESPONSIBLE', params: { responsibility: 'planningResponsibility' } },
+        ]);
     }
     // One live plan per (period, owner | node): serialized by an advisory lock
     const who = input.ownerUserId ?? input.nodeId!;
@@ -1368,7 +1387,7 @@ export class PlansService implements OnModuleInit {
       ...(await this.store.ctx(tx, auth, PERM.planView)),
       visible: { scope: 'OWN' as const, actorId: auth.userId },
     };
-    const windowDays = PLANS_PULL_WINDOW_DAYS;
+    const windowDays = intPolicy(await this.store.policyOf(tx, c.tenantId, null), 'syncPullWindowDays');
     // commit-ordered (review H6): position = the newest transaction that wrote the plan or one of its items
     const after = pos
       ? Prisma.sql`AND (x.x > ${pos.x}::bigint OR (x.x = ${pos.x}::bigint AND x.id > ${pos.id}::uuid))`

@@ -17,7 +17,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
-import { capacityOf, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
+import { capacityOf, intPolicy, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { LIVE_ITEM_STATES } from './plans.service.js';
 
@@ -40,7 +40,6 @@ export function rankSuggestions<
     .slice(0, max);
 }
 const notFound = () => new AppError('NOT_FOUND', 'Replanning event not found');
-const MAX_DAYS = 31;
 
 /**
  * Absence replanning (PHASE8_CONTRACT §5.4 / §11.5): a manager marks an employee absent for a date range (Phase 9 adds
@@ -304,7 +303,8 @@ export class ReplanningService implements OnModuleInit {
       });
       byEx.set(p.ex.id, list);
     }
-    for (const list of byEx.values()) suggestions.push(...rankSuggestions(list));
+    const top = intPolicy(await this.store.policyOf(tx, c.tenantId, null), 'replanSuggestions');
+    for (const list of byEx.values()) suggestions.push(...rankSuggestions(list, top));
     return {
       ...row!,
       affected: affected.items,
@@ -323,8 +323,11 @@ export class ReplanningService implements OnModuleInit {
         if (input.toDate < input.fromDate)
           throw invalid('The range ends before it starts', [{ path: 'toDate', code: 'BEFORE_START' }]);
         if (input.toDate < c.today) throw invalid('The range is in the past', [{ path: 'toDate', code: 'PAST_DAY' }]);
-        if (eachDay(input.fromDate, input.toDate).length > MAX_DAYS)
-          throw invalid('At most 31 days', [{ path: 'toDate', code: 'OUT_OF_RANGE', params: { max: MAX_DAYS } }]);
+        const maxDays = intPolicy(await this.store.policyOf(tx, c.tenantId, null), 'absenceMaxDays');
+        if (eachDay(input.fromDate, input.toDate).length > maxDays)
+          throw invalid(`At most ${maxDays} days`, [
+            { path: 'toDate', code: 'OUT_OF_RANGE', params: { max: maxDays } },
+          ]);
         await this.store.scope.assertVisible(tx, c.visible, input.userId, 'Employee');
         if (input.userId === c.actorId) throw invalid('Choose a team member', [{ path: 'userId', code: 'SAME_USER' }]);
         const dup = await tx.replanningEvent.findFirst({

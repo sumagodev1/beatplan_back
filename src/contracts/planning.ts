@@ -953,7 +953,8 @@ export const KpiDefinitionList = z.array(KpiDefinitionRow).meta({ id: 'KpiDefini
 
 // ───────────────────────────── module 4: exceptions, actions, carry-forward (§11.4) ─────────────────────────────
 
-export const EXCEPTION_KINDS = ['MISSED', 'PENDING', 'ABSENCE', 'PRESENT_NO_VISIT'] as const;
+/** PLANNED_MOVE (P8-B4): a manager moved still-planned work (reassign / reschedule) — same history and approvals */
+export const EXCEPTION_KINDS = ['MISSED', 'PENDING', 'ABSENCE', 'PRESENT_NO_VISIT', 'PLANNED_MOVE'] as const;
 export const EXCEPTION_STATUSES = ['OPEN', 'ACTIONED', 'CLOSED'] as const;
 export const EXCEPTION_ACTIONS = ['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD', 'CANCEL', 'ESCALATE', 'CLOSE'] as const;
 
@@ -1099,6 +1100,35 @@ export const ExceptionBulkActionRequest = z
   })
   .strict()
   .meta({ id: 'ExceptionBulkActionRequest' });
+/**
+ * POST /admin/plans/:id/items/move (P8-B4): reassign / reschedule still-PLANNED visits of a plan — the listed items, or
+ * every remaining one (today onwards) when `itemIds` is absent (whole plan → another employee). Each move is recorded
+ * as a PLANNED_MOVE exception with its carry-forward record and origin link; REASSIGN (any week) and moves into a later
+ * week go through the approval engine (entity `carry_forward`, action `reassign` / `carry_forward`) when an
+ * organization rule matches.
+ */
+export const PlanItemsMoveRequest = z
+  .object({
+    version: Version,
+    action: z.enum(['REASSIGN', 'RESCHEDULE']),
+    itemIds: z.array(z.uuid()).min(1).max(500).optional(),
+    /** RESCHEDULE: required; REASSIGN: default the item's own day (today when it has passed) */
+    date: IsoDate.optional(),
+    /** REASSIGN: required */
+    userId: z.uuid().optional(),
+    reason: z.string().trim().min(1).max(500),
+    remark: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanItemsMoveRequest' });
+export const PlanItemsMoveResult = z
+  .object({
+    /** one PLANNED_MOVE exception per moved item (ACTIONED, or OPEN with approvalRequestId while approval waits) */
+    moved: z.array(ExceptionRow),
+    plan: WorkPlanDetail,
+  })
+  .meta({ id: 'PlanItemsMoveResult' });
+
 export const ExceptionBulkActionResult = z
   .array(
     z.object({

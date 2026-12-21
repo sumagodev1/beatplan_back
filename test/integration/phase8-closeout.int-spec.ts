@@ -408,5 +408,309 @@ describeDb(
       const closure = await h.owner.weekClosure.findFirstOrThrow({ where: { tenantId: o.t.tenantId } });
       expect(closure.plansCompleted).toBe(4);
     });
+
+    // ───────────── requirements audit close-out (docs/TRACEABILITY.md (k): P8-B2, P8-B3, P8-B4, P8-S4, P8-S5) ─────────────
+
+    it('P8-B2: plans and generation beyond org_settings.planning.daysAhead are refused (BEYOND_HORIZON)', async () => {
+      const o = await org('P8HZ', 1);
+      const far = shift(o.today, 14);
+      // planned while the horizon was wide (test default 90 days), generated after the organization narrowed it
+      const early = (
+        await send(
+          'post',
+          '/admin/plans',
+          { kind: 'WEEK', date: far, ownerUserId: o.t.userId, items: [] },
+          o.admin,
+        ).expect(200)
+      ).body.data as Plan;
+      const st = (await get('/admin/org-settings', o.admin).expect(200)).body.data;
+      await send(
+        'patch',
+        '/admin/org-settings',
+        { planning: { ...st.planning, daysAhead: 7 }, version: st.version, reason: 'horizon' },
+        o.admin,
+      ).expect(200);
+      // next week starts today + 7 → inside the horizon
+      await send(
+        'post',
+        '/admin/plans',
+        { kind: 'WEEK', date: shift(o.today, 7), ownerUserId: o.t.userId },
+        o.admin,
+      ).expect(200);
+      const r = await send('post', '/admin/plans', { kind: 'WEEK', date: far, ownerUserId: o.other }, o.admin).expect(
+        400,
+      );
+      expect(r.body.error.details[0]).toMatchObject({
+        path: 'date',
+        code: 'BEYOND_HORIZON',
+        params: { daysAhead: 7, lastStartDate: shift(o.today, 7) },
+      });
+      // MONTH plans count from the month's first day: the month after next is always beyond 7 days
+      const m = new Date(`${o.today}T00:00:00Z`);
+      const monthAfterNext = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 2, 1)).toISOString().slice(0, 10);
+      const mr = await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'MONTH',
+          date: monthAfterNext,
+          nodeId: o.t.nodeIds.ORG_REPORTING!.team,
+          items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 5 }],
+        },
+        o.admin,
+      ).expect(400);
+      expect(mr.body.error.details[0].code).toBe('BEYOND_HORIZON');
+      const g = await send('post', `/admin/plans/${early.id}/generate`, { version: early.version }, o.admin).expect(
+        400,
+      );
+      expect(g.body.error.details[0]).toMatchObject({ path: 'planId', code: 'BEYOND_HORIZON' });
+    });
+
+    it('P8-B3: monthly plans / targets only on levels with planning / target responsibility (absent = responsible)', async () => {
+      const t = await seedTestTenant(h, 'P8LV');
+      const admin = await webLogin(h, t.code, t.adminEmail, DEMO_PASSWORD);
+      const { root, team } = t.nodeIds.ORG_REPORTING! as { root: string; team: string };
+      const month = {
+        kind: 'MONTH',
+        date: t.today,
+        items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 5 }],
+      };
+      // seed levels carry no flag → every level is responsible (DEMO keeps working)
+      const ok = (await send('post', '/admin/plans', { ...month, nodeId: team }, admin).expect(200)).body.data as Plan;
+      await h.owner.plan.update({ where: { id: ok.id }, data: { deletedAt: new Date() } });
+      // every level below the root turns both responsibilities off
+      const below = await h.owner.hierarchyNode.findMany({
+        where: { tenantId: t.tenantId, treeKey: 'ORG_REPORTING', parentId: { not: null }, deletedAt: null },
+        select: { id: true, levelId: true, parentId: true },
+      });
+      for (const levelId of new Set(below.map((n) => n.levelId))) {
+        const l = await h.owner.hierarchyLevel.findUniqueOrThrow({ where: { id: levelId } });
+        await h.owner.hierarchyLevel.update({
+          where: { id: levelId },
+          data: {
+            settings: { ...(l.settings as object), planningResponsibility: false, targetResponsibility: false },
+          },
+        });
+      }
+      const p = await send('post', '/admin/plans', { ...month, nodeId: team }, admin).expect(400);
+      expect(p.body.error.details[0]).toMatchObject({
+        path: 'nodeId',
+        code: 'LEVEL_NOT_RESPONSIBLE',
+        params: { responsibility: 'planningResponsibility' },
+      });
+      await send('post', '/admin/plans', { ...month, nodeId: root }, admin).expect(200);
+      const target = { periodKind: 'MONTH', date: t.today, typeCode: 'COLLECTION', value: 1000 };
+      const tr = await send('post', '/admin/targets', { ...target, nodeId: team }, admin).expect(400);
+      expect(tr.body.error.details[0]).toMatchObject({
+        path: 'nodeId',
+        code: 'LEVEL_NOT_RESPONSIBLE',
+        params: { responsibility: 'targetResponsibility' },
+      });
+      const top = (await send('post', '/admin/targets', { ...target, nodeId: root }, admin).expect(200)).body.data;
+      const child = below.find((n) => n.parentId === root)!;
+      const al = await h
+        .http()
+        .put(`${api}/admin/targets/${top.id}/allocations`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send({ version: top.version, allocations: [{ nodeId: child.id, value: 500 }] })
+        .expect(400);
+      expect(al.body.error.details).toContainEqual(
+        expect.objectContaining({ path: 'allocations.0.nodeId', code: 'LEVEL_NOT_RESPONSIBLE' }),
+      );
+    });
+
+    it('P8-B4: reschedule / reassign still-planned items and a whole plan with history; same-week REASSIGN asks the engine', async () => {
+      const o = await org('P8MV', 2);
+      const c = o.t.customerIds;
+      const w = await approvedWeek(o.admin, o.t.userId, o.today, [
+        [c[0]!, shift(o.today, -1)],
+        [c[1]!, o.today],
+        [c[2]!, shift(o.today, 1)],
+        [c[3]!, shift(o.today, 2)],
+        [c[4]!, shift(o.today, 3)],
+      ]);
+      await send('post', '/admin/planning/daily/generate', { date: o.today }, o.admin).expect(200);
+      await send('post', '/admin/planning/daily/publish', { date: o.today }, o.admin).expect(200);
+      const day = await h.owner.plan.findFirstOrThrow({
+        where: { tenantId: o.t.tenantId, kind: 'DAY', ownerUserId: o.t.userId, deletedAt: null },
+      });
+      const dayItems = await h.owner.planItem.findMany({ where: { planId: day.id, deletedAt: null } });
+      const todayCopy = dayItems.find((i) => i.customerId === c[1])!;
+      expect(todayCopy.visitId).toBeTruthy();
+      const byCust = (cid: string) => w.items.find((i) => i.customerId === cid)!;
+      const move = (planId: string, body: object) => send('post', `/admin/plans/${planId}/items/move`, body, o.admin);
+      let cur = (await get(`/admin/plans/${w.id}`, o.admin).expect(200)).body.data as Plan;
+
+      // validation: past item, missing date / employee, stale version, nothing to move
+      const past = await move(w.id, {
+        version: cur.version,
+        action: 'RESCHEDULE',
+        itemIds: [byCust(c[0]!).id],
+        date: shift(o.today, 3),
+        reason: 'x',
+      }).expect(400);
+      expect(past.body.error.details[0]).toMatchObject({ path: 'itemIds.0', code: 'NOT_MOVABLE' });
+      const nod = await move(w.id, { version: cur.version, action: 'RESCHEDULE', reason: 'x' }).expect(400);
+      expect(nod.body.error.details[0]).toMatchObject({ path: 'date', code: 'REQUIRED' });
+      const nou = await move(w.id, { version: cur.version, action: 'REASSIGN', reason: 'x' }).expect(400);
+      expect(nou.body.error.details[0]).toMatchObject({ path: 'userId', code: 'REQUIRED' });
+      await move(w.id, { version: 99, action: 'RESCHEDULE', date: o.today, reason: 'x' }).expect(409);
+
+      // (1) RESCHEDULE one item inside the week: applied at once, origin kept, plan gets a version row
+      const r1 = (
+        await move(w.id, {
+          version: cur.version,
+          action: 'RESCHEDULE',
+          itemIds: [byCust(c[2]!).id],
+          date: shift(o.today, 3),
+          reason: 'shop closed tomorrow',
+        }).expect(200)
+      ).body.data as { moved: { kind: string; status: string }[]; plan: Plan & { versions: { action: string }[] } };
+      expect(r1.moved).toMatchObject([{ kind: 'PLANNED_MOVE', status: 'ACTIONED' }]);
+      expect(r1.plan.version).toBeGreaterThan(cur.version);
+      expect(r1.plan.versions.map((v) => v.action)).toContain('ITEMS_MOVED');
+      const follow = r1.plan.items.find((i) => i.customerId === c[2] && i.date === shift(o.today, 3))!;
+      expect(follow).toBeTruthy();
+      const old = await h.owner.planItem.findUniqueOrThrow({ where: { id: byCust(c[2]!).id } });
+      expect(old.state).toBe('RESCHEDULED');
+      const fRow = await h.owner.planItem.findUniqueOrThrow({ where: { id: follow.id } });
+      expect(fRow.originItemId).toBe(old.id);
+      const rec1 = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { fromItemId: old.id } });
+      expect(rec1).toMatchObject({ decision: 'RESCHEDULE', toItemId: follow.id, originItemId: old.id });
+
+      // (2) REASSIGN today's work through the daily copy: the visit is cancelled, the work waits for the other's week
+      cur = r1.plan;
+      const r2 = (
+        await move(day.id, {
+          version: day.version,
+          action: 'REASSIGN',
+          itemIds: [todayCopy.id],
+          userId: o.other,
+          reason: 'cover',
+        }).expect(200)
+      ).body.data as { moved: { status: string; planItemId: string }[] };
+      expect(r2.moved[0]).toMatchObject({ status: 'ACTIONED', planItemId: byCust(c[1]!).id });
+      const v = await h.owner.visit.findUniqueOrThrow({ where: { id: todayCopy.visitId! } });
+      expect(v.status).toBe('CANCELLED');
+      const rec2 = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { fromItemId: byCust(c[1]!).id } });
+      expect(rec2).toMatchObject({ decision: 'REASSIGN', newUserId: o.other });
+
+      // (3) an organization rule on same-week reassignment → the whole remaining plan waits for approval
+      await send(
+        'post',
+        '/admin/studio/approval-rules',
+        {
+          key: 'mv_reassign',
+          labels: { en: 'Reassign', hi: 'Reassign', mr: 'Reassign' },
+          entityKey: 'carry_forward',
+          definition: {
+            triggerActions: ['reassign'],
+            steps: [{ route: { type: 'USERS', userIds: [o.t.managerId] }, mode: 'ANY', slaHours: 2 }],
+          },
+          reason: 'test',
+        },
+        o.admin,
+      ).expect(201);
+      await send(
+        'post',
+        '/admin/studio/approval-rules/mv_reassign/publish',
+        { version: 1, reason: 'go' },
+        o.admin,
+      ).expect(201);
+      cur = (await get(`/admin/plans/${w.id}`, o.admin).expect(200)).body.data as Plan;
+      const r3 = (
+        await move(w.id, { version: cur.version, action: 'REASSIGN', userId: o.other, reason: 'leaving' }).expect(200)
+      ).body.data as { moved: { id: string; status: string; approvalRequestId: string | null; customerId: string }[] };
+      // remaining PLANNED from today: c3 (today+2), c4 (today+3), the rescheduled c2 (today+3)
+      expect(r3.moved.map((m) => m.customerId).sort()).toEqual([c[2], c[3], c[4]].sort());
+      expect(r3.moved.every((m) => m.status === 'OPEN' && !!m.approvalRequestId)).toBe(true);
+      // nothing moved yet; a second move of the same work is refused while approval waits
+      expect((await h.owner.planItem.findUniqueOrThrow({ where: { id: byCust(c[3]!).id } })).state).toBe('PLANNED');
+      cur = (await get(`/admin/plans/${w.id}`, o.admin).expect(200)).body.data as Plan;
+      const again = await move(w.id, {
+        version: cur.version,
+        action: 'REASSIGN',
+        itemIds: [byCust(c[3]!).id],
+        userId: o.other,
+        reason: 'x',
+      }).expect(409);
+      expect(again.body.error.details.reason).toBe('APPROVAL_PENDING');
+      // the manager approves one: the approved move is the reassignment (not a carry-forward)
+      const mgr = await webLogin(h, o.t.code, '9876543211');
+      const x3 = r3.moved.find((m) => m.customerId === c[3])!;
+      await h
+        .http()
+        .post(`${api}/approvals/requests/${x3.approvalRequestId}/actions`)
+        .set(mgr.headers)
+        .send({ action: 'APPROVE', version: 1, operationId: randomUUID() })
+        .expect(201);
+      const ex3 = await h.owner.exceptionEvent.findUniqueOrThrow({ where: { id: x3.id } });
+      expect(ex3.status).toBe('ACTIONED');
+      expect((await h.owner.planItem.findUniqueOrThrow({ where: { id: byCust(c[3]!).id } })).state).toBe('REASSIGNED');
+      const rec3 = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { fromItemId: byCust(c[3]!).id } });
+      expect(rec3).toMatchObject({ decision: 'REASSIGN', newUserId: o.other, newDate: D(shift(o.today, 2)) });
+
+      // out of scope / other tenant: the plan is not found
+      const t2 = await seedTestTenant(h, 'P8MW');
+      const a2 = await webLogin(h, t2.code, t2.adminEmail, DEMO_PASSWORD);
+      await send(
+        'post',
+        `/admin/plans/${w.id}/items/move`,
+        { version: cur.version, action: 'RESCHEDULE', date: o.today, reason: 'x' },
+        a2,
+      ).expect(404);
+      // audit: one exception per moved item, all kind PLANNED_MOVE
+      expect(await h.owner.exceptionEvent.count({ where: { tenantId: o.t.tenantId, kind: 'PLANNED_MOVE' } })).toBe(5);
+    });
+
+    it('P8-S4 / P8-S5: operational windows are policy; plan change labels come from terminology', async () => {
+      const o = await org('P8PS', 2);
+      // the absence maximum follows planning.absenceMaxDays
+      await h.owner.tenant.update({
+        where: { id: o.t.tenantId },
+        data: { policyDefaults: { beat: { approvalRequired: false }, planning: { absenceMaxDays: 2 } } },
+      });
+      const r = await send(
+        'post',
+        '/admin/replanning-events',
+        { userId: o.t.userId, fromDate: o.today, toDate: shift(o.today, 2), reason: 'Sick' },
+        o.admin,
+      ).expect(400);
+      expect(r.body.error.details[0]).toMatchObject({ path: 'toDate', code: 'OUT_OF_RANGE', params: { max: 2 } });
+      const fields = await h.owner.policyField.findMany({
+        where: { path: { startsWith: 'planning.' } },
+        select: { path: true, defaultValue: true },
+      });
+      expect(Object.fromEntries(fields.map((f) => [f.path, f.defaultValue]))).toMatchObject({
+        'planning.syncPullWindowDays': 35,
+        'planning.pendingLookbackDays': 7,
+        'planning.closureLookbackDays': 35,
+        'planning.absenceMaxDays': 31,
+        'planning.replanSuggestions': 3,
+      });
+      // a plan change request shows the organization's own term for "plan change"
+      await h.owner.tenantTerminology.create({
+        data: { tenantId: o.t.tenantId, key: 'plan_change', labels: { en: 'Route change' } },
+      });
+      const w = await approvedWeek(o.admin, o.t.userId, o.today, [[o.t.customerIds[0]!, shift(o.today, 1)]]);
+      await h.owner.approvalRule.updateMany({
+        where: { tenantId: o.t.tenantId, entityKey: 'plan_change' },
+        data: { status: 'ACTIVE' },
+      });
+      const cr = (
+        await send(
+          'post',
+          `/admin/plans/${w.id}/change-requests`,
+          { version: w.version, reason: 'shop moved', remove: [w.items[0]!.id] },
+          o.admin,
+        ).expect(200)
+      ).body.data as { approvalRequestId: string | null };
+      expect(cr.approvalRequestId).toBeTruthy();
+      const mgr = await webLogin(h, o.t.code, '9876543211');
+      const req = (await get(`/approvals/requests/${cr.approvalRequestId}`, mgr).expect(200)).body.data;
+      expect(req.entityLabels.en).toBe('Route change');
+      expect(req.actionLabels.en).toBe('Request change');
+      expect(req.toStateLabels.en).toBe('Approved');
+    });
   },
 );
