@@ -391,6 +391,7 @@ export class ExceptionsService implements OnModuleInit {
         INSERT INTO exception_events (id, tenant_id, kind, user_id, customer_id, visit_id, plan_item_id, date,
                                       owner_user_id, source)
         SELECT gen_random_uuid(), ${tenantId}::uuid, 'PENDING', c.user_id, c.customer_id, c.visit_id, c.id, c.date,
+               -- owner = the nearest manager, the same resolution as raise() (store.managersOf(user, 1)[0]) — L8
                u.reports_to_user_id, 'JOB'
           FROM cand c JOIN users u ON u.id = c.user_id
         ON CONFLICT DO NOTHING
