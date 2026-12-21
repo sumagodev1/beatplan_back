@@ -28,6 +28,7 @@ import {
   trackPolicyOf,
   type TrackPolicy,
   uploadEveryMinutes,
+  consentIssues,
 } from './tracking-policy.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -118,11 +119,7 @@ export class TrackingService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const { p } = await this.policyOf(tx, auth.tenantId, auth.userId);
       const state = await this.consentState(tx, auth.userId, p);
-      const issues = [];
-      if (state.disclosureVersion !== null && input.disclosureVersion !== state.disclosureVersion)
-        issues.push({ path: 'disclosureVersion', code: 'STALE_VERSION', params: { current: state.disclosureVersion } });
-      if (input.policyHash !== state.policyHash)
-        issues.push({ path: 'policyHash', code: 'STALE_VERSION', params: { current: state.policyHash } });
+      const issues = consentIssues(state, input);
       if (issues.length)
         throw invalid('The disclosure or the tracking policy changed. Reload and accept again.', issues);
       if (state.accepted) return state;

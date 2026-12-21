@@ -18,6 +18,7 @@ export const CORE_APPROVAL_ENTITIES = [
   // Phase 9
   'attendance_correction',
   'leave_request',
+  'visit',
 ] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
@@ -166,6 +167,24 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
           escalation: 'NEXT_LEVEL',
         },
       ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§6.2): unplanned visits when the organization policy visit.unplannedNeedsApproval is on
+  {
+    key: 'visit_unplanned_manager',
+    labels: L(
+      'Unplanned visit — reporting manager approves',
+      'अनियोजित विज़िट — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'अनियोजित भेट — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'visit',
+    definition: {
+      triggerActions: ['unplanned'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 24, reminderHours: [12], escalation: 'NEXT_LEVEL' }],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },

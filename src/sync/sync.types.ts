@@ -1,6 +1,8 @@
 import type { AttendanceRecord, CustomerRecord, VisitRecord } from '../contracts/records.js';
 import type { TenantPolicies, WorkflowDefinition } from '../contracts/bootstrap.js';
 import type { SyncEntity, SyncOperation } from '../contracts/sync.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import type { VisitRules } from './visit-hooks.js';
 
 export type CustomerRow = CustomerRecord & { assignedUserId: string | null; deletedAt: string | null };
 export type VisitRow = VisitRecord & { userId: string; deletedAt: string | null };
@@ -43,6 +45,8 @@ export type AttendancePatch = Partial<
 export interface SyncStore {
   /** Phase 9: module handler of an entity (null / absent = the built-in rules of this engine). */
   handler?(entity: string): BoundSyncHandler | null;
+  /** Phase 9: visit execution rules bound to this transaction (absent = Phase 7 rules only). */
+  visitRules?(): { rules: VisitRules; tx: Tx; tenantId: string } | null;
   /** Phase 9: savepoint before an operation's writes; rolled back when it ends in a business outcome. */
   savepoint?(): Promise<void>;
   rollbackToSavepoint?(): Promise<void>;

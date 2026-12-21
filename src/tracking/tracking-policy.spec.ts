@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  consentIssues,
   inHours,
   isTrackingDay,
   localParts,
@@ -37,5 +38,27 @@ describe('tracking policy (§5)', () => {
     expect(uploadEveryMinutes({ ...p, mode: 'LIVE' })).toBe(1);
     expect(uploadEveryMinutes({ ...p, periodicMinutes: 30 })).toBe(15);
     expect(localParts(new Date('2027-01-04T04:00:00Z'), 'Asia/Kolkata')).toEqual({ day: '2027-01-04', hhmm: '09:30' });
+  });
+});
+
+describe('consent staleness (§11.5)', () => {
+  it('no current disclosure version → any version string is accepted, only the policy hash is compared', () => {
+    expect(
+      consentIssues(
+        { disclosureVersion: null, policyHash: 'abc' },
+        { disclosureVersion: '2026-12-v1', policyHash: 'abc' },
+      ),
+    ).toEqual([]);
+    expect(
+      consentIssues(
+        { disclosureVersion: null, policyHash: 'abc' },
+        { disclosureVersion: 'builtin-1', policyHash: 'old' },
+      ),
+    ).toEqual([{ path: 'policyHash', code: 'STALE_VERSION', params: { current: 'abc' } }]);
+  });
+  it('a current version must match', () => {
+    expect(
+      consentIssues({ disclosureVersion: 'v2', policyHash: 'abc' }, { disclosureVersion: 'v1', policyHash: 'abc' }),
+    ).toEqual([{ path: 'disclosureVersion', code: 'STALE_VERSION', params: { current: 'v2' } }]);
   });
 });

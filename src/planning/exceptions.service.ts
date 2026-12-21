@@ -662,7 +662,7 @@ export class ExceptionsService implements OnModuleInit {
     return tx.exceptionEvent.findUniqueOrThrow({ where: { id } });
   }
 
-  private async rows(tx: Tx, list: ExceptionEvent[]) {
+  async rows(tx: Tx, list: ExceptionEvent[]) {
     if (!list.length) return [];
     const uids = [...new Set(list.flatMap((e) => [e.userId, e.ownerUserId].filter((x): x is string => !!x)))];
     const users = await tx.user.findMany({ where: { id: { in: uids } }, select: { id: true, name: true } });
@@ -862,6 +862,7 @@ export class ExceptionsService implements OnModuleInit {
       id: r.id,
       originItemId: r.originItemId,
       fromItemId: r.fromItemId,
+      fromVisitId: r.fromVisitId,
       toItemId: r.toItemId,
       exceptionId: r.exceptionId,
       decision: r.decision,
@@ -1314,9 +1315,9 @@ export class ExceptionsService implements OnModuleInit {
   private async placeFollowUp(
     tx: Tx,
     c: PlanCtx,
-    item: PlanItem,
-    root: string,
-    move: MoveAction,
+    item: Pick<PlanItem, 'customerId' | 'beatId' | 'purpose' | 'priority' | 'timeFrom' | 'timeTo' | 'expectedOutcome'>,
+    root: string | null,
+    move: MoveAction | 'FOLLOW_UP',
     date: IsoDay,
     userId: string,
   ): Promise<{ weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
@@ -1348,7 +1349,8 @@ export class ExceptionsService implements OnModuleInit {
       userId,
     };
     const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
-    const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], MOVE_SOURCE[move], { skipCheck: true });
+    const src = move === 'FOLLOW_UP' ? 'FOLLOW_UP' : MOVE_SOURCE[move];
+    const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], src, { skipCheck: true });
     await this.plans.checkLoad(tx, c, weekP);
     const wsaved = await tx.plan.update({
       where: { id: week.id },
@@ -1360,7 +1362,7 @@ export class ExceptionsService implements OnModuleInit {
     const day = await findPlan('DAY', date);
     if (day) {
       const dayP = { ...day, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: day.periodId } }) };
-      const [di] = await this.plans.addItemsIn(tx, c, dayP, [{ ...base, sourceItemId: wi!.id }], MOVE_SOURCE[move], {
+      const [di] = await this.plans.addItemsIn(tx, c, dayP, [{ ...base, sourceItemId: wi!.id }], src, {
         skipCheck: true,
       });
       dayItemId = di!.id;
@@ -1375,6 +1377,72 @@ export class ExceptionsService implements OnModuleInit {
       }
     }
     return { weekItemId: wi!.id, dayItemId, visitId };
+  }
+
+  /**
+   * Phase 9 (§6.2): a follow-up visit asked at a visit's completion — a FOLLOW_UP carry-forward record, placed into
+   * the owner's week plan of that date (and the day plan → a visit when that day is published) or waiting as input of
+   * that week's generation. Never lost; the chain keeps the visit it came from.
+   */
+  async followUpVisit(
+    tx: Tx,
+    tenantId: string,
+    actorId: string,
+    f: {
+      visitId: string;
+      planItemId: string | null;
+      customerId: string;
+      userId: string;
+      fromDate: IsoDay;
+      date: IsoDay;
+      purposeCode: string | null;
+      note: string | null;
+    },
+  ): Promise<{ recordId: string; weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
+    const item = f.planItemId ? await tx.planItem.findUnique({ where: { id: f.planItemId } }) : null;
+    const root = item ? (item.originItemId ?? item.id) : null;
+    const c = await this.plans.systemCtx(tx, tenantId, actorId);
+    const base = item ?? {
+      customerId: f.customerId,
+      beatId: null,
+      purpose: null,
+      priority: null,
+      timeFrom: null,
+      timeTo: null,
+      expectedOutcome: null,
+    };
+    const placed = await this.placeFollowUp(
+      tx,
+      c,
+      { ...base, purpose: f.purposeCode ?? base.purpose },
+      root,
+      'FOLLOW_UP',
+      f.date,
+      f.userId,
+    );
+    const fromPlan = item ? await tx.plan.findUnique({ where: { id: item.planId }, select: { periodId: true } }) : null;
+    const prior = root ? await tx.carryForwardRecord.count({ where: { originItemId: root } }) : 0;
+    const rec = await tx.carryForwardRecord.create({
+      data: {
+        tenantId,
+        originItemId: root,
+        fromItemId: item?.id ?? null,
+        fromVisitId: f.visitId,
+        toItemId: placed.weekItemId,
+        decision: 'FOLLOW_UP',
+        customerId: f.customerId,
+        originalUserId: f.userId,
+        originalDate: dayToDate(f.fromDate),
+        originalPeriodId: fromPlan?.periodId ?? null,
+        newUserId: f.userId,
+        newDate: dayToDate(f.date),
+        purposeCode: f.purposeCode,
+        remark: f.note,
+        chainCount: prior + 1,
+        actorUserId: actorId,
+      },
+    });
+    return { recordId: rec.id, ...placed };
   }
 
   /** The original visit, when still open, is cancelled through the visit workflow `cancel` transition. */
@@ -1514,7 +1582,7 @@ export class ExceptionsService implements OnModuleInit {
 
   // ───────────────────────────── origin chain (PlanItem.origin), next-week inputs ─────────────────────────────
 
-  private async origins(tx: Tx, items: PlanItem[]): Promise<Map<string, unknown>> {
+  async origins(tx: Tx, items: PlanItem[]): Promise<Map<string, unknown>> {
     const roots = [...new Set(items.map((i) => i.originItemId).filter((x): x is string => !!x))];
     const out = new Map<string, unknown>();
     if (!roots.length) return out;
@@ -1533,7 +1601,7 @@ export class ExceptionsService implements OnModuleInit {
     const un = new Map(users.map((u) => [u.id, u.name]));
     const ri = new Map(rootItems.map((r) => [r.id, r]));
     const byRoot = new Map<string, CarryForwardRecord[]>();
-    for (const r of recs) byRoot.set(r.originItemId, [...(byRoot.get(r.originItemId) ?? []), r]);
+    for (const r of recs) if (r.originItemId) byRoot.set(r.originItemId, [...(byRoot.get(r.originItemId) ?? []), r]);
     for (const i of items) {
       if (!i.originItemId) continue;
       const root = ri.get(i.originItemId);
@@ -1571,7 +1639,7 @@ export class ExceptionsService implements OnModuleInit {
       orderBy: [{ newDate: 'asc' }, { createdAt: 'asc' }],
     });
     const items = await tx.planItem.findMany({
-      where: { id: { in: recs.map((r) => r.fromItemId) } },
+      where: { id: { in: recs.map((r) => r.fromItemId).filter((x): x is string => !!x) } },
       select: { id: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
     });
     const im = new Map(items.map((i) => [i.id, i]));
@@ -1582,14 +1650,14 @@ export class ExceptionsService implements OnModuleInit {
         date: dateToDay(r.newDate),
         rank: 0,
         sequence: n,
-        source: MOVE_SOURCE[r.decision as MoveAction] ?? 'CARRY_FORWARD',
+        source: MOVE_SOURCE[r.decision as MoveAction] ?? (r.decision === 'FOLLOW_UP' ? 'FOLLOW_UP' : 'CARRY_FORWARD'),
         beatId: null,
         originItemId: r.originItemId,
         recordId: r.id,
-        purpose: im.get(r.fromItemId)?.purpose ?? null,
-        priority: im.get(r.fromItemId)?.priority ?? null,
-        timeFrom: im.get(r.fromItemId)?.timeFrom ?? null,
-        timeTo: im.get(r.fromItemId)?.timeTo ?? null,
+        purpose: (r.fromItemId ? im.get(r.fromItemId)?.purpose : null) ?? r.purposeCode ?? null,
+        priority: (r.fromItemId ? im.get(r.fromItemId)?.priority : null) ?? null,
+        timeFrom: (r.fromItemId ? im.get(r.fromItemId)?.timeFrom : null) ?? null,
+        timeTo: (r.fromItemId ? im.get(r.fromItemId)?.timeTo : null) ?? null,
       }));
   }
 

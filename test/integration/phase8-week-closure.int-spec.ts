@@ -80,7 +80,12 @@ describeDb('Phase 8 module 6 — week closure: pending, summary frozen, carry to
     await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId }, data: { status: 'INACTIVE' } });
     await h.owner.tenant.update({
       where: { id: A.tenantId },
-      data: { policyDefaults: { beat: { approvalRequired: false } } },
+      data: {
+        policyDefaults: {
+          beat: { approvalRequired: false },
+          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+        },
+      },
     });
     await h.owner.visit.updateMany({ where: { tenantId: A.tenantId }, data: { status: 'CANCELLED' } });
     week = (

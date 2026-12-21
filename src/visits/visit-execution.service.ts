@@ -1,0 +1,692 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { ApprovalsService } from '../approvals/approvals.service.js';
+import { AttendanceContext } from '../attendance/attendance-context.js';
+import { AuditService } from '../common/audit/audit.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { dateToDay, todayIn } from '../common/dates.js';
+import { AppError } from '../common/errors/app-error.js';
+import { OutboxService } from '../common/outbox/outbox.service.js';
+import { VisitActionPayload } from '../contracts/records.js';
+import { CustomFieldsService } from '../entities/custom-fields.service.js';
+import { FilesService } from '../files/files.service.js';
+import { FormsService } from '../forms/forms.service.js';
+import { Prisma, type Visit } from '../generated/prisma/client.js';
+import { distanceM } from '../geo/geo.js';
+import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { ExceptionsService } from '../planning/exceptions.service.js';
+import { PolicyService } from '../policy/policy.service.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { grantFor } from '../rbac/scope.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { visitRow } from '../sync/prisma-sync.store.js';
+import { blocked, reject } from '../sync/sync-outcome.js';
+import type { VisitPatch, VisitRow } from '../sync/sync.types.js';
+import type { VisitHookCtx, VisitRules, VisitTransitionRef } from '../sync/visit-hooks.js';
+import { VisitEventsHub } from '../sync/visit-events.js';
+import {
+  missingEvidence,
+  purposeRuleOf,
+  radiusResult,
+  recordedTime,
+  visitPolicyOf,
+  type PurposeRule,
+  type VisitPolicy,
+} from './visit-rules.js';
+
+type ActionPayload = ReturnType<typeof VisitActionPayload.parse>;
+const uniq = (a: string[]) => [...new Set(a)];
+const obj = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const TECHNICAL = new Set(['join', 'leave_joint']);
+export const VISIT_EVIDENCE_PURPOSES = {
+  photo: 'VISIT_PHOTO',
+  signature: 'VISIT_SIGNATURE',
+  document: 'VISIT_DOCUMENT',
+};
+
+/**
+ * Visit execution rules (PHASE9_CONTRACT §6.2) plugged into the sync push visit path: attendance first, radius, mock
+ * location, accuracy, server-corrected times, evidence (photo / signature / form / outcome per purpose), minimum
+ * duration, outcomes + productive, dynamic visit form, unplanned approval, joint visits, follow-ups, the visit trail.
+ */
+@Injectable()
+export class VisitExecutionService implements VisitRules, OnModuleInit {
+  constructor(
+    private readonly hub: VisitEventsHub,
+    private readonly policy: PolicyService,
+    private readonly ctx: AttendanceContext,
+    private readonly customFields: CustomFieldsService,
+    private readonly forms: FormsService,
+    private readonly files: FilesService,
+    private readonly approvals: ApprovalsService,
+    private readonly exceptions: ExceptionsService,
+    private readonly scope: ScopeService,
+    private readonly outbox: OutboxService,
+    private readonly audit: AuditService,
+  ) {}
+
+  onModuleInit(): void {
+    this.hub.useRules(this);
+    this.approvals.registerCore('visit', {
+      decided: (tx, req, outcome, actor, comment) => this.unplannedDecided(tx, req.recordId, outcome, actor, comment),
+    });
+    const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
+    this.files.parents.register({
+      type: 'visit',
+      // the owner, a participant, or visit.record.view in scope of the owner
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT v.id::text FROM visits v WHERE v.id = ANY(${list}::uuid[])
+               AND (v.user_id = ${auth.userId}::uuid
+                 OR EXISTS (SELECT 1 FROM visit_participants p WHERE p.visit_id = v.id AND p.user_id = ${auth.userId}::uuid)
+                 OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)})`,
+        ),
+      canAttach: async (tx, auth, id) =>
+        !!(await tx.visit.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
+      position: async (tx, id) => {
+        const [c] = await tx.$queryRaw<{ lat: number | null; lng: number | null }[]>`
+          SELECT c.lat, c.lng FROM visits v JOIN customers c ON c.id = v.customer_id WHERE v.id = ${id}::uuid`;
+        return c?.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
+      },
+      onReady: async (tx, id) => {
+        const v = await tx.visit.findUnique({ where: { id } });
+        if (v?.flags.includes('EVIDENCE_PENDING_UPLOAD') && !(await this.files.parentPending(tx, 'visit', id)))
+          await this.setFlags(
+            tx,
+            v,
+            v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'),
+          );
+      },
+      onMissing: async (tx, id) => {
+        const v = await tx.visit.findUnique({ where: { id } });
+        if (v && !v.flags.includes('EVIDENCE_MISSING'))
+          await this.setFlags(tx, v, [...v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING']);
+      },
+    });
+  }
+
+  // ───────────────────────────── create ─────────────────────────────
+
+  async created(
+    c: VisitHookCtx,
+    row: VisitRow,
+    payload: Record<string, unknown>,
+    unplanned: boolean,
+  ): Promise<VisitRow> {
+    const { tx, tenantId } = c;
+    const pol = await this.policyOf(tx, tenantId, row.userId);
+    if (unplanned && !pol.allowUnplanned)
+      throw blocked('Unplanned visits are not allowed by your organization policy', {
+        reason: 'UNPLANNED_NOT_ALLOWED',
+      });
+    const purposeCode = typeof payload.purposeCode === 'string' && payload.purposeCode ? payload.purposeCode : null;
+    if (purposeCode && !(await this.masterMeta(tx, 'visit_purpose', purposeCode)))
+      throw reject('VALIDATION_FAILED', 'payload.purposeCode: unknown value', {
+        issues: [{ path: 'payload.purposeCode', code: 'OPTION', params: { list: 'visit_purpose' } }],
+      });
+    const customData = await this.customFields.prepare(tx, tenantId, 'visit', obj(payload.customData));
+    const flags: string[] = [];
+    let requestId: string | null = null;
+    if (unplanned && pol.unplannedNeedsApproval) {
+      requestId = await this.requestUnplanned(c, row);
+      if (requestId) flags.push('UNPLANNED_PENDING_APPROVAL');
+    }
+    await tx.visit.update({
+      where: { id: row.id },
+      data: {
+        purposeCode,
+        source: unplanned ? 'UNPLANNED' : 'PLANNED',
+        customData: customData as Prisma.InputJsonObject,
+        flags,
+        unplannedApprovalRequestId: requestId,
+      },
+    });
+    await this.event(tx, c, row.id, 'CREATED', {
+      toState: row.status,
+      data: { source: unplanned ? 'UNPLANNED' : 'PLANNED' },
+    });
+    return this.one(tx, row.id, c.actor.userId);
+  }
+
+  private async requestUnplanned(c: VisitHookCtx, row: VisitRow): Promise<string | null> {
+    const { tx } = c;
+    const [me, cust, wf] = await Promise.all([
+      tx.user.findUnique({ where: { id: row.userId }, select: { name: true, reportsToUserId: true } }),
+      tx.customer.findUnique({ where: { id: row.customerId }, select: { name: true } }),
+      loadPublishedWorkflow(tx, 'visit'),
+    ]);
+    // No approver (no manager above) → the visit stays an ordinary unplanned visit (field reality, logged).
+    await tx.$executeRawUnsafe('SAVEPOINT visit_unplanned');
+    try {
+      const req = await this.approvals.requestCore(tx, {
+        auth: { tenantId: c.tenantId, userId: c.actor.userId, tenantCode: '', sessionId: '' },
+        entityKey: 'visit',
+        record: {
+          id: row.id,
+          version: 0,
+          title: `${me?.name ?? ''} · ${cust?.name ?? ''} · ${row.plannedDate}`,
+          stateKey: row.status,
+          data: {
+            userId: row.userId,
+            userName: me?.name ?? null,
+            customerId: row.customerId,
+            customerName: cust?.name ?? null,
+            plannedDate: row.plannedDate,
+            periodStart: row.plannedDate,
+            periodEnd: row.plannedDate,
+          },
+          ownerUserId: row.userId,
+          nodeId: null,
+          entityVersion: 0,
+        } as never,
+        workflowKey: 'visit',
+        workflowVersion: wf?.version ?? 1,
+        transition: { from: row.status, to: row.status, action: 'unplanned', labels: {} },
+        comment: null,
+      });
+      if (req && me?.reportsToUserId)
+        await this.notify(tx, c.tenantId, row.id, 'visit.unplanned_pending', [me.reportsToUserId], {
+          userName: me.name ?? '',
+          customerName: cust?.name ?? '',
+        });
+      return req?.requestId ?? null;
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'CONFLICT') {
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT visit_unplanned');
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  private async unplannedDecided(
+    tx: Tx,
+    id: string,
+    outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
+    actor: string | null,
+    comment: string | null,
+  ): Promise<void> {
+    const v = await tx.visit.findUnique({ where: { id } });
+    if (!v) return;
+    const rest = v.flags.filter((f) => f !== 'UNPLANNED_PENDING_APPROVAL');
+    const flags = outcome === 'REJECTED' || outcome === 'RETURNED' ? uniq([...rest, 'UNPLANNED_REJECTED']) : rest;
+    await this.setFlags(tx, v, flags);
+    await tx.visitEvent.create({
+      data: {
+        tenantId: v.tenantId,
+        visitId: id,
+        kind: 'APPROVAL_DECIDED',
+        actorUserId: actor,
+        source: 'SYSTEM',
+        data: { outcome, comment },
+      },
+    });
+  }
+
+  // ───────────────────────────── technical actions ─────────────────────────────
+
+  async technical(c: VisitHookCtx): Promise<VisitRow | null> {
+    const action = c.op.action ?? '';
+    if (!TECHNICAL.has(action)) return null;
+    const { tx } = c;
+    const v = await tx.visit.findUnique({ where: { id: c.op.entityId } });
+    if (!v || v.deletedAt) throw reject('NOT_FOUND', 'Record not found');
+    const p = obj(c.op.payload);
+    const lat = typeof p.lat === 'number' ? p.lat : null;
+    const lng = typeof p.lng === 'number' ? p.lng : null;
+    if (action === 'join') {
+      if (c.actor.permissions && !c.actor.permissions.has(PERM.visitJoint))
+        throw reject('FORBIDDEN', 'You may not join visits', { permission: PERM.visitJoint });
+      if (v.userId === c.actor.userId) throw reject('INVALID_TRANSITION', 'This is your own visit');
+      if (!(await this.ownerInScope(tx, c.actor.userId, v.userId))) throw reject('NOT_FOUND', 'Record not found');
+      const wf = await loadPublishedWorkflow(tx, 'visit');
+      const cat = wf?.definition.states.find((s) => s.code === v.status)?.category ?? null;
+      const today = todayIn(await this.ctx.tz(tx, c.tenantId), c.now);
+      if (!(cat === 'IN_PROGRESS' || (cat === 'OPEN' && dateToDay(v.plannedDate) === today)))
+        throw reject('INVALID_TRANSITION', 'Only a visit in progress, or open today, can be joined', {
+          reason: 'NOT_JOINABLE',
+        });
+      if (await tx.visitParticipant.findFirst({ where: { visitId: v.id, userId: c.actor.userId, leftAt: null } }))
+        throw reject('DUPLICATE', 'You already joined this visit');
+      await this.ensurePrimary(tx, v);
+      await tx.visitParticipant.create({
+        data: { tenantId: c.tenantId, visitId: v.id, userId: c.actor.userId, role: 'JOINT', lat, lng, joinedAt: c.now },
+      });
+      await this.event(tx, c, v.id, 'JOINED', { lat, lng, data: { userId: c.actor.userId } });
+    } else {
+      const part = await tx.visitParticipant.findFirst({
+        where: { visitId: v.id, userId: c.actor.userId, role: 'JOINT', leftAt: null },
+      });
+      if (!part) throw reject('NOT_FOUND', 'You are not on this visit');
+      await tx.visitParticipant.update({ where: { id: part.id }, data: { leftAt: c.now } });
+      await this.event(tx, c, v.id, 'LEFT', { lat, lng, data: { userId: c.actor.userId } });
+    }
+    // the owner's and the participants' phones pull the change
+    await tx.visit.update({ where: { id: v.id }, data: { version: { increment: 1 }, updatedAt: new Date() } });
+    return this.one(tx, v.id, c.actor.userId);
+  }
+
+  private async ownerInScope(tx: Tx, actorId: string, ownerId: string): Promise<boolean> {
+    const g = grantFor(RequestContext.get()?.scopes, [PERM.visitJoint], 'any');
+    const v: Visible = { scope: g.scope, actorId, maxDepth: g.maxDepth };
+    return this.scope.isVisible(tx, v, ownerId);
+  }
+
+  // ───────────────────────────── transitions ─────────────────────────────
+
+  async beforeTransition(
+    c: VisitHookCtx,
+    before: VisitRow,
+    t: VisitTransitionRef,
+    category: string | null,
+    raw: Record<string, unknown>,
+  ): Promise<VisitPatch & Record<string, unknown>> {
+    const { tx, tenantId } = c;
+    const p = VisitActionPayload.parse(raw);
+    const pol = await this.policyOf(tx, tenantId, before.userId);
+    const flags = new Set(before.flags ?? []);
+    const lat = p.lat ?? p.checkInLat ?? null;
+    const lng = p.lng ?? p.checkInLng ?? null;
+    const hasFix = lat != null && lng != null;
+    const floor = category !== 'IN_PROGRESS' && before.checkInAt ? new Date(before.checkInAt) : null;
+    const rt = recordedTime(c.op.clientTime, c.now, c.skewMs, pol.clockSkewToleranceMin, floor);
+    const patch: VisitPatch & Record<string, unknown> = {};
+    if (p.customData)
+      patch.customData = await this.customFields.prepare(tx, tenantId, 'visit', p.customData, before.customData ?? {});
+    if (p.isMock) {
+      if (pol.mockLocationAction === 'BLOCK')
+        throw blocked('Mock locations are not allowed', { reason: 'MOCK_LOCATION' });
+      flags.add('MOCK_LOCATION');
+    }
+    if (p.accuracyM != null && p.accuracyM > pol.accuracyThresholdM) flags.add('LOW_ACCURACY');
+    for (const f of rt.flags) flags.add(f);
+
+    if (category === 'IN_PROGRESS') {
+      // attendance first (C.2 #21)
+      const open = await tx.attendanceDay.findFirst({
+        where: { userId: before.userId, deletedAt: null, checkInAt: { not: null }, checkOutAt: null },
+        select: { id: true },
+      });
+      if (!open) {
+        if (pol.requireAttendance)
+          throw blocked('Check in to attendance before starting a visit', { reason: 'ATTENDANCE_REQUIRED' });
+        flags.add('NO_ATTENDANCE');
+      }
+      const cust = await tx.customer.findUnique({ where: { id: before.customerId }, select: { lat: true, lng: true } });
+      const hasCustomer = cust?.lat != null && cust.lng != null;
+      const dist = hasCustomer && hasFix ? Math.round(distanceM(lat, lng, cust.lat!, cust.lng!)) : null;
+      const rr = radiusResult(dist, hasCustomer, hasFix, pol.radiusM);
+      if (rr === 'OUTSIDE') {
+        if (pol.outOfRadiusAction === 'BLOCK')
+          throw blocked('You are outside the customer radius', {
+            reason: 'OUT_OF_RADIUS',
+            distanceM: dist ?? undefined,
+            radiusM: pol.radiusM,
+          });
+        flags.add('OUT_OF_RADIUS');
+      }
+      if (rr === 'NO_CUSTOMER_LOCATION') flags.add('NO_CUSTOMER_LOCATION');
+      Object.assign(patch, {
+        checkInAt: rt.at.toISOString(),
+        clientCheckInAt: new Date(c.op.clientTime),
+        checkInAccuracyM: p.accuracyM ?? null,
+        checkInDistanceM: dist,
+        radiusResult: rr,
+      });
+    } else {
+      if (hasFix) patch.checkOutAt = rt.at.toISOString();
+      patch.clientCheckOutAt = new Date(c.op.clientTime);
+    }
+
+    if (category === 'DONE') {
+      const purpose = purposeRuleOf(
+        before.purposeCode ? await this.masterMeta(tx, 'visit_purpose', before.purposeCode) : null,
+      );
+      const outcomes = this.outcomesOf(p);
+      for (const o of outcomes)
+        if (!(await this.masterMeta(tx, 'visit_outcome', o.code)))
+          throw reject('VALIDATION_FAILED', 'Unknown outcome', {
+            issues: [{ path: 'payload.outcomes', code: 'OPTION', params: { list: 'visit_outcome', code: o.code } }],
+          });
+      // evidence files (references; unknown ids become PENDING_UPLOAD)
+      const parent = { type: 'visit' as const, id: before.id };
+      let pending = false;
+      for (const [ids, purposeKey] of [
+        [p.photoFileIds ?? [], VISIT_EVIDENCE_PURPOSES.photo],
+        [p.signatureFileId ? [p.signatureFileId] : [], VISIT_EVIDENCE_PURPOSES.signature],
+        [p.documentFileIds ?? [], VISIT_EVIDENCE_PURPOSES.document],
+      ] as const) {
+        const r = await this.files.reference(tx, tenantId, c.actor.userId, ids, purposeKey, parent);
+        pending ||= r.pending;
+      }
+      const counts = await this.evidenceCounts(tx, before.id);
+      // dynamic visit form
+      let formSubmissionId: string | null = before.formSubmissionId ?? null;
+      if (p.form) formSubmissionId = await this.submitForm(c, before, purpose, p.form);
+      const miss = missingEvidence(pol, purpose, {
+        photos: counts.photos,
+        signature: counts.signatures > 0,
+        form: !!formSubmissionId,
+        outcomes: outcomes.length + (p.outcome || before.outcome ? 1 : 0),
+      });
+      const missing = [...miss.hard, ...miss.soft];
+      if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
+      // duration (server-corrected times)
+      const minDur = purpose.minDurationMin ?? pol.minDurationMin;
+      const durationMin = before.checkInAt
+        ? Math.max(0, Math.floor((rt.at.getTime() - Date.parse(before.checkInAt)) / 60_000))
+        : null;
+      if (durationMin !== null && durationMin < minDur)
+        throw reject('VALIDATION_FAILED', `A visit lasts at least ${minDur} minutes`, {
+          issues: [{ path: 'payload', code: 'MIN_DURATION', params: { minutes: durationMin, required: minDur } }],
+        });
+      const codes = uniq([...(p.outcome ? [p.outcome] : []), ...outcomes.map((o) => o.code)]);
+      const productive = await this.productive(tx, pol, codes, !!formSubmissionId);
+      if (pending) flags.add('EVIDENCE_PENDING_UPLOAD');
+      Object.assign(patch, {
+        completedAt: rt.at.toISOString(),
+        outcome: p.outcome ?? before.outcome ?? codes[0] ?? null,
+        durationMin,
+        productive,
+        formSubmissionId,
+      });
+    }
+    patch.flags = [...flags];
+    return patch;
+  }
+
+  async afterTransition(
+    c: VisitHookCtx,
+    before: VisitRow,
+    after: VisitRow,
+    t: VisitTransitionRef,
+    category: string | null,
+    raw: Record<string, unknown>,
+  ): Promise<VisitRow> {
+    const { tx } = c;
+    const p = VisitActionPayload.parse(raw);
+    const lat = p.lat ?? p.checkInLat ?? null;
+    const lng = p.lng ?? p.checkInLng ?? null;
+    const at = category === 'IN_PROGRESS' ? after.checkInAt : (after.completedAt ?? after.checkOutAt ?? null);
+    const base = { lat, lng, accuracyM: p.accuracyM ?? null, fromState: before.status, toState: after.status, at };
+    const kind =
+      category === 'IN_PROGRESS'
+        ? 'CHECK_IN'
+        : category === 'DONE'
+          ? 'COMPLETED'
+          : category === 'CANCELLED'
+            ? t.to === 'MISSED' || t.action === 'mark_missed'
+              ? 'MISSED'
+              : 'CANCELLED'
+            : 'TRANSITION';
+    await this.event(tx, c, after.id, kind, { ...base, data: { action: t.action } });
+    if (category === 'IN_PROGRESS') {
+      const v = await tx.visit.findUniqueOrThrow({ where: { id: after.id } });
+      await this.ensurePrimary(tx, v, lat, lng);
+    }
+    if (category === 'DONE') {
+      const outcomes = this.outcomesOf(p);
+      const rows = outcomes.length ? outcomes : after.outcome ? [{ code: after.outcome, value: null, note: null }] : [];
+      if (rows.length)
+        await tx.visitOutcome.createMany({
+          // entry order kept (created_at + 1 ms each; reads order by created_at)
+          data: rows.map((o, i) => ({
+            createdAt: new Date(c.now.getTime() + i),
+            tenantId: c.tenantId,
+            visitId: after.id,
+            code: o.code,
+            value: o.value,
+            note: o.note,
+          })),
+        });
+      if (after.formSubmissionId && after.formSubmissionId !== before.formSubmissionId)
+        await this.event(tx, c, after.id, 'FORM_SUBMITTED', { data: { submissionId: after.formSubmissionId } });
+      const fileIds = [
+        ...(p.photoFileIds ?? []),
+        ...(p.signatureFileId ? [p.signatureFileId] : []),
+        ...(p.documentFileIds ?? []),
+      ];
+      if (fileIds.length) await this.event(tx, c, after.id, 'EVIDENCE_ADDED', { data: { fileIds } });
+      if (p.followUp) await this.followUp(c, after, p.followUp);
+    }
+    const added = (after.flags ?? []).filter((f) => !(before.flags ?? []).includes(f));
+    if (added.length) await this.event(tx, c, after.id, 'FLAGGED', { data: { flags: added } });
+    return this.one(tx, after.id, c.actor.userId);
+  }
+
+  private async followUp(c: VisitHookCtx, v: VisitRow, f: NonNullable<ActionPayload['followUp']>): Promise<void> {
+    const { tx } = c;
+    const today = todayIn(await this.ctx.tz(tx, c.tenantId), c.now);
+    if (f.date < today)
+      throw reject('VALIDATION_FAILED', 'The follow-up date is in the past', {
+        issues: [{ path: 'payload.followUp.date', code: 'MIN', params: { min: today } }],
+      });
+    if (f.kind === 'TASK') {
+      // Tasks arrive with module 7 (§7); until then the follow-up is kept on the visit trail (nothing is lost).
+      await this.event(tx, c, v.id, 'FOLLOW_UP_CREATED', { data: { ...f, taskId: null } });
+      return;
+    }
+    if (f.purposeCode && !(await this.masterMeta(tx, 'visit_purpose', f.purposeCode)))
+      throw reject('VALIDATION_FAILED', 'Unknown purpose', {
+        issues: [{ path: 'payload.followUp.purposeCode', code: 'OPTION', params: { list: 'visit_purpose' } }],
+      });
+    const r = await this.exceptions.followUpVisit(tx, c.tenantId, c.actor.userId, {
+      visitId: v.id,
+      planItemId: v.planItemId ?? null,
+      customerId: v.customerId,
+      userId: v.userId,
+      fromDate: v.plannedDate,
+      date: f.date,
+      purposeCode: f.purposeCode ?? v.purposeCode ?? null,
+      note: f.note ?? null,
+    });
+    await this.event(tx, c, v.id, 'FOLLOW_UP_CREATED', {
+      data: { kind: 'VISIT', date: f.date, recordId: r.recordId, planItemId: r.weekItemId, visitId: r.visitId },
+    });
+  }
+
+  private async submitForm(
+    c: VisitHookCtx,
+    v: VisitRow,
+    purpose: PurposeRule,
+    form: NonNullable<ActionPayload['form']>,
+  ): Promise<string> {
+    const { tx } = c;
+    const def = await tx.formDefinition.findFirst({ where: { key: form.formKey }, select: { purpose: true } });
+    if (!def || def.purpose !== 'visit' || (purpose.formKey && purpose.formKey !== form.formKey))
+      throw reject('VALIDATION_FAILED', 'This form cannot be used on this visit', {
+        issues: [{ path: 'payload.form.formKey', code: 'NOT_ALLOWED' }],
+      });
+    try {
+      const s = await this.forms.submitIn(
+        tx,
+        { tenantId: c.tenantId, userId: c.actor.userId, tenantCode: '', sessionId: '' },
+        { permissions: c.actor.permissions ?? new Set<string>() },
+        form.formKey,
+        {
+          operationId: c.op.operationId,
+          formVersion: form.formVersion,
+          values: form.values,
+          customerId: null,
+          clientTime: c.op.clientTime,
+        },
+        { entityKey: 'visit', recordId: v.id },
+      );
+      return s.id;
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'VALIDATION_FAILED')
+        throw reject('VALIDATION_FAILED', e.message, {
+          issues: (Array.isArray(e.details) ? e.details : []).map((d: { path?: string }) => ({
+            ...d,
+            path: `payload.form.values.${d.path ?? ''}`,
+          })),
+        });
+      throw e;
+    }
+  }
+
+  // ───────────────────────────── reads ─────────────────────────────
+
+  async enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]> {
+    if (!rows.length) return rows;
+    const ids = rows.map((r) => r.id);
+    const [outcomes, files, parts] = await Promise.all([
+      tx.visitOutcome.findMany({ where: { visitId: { in: ids } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+      tx.fileMetadata.findMany({
+        where: { parentType: 'visit', parentId: { in: ids }, deletedAt: null, status: { not: 'DELETED' } },
+        select: { id: true, parentId: true, purpose: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      tx.visitParticipant.findMany({ where: { visitId: { in: ids }, leftAt: null }, orderBy: { joinedAt: 'asc' } }),
+    ]);
+    const names = new Map(
+      (
+        await tx.user.findMany({
+          where: { id: { in: uniq(parts.map((p) => p.userId)) } },
+          select: { id: true, name: true },
+        })
+      ).map((u) => [u.id, u.name] as const),
+    );
+    return rows.map((r) => {
+      const fs = files.filter((f) => f.parentId === r.id);
+      return {
+        ...r,
+        outcomes: outcomes
+          .filter((o) => o.visitId === r.id)
+          .map((o) => ({ code: o.code, value: o.value === null ? null : Number(o.value), note: o.note })),
+        photoFileIds: fs.filter((f) => f.purpose === VISIT_EVIDENCE_PURPOSES.photo).map((f) => f.id),
+        signatureFileId: fs.find((f) => f.purpose === VISIT_EVIDENCE_PURPOSES.signature)?.id ?? null,
+        documentFileIds: fs.filter((f) => f.purpose === VISIT_EVIDENCE_PURPOSES.document).map((f) => f.id),
+        participants: parts
+          .filter((p) => p.visitId === r.id)
+          .map((p) => ({ userId: p.userId, name: names.get(p.userId) ?? null, role: p.role as 'PRIMARY' | 'JOINT' })),
+        role: r.userId === viewerId ? 'OWNER' : 'JOINT',
+      };
+    });
+  }
+
+  async one(tx: Tx, id: string, viewerId: string): Promise<VisitRow> {
+    const v = await tx.visit.findUniqueOrThrow({ where: { id } });
+    return (await this.enrich(tx, [visitRow(v)], viewerId))[0]!;
+  }
+
+  // ───────────────────────────── helpers ─────────────────────────────
+
+  async policyOf(tx: Tx, tenantId: string, userId: string): Promise<VisitPolicy> {
+    const { effective } = await this.policy.effectiveFor(tx, tenantId, userId);
+    return visitPolicyOf(effective);
+  }
+
+  private outcomesOf(p: ActionPayload) {
+    return (p.outcomes ?? []).map((o) => ({ code: o.code, value: o.value ?? null, note: o.note ?? null }));
+  }
+
+  private async productive(tx: Tx, pol: VisitPolicy, codes: string[], form: boolean): Promise<boolean> {
+    for (const code of codes) if ((await this.masterMeta(tx, 'visit_outcome', code))?.productive === true) return true;
+    return pol.productiveRule === 'OUTCOME_OR_FORM' && form;
+  }
+
+  private async evidenceCounts(tx: Tx, visitId: string) {
+    const rows = await tx.fileMetadata.groupBy({
+      by: ['purpose'],
+      where: {
+        parentType: 'visit',
+        parentId: visitId,
+        deletedAt: null,
+        status: { notIn: ['DELETED', 'REJECTED', 'QUARANTINED'] },
+      },
+      _count: { _all: true },
+    });
+    const n = (k: string) => rows.find((r) => r.purpose === k)?._count._all ?? 0;
+    return { photos: n(VISIT_EVIDENCE_PURPOSES.photo), signatures: n(VISIT_EVIDENCE_PURPOSES.signature) };
+  }
+
+  /** Metadata of an active master value (null = no such active value). */
+  private async masterMeta(tx: Tx, list: string, code: string): Promise<Record<string, unknown> | null> {
+    const [r] = await tx.$queryRaw<{ metadata: unknown }[]>`
+      SELECT mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = ${list} AND mv.code = ${code} AND mv.active LIMIT 1`;
+    return r ? obj(r.metadata) : null;
+  }
+
+  private async ensurePrimary(tx: Tx, v: Visit, lat: number | null = null, lng: number | null = null): Promise<void> {
+    const has = await tx.visitParticipant.findFirst({ where: { visitId: v.id, userId: v.userId, leftAt: null } });
+    if (!has)
+      await tx.visitParticipant.create({
+        data: { tenantId: v.tenantId, visitId: v.id, userId: v.userId, role: 'PRIMARY', lat, lng },
+      });
+  }
+
+  private async setFlags(tx: Tx, v: Visit, flags: string[]): Promise<void> {
+    await tx.visit.update({
+      where: { id: v.id },
+      data: { flags: uniq(flags), version: { increment: 1 }, updatedAt: new Date() },
+    });
+  }
+
+  private async event(
+    tx: Tx,
+    c: VisitHookCtx,
+    visitId: string,
+    kind: string,
+    e: {
+      at?: string | null;
+      lat?: number | null;
+      lng?: number | null;
+      accuracyM?: number | null;
+      fromState?: string | null;
+      toState?: string | null;
+      data?: Record<string, unknown>;
+    } = {},
+  ): Promise<void> {
+    await tx.visitEvent.create({
+      data: {
+        tenantId: c.tenantId,
+        visitId,
+        kind,
+        at: e.at ? new Date(e.at) : c.now,
+        clientAt: new Date(c.op.clientTime),
+        lat: e.lat ?? null,
+        lng: e.lng ?? null,
+        accuracyM: e.accuracyM ?? null,
+        fromState: e.fromState ?? null,
+        toState: e.toState ?? null,
+        actorUserId: c.actor.userId,
+        source: 'SYNC',
+        operationId: c.op.operationId,
+        data: (e.data ?? {}) as Prisma.InputJsonObject,
+      },
+    });
+  }
+
+  private async notify(
+    tx: Tx,
+    tenantId: string,
+    visitId: string,
+    templateKey: string,
+    recipients: string[],
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await this.outbox.enqueue(tx, {
+      tenantId,
+      aggregateType: 'visit',
+      aggregateId: visitId,
+      eventType: 'notification.requested',
+      payload: { templateKey, recipients, data, link: { route: 'visit', params: { id: visitId } } },
+    });
+  }
+
+  /** Audit helper for web reads of location fields (§6.4). */
+  async auditLocationRead(tx: Tx, auth: AuthContext, visitId: string): Promise<void> {
+    await this.audit.record(tx, {
+      tenantId: auth.tenantId,
+      actorUserId: auth.userId,
+      action: 'visit.location.viewed',
+      entity: 'visit',
+      entityId: visitId,
+    });
+  }
+}

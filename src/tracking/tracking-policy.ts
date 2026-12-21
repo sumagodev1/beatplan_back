@@ -117,3 +117,20 @@ export function localParts(at: Date, tz: string): { day: IsoDay; hhmm: string } 
   const g = (k: string) => p.find((x) => x.type === k)?.value ?? '00';
   return { day: `${g('year')}-${g('month')}-${g('day')}`, hhmm: `${g('hour')}:${g('minute')}` };
 }
+
+/**
+ * Stale-consent check (§5.1 / §11.5). The disclosure version is compared only when the platform has a current version;
+ * with none (null = "any version") the phone may send the version it showed (any non-empty string) and only the
+ * policy hash must match.
+ */
+export function consentIssues(
+  state: { disclosureVersion: string | null; policyHash: string },
+  input: { disclosureVersion: string; policyHash: string },
+): { path: string; code: 'STALE_VERSION'; params: { current: string } }[] {
+  const issues: { path: string; code: 'STALE_VERSION'; params: { current: string } }[] = [];
+  if (state.disclosureVersion !== null && input.disclosureVersion !== state.disclosureVersion)
+    issues.push({ path: 'disclosureVersion', code: 'STALE_VERSION', params: { current: state.disclosureVersion } });
+  if (input.policyHash !== state.policyHash)
+    issues.push({ path: 'policyHash', code: 'STALE_VERSION', params: { current: state.policyHash } });
+  return issues;
+}

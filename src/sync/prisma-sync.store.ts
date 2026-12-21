@@ -115,6 +115,17 @@ export const visitRow = (v: Visit): VisitRow => ({
   checkOutAt: iso(v.checkOutAt),
   checkOutLat: v.checkOutLat,
   checkOutLng: v.checkOutLng,
+  purposeCode: v.purposeCode,
+  source: v.source,
+  planItemId: v.planItemId,
+  radiusResult: v.radiusResult,
+  checkInDistanceM: v.checkInDistanceM,
+  checkInAccuracyM: v.checkInAccuracyM,
+  durationMin: v.durationMin,
+  productive: v.productive,
+  formSubmissionId: v.formSubmissionId,
+  flags: v.flags,
+  customData: (v.customData as Record<string, unknown> | null) ?? {},
   version: v.version,
   userId: v.userId,
   deletedAt: iso(v.deletedAt),
@@ -180,6 +191,10 @@ export class PrismaSyncStore implements SyncStore {
       get: (id: string) => h.get(this.tx, id),
       apply: (ctx: Parameters<typeof h.apply>[1]) => h.apply(this.tx, ctx),
     };
+  }
+  visitRules() {
+    const rules = this.visitEvents?.rules;
+    return rules ? { rules, tx: this.tx, tenantId: this.tenantId } : null;
   }
   async savepoint() {
     await this.tx.$executeRawUnsafe('SAVEPOINT sync_op');
@@ -390,10 +405,26 @@ export class PrismaSyncStore implements SyncStore {
     return visitRow(v);
   }
   async updateVisit(id: string, expectedVersion: number, patch: VisitPatch, actorId: string) {
-    const { deleted, plannedDate, checkInAt, completedAt, checkOutAt, ...fields } = patch;
+    const {
+      deleted,
+      plannedDate,
+      checkInAt,
+      completedAt,
+      checkOutAt,
+      // read-side fields of the phone record (Phase 9) — never columns
+      outcomes: _o,
+      photoFileIds: _p,
+      signatureFileId: _s,
+      documentFileIds: _d,
+      participants: _pa,
+      role: _r,
+      customData,
+      ...fields
+    } = patch;
     const n = await this.tx.visit.updateMany({
       where: { id, version: expectedVersion },
       data: {
+        ...(customData !== undefined ? { customData: customData as Prisma.InputJsonObject } : {}),
         ...fields,
         ...(plannedDate !== undefined ? { plannedDate: toDate(plannedDate) } : {}),
         ...(checkInAt !== undefined ? { checkInAt: ts(checkInAt) } : {}),

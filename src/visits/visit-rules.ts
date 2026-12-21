@@ -1,0 +1,126 @@
+/** Pure visit execution rules (PHASE9_CONTRACT §6.2). */
+
+export type VisitPolicy = {
+  radiusM: number;
+  outOfRadiusAction: 'BLOCK' | 'FLAG';
+  allowUnplanned: boolean;
+  unplannedNeedsApproval: boolean;
+  minDurationMin: number;
+  photoRequired: boolean;
+  signatureRequired: boolean;
+  requireAttendance: boolean;
+  productiveRule: 'OUTCOME' | 'OUTCOME_OR_FORM' | 'OUTCOME_OR_TASK';
+  evidenceMissingAction: 'BLOCK' | 'FLAG';
+  shortDurationAction: 'BLOCK' | 'FLAG';
+  mockLocationAction: 'BLOCK' | 'FLAG';
+  accuracyThresholdM: number;
+  clockSkewToleranceMin: number;
+};
+
+/** Purpose master metadata (overrides the visit policies for that purpose). */
+export type PurposeRule = {
+  formKey: string | null;
+  formRequired: boolean;
+  photoMin: number | null;
+  signatureRequired: boolean | null;
+  minDurationMin: number | null;
+  outcomeRequired: boolean;
+};
+
+const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const b = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+const s = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.includes(v as T) ? (v as T) : d);
+const BF = ['BLOCK', 'FLAG'] as const;
+
+export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
+  const v = (effective.visit ?? {}) as Record<string, unknown>;
+  const g = (effective.gps ?? {}) as Record<string, unknown>;
+  const a = (effective.attendance ?? {}) as Record<string, unknown>;
+  return {
+    radiusM: n(v.radiusM, 200),
+    outOfRadiusAction: s(v.outOfRadiusAction, BF, 'FLAG'),
+    allowUnplanned: b(v.allowUnplanned, true),
+    unplannedNeedsApproval: b(v.unplannedNeedsApproval, false),
+    minDurationMin: n(v.minDurationMin, 5),
+    photoRequired: b(v.photoRequired, true),
+    signatureRequired: b(v.signatureRequired, false),
+    requireAttendance: b(v.requireAttendance, true),
+    productiveRule: s(v.productiveRule, ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'] as const, 'OUTCOME'),
+    evidenceMissingAction: s(v.evidenceMissingAction, BF, 'FLAG'),
+    shortDurationAction: s(v.shortDurationAction, BF, 'FLAG'),
+    mockLocationAction: s(g.mockLocationAction, BF, 'FLAG'),
+    accuracyThresholdM: n(g.accuracyThresholdM, 50),
+    clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
+  };
+}
+
+export function purposeRuleOf(md: Record<string, unknown> | null | undefined): PurposeRule {
+  const m = md ?? {};
+  return {
+    formKey: typeof m.formKey === 'string' && m.formKey ? m.formKey : null,
+    formRequired: m.formRequired === true,
+    photoMin: typeof m.photoMin === 'number' ? m.photoMin : null,
+    signatureRequired: typeof m.signatureRequired === 'boolean' ? m.signatureRequired : null,
+    minDurationMin: typeof m.minDurationMin === 'number' ? m.minDurationMin : null,
+    outcomeRequired: m.outcomeRequired === true,
+  };
+}
+
+export type RadiusResult = 'INSIDE' | 'OUTSIDE' | 'NO_CUSTOMER_LOCATION' | 'NO_FIX';
+export function radiusResult(
+  distanceM: number | null,
+  hasCustomer: boolean,
+  hasFix: boolean,
+  radiusM: number,
+): RadiusResult {
+  if (!hasCustomer) return 'NO_CUSTOMER_LOCATION';
+  if (!hasFix || distanceM === null) return 'NO_FIX';
+  return distanceM <= radiusM ? 'INSIDE' : 'OUTSIDE';
+}
+
+/** What a completion is missing (photo / signature: per the purpose, else the policy). */
+export function missingEvidence(
+  p: VisitPolicy,
+  r: PurposeRule,
+  got: { photos: number; signature: boolean; form: boolean; outcomes: number },
+): { hard: string[]; soft: string[] } {
+  const hard: string[] = [];
+  const soft: string[] = [];
+  const photoMin = r.photoMin ?? (p.photoRequired ? 1 : 0);
+  const sig = r.signatureRequired ?? p.signatureRequired;
+  if (got.photos < photoMin) soft.push('photo');
+  if (sig && !got.signature) soft.push('signature');
+  if (r.formRequired && !got.form) hard.push('form');
+  if (r.outcomeRequired && got.outcomes === 0) hard.push('outcome');
+  return { hard, soft };
+}
+
+/**
+ * Recorded time of an offline action: the phone's clock corrected by the batch skew when known (beyond the tolerance
+ * the server time is used and CLOCK_SKEW flagged); without skew the server time when the op arrives within 5 min,
+ * else the client time + OFFLINE. Never in the future, never before `floor`.
+ */
+export function recordedTime(
+  clientTime: string,
+  now: Date,
+  skewMs: number | null,
+  toleranceMin: number,
+  floor: Date | null,
+): { at: Date; flags: string[] } {
+  const client = Date.parse(clientTime);
+  const flags: string[] = [];
+  let at: number;
+  if (skewMs !== null) {
+    if (Math.abs(skewMs) > toleranceMin * 60_000) {
+      flags.push('CLOCK_SKEW');
+      at = now.getTime();
+    } else at = client - skewMs;
+  } else if (now.getTime() - client <= 5 * 60_000) at = now.getTime();
+  else {
+    flags.push('OFFLINE');
+    at = client;
+  }
+  at = Math.min(at, now.getTime());
+  if (floor) at = Math.max(at, floor.getTime());
+  return { at: new Date(at), flags };
+}

@@ -75,6 +75,32 @@ export const VisitRecord = z
     checkOutAt: z.string().nullable().optional(),
     checkOutLat: z.number().nullable().optional(),
     checkOutLng: z.number().nullable().optional(),
+    // Phase 9 visit execution (PHASE9_CONTRACT §6.3) — optional so older builds keep parsing
+    purposeCode: z.string().nullable().optional(),
+    /** PLANNED | UNPLANNED */
+    source: z.string().optional(),
+    planItemId: z.uuid().nullable().optional(),
+    /** INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX */
+    radiusResult: z.string().nullable().optional(),
+    checkInDistanceM: z.number().nullable().optional(),
+    checkInAccuracyM: z.number().nullable().optional(),
+    durationMin: z.number().int().nullable().optional(),
+    productive: z.boolean().optional(),
+    outcomes: z
+      .array(z.object({ code: z.string(), value: z.number().nullable(), note: z.string().nullable() }))
+      .optional(),
+    formSubmissionId: z.uuid().nullable().optional(),
+    photoFileIds: z.array(z.uuid()).optional(),
+    signatureFileId: z.uuid().nullable().optional(),
+    documentFileIds: z.array(z.uuid()).optional(),
+    participants: z
+      .array(z.object({ userId: z.uuid(), name: z.string().nullable(), role: z.enum(['PRIMARY', 'JOINT']) }))
+      .optional(),
+    /** OUT_OF_RADIUS, MOCK_LOCATION, LOW_ACCURACY, SHORT_DURATION, OFFLINE, CLOCK_SKEW, EVIDENCE_PENDING_UPLOAD, … */
+    flags: z.array(z.string()).optional(),
+    customData: z.record(z.string(), z.unknown()).optional(),
+    /** my role on this visit: OWNER, or JOINT (read-only on the phone) */
+    role: z.enum(['OWNER', 'JOINT']).optional(),
     version: z.number().int(),
   })
   .meta({ id: 'VisitRecord' });
@@ -216,7 +242,22 @@ export const VisitCreatePayload = z.object({
   status: z.string().max(64).optional(),
   sequence: z.number().int().min(0).max(10_000).optional(),
   notes: z.string().max(2000).nullish(),
+  /** Phase 9: master visit_purpose */
+  purposeCode: z.string().max(64).nullish(),
+  /** Phase 9: custom fields of target `visit` */
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
+/** Phase 9 follow-up asked at completion (§6.2). */
+export const VisitFollowUp = z
+  .object({
+    kind: z.enum(['VISIT', 'TASK']),
+    date: IsoDate,
+    note: z.string().max(1000).nullish(),
+    purposeCode: z.string().max(64).nullish(),
+    taskCategoryCode: z.string().max(64).nullish(),
+  })
+  .strict()
+  .meta({ id: 'VisitFollowUp' });
 /** Status cannot change through UPDATE — only through ACTION (workflow transition). */
 export const VisitUpdatePayload = z.object({
   notes: z.string().max(2000).nullish(),
@@ -240,6 +281,30 @@ export const VisitActionPayload = z.object({
   lng: Lng.nullish(),
   /** Phase 7: comment of the transition (evidence.comment / reasonRequired; notes also count) */
   comment: z.string().max(2000).nullish(),
+  // Phase 9 (§6.3)
+  accuracyM: z.number().min(0).max(100_000).nullish(),
+  isMock: z.boolean().nullish(),
+  outcomes: z
+    .array(
+      z
+        .object({ code: MasterCode, value: z.number().min(0).max(1e12).nullish(), note: z.string().max(500).nullish() })
+        .strict(),
+    )
+    .max(20)
+    .optional(),
+  form: z
+    .object({
+      formKey: z.string().min(1).max(64),
+      formVersion: z.number().int().min(1),
+      values: z.record(z.string(), z.unknown()),
+    })
+    .strict()
+    .optional(),
+  photoFileIds: z.array(z.uuid()).max(10).optional(),
+  signatureFileId: z.uuid().nullish(),
+  documentFileIds: z.array(z.uuid()).max(5).optional(),
+  followUp: VisitFollowUp.optional(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Phase 9 evidence of a phone position (all optional; older builds keep working). */

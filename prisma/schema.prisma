@@ -1300,33 +1300,49 @@ model DuplicateCandidate {
 }
 
 model Visit {
-  id              String    @id @db.Uuid
-  tenantId        String    @map("tenant_id") @db.Uuid
-  customerId      String    @map("customer_id") @db.Uuid
-  userId          String    @map("user_id") @db.Uuid
-  plannedDate     DateTime  @map("planned_date") @db.Date
+  id                         String    @id @db.Uuid
+  tenantId                   String    @map("tenant_id") @db.Uuid
+  customerId                 String    @map("customer_id") @db.Uuid
+  userId                     String    @map("user_id") @db.Uuid
+  plannedDate                DateTime  @map("planned_date") @db.Date
   /// stop number on the planned route; NULL for an unplanned visit / one created without a position (2026-12-17)
-  sequence        Int?
+  sequence                   Int?
   /// workflow state code (workflow "visit")
-  status          String
-  workflowVersion Int       @default(1) @map("workflow_version")
-  outcome         String?
-  notes           String?
-  missedReason    String?   @map("missed_reason")
-  checkInAt       DateTime? @map("check_in_at") @db.Timestamptz(3)
-  checkInLat      Float?    @map("check_in_lat")
-  checkInLng      Float?    @map("check_in_lng")
-  completedAt     DateTime? @map("completed_at") @db.Timestamptz(3)
+  status                     String
+  workflowVersion            Int       @default(1) @map("workflow_version")
+  outcome                    String?
+  notes                      String?
+  missedReason               String?   @map("missed_reason")
+  checkInAt                  DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat                 Float?    @map("check_in_lat")
+  checkInLng                 Float?    @map("check_in_lng")
+  completedAt                DateTime? @map("completed_at") @db.Timestamptz(3)
   /// GPS evidence of the transition that left IN_PROGRESS / closed the visit (review M12)
-  checkOutAt      DateTime? @map("check_out_at") @db.Timestamptz(3)
-  checkOutLat     Float?    @map("check_out_lat")
-  checkOutLng     Float?    @map("check_out_lng")
-  version         Int       @default(1)
-  createdBy       String?   @map("created_by") @db.Uuid
-  updatedBy       String?   @map("updated_by") @db.Uuid
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  checkOutAt                 DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat                Float?    @map("check_out_lat")
+  checkOutLng                Float?    @map("check_out_lng")
+  /// Phase 9 §6.1: purpose (master visit_purpose), PLANNED | UNPLANNED, linked plan item, check-in evidence
+  purposeCode                String?   @map("purpose_code")
+  source                     String    @default("PLANNED")
+  planItemId                 String?   @map("plan_item_id") @db.Uuid
+  checkInAccuracyM           Float?    @map("check_in_accuracy_m")
+  checkInDistanceM           Float?    @map("check_in_distance_m")
+  /// INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX
+  radiusResult               String?   @map("radius_result")
+  clientCheckInAt            DateTime? @map("client_check_in_at") @db.Timestamptz(3)
+  clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
+  durationMin                Int?      @map("duration_min")
+  productive                 Boolean   @default(false)
+  formSubmissionId           String?   @map("form_submission_id") @db.Uuid
+  customData                 Json      @default("{}") @map("custom_data")
+  flags                      String[]  @default([])
+  unplannedApprovalRequestId String?   @map("unplanned_approval_request_id") @db.Uuid
+  version                    Int       @default(1)
+  createdBy                  String?   @map("created_by") @db.Uuid
+  updatedBy                  String?   @map("updated_by") @db.Uuid
+  createdAt                  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt                  DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id])
 
@@ -3370,12 +3386,16 @@ model CarryForwardRecord {
   id               String   @id @default(uuid()) @db.Uuid
   tenantId         String   @map("tenant_id") @db.Uuid
   /// first item of the chain (the original planned visit)
-  originItemId     String   @map("origin_item_id") @db.Uuid
-  fromItemId       String   @map("from_item_id") @db.Uuid
+  originItemId     String?  @map("origin_item_id") @db.Uuid
+  fromItemId       String?  @map("from_item_id") @db.Uuid
   /// item the work moved to (null while it waits as input of a week without a plan)
   toItemId         String?  @map("to_item_id") @db.Uuid
   exceptionId      String?  @map("exception_id") @db.Uuid
   /// RESCHEDULE | REASSIGN | CARRY_FORWARD
+  /// Phase 9: the visit a FOLLOW_UP was asked on (unplanned visits have no plan item)
+  fromVisitId      String?  @map("from_visit_id") @db.Uuid
+  /// Phase 9: purpose of a FOLLOW_UP visit (master visit_purpose)
+  purposeCode      String?  @map("purpose_code")
   decision         String
   customerId       String?  @map("customer_id") @db.Uuid
   originalUserId   String   @map("original_user_id") @db.Uuid
@@ -4015,4 +4035,58 @@ model LocationAccessAudit {
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
   @@map("location_access_audit")
+}
+
+// ───────────────────────────── Phase 9 module 6: visit execution (PHASE9_CONTRACT §6) ─────────────────────────────
+
+/// Append-only visit trail.
+model VisitEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  visitId     String    @map("visit_id") @db.Uuid
+  kind        String
+  at          DateTime  @default(now()) @db.Timestamptz(3)
+  clientAt    DateTime? @map("client_at") @db.Timestamptz(3)
+  lat         Float?
+  lng         Float?
+  accuracyM   Float?    @map("accuracy_m")
+  fromState   String?   @map("from_state")
+  toState     String?   @map("to_state")
+  actorUserId String?   @map("actor_user_id") @db.Uuid
+  source      String    @default("SYNC")
+  operationId String?   @map("operation_id") @db.Uuid
+  data        Json      @default("{}")
+
+  @@index([tenantId, visitId, at])
+  @@map("visit_events")
+}
+
+model VisitOutcome {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  visitId   String   @map("visit_id") @db.Uuid
+  code      String
+  value     Decimal? @db.Decimal(14, 2)
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, visitId])
+  @@map("visit_outcomes")
+}
+
+model VisitParticipant {
+  id       String    @id @default(uuid()) @db.Uuid
+  tenantId String    @map("tenant_id") @db.Uuid
+  visitId  String    @map("visit_id") @db.Uuid
+  userId   String    @map("user_id") @db.Uuid
+  /// PRIMARY | JOINT
+  role     String
+  joinedAt DateTime  @default(now()) @map("joined_at") @db.Timestamptz(3)
+  leftAt   DateTime? @map("left_at") @db.Timestamptz(3)
+  lat      Float?
+  lng      Float?
+
+  @@index([tenantId, visitId])
+  @@index([tenantId, userId, joinedAt])
+  @@map("visit_participants")
 }

@@ -557,6 +557,16 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     integer: true,
     orgOnly: true,
   },
+  // Phase 9 module 6 (PHASE9_CONTRACT §6)
+  { path: 'visit.requireAttendance', kind: 'bool', default: true, label: 'Check in to attendance before a visit' },
+  {
+    path: 'visit.productiveRule',
+    kind: 'select',
+    default: 'OUTCOME',
+    label: 'A visit is productive when',
+    options: ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'],
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

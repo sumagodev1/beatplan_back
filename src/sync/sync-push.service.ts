@@ -380,7 +380,7 @@ export class SyncPushService {
       case 'customer':
         return this.applyCustomer(store, actor, op);
       case 'visit':
-        return this.applyVisit(store, actor, op, now);
+        return this.applyVisit(store, actor, op, now, skewMs);
       case 'attendance':
         return this.applyAttendance(store, actor, op, now);
       default:
@@ -490,8 +490,27 @@ export class SyncPushService {
   }
 
   // ───────────────────────── visit ─────────────────────────
-  private async applyVisit(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<VisitRow> {
+  private async applyVisit(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null = null,
+  ): Promise<VisitRow> {
     const owner = (r: VisitRow) => r.userId === actor.userId;
+    // Phase 9 (§6.2): visit execution rules of the visits module, bound to this transaction
+    const bound = store.visitRules?.() ?? null;
+    const hc = bound
+      ? {
+          tx: bound.tx,
+          tenantId: bound.tenantId,
+          actor: { userId: actor.userId, permissions: actor.authz?.permissions ?? null },
+          op,
+          now,
+          skewMs,
+        }
+      : null;
+    const raw = (op.payload ?? {});
     const wf = await store.loadWorkflow('visit');
     if (!wf)
       throw new OpOutcome({
@@ -541,8 +560,9 @@ export class SyncPushService {
         wf.version,
         actor.userId,
       );
-      await this.record(store, op, 'visit.created', null, row);
-      return row;
+      const created = bound && hc ? await bound.rules.created(hc, row, raw, initial.code !== firstOpen.code) : row;
+      await this.record(store, op, 'visit.created', null, created);
+      return created;
     }
     if (op.op === 'UPDATE') {
       const p = this.payload(VisitUpdatePayload, op.payload);
@@ -561,6 +581,11 @@ export class SyncPushService {
     if (op.op === 'ACTION') {
       if (!op.action) throw reject('VALIDATION_FAILED', 'action is required for ACTION');
       const p = this.payload(VisitActionPayload, op.payload);
+      // Phase 9: technical actions (join / leave_joint) change no workflow state
+      if (bound && hc) {
+        const tech = await bound.rules.technical(hc);
+        if (tech) return tech;
+      }
       const before = this.checkExisting(await store.getVisit(op.entityId), op, owner);
       const t = wf.definition.transitions.find((x) => x.from === before.status && x.action === op.action);
       if (!t || (p.status !== undefined && p.status !== t.to)) {
@@ -632,9 +657,12 @@ export class SyncPushService {
         Object.assign(patch, { checkOutAt: now.toISOString(), checkOutLat: lat, checkOutLng: lng });
       }
       if (category === 'DONE') patch.completedAt = now.toISOString();
-      const after =
+      const ref = { from: t.from, to: t.to, action: t.action };
+      if (bound && hc) Object.assign(patch, await bound.rules.beforeTransition(hc, before, ref, category, raw));
+      let after =
         (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
         (await this.lostRace(() => store.getVisit(op.entityId)));
+      if (bound && hc) after = await bound.rules.afterTransition(hc, before, after, ref, category, raw);
       await store.visitTransitioned?.(before, after, category);
       await this.record(store, op, `visit.${op.action}`, before, after);
       return after;

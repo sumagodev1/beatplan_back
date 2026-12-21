@@ -1009,8 +1009,10 @@ export const ExceptionActionEntry = z
 export const CarryForwardRecordRow = z
   .object({
     id: z.string(),
-    originItemId: z.string(),
-    fromItemId: z.string(),
+    /** null for a FOLLOW_UP asked on a visit without a plan item (Phase 9 §6.2) */
+    originItemId: z.string().nullable(),
+    fromItemId: z.string().nullable(),
+    fromVisitId: z.string().nullable().optional(),
     toItemId: z.string().nullable(),
     exceptionId: z.string().nullable(),
     decision: z.string(),

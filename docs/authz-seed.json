@@ -5090,6 +5090,42 @@
       "labels": {
         "en": "Keep daily distance summaries for"
       }
+    },
+    {
+      "path": "visit.requireAttendance",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Check in to attendance before a visit"
+      }
+    },
+    {
+      "path": "visit.productiveRule",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "OUTCOME",
+        "OUTCOME_OR_FORM",
+        "OUTCOME_OR_TASK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "OUTCOME",
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "A visit is productive when"
+      }
     }
   ],
   "roleTemplates": [

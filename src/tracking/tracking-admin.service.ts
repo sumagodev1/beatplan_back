@@ -38,7 +38,7 @@ import { TRACKING_MODULE, TrackingService } from './tracking.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type LiveStatus = (typeof LIVE_STATUSES)[number];
-type AccessKind = (typeof LOCATION_ACCESS_KINDS)[number];
+export type AccessKind = (typeof LOCATION_ACCESS_KINDS)[number];
 /** Heartbeat `locationPermission` values meaning "the OS denies location" (case-insensitive). */
 const PERMISSION_OFF = new Set(['denied', 'off', 'none', 'revoked', 'blocked', 'never', 'disabled']);
 export const permissionOff = (v: string | null | undefined) => !!v && PERMISSION_OFF.has(v.toLowerCase());

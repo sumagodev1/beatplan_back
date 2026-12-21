@@ -83,7 +83,14 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     // fixture: the platform plan allows the 7 levels this example needs (P.2 step 10 adds one)
     await h.owner.tenant.update({
       where: { id: T.tenantId },
-      data: { maxHierarchyLevels: 8, policyDefaults: { planning: { maxVisitsPerDay: 40 } } },
+      data: {
+        maxHierarchyLevels: 8,
+        policyDefaults: {
+          planning: { maxVisitsPerDay: 40 },
+          // harness defaults of the Phase 9 visit rules (kept when the policy document is replaced)
+          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+        },
+      },
     });
     head = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     regional = await webLogin(h, T.code, '9876543211');

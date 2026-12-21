@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { Prisma, type CustomerContact } from '../generated/prisma/client.js';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -14,7 +14,7 @@ import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { beatsOfUser } from '../beats/beat-records.js';
 import { todayIn } from '../common/dates.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { PullProviders } from './visit-events.js';
+import { PullProviders, VisitEventsHub } from './visit-events.js';
 
 type Page = { changes: (PullChange & { _x: string })[] };
 
@@ -49,6 +49,7 @@ export class SyncPullService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly scope: ScopeService,
     private readonly providers: PullProviders,
+    @Optional() private readonly visitHub?: VisitEventsHub,
   ) {}
 
   /**
@@ -125,6 +126,12 @@ export class SyncPullService {
           ? Prisma.sql`(${this.scope.sql(visible, col)} OR EXISTS (SELECT 1 FROM customers c
               WHERE c.id = t.customer_id AND ${this.scope.customerSql(visible, 'c')}))`
           : this.scope.sql(visible, col);
+    // Phase 9 (§6.3): visits where the caller is a JOINT participant (read-only on the phone)
+    const joint =
+      table === 'visits'
+        ? Prisma.sql`OR EXISTS (SELECT 1 FROM visit_participants vp
+              WHERE vp.visit_id = t.id AND vp.user_id = ${visible.actorId}::uuid AND vp.role = 'JOINT')`
+        : Prisma.empty;
     const after = afterSql('t', pos);
     // Review H1: on an incremental pull a customer that LEFT the caller's scope (reassigned away, transferred, moved to
     // another territory, restructured) is also selected — the caller gets its tombstone. "Was visible" = a closed
@@ -141,8 +148,8 @@ export class SyncPullService {
                      }))`
         : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string; x: string; visible: boolean }[]>`
-      SELECT t.id::text AS id, t.sync_xid::text AS x, (${scope}) AS visible FROM ${t} t
-      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${left})
+      SELECT t.id::text AS id, t.sync_xid::text AS x, (${scope} ${joint}) AS visible FROM ${t} t
+      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${joint} ${left})
       ORDER BY t.sync_xid ASC, t.id ASC
       LIMIT ${take}`;
     return {
@@ -227,6 +234,12 @@ export class SyncPullService {
       case 'visits': {
         const { ids, xs } = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, take);
         const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
+        const live = rows.filter((r) => !r.deletedAt).map(visitRow);
+        const rich = new Map(
+          (this.visitHub?.rules ? await this.visitHub.rules.enrich(tx, live, auth.userId) : live).map(
+            (v) => [v.id, v] as const,
+          ),
+        );
         return {
           changes: rows.map((r) => ({
             entity: 'visit',
@@ -235,7 +248,7 @@ export class SyncPullService {
             deleted: !!r.deletedAt,
             _x: xs.get(r.id)!,
             // userId: whose visit (a manager pulls the team's records)
-            ...(r.deletedAt ? {} : { record: { ...toClientRecord(visitRow(r)), userId: r.userId } }),
+            ...(r.deletedAt ? {} : { record: { ...toClientRecord(rich.get(r.id) ?? visitRow(r)), userId: r.userId } }),
           })),
         };
       }

@@ -884,25 +884,31 @@ export class PlanGenerationService implements OnModuleInit {
     const initial = (wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!).code;
     const open = wf.definition.states.filter((s) => s.category === 'OPEN').map((s) => s.code);
     await tx.$executeRaw`
-      UPDATE plan_items i SET visit_id = v.id, updated_at = now()
-        FROM visits v
-       WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
-         AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
-         AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
-         AND v.status = ANY(${open}::text[])
-         AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)`;
+      WITH linked AS (
+        UPDATE plan_items i SET visit_id = v.id, updated_at = now()
+          FROM visits v
+         WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
+           AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
+           AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
+           AND v.status = ANY(${open}::text[])
+           AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)
+        RETURNING i.id, i.visit_id, i.purpose)
+      -- Phase 9 (§6.1): the visit knows its plan item and purpose
+      UPDATE visits v SET plan_item_id = l.id, purpose_code = COALESCE(v.purpose_code, l.purpose),
+                          version = v.version + 1, updated_at = now()
+        FROM linked l WHERE v.id = l.visit_id`;
     const n = await tx.$executeRaw`
       WITH src AS (
-        SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence
+        SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence, i.purpose
           FROM plan_items i
          WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
            AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.customer_id IS NOT NULL AND i.date IS NOT NULL
            AND i.user_id IS NOT NULL),
       ins AS (
         INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, sequence, status, workflow_version,
-                            created_by, updated_by)
+                            created_by, updated_by, plan_item_id, purpose_code)
         SELECT vid, ${tenantId}::uuid, customer_id, user_id, date, sequence, ${initial}, ${wf.version},
-               ${actorId}::uuid, ${actorId}::uuid FROM src
+               ${actorId}::uuid, ${actorId}::uuid, item_id, purpose FROM src
         RETURNING id)
       UPDATE plan_items i SET visit_id = src.vid, updated_at = now()
         FROM src WHERE i.id = src.item_id AND src.vid IN (SELECT id FROM ins)`;

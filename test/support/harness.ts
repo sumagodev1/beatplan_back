@@ -97,6 +97,19 @@ export async function seedTestTenant(h: Harness, prefix: string, over: Partial<S
       where: { tenantId: r.tenantId },
       data: { planning: { ...((os.planning as object) ?? {}), daysAhead: 90 } },
     });
+  // Phase 9 visit execution (§6.2): suites written before it complete visits without attendance, photo or a minimum
+  // duration; phase9-visits restores the production defaults.
+  const t = await h.owner.tenant.findUnique({ where: { id: r.tenantId }, select: { policyDefaults: true } });
+  const pd = (t?.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+  await h.owner.tenant.update({
+    where: { id: r.tenantId },
+    data: {
+      policyDefaults: {
+        ...pd,
+        visit: { ...(pd.visit ?? {}), requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+      },
+    },
+  });
   return { ...r, code };
 }
 
