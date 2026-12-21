@@ -81,7 +81,12 @@ export type OriginProvider = (tx: Tx, items: PlanItem[]) => Promise<Map<string, 
 /** Runs after a plan entered a state (daily publish → visits, week start, …). */
 export type PlanStateListener = (tx: Tx, c: PlanCtx | null, plan: PlanWithPeriod, action: string) => Promise<void>;
 /** Fills a newly created plan (weekly generation, module 2). */
-export type PlanGenerator = (tx: Tx, c: PlanCtx, plan: PlanWithPeriod) => Promise<number>;
+export type PlanGenerator = (
+  tx: Tx,
+  c: PlanCtx,
+  plan: PlanWithPeriod,
+  opts?: { inputsOnly?: boolean },
+) => Promise<number>;
 
 /**
  * Plans (PHASE8_CONTRACT §2 / §11.1): monthly node plans (commitments + activities), weekly and daily employee plans.
@@ -556,6 +561,10 @@ export class PlansService implements OnModuleInit {
     if (input.items?.length) await this.addItemsIn(tx, c, plan, input.items, opts.source ?? 'MANUAL');
     let generated = 0;
     if (input.generate && this.generator) generated = await this.generator(tx, c, plan);
+    // moved work waiting for this owner's week (reassigned / carried while no plan existed) joins a new weekly plan at
+    // once, also when it is not generated — it must never stay invisible (live test: lost reassignment)
+    else if (plan.kind === 'WEEK' && plan.ownerUserId && this.generator)
+      generated = await this.generator(tx, c, plan, { inputsOnly: true });
     plan = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period };
     await this.store.trail(tx, c.actorId, plan, 'CREATED', null, null, {
       items: input.items?.length ?? 0,
@@ -1128,11 +1137,17 @@ export class PlansService implements OnModuleInit {
       await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
     let saved = await this.store.bump(tx, plan, plan.version, data);
     // L7: a plan in a CANCELLED-category state keeps no planned work (commitments, last-planned, capacity)
-    if (spec.states.find((s) => s.code === t.to)?.category === 'CANCELLED' && action === 'cancel')
+    if (spec.states.find((s) => s.code === t.to)?.category === 'CANCELLED' && action === 'cancel') {
+      // moved-in work of the cancelled plan waits again for this owner's week (absorbed by the next plan), never lost
+      await tx.$executeRaw`
+        UPDATE carry_forward_records SET to_item_id = NULL
+         WHERE to_item_id IN (SELECT id FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
+                                AND state = 'PLANNED')`;
       await tx.planItem.updateMany({
         where: { planId: plan.id, deletedAt: null, state: 'PLANNED' },
         data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
       });
+    }
     await this.store.trail(tx, authz ? c.actorId : null, saved, action.toUpperCase(), comment, { status: plan.status });
     let next: PlanWithPeriod = { ...saved, period: plan.period };
     await this.notify(tx, c, next, action);

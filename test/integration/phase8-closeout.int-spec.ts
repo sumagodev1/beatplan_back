@@ -192,7 +192,8 @@ describeDb(
         data: { newDate: D(o.weekStart) },
       });
 
-      // the manager plans the second employee's week today (mid-week) and generates it
+      // the manager plans the second employee's week today (mid-week): the waiting work joins the new plan at once
+      // (live-test fix: also without generation)
       const p = (
         await send(
           'post',
@@ -201,21 +202,15 @@ describeDb(
           o.admin,
         ).expect(200)
       ).body.data as Plan;
-      const impact = (await get(`/admin/plans/${p.id}/impact`, o.admin).expect(200)).body.data;
-      expect(impact.waitingCarryForwards).toBe(2);
-      const g = (await send('post', `/admin/plans/${p.id}/generate`, { version: p.version }, o.admin).expect(200)).body
-        .data as { added: number; plan: Plan };
-      expect(g.added).toBe(2);
-      const at = (c: string) => g.plan.items.find((i) => i.customerId === c);
+      const at = (c: string) => p.items.find((i) => i.customerId === c);
       // due before today → today; due on the holiday → the next working day
       expect(at(c0)).toMatchObject({ date: o.today, source: 'REASSIGNED' });
       expect(at(c1)).toMatchObject({ date: shift(o.today, 2), source: 'REASSIGNED' });
       const after = await h.owner.carryForwardRecord.findMany({ where: { id: { in: recs.map((r) => r.id) } } });
       expect(after.every((r) => r.toItemId !== null)).toBe(true);
-      // nothing waits any more; generating again adds nothing (idempotent)
-      const p2 = (await get(`/admin/plans/${p.id}`, o.admin).expect(200)).body.data as Plan;
+      // nothing waits any more; generating adds nothing (idempotent)
       expect((await get(`/admin/plans/${p.id}/impact`, o.admin).expect(200)).body.data.waitingCarryForwards).toBe(0);
-      const again = (await send('post', `/admin/plans/${p.id}/generate`, { version: p2.version }, o.admin).expect(200))
+      const again = (await send('post', `/admin/plans/${p.id}/generate`, { version: p.version }, o.admin).expect(200))
         .body.data as { added: number };
       expect(again.added).toBe(0);
     });

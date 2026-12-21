@@ -896,6 +896,8 @@ export class ExceptionsService implements OnModuleInit {
         conds.push(Prisma.sql`(r.original_user_id = ${q.userId}::uuid OR r.new_user_id = ${q.userId}::uuid)`);
       if (q.customerId) conds.push(Prisma.sql`r.customer_id = ${q.customerId}::uuid`);
       if (q.originItemId) conds.push(Prisma.sql`r.origin_item_id = ${q.originItemId}::uuid`);
+      if (q.waiting !== undefined)
+        conds.push(q.waiting ? Prisma.sql`r.to_item_id IS NULL` : Prisma.sql`r.to_item_id IS NOT NULL`);
       if (q.from) conds.push(Prisma.sql`r.original_date >= ${q.from}::date`);
       if (q.to) conds.push(Prisma.sql`r.original_date <= ${q.to}::date`);
       const where = Prisma.join(conds, ' AND ');

@@ -82,8 +82,8 @@ export class PlanGenerationService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.plans.setGenerator(async (tx, c, plan) =>
-      plan.kind === 'WEEK' ? (await this.generateWeekIn(tx, c, plan)).added : 0,
+    this.plans.setGenerator(async (tx, c, plan, opts) =>
+      plan.kind === 'WEEK' ? (await this.generateWeekIn(tx, c, plan, opts)).added : 0,
     );
     this.plans.onState(async (tx, c, plan, action) => {
       // B3: a weekly plan that becomes approved / running takes in the moved work waiting for its week
@@ -492,7 +492,10 @@ export class PlanGenerationService implements OnModuleInit {
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT w.id::text FROM plans w JOIN planning_periods pp ON pp.id = w.period_id
        WHERE w.tenant_id = ${tenantId}::uuid AND w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.owner_user_id IS NOT NULL
-         AND pp.end_date >= ${day}::date AND ${this.categorySql('w', 'IN_PROGRESS')}
+         AND pp.end_date >= ${day}::date
+         -- running plans, and plans still being prepared (not waiting for a decision): moved work never stays outside
+         AND (${this.categorySql('w', 'IN_PROGRESS')}
+              OR (${this.categorySql('w', 'OPEN')} AND w.approval_request_id IS NULL))
          ${planIds ? Prisma.sql`AND w.id = ANY(${planIds}::uuid[])` : Prisma.empty}
          AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.customer_id IS NOT NULL
                        AND r.new_user_id = w.owner_user_id AND r.new_date <= pp.end_date)

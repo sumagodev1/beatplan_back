@@ -1162,6 +1162,11 @@ export const CarryForwardsQuery = z.object({
   userId: z.uuid().optional(),
   customerId: z.uuid().optional(),
   originItemId: z.uuid().optional(),
+  /** true: moved work still waiting for the receiver's weekly plan (`toItemId` null); false: placed */
+  waiting: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
   from: IsoDate.optional(),
   to: IsoDate.optional(),
   page: z.coerce.number().int().min(1).default(1),

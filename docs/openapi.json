@@ -26129,6 +26129,18 @@
             }
           },
           {
+            "name": "waiting",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "name": "from",
             "required": false,
             "in": "query",
