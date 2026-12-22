@@ -3720,6 +3720,10 @@ model NotificationDelivery {
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   sentAt           DateTime? @map("sent_at") @db.Timestamptz(3)
   updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  /// Phase 10 (§7.5): provider message id / Expo ticket id of a SENT push
+  providerRef      String?   @map("provider_ref")
+  /// Phase 10: when the Expo receipt was read (DELIVERED / DEAD decided)
+  receiptCheckedAt DateTime? @map("receipt_checked_at") @db.Timestamptz(3)
 
   @@index([tenantId, createdAt])
   @@map("notification_deliveries")

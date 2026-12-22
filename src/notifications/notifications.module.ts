@@ -1,12 +1,10 @@
 import { Global, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
-import {
-  ChannelRegistry,
-  ConsoleEmailChannel,
-  MockPushAdapter,
-  MockSmsAdapter,
-  MockWhatsAppAdapter,
-} from './channels.js';
+import { ChannelRegistry } from './channel-registry.js';
+import { ConsoleEmailChannel, MockPushAdapter, MockSmsAdapter, MockWhatsAppAdapter } from './channels.js';
+import { ApnsPushAdapter, ExpoPushAdapter, FcmPushAdapter, PushRouter } from './push/push-adapters.js';
+import { PushHints } from './push/push-hints.js';
+import { PushReceipts } from './push/push-receipts.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { MeNotificationsController, NotificationsAdminController } from './notifications.controller.js';
 import { NotificationsGateway } from './notifications.gateway.js';
@@ -25,6 +23,12 @@ import { PlatformNotifier } from './platform-notifier.js';
   controllers: [MeNotificationsController, NotificationsAdminController],
   providers: [
     MockPushAdapter,
+    ExpoPushAdapter,
+    FcmPushAdapter,
+    ApnsPushAdapter,
+    PushRouter,
+    PushHints,
+    PushReceipts,
     MockSmsAdapter,
     MockWhatsAppAdapter,
     ConsoleEmailChannel,
@@ -43,6 +47,8 @@ import { PlatformNotifier } from './platform-notifier.js';
     OutboxDispatcher,
     ChannelRegistry,
     MockPushAdapter,
+    PushRouter,
+    PushHints,
   ],
 })
 export class NotificationsModule {}

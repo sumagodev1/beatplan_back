@@ -1,4 +1,11 @@
-import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
@@ -7,6 +14,7 @@ import { resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.
 import { deviceLabel } from './notification-format.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
+import { type HintTarget, PushHints } from './push/push-hints.js';
 
 export type OutboxRow = {
   id: string;
@@ -39,6 +47,13 @@ export const NOTIFICATION_EVENT_TYPES = [
   'security.password_reset',
   'security.refresh_token_reuse',
   'tenant.status_changed',
+  // Phase 10 (§7.5): silent push hints only (no notification of their own; see push-hints.ts HINT_OF_EVENT)
+  'user.roles_changed',
+  'user.updated',
+  'employee.transferred',
+  'workflow.published',
+  'form.published',
+  'entity.published',
 ] as const;
 
 /** Outbox retry schedule (row processing errors; delivery retries are separate). */
@@ -67,6 +82,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     private readonly pipeline: NotificationPipeline,
     private readonly gateway: NotificationsGateway,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Optional() private readonly hints?: PushHints,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -136,6 +152,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     let users: string[] = [];
     let notes: string[] = [];
     let approvers: string[] = [];
+    let hint: HintTarget | null = null;
     try {
       const r = await this.prisma.withTenant(
         tenantId,
@@ -153,6 +170,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             ).map((x) => x.user_id);
           const consumer = this.consumers.get(row.eventType);
           if (consumer) await consumer(tx, row);
+          if (this.hints) hint = await this.hints.targets(tx, row, approvers, now);
           for (const req of await this.map(tx, row)) {
             const d = await this.pipeline.deliver(
               tx,
@@ -171,6 +189,11 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
       );
       if (users.length) await this.gateway.notifyUsers(tenantId, [...new Set(users)], notes);
       if (approvers.length) await this.gateway.approvalCounts(tenantId, approvers);
+      // best effort after commit: a hint that fails never fails the event
+      if (hint && this.hints)
+        await this.hints
+          .send(tenantId, hint, now)
+          .catch((e: unknown) => this.log.warn({ tenantId, err: String(e) }, 'push hint failed'));
       return r;
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);

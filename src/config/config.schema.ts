@@ -182,6 +182,24 @@ export const ConfigSchema = z
     S3_SECRET_KEY: z.string().optional(),
     /** Phase 9 outbox dispatcher (in-process worker): poll interval; runs when jobsEnabled() (unset = on, test = off). */
     OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §7.5, D-2): push transport. mock (default; recording adapter), expo (Expo push API —
+     * EXPO tokens), native (FCM for FCM tokens, APNs for APNS tokens). MOCK tokens always go to the mock adapter.
+     */
+    PUSH_PROVIDER: z.enum(['mock', 'expo', 'native']).default('mock'),
+    EXPO_PUSH_URL: z.url().default('https://exp.host/--/api/v2/push'),
+    /** optional Expo "enhanced push security" access token */
+    EXPO_ACCESS_TOKEN: z.string().optional(),
+    /** FCM HTTP v1: path of the service-account JSON (owner file, never committed) */
+    FCM_SERVICE_ACCOUNT_FILE: z.string().optional(),
+    FCM_BASE_URL: z.url().default('https://fcm.googleapis.com'),
+    /** APNs token auth (.p8 key file path + key id + team id + bundle id topic) */
+    APNS_KEY_FILE: z.string().optional(),
+    APNS_KEY_ID: z.string().optional(),
+    APNS_TEAM_ID: z.string().optional(),
+    APNS_TOPIC: z.string().optional(),
+    /** https://api.push.apple.com (production) | https://api.sandbox.push.apple.com (development builds) */
+    APNS_HOST: z.url().default('https://api.push.apple.com'),
   })
   .superRefine((c, ctx) => {
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
@@ -196,6 +214,16 @@ export const ConfigSchema = z
         if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required when STORAGE_DRIVER=s3' });
       }
     }
+    // Phase 10: a selected real push transport needs its keys (FCM and / or APNs for native)
+    if (c.PUSH_PROVIDER === 'native' && !c.FCM_SERVICE_ACCOUNT_FILE && !c.APNS_KEY_FILE)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PUSH_PROVIDER'],
+        message: 'native push needs FCM_SERVICE_ACCOUNT_FILE and / or APNS_KEY_FILE',
+      });
+    if (c.APNS_KEY_FILE)
+      for (const key of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC'] as const)
+        if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required with APNS_KEY_FILE' });
     if (c.NODE_ENV === 'production') {
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {
         ctx.addIssue({ code: 'custom', path: ['JOBS_ALLOW_FUTURE_AS_OF'], message: 'forbidden in production' });
@@ -238,6 +266,18 @@ export const ConfigSchema = z
         if (isPlaceholder(c[key])) {
           ctx.addIssue({ code: 'custom', path: [key], message: 'placeholder value from .env.example in production' });
         }
+      }
+      for (const key of [
+        'EXPO_ACCESS_TOKEN',
+        'FCM_SERVICE_ACCOUNT_FILE',
+        'APNS_KEY_FILE',
+        'APNS_KEY_ID',
+        'APNS_TEAM_ID',
+        'APNS_TOPIC',
+      ] as const) {
+        const v = c[key];
+        if (v && isPlaceholder(v))
+          ctx.addIssue({ code: 'custom', path: [key], message: 'placeholder value from .env.example in production' });
       }
       if (c.SWAGGER_ENABLED && !c.SWAGGER_ALLOW_IN_PRODUCTION) {
         ctx.addIssue({

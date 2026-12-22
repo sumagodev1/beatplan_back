@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { PushData } from './push/push-adapters.js';
 
 export type ChannelMessage = {
   tenantId: string;
@@ -13,6 +14,8 @@ export type ChannelMessage = {
   link: { route: string; params: Record<string, string> } | null;
   urgent: boolean;
   templateKey: string;
+  /** Phase 10 (§7.5): push `data` (version 1); `kind: hint` = silent refresh hint */
+  data?: PushData;
 };
 export type SendResult =
   { ok: true; providerId?: string } | { ok: false; error: string; permanent?: boolean; invalidToken?: boolean };
@@ -81,20 +84,5 @@ export class ConsoleEmailChannel extends RecordingAdapter {
     const r = await super.send(m);
     if (r.ok) this.log.debug(`e-mail ${m.templateKey} → ${m.to.slice(0, 2)}***`);
     return r;
-  }
-}
-
-/** Registry of the outbound adapters by channel. */
-@Injectable()
-export class ChannelRegistry {
-  private readonly map = new Map<string, ChannelAdapter>();
-  constructor(push: MockPushAdapter, email: ConsoleEmailChannel, sms: MockSmsAdapter, wa: MockWhatsAppAdapter) {
-    for (const a of [push, email, sms, wa]) this.map.set(a.channel, a);
-  }
-  get(channel: string): ChannelAdapter | undefined {
-    return this.map.get(channel);
-  }
-  all(): ChannelAdapter[] {
-    return [...this.map.values()];
   }
 }

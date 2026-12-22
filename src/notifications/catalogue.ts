@@ -39,6 +39,8 @@ export const NOTIFICATION_ROUTES = [
   'expenses',
   'leave',
   'notifications',
+  // Phase 10 (§7.5): a workflow record (entityKey + id; visit / task / custom entity) — the SLA timers already send it
+  'record',
 ] as const;
 
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
@@ -60,6 +62,7 @@ const planLink = { route: 'plans', params: { id: 'planId' } };
 const expLink = { route: 'expenses', params: { id: 'claimId' } };
 const leaveLink = { route: 'leave', params: { id: 'leaveRequestId' } };
 const attLink = { route: 'attendance', params: { date: 'date' } };
+const recordLink = { route: 'record', params: { entityKey: 'entityKey', id: 'recordId' } };
 
 export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   // ── Phase 8 planning producers (planning.notification) ──
@@ -611,6 +614,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     L('Record updated', 'रिकॉर्ड अपडेट', 'नोंद अद्ययावत'),
     L('{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}'),
     {
+      link: recordLink,
       hint: 'workflow notify side effect (OWNER / ACTOR / MANAGER); a configured template key in this catalogue is used instead',
     },
   ),
@@ -625,7 +629,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{title}} को {{dueAt}} तक {{state}} से आगे बढ़ाना है',
       '{{title}} {{dueAt}} पर्यंत {{state}} मधून पुढे न्यायचे आहे',
     ),
-    { hint: 'record owner (half of the SLA time)' },
+    { link: recordLink, hint: 'record owner (half of the SLA time)' },
   ),
   e(
     'workflow.sla_breached',
@@ -638,7 +642,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{title}} अनुमत समय से अधिक {{state}} में है',
       '{{title}} परवानगीपेक्षा जास्त वेळ {{state}} मध्ये आहे',
     ),
-    { hint: 'record owner + manager' },
+    { link: recordLink, hint: 'record owner + manager' },
   ),
   // ── security / organization / platform ──
   e(
@@ -750,7 +754,10 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       'आपको नया {{kind}} सौंपा गया: {{name}}',
       'तुम्हाला नवीन {{kind}} सोपवले: {{name}}',
     ),
-    { hint: 'the person (beat assignment, customers reassigned to them, transfer)' },
+    {
+      link: { route: 'plans', params: {} },
+      hint: 'the person (beat assignment, customers reassigned to them, transfer)',
+    },
   ),
   e(
     'target.shortfall',
@@ -763,7 +770,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{metric}}: अब तक {{target}} में से {{achieved}}',
       '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}',
     ),
-    { hint: 'no producer yet (KPI threshold job, Phase 11)' },
+    { link: { route: 'targets', params: {} }, hint: 'no producer yet (KPI threshold job, Phase 11)' },
   ),
   e(
     'subscription.expiring',

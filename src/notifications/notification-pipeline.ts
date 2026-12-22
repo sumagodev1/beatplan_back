@@ -20,7 +20,8 @@ import {
   resolveTemplateKey,
   scalar,
 } from './catalogue.js';
-import { ChannelRegistry } from './channels.js';
+import { ChannelRegistry } from './channel-registry.js';
+import { pushUid } from './push/push-adapters.js';
 import { type FormatContext, formatVars, type LabelLookup, type Labels, labelCodes } from './notification-format.js';
 
 export type EventMeta = {
@@ -397,6 +398,16 @@ export class NotificationPipeline {
           link: (n?.link as { route: string; params: Record<string, string> } | null) ?? null,
           urgent: n?.urgent ?? false,
           templateKey: d.templateKey,
+          // Phase 10 (§7.5): data v1 — the phone opens `route` (+ marks the notification read) for the same user only
+          data: {
+            v: 1,
+            kind: 'notification',
+            notificationId: d.notificationId,
+            eventCode: d.eventCode,
+            route: (n?.link as { route?: string } | null)?.route ?? null,
+            params: (n?.link as { params?: Record<string, string> } | null)?.params ?? {},
+            uid: pushUid(tenantId, d.userId),
+          },
         });
       } catch (e) {
         r = { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -406,7 +417,16 @@ export class NotificationPipeline {
         res.sent++;
         await tx.notificationDelivery.update({
           where: { id: d.id },
-          data: { status: 'SENT', attempts, sentAt: now, nextAttemptAt: null, lastError: null, updatedAt: now },
+          data: {
+            status: 'SENT',
+            attempts,
+            sentAt: now,
+            nextAttemptAt: null,
+            lastError: null,
+            updatedAt: now,
+            // Phase 10: provider message / ticket id (Expo receipts are checked later by the pushReceipts step)
+            providerRef: r.providerId?.slice(0, 200) ?? null,
+          },
         });
         continue;
       }
