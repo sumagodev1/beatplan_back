@@ -70,10 +70,18 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
         h.owner.taskHistory.count({ where: t }),
         h.owner.expenseClaim.findMany({ where: t, select: { ...sel, status: true }, orderBy: { id: 'asc' } }),
         h.owner.visit.findMany({ where: t, select: { ...sel, status: true }, orderBy: { id: 'asc' } }),
-        h.owner.fileMetadata.findMany({ where: t, select: { id: true, status: true }, orderBy: { id: 'asc' } }),
+        // exports of the caller's own scope are legitimate writes (their content is checked separately)
+        h.owner.fileMetadata.findMany({
+          where: { ...t, purpose: { not: 'EXPORT' } },
+          select: { id: true, status: true },
+          orderBy: { id: 'asc' },
+        }),
         h.owner.approvalRequest.findMany({ where: t, select: { ...sel, status: true }, orderBy: { id: 'asc' } }),
         h.owner.notification.findMany({ where: t, select: { id: true, readAt: true }, orderBy: { id: 'asc' } }),
-        h.owner.expensePolicy.count({ where: t }),
+        h.owner.expensePolicy.findMany({ where: t, select: sel, orderBy: { id: 'asc' } }),
+        h.owner.tenantNotificationTemplate.findMany({ where: t, orderBy: { id: 'asc' } }),
+        h.owner.tenantNotificationChannel.findMany({ where: t, orderBy: { channel: 'asc' } }),
+        h.owner.carryForwardRecord.findMany({ where: t, select: { id: true, closedAt: true }, orderBy: { id: 'asc' } }),
       ]),
     );
   };
@@ -235,11 +243,29 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
       }).expect(200)
     ).body.data.id;
 
+    id.carry = (
+      await h.owner.carryForwardRecord.create({
+        data: {
+          tenantId: A.tenantId,
+          decision: 'CARRY_FORWARD',
+          fromVisitId: A.visitIds[1],
+          customerId: A.customerIds[1],
+          originalUserId: A.userId,
+          originalDate: new Date(`${A.today}T00:00:00Z`),
+          newUserId: A.userId,
+          newDate: new Date(`${shift(A.today, 14)}T00:00:00Z`),
+          reasonCode: 'ABSENT',
+          chainCount: 1,
+        },
+      })
+    ).id;
+
     const v = { version: 1 };
     const AT = 'attendance' as const;
     const GPS = 'gps_tracking' as const;
     const EX = 'expenses' as const;
     const TK = 'tasks' as const;
+    const NT = 'notifications' as const;
     routes = [
       // approvals (module 9 shapes; the request of A's leave)
       { m: 'get', path: '/approvals/inbox', list: true },
@@ -333,6 +359,82 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
       },
       { m: 'get', path: '/admin/expense-policies', mod: EX, list: true },
       { m: 'post', path: '/admin/expense-policies/:policy/deactivate', mod: EX, body: () => ({ ...v }) },
+      // P9-B8 (requirements audit): exports, notification administration, tracking access audit, visit summary,
+      // task create, carry-forward reassign, expense policy writes, leave preview, correction on behalf, my attendance
+      {
+        m: 'post',
+        path: '/admin/attendance/exports',
+        mod: AT,
+        body: () => ({ from: shift(A.today, -6), to: A.today, format: 'CSV' }),
+      },
+      {
+        m: 'post',
+        path: '/admin/expense-exports',
+        mod: EX,
+        body: () => ({ from: shift(A.today, -30), to: A.today, profile: 'ACCOUNTING', markExported: true }),
+      },
+      { m: 'get', path: '/admin/expense-exports', mod: EX, list: true },
+      { m: 'get', path: '/admin/notifications/templates', mod: NT, list: true },
+      {
+        m: 'put',
+        path: '/admin/notifications/templates/task.assigned/IN_APP/en',
+        mod: NT,
+        body: () => ({ subject: 'Hijacked', body: 'Hijacked {{title}}' }),
+      },
+      { m: 'delete', path: '/admin/notifications/templates/task.assigned/IN_APP/en', mod: NT },
+      { m: 'patch', path: '/admin/notifications/channels/SMS', mod: NT, body: () => ({ enabled: true }) },
+      {
+        m: 'post',
+        path: '/admin/notifications/test',
+        mod: NT,
+        body: () => ({ eventCode: 'TASK_ASSIGNED', channel: 'IN_APP' }),
+      },
+      { m: 'get', path: '/admin/notifications/deliveries', mod: NT, list: true },
+      { m: 'get', path: '/admin/tracking/access-audit', mod: GPS, list: true },
+      { m: 'get', path: `/admin/visits/summary?date=${A.today}`, mod: 'visits', list: true },
+      {
+        m: 'post',
+        path: '/admin/tasks',
+        mod: TK,
+        body: () => ({
+          title: 'Injected',
+          categoryCode: 'SURVEY',
+          dueAt: new Date(Date.now() + 86_400_000).toISOString(),
+          assignees: { userIds: [A.userId] },
+        }),
+      },
+      {
+        m: 'post',
+        path: '/admin/carry-forwards/:carry/reassign',
+        body: () => ({ userId: A.userId, date: shift(A.today, 15), reason: 'attack' }),
+      },
+      {
+        m: 'post',
+        path: '/admin/expense-policies',
+        mod: EX,
+        body: () => ({
+          code: `X${randomUUID().slice(0, 6)}`,
+          name: 'x',
+          typeCode: 'MISC',
+          period: 'PER_ITEM',
+          capAmount: 1,
+          effectiveFrom: `${A.today.slice(0, 7)}-01`,
+        }),
+      },
+      { m: 'patch', path: '/admin/expense-policies/:policy', mod: EX, body: () => ({ ...v, capAmount: 99999 }) },
+      { m: 'post', path: '/admin/expense-policies/:policy/activate', mod: EX, body: () => ({ ...v }) },
+      {
+        m: 'get',
+        path: `/admin/leave/preview?typeCode=CASUAL&fromDate=${shift(A.today, 9)}&toDate=${shift(A.today, 9)}`,
+        mod: AT,
+      },
+      {
+        m: 'post',
+        path: '/admin/attendance/corrections',
+        mod: AT,
+        body: () => ({ userId: A.userId, date: shift(A.today, -3), kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' }),
+      },
+      { m: 'get', path: `/me/attendance?from=${shift(A.today, -6)}&to=${A.today}`, mod: AT, list: true },
       // monitoring (blocks follow modules; the tree itself is core)
       { m: 'get', path: '/admin/team/live?rootUserId=:user' },
     ];
@@ -403,6 +505,10 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
         for (const x of mine) expect(text.includes(x!), `${label} touched ${x}`).toBe(false);
       }
     }
+    // an export by the other branch manager covers only their own (empty) branch
+    const otherId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, mobile: '9822500001' } })).id;
+    for (const j of await h.owner.exportJob.findMany({ where: { tenantId: A.tenantId, createdBy: otherId } }))
+      expect(j.rowCount, `export ${j.kind} by the other manager`).toBe(0);
     expect(await snapshot()).toBe(before);
   });
 
@@ -436,7 +542,7 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
   });
 
   it('module off: every route of the module answers 403 MODULE_NOT_ENABLED', async () => {
-    const mods = ['attendance', 'gps_tracking', 'visits', 'tasks', 'expenses'] as const;
+    const mods = ['attendance', 'gps_tracking', 'visits', 'tasks', 'expenses', 'notifications'] as const;
     for (const featureKey of mods) {
       const ent = await h.owner.tenantEntitlementOverride.create({
         data: { tenantId: A.tenantId, featureKey, enabled: false },
