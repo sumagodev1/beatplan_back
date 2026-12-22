@@ -228,7 +228,8 @@ export class AttendanceCorrectionsService implements OnModuleInit {
       record: {
         id,
         version: 0,
-        title: `${me?.name ?? ''} · ${input.date}`,
+        // plain title: the date comes from `facts.date` (rendered in the organization's format)
+        title: me?.name ?? '',
         stateKey: 'PENDING',
         data: {
           userId: subjectId,

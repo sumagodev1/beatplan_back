@@ -188,6 +188,50 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
       (short.error!.details as { issues: { params: { minMinutes: number } }[] }).issues[0]!.params.minMinutes,
     ).toBe(rules.minDurationMin);
     expect(rules.purposes.length).toBeGreaterThan(0);
+    // mobile asks (2026-12-22): policy.visit carries the same names; masters sync carries leave_type + purpose metadata
+    expect(Object.keys(boot.body.data.policy.visit)).toEqual(
+      expect.arrayContaining([
+        'minDurationMin',
+        'photoRequired',
+        'signatureRequired',
+        'shortDurationAction',
+        'evidenceMissingAction',
+      ]),
+    );
+    const survey = await h.owner.masterValue.findFirstOrThrow({
+      where: { tenantId: A.tenantId, code: 'SURVEY', list: { key: 'visit_purpose' } },
+    });
+    await h.owner.masterValue.update({
+      where: { id: survey.id },
+      data: { metadata: { photoMin: 2, minDurationMin: 10, signatureRequired: true }, version: { increment: 1 } },
+    });
+    const masters: { listKey: string; code: string; metadata: Record<string, unknown> }[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 50; i++) {
+      const r = (
+        await h
+          .http()
+          .get(`${api}/mobile/sync/pull`)
+          .query({ dataset: 'masters', ...(cursor ? { cursor } : {}) })
+          .set(field.headers)
+          .expect(200)
+      ).body.data as { changes: { record?: (typeof masters)[number] }[]; nextCursor: string; hasMore: boolean };
+      masters.push(...r.changes.flatMap((c) => (c.record ? [c.record] : [])));
+      cursor = r.nextCursor;
+      if (!r.hasMore) break;
+    }
+    expect(masters.filter((m) => m.listKey === 'leave_type').map((m) => m.code)).toEqual(
+      expect.arrayContaining(['CASUAL', 'SICK']),
+    );
+    expect(masters.find((m) => m.listKey === 'visit_purpose' && m.code === 'SURVEY')!.metadata).toMatchObject({
+      photoMin: 2,
+      minDurationMin: 10,
+      signatureRequired: true,
+    });
+    await h.owner.masterValue.update({
+      where: { id: survey.id },
+      data: { metadata: survey.metadata ?? {}, version: { increment: 1 } },
+    });
     // nothing of the rejected op stays (savepoint): the referenced photo id was rolled back
     expect(await h.owner.fileMetadata.count({ where: { parentType: 'visit', parentId: v1 } })).toBe(0);
 

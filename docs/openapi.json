@@ -58249,6 +58249,68 @@
           "steps"
         ]
       },
+      "ApprovalFacts": {
+        "type": "object",
+        "properties": {
+          "leaveTypeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "from": {
+            "nullable": true,
+            "type": "string"
+          },
+          "to": {
+            "nullable": true,
+            "type": "string"
+          },
+          "date": {
+            "nullable": true,
+            "type": "string"
+          },
+          "days": {
+            "nullable": true,
+            "type": "number"
+          },
+          "kindCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reasonCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "categoryCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "purposeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "dueAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "number": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "leaveTypeCode",
+          "from",
+          "to",
+          "date",
+          "days",
+          "kindCode",
+          "reasonCode",
+          "categoryCode",
+          "purposeCode",
+          "dueAt",
+          "number"
+        ]
+      },
       "ApprovalInboxItem": {
         "type": "object",
         "properties": {
@@ -58455,6 +58517,9 @@
               "id",
               "name"
             ]
+          },
+          "facts": {
+            "$ref": "#/components/schemas/ApprovalFacts"
           }
         },
         "required": [
@@ -58480,7 +58545,8 @@
           "ruleLabels",
           "period",
           "amount",
-          "subject"
+          "subject",
+          "facts"
         ]
       },
       "ApprovalInboxList": {
@@ -58895,6 +58961,9 @@
               "name"
             ]
           },
+          "facts": {
+            "$ref": "#/components/schemas/ApprovalFacts"
+          },
           "ruleVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -59070,6 +59139,7 @@
           "period",
           "amount",
           "subject",
+          "facts",
           "ruleVersion",
           "comment",
           "decidedAt",

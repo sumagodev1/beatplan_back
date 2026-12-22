@@ -184,7 +184,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         record: {
           id: row.id,
           version: 0,
-          title: `${me?.name ?? ''} · ${cust?.name ?? ''} · ${row.plannedDate}`,
+          // names only: the date is `facts.date` (organization format on the client)
+          title: `${me?.name ?? ''} · ${cust?.name ?? ''}`,
           stateKey: row.status,
           data: {
             userId: row.userId,

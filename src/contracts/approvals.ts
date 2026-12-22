@@ -210,6 +210,22 @@ export const ApprovalInboxQuery = z
   })
   .strict();
 
+export const ApprovalFacts = z
+  .object({
+    leaveTypeCode: z.string().nullable(),
+    from: z.string().nullable(),
+    to: z.string().nullable(),
+    date: z.string().nullable(),
+    days: z.number().nullable(),
+    kindCode: z.string().nullable(),
+    reasonCode: z.string().nullable(),
+    categoryCode: z.string().nullable(),
+    /** visit_purpose (unplanned visit) */
+    purposeCode: z.string().nullable(),
+    dueAt: z.string().nullable(),
+    number: z.string().nullable(),
+  })
+  .meta({ id: 'ApprovalFacts' });
 export const ApprovalInboxItem = z
   .object({
     id: z.uuid(),
@@ -248,6 +264,13 @@ export const ApprovalInboxItem = z
     period: z.object({ start: z.string(), end: z.string(), label: z.string() }).nullable(),
     amount: z.object({ value: z.number(), currency: z.string() }).nullable(),
     subject: UserRef.nullable(),
+    /**
+     * Structured subject (mobile ask 2026-12-22): render with masters, terminology and the organization's formats —
+     * never parse `title`. Codes are master codes (`leaveTypeCode` → leave_type, `kindCode` → the correction kind,
+     * `reasonCode` → its reason list, `categoryCode` → task_category); dates are ISO days, `dueAt` ISO date-time.
+     * Absent facts are null. `entityLabels` names the record type in every locale.
+     */
+    facts: ApprovalFacts,
   })
   .meta({ id: 'ApprovalInboxItem' });
 export const ApprovalInboxList = z.array(ApprovalInboxItem).meta({ id: 'ApprovalInboxList' });

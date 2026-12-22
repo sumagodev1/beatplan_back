@@ -327,6 +327,29 @@ describeDb('Phase 9 exit criterion 3 — approvals idempotent for every core ent
         p.entity,
       ).toContain(p.requestId);
     expect(mgrId).toBeTruthy();
+    // mobile ask 2026-12-22: every core entity is named in every locale; titles carry no codes / ISO dates; the
+    // subject is structured (facts)
+    const full = inbox as unknown as {
+      id: string;
+      entityKey: string;
+      title: string;
+      entityLabels: Record<string, string>;
+      facts: Record<string, unknown>;
+    }[];
+    for (const p of pending) {
+      const it = full.find((i) => i.id === p.requestId)!;
+      for (const l of ['en', 'hi', 'mr']) expect(it.entityLabels[l], `${it.entityKey}.${l}`).toBeTruthy();
+      expect(it.title, it.entityKey).not.toMatch(/\d{4}-\d{2}-\d{2}|CASUAL/);
+    }
+    const leave = full.find((i) => i.entityKey === 'leave_request')!;
+    expect(leave.facts).toMatchObject({ leaveTypeCode: 'CASUAL', from: expect.any(String), to: expect.any(String) });
+    expect(full.find((i) => i.entityKey === 'attendance_correction')!.facts).toMatchObject({
+      date: expect.any(String),
+      kindCode: 'MARK_PRESENT',
+      reasonCode: 'NO_NETWORK',
+    });
+    expect(full.find((i) => i.entityKey === 'task')!.facts).toMatchObject({ categoryCode: 'SURVEY' });
+    expect(full.find((i) => i.entityKey === 'expense_claim')!.facts.number).toBeTruthy();
   });
 
   it('single decision + replay with the same operationId: replayed, side effects once; a new decision → 409', async () => {

@@ -789,7 +789,8 @@ export class ApprovalsService implements OnModuleInit {
       return parsed?.success ? parsed.data : null;
     };
     // core objects without an entity / workflow of their own name their parts by terminology keys (P8-S5)
-    const termKeys = new Set<string>();
+    // every request's entity key too: the fallback name of a record type without entity / workflow labels (a visit)
+    const termKeys = new Set<string>(entityKeys);
     for (const r of reqs) {
       const d = this.core.get(r.entityKey)?.display;
       if (!d) continue;
@@ -837,11 +838,14 @@ export class ApprovalsService implements OnModuleInit {
         null;
       out.set(r.id, {
         // core objects with a workflow of the same key (plan): the workflow's labels name the object
-        entityLabels:
-          entityOf.get(r.entityKey) ??
-          (r.workflowKey === r.entityKey
-            ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
-            : {}),
+        entityLabels: (() => {
+          const own =
+            entityOf.get(r.entityKey) ??
+            (r.workflowKey === r.entityKey
+              ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
+              : {});
+          return Object.keys(own).length ? own : term(r.entityKey);
+        })(),
         actionLabels: lab(tr?.labels),
         fromStateLabels: state(r.fromState),
         toStateLabels: state(r.toState),
@@ -872,6 +876,19 @@ export class ApprovalsService implements OnModuleInit {
         : null,
       amount: value !== null && typeof d.currency === 'string' ? { value, currency: d.currency } : null,
       subject: ref(r.ownerUserId ?? r.requesterUserId),
+      facts: {
+        leaveTypeCode: r.entityKey === 'leave_request' ? str('typeCode') : null,
+        from: str('fromDate', 'periodFrom', 'periodStart'),
+        to: str('toDate', 'periodTo', 'periodEnd'),
+        date: str('date'),
+        days: typeof d.days === 'number' ? d.days : null,
+        kindCode: r.entityKey === 'attendance_correction' ? str('kind') : null,
+        reasonCode: str('reasonCode'),
+        categoryCode: str('categoryCode'),
+        purposeCode: str('purposeCode'),
+        dueAt: str('dueAt'),
+        number: str('number'),
+      },
       id: r.id,
       title: r.title,
       entityKey: r.entityKey,

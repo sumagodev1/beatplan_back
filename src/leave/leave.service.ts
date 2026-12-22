@@ -421,7 +421,8 @@ export class LeaveService implements OnModuleInit {
       record: {
         id,
         version: 0,
-        title: `${me?.name ?? ''} · ${input.typeCode} · ${input.fromDate}–${input.toDate}`,
+        // plain title (no codes / ISO dates): clients render the type and dates from `facts` (mobile ask 2026-12-22)
+        title: me?.name ?? '',
         stateKey: 'PENDING',
         data: {
           userId: actor.userId,
