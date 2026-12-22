@@ -1682,6 +1682,8 @@ model PolicyField {
   legacyKey    String?  @map("legacy_key")
   /// Organization-level only: never set by a role / employee override (e.g. the override-layer switches, S04-184)
   orgOnly      Boolean  @default(false) @map("org_only")
+  /// Announced, not built yet (A2.6 + visit.customerOtp): clients show it off and "Coming later", not editable
+  future       Boolean  @default(false) @map("is_future")
   sortOrder    Int      @default(0) @map("sort_order")
   isActive     Boolean  @default(true) @map("is_active")
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)

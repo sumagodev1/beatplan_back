@@ -19,6 +19,8 @@ export type PolicyFieldSeed = {
   legacyKey?: string;
   /** Organization-level only: role / employee overrides cannot set it (validation) and are ignored for it */
   orgOnly?: boolean;
+  /** Announced, not built yet: clients show it off and not editable (PHASE9_CONTRACT §11.13) */
+  future?: boolean;
 };
 
 export const POLICY_SECTION_KEYS = [
@@ -169,7 +171,13 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
   },
   { path: 'visit.photoRequired', kind: 'bool', default: true, label: 'Photo required' },
   { path: 'visit.signatureRequired', kind: 'bool', default: false, label: 'Customer signature required' },
-  { path: 'visit.customerOtp', kind: 'bool', default: false, label: 'Customer OTP confirmation (future)' },
+  {
+    path: 'visit.customerOtp',
+    kind: 'bool',
+    default: false,
+    label: 'Customer OTP confirmation (future)',
+    future: true,
+  },
   { path: 'beat.approvalRequired', kind: 'bool', default: true, label: 'Plans need approval' },
   { path: 'beat.lockTime', kind: 'time', default: '18:00', label: 'Lock time' },
   {
@@ -623,18 +631,47 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     orgOnly: true,
   },
   // A2.6 future flags (Phase 9 audit P9-B6): data only, off; nothing reads them yet (GAPS "Future flags")
-  { path: 'attendance.faceMatch', kind: 'bool', default: false, label: 'Selfie face match (future)', orgOnly: true },
-  { path: 'tracking.routePlayback', kind: 'bool', default: false, label: 'Route playback (future)', orgOnly: true },
+  {
+    path: 'attendance.faceMatch',
+    kind: 'bool',
+    default: false,
+    label: 'Selfie face match (future)',
+    orgOnly: true,
+    future: true,
+  },
+  {
+    path: 'tracking.routePlayback',
+    kind: 'bool',
+    default: false,
+    label: 'Route playback (future)',
+    orgOnly: true,
+    future: true,
+  },
   {
     path: 'tasks.autoEscalate',
     kind: 'bool',
     default: false,
     label: 'Automatic task escalation (future)',
     orgOnly: true,
+    future: true,
   },
-  { path: 'tasks.recurring', kind: 'bool', default: false, label: 'Recurring tasks (future)', orgOnly: true },
-  { path: 'tasks.subTasks', kind: 'bool', default: false, label: 'Sub-tasks (future)', orgOnly: true },
-  { path: 'notification.digest', kind: 'bool', default: false, label: 'Notification digest (future)', orgOnly: true },
+  {
+    path: 'tasks.recurring',
+    kind: 'bool',
+    default: false,
+    label: 'Recurring tasks (future)',
+    orgOnly: true,
+    future: true,
+  },
+  { path: 'tasks.subTasks', kind: 'bool', default: false, label: 'Sub-tasks (future)', orgOnly: true, future: true },
+  {
+    path: 'notification.digest',
+    kind: 'bool',
+    default: false,
+    label: 'Notification digest (future)',
+    orgOnly: true,
+    future: true,
+  },
   // Simulator H1 (2026-12-22): an outbox backlog drained late never floods phones — older events stay in-app only
   {
     path: 'notification.staleAfterHours',
@@ -662,6 +699,7 @@ export function policyFieldRow(f: PolicyFieldSeed, i: number) {
     labels: { en: f.label },
     legacyKey: f.legacyKey ?? null,
     orgOnly: f.orgOnly ?? false,
+    future: f.future ?? false,
     sortOrder: (i + 1) * 10,
     isActive: true,
   };

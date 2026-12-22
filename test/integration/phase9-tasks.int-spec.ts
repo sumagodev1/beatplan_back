@@ -374,6 +374,37 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
       orderBy: { at: 'asc' },
     });
     expect(h2[1]!.data).toMatchObject({ escalatedTo: adminId, level: 2 });
+    // §11.13: the detail history and the phone record expose the escalation facts
+    const mgrName = (await h.owner.user.findUniqueOrThrow({ where: { id: mgrId } })).name;
+    const adminName = (await h.owner.user.findUniqueOrThrow({ where: { id: adminId } })).name;
+    const hist = (
+      (await get(`/admin/tasks/${t.id}`, mgr).expect(200)).body.data as {
+        history: {
+          action: string | null;
+          escalatedTo: string | null;
+          escalatedToName: string | null;
+          level: number | null;
+        }[];
+      }
+    ).history;
+    expect(hist.filter((x) => x.action === 'escalate')).toEqual([
+      expect.objectContaining({ escalatedTo: mgrId, escalatedToName: mgrName, level: 1 }),
+      expect.objectContaining({ escalatedTo: adminId, escalatedToName: adminName, level: 2 }),
+    ]);
+    expect(hist.find((x) => x.action !== 'escalate')).toMatchObject({
+      escalatedTo: null,
+      escalatedToName: null,
+      level: null,
+    });
+    const pulled = (await get('/mobile/sync/pull?dataset=tasks', field).expect(200)).body.data as {
+      changes: { id: string; record?: Record<string, unknown> }[];
+    };
+    expect(pulled.changes.find((c) => c.id === t.id)!.record!.escalation).toMatchObject({
+      escalatedTo: adminId,
+      escalatedToName: adminName,
+      level: 2,
+      at: expect.any(String) as string,
+    });
     // 3. nobody above the admin
     const v = (await h.owner.task.findUniqueOrThrow({ where: { id: t.id } })).version;
     const top = await send(

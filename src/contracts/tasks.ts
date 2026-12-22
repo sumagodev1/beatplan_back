@@ -92,8 +92,22 @@ export const TaskHistoryEntry = z
     actorName: z.string().nullable(),
     source: z.string(),
     at: z.string(),
+    /** §11.13: action `escalate` — who it went to and the escalation level (1 = first); null on other rows */
+    escalatedTo: z.uuid().nullable(),
+    escalatedToName: z.string().nullable(),
+    level: z.number().int().nullable(),
   })
   .meta({ id: 'TaskHistoryEntry' });
+
+/** §11.13: the latest escalation of a task (phone record), null when never escalated */
+export const TaskEscalation = z
+  .object({
+    level: z.number().int().nullable(),
+    escalatedTo: z.uuid().nullable(),
+    escalatedToName: z.string().nullable(),
+    at: z.string(),
+  })
+  .meta({ id: 'TaskEscalation' });
 
 export const TaskEvidenceRule = z
   .object({ photo: z.boolean(), gps: z.boolean(), comment: z.boolean(), minPhotos: z.number().int() })
@@ -184,6 +198,8 @@ export const TaskRecord = z
     attachmentFileIds: z.array(z.uuid()),
     progressNote: z.string().nullable(),
     lastComment: z.string().nullable(),
+    /** §11.13: latest escalation (history `escalate` row), null when never escalated */
+    escalation: TaskEscalation.nullable(),
     customData: z.record(z.string(), z.unknown()),
     closedAt: z.string().nullable(),
     version: z.number().int(),

@@ -28,6 +28,8 @@ export const PolicyFieldView = z
     unit: z.string().nullable(),
     /** organization-level only: never accepted in role or employee overrides */
     orgOnly: z.boolean(),
+    /** Announced, not built yet (A2.6 + visit.customerOtp): show it off and "Coming later", not editable */
+    future: z.boolean(),
     default: z.union([z.boolean(), z.number(), z.string()]),
     labels: LanguageLabels,
   })

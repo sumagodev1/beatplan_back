@@ -66376,6 +66376,9 @@
           "orgOnly": {
             "type": "boolean"
           },
+          "future": {
+            "type": "boolean"
+          },
           "default": {
             "anyOf": [
               {
@@ -66403,6 +66406,7 @@
           "integer",
           "unit",
           "orgOnly",
+          "future",
           "default",
           "labels"
         ]
@@ -77391,6 +77395,22 @@
           },
           "at": {
             "type": "string"
+          },
+          "escalatedTo": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "escalatedToName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "level": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -77404,6 +77424,39 @@
           "actorUserId",
           "actorName",
           "source",
+          "at",
+          "escalatedTo",
+          "escalatedToName",
+          "level"
+        ]
+      },
+      "TaskEscalation": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "escalatedTo": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "escalatedToName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "escalatedTo",
+          "escalatedToName",
           "at"
         ]
       },
@@ -77904,6 +77957,14 @@
             "nullable": true,
             "type": "string"
           },
+          "escalation": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskEscalation"
+              }
+            ]
+          },
           "customData": {
             "type": "object",
             "additionalProperties": {}
@@ -77938,6 +77999,7 @@
           "attachmentFileIds",
           "progressNote",
           "lastComment",
+          "escalation",
           "customData",
           "closedAt",
           "version"

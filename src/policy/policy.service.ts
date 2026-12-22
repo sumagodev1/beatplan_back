@@ -20,7 +20,12 @@ import {
   withLegacyKeys,
 } from './policy-engine.js';
 
-type FieldView = PolicyFieldDef & { labels: Record<string, string>; unit: string | null; sortOrder: number };
+type FieldView = PolicyFieldDef & {
+  labels: Record<string, string>;
+  unit: string | null;
+  sortOrder: number;
+  future: boolean;
+};
 const TTL_MS = 30_000;
 type Input = { policy: unknown; reason: string; version: number };
 
@@ -69,6 +74,7 @@ export class PolicyService {
       defaultValue: r.defaultValue,
       legacyKey: r.legacyKey,
       orgOnly: r.orgOnly,
+      future: r.future,
       labels: (r.labels ?? {}) as Record<string, string>,
       unit: r.unit,
       sortOrder: r.sortOrder,
@@ -89,6 +95,7 @@ export class PolicyService {
       unit: f.unit,
       default: f.defaultValue,
       orgOnly: f.orgOnly === true,
+      future: f.future === true,
       labels: f.labels,
     }));
   }

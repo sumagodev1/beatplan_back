@@ -567,7 +567,15 @@ export class TasksService implements OnModuleInit {
     const names = new Map(
       (
         await tx.user.findMany({
-          where: { id: { in: uniq(history.map((h) => h.actorUserId).filter((x): x is string => !!x)) } },
+          where: {
+            id: {
+              in: uniq(
+                history
+                  .flatMap((h) => [h.actorUserId, escalationOf(h.data).escalatedTo])
+                  .filter((x): x is string => !!x),
+              ),
+            },
+          },
           select: { id: true, name: true },
         })
       ).map((u) => [u.id, u.name] as const),
@@ -598,6 +606,9 @@ export class TasksService implements OnModuleInit {
         actorName: h.actorUserId ? (names.get(h.actorUserId) ?? null) : null,
         source: h.source,
         at: h.at.toISOString(),
+        ...((e) => ({ ...e, escalatedToName: e.escalatedTo ? (names.get(e.escalatedTo) ?? null) : null }))(
+          escalationOf(h.data),
+        ),
       })),
       attachments: [...shared, ...attachments],
       evidenceRule: evidenceRuleOf(cat),
@@ -686,7 +697,7 @@ export class TasksService implements OnModuleInit {
        ORDER BY batch_id, created_at, id`;
     const firstOf = new Map(firsts.map((f) => [f.batch_id, f.id]));
     const parents = uniq([...ids, ...firsts.map((f) => f.id)]);
-    const [users, files, cats, last] = await Promise.all([
+    const [users, files, cats, last, esc] = await Promise.all([
       tx.user.findMany({
         where: { id: { in: uniq(list.map((t) => t.assignedByUserId).filter((x): x is string => !!x)) } },
         select: { id: true, name: true },
@@ -702,7 +713,18 @@ export class TasksService implements OnModuleInit {
       tx.$queryRaw<{ task_id: string; comment: string | null }[]>`
         SELECT DISTINCT ON (task_id) task_id::text, comment FROM task_history
          WHERE task_id = ANY(${ids}::uuid[]) AND comment IS NOT NULL ORDER BY task_id, at DESC, id DESC`,
+      tx.$queryRaw<{ task_id: string; data: unknown; at: Date; name: string | null }[]>`
+        SELECT DISTINCT ON (h.task_id) h.task_id::text, h.data, h.at, u.full_name AS name FROM task_history h
+          LEFT JOIN users u ON u.id::text = h.data ->> 'escalatedTo'
+         WHERE h.task_id = ANY(${ids}::uuid[]) AND h.action = ${TASK_ESCALATE_ACTION}
+         ORDER BY h.task_id, h.at DESC, h.id DESC`,
     ]);
+    const escalations = new Map(
+      esc.map((e) => [
+        e.task_id,
+        { ...escalationOf(e.data), escalatedToName: e.name, at: new Date(e.at).toISOString() },
+      ]),
+    );
     const un = new Map(users.map((u) => [u.id, u.name]));
     const cm = new Map(cats.map((c) => [c.code, c.metadata]));
     const lc = new Map(last.map((l) => [l.task_id, l.comment]));
@@ -729,6 +751,7 @@ export class TasksService implements OnModuleInit {
         attachmentFileIds: uniq(fs.map((f) => f.id)),
         progressNote: t.progressNote,
         lastComment: lc.get(t.id) ?? null,
+        escalation: escalations.get(t.id) ?? null,
         customData: obj(t.customData),
         closedAt: iso(t.closedAt),
         version: t.version,
@@ -1240,4 +1263,13 @@ export class TasksService implements OnModuleInit {
       });
     }
   }
+}
+
+/** §11.13: escalation facts of a history row (`data: { escalatedTo, level }` on action escalate). */
+function escalationOf(data: unknown): { escalatedTo: string | null; level: number | null } {
+  const d = (data && typeof data === 'object' ? data : {}) as { escalatedTo?: unknown; level?: unknown };
+  return {
+    escalatedTo: typeof d.escalatedTo === 'string' ? d.escalatedTo : null,
+    level: typeof d.level === 'number' ? d.level : null,
+  };
 }
