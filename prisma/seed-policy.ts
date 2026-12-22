@@ -622,6 +622,19 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     label: 'New tasks are due by default at (next day)',
     orgOnly: true,
   },
+  // A2.6 future flags (Phase 9 audit P9-B6): data only, off; nothing reads them yet (GAPS "Future flags")
+  { path: 'attendance.faceMatch', kind: 'bool', default: false, label: 'Selfie face match (future)', orgOnly: true },
+  { path: 'tracking.routePlayback', kind: 'bool', default: false, label: 'Route playback (future)', orgOnly: true },
+  {
+    path: 'tasks.autoEscalate',
+    kind: 'bool',
+    default: false,
+    label: 'Automatic task escalation (future)',
+    orgOnly: true,
+  },
+  { path: 'tasks.recurring', kind: 'bool', default: false, label: 'Recurring tasks (future)', orgOnly: true },
+  { path: 'tasks.subTasks', kind: 'bool', default: false, label: 'Sub-tasks (future)', orgOnly: true },
+  { path: 'notification.digest', kind: 'bool', default: false, label: 'Notification digest (future)', orgOnly: true },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {
