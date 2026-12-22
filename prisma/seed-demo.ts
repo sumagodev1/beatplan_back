@@ -23,6 +23,7 @@ import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { seedDemoField } from './seed-demo-field.js';
+import { seedDemoEntities, seedDemoTeamDay } from './seed-demo-phase10.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
@@ -936,7 +937,8 @@ export async function seedAppVersions(prisma: PrismaClient) {
   ];
   for (const r of rows) {
     const data = {
-      latestBuild: 1,
+      // Phase 10 (N.16): build 2 is the Phase 10 app (beatplan_mobileapp/version.json); build 1 stays supported
+      latestBuild: 2,
       minimumSupportedBuild: 1,
       blockedBuilds: [],
       latestVersionName: '1.0.0',
@@ -949,6 +951,11 @@ export async function seedAppVersions(prisma: PrismaClient) {
       where: { platform: r.platform },
       create: { platform: r.platform, ...data },
       update: {},
+    });
+    // existing databases: raise the latest build to 2 once (a Super Admin value of 2 or more is kept)
+    await prisma.appVersion.updateMany({
+      where: { platform: r.platform, latestBuild: { lt: 2 } },
+      data: { latestBuild: 2, updatedAt: new Date() },
     });
   }
 }
@@ -1034,9 +1041,8 @@ export async function seedDemo(prisma: PrismaClient) {
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
     hierarchy: 'demo',
-    // Simulator H3: the phone has no camera until Phase 10 — a missing visit photo is FLAGGED (EVIDENCE_MISSING),
-    // not refused, so field users are not dead-ended. Revert to the default (BLOCK) when Phase 10 ships the camera.
-    visitPolicy: { evidenceMissingAction: 'FLAG' },
+    // Phase 10 (N.16): the phone has a camera now — visit evidence is back to the platform default (BLOCK); the
+    // Phase 9 simulator FLAG override is gone (policyDefaults are rewritten on every seed run).
   });
   await seedDemoRoles(prisma, demo.tenantId);
   // DEMO only: databases seeded before NSK-B3 moved to Rahul's team (beats are create-only) — 2026-12-17
@@ -1052,5 +1058,10 @@ export async function seedDemo(prisma: PrismaClient) {
   const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
   // Phase 9: Rahul's field day — attendance + GPS trail, visits with evidence, tasks, a claim two levels up, leave
   const field = await seedDemoField(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field };
+  // Phase 10 (N.16): Asset + offline shelf-check entities, the manager's team in today's field day
+  const k10 = (s: string) => seedUuid(`${DEMO.orgCode}:${s}`);
+  const ctx10 = { ...demo, password: DEMO.password };
+  const entities = await seedDemoEntities(prisma, ctx10, k10);
+  const team = await seedDemoTeamDay(prisma, ctx10, k10);
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field, phase10: { ...entities, ...team } };
 }
