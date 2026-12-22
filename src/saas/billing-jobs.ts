@@ -118,6 +118,18 @@ export class RenewalReminderJob implements ScheduledJob {
             const to = tenant.contactEmail ?? admin?.email ?? null;
             const created = (await tx.renewalReminder.create({ data: row(d.send, to ? 'SENDING' : 'FAILED', to) })) as
               { id?: string } | number;
+            // I.8 SUBSCRIPTION_EXPIRING (P9-B2): every Org Admin also gets it through the notification pipeline
+            // (in-app + push, delivery log). E-mail stays on this job's billing-contact path (one e-mail per reminder).
+            await tx.$executeRaw`
+              INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+              VALUES (gen_random_uuid(), ${tenant.id}::uuid, 'subscription', ${sub.id}, 'notification.requested',
+                      ${JSON.stringify({
+                        templateKey: 'subscription.expiring',
+                        recipients: { audience: 'ADMINS' },
+                        channels: ['IN_APP', 'PUSH'],
+                        dedupeKey: `${sub.id}:${end}:${d.send}`,
+                        data: { daysLeft: Math.max(0, daysBetween(today, end)), periodEnd: end },
+                      })}::jsonb)`;
             return {
               skipped: d.skip.length,
               send: { daysBefore: d.send, to, id: typeof created === 'object' ? created.id : undefined },

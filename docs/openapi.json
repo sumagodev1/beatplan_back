@@ -49344,6 +49344,93 @@
           "visitRadiusMeters"
         ]
       },
+      "VisitPurposeRule": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "photoMin": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "signatureRequired": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "formRequired": {
+            "type": "boolean"
+          },
+          "formKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "outcomeRequired": {
+            "type": "boolean"
+          },
+          "minDurationMin": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "code",
+          "photoMin",
+          "signatureRequired",
+          "formRequired",
+          "formKey",
+          "outcomeRequired",
+          "minDurationMin"
+        ]
+      },
+      "BootstrapVisitRules": {
+        "type": "object",
+        "properties": {
+          "minDurationMin": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "shortDurationAction": {
+            "type": "string",
+            "enum": [
+              "BLOCK",
+              "FLAG"
+            ]
+          },
+          "photoRequired": {
+            "type": "boolean"
+          },
+          "signatureRequired": {
+            "type": "boolean"
+          },
+          "evidenceMissingAction": {
+            "type": "string",
+            "enum": [
+              "BLOCK",
+              "FLAG"
+            ]
+          },
+          "purposes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisitPurposeRule"
+            }
+          }
+        },
+        "required": [
+          "minDurationMin",
+          "shortDurationAction",
+          "photoRequired",
+          "signatureRequired",
+          "evidenceMissingAction",
+          "purposes"
+        ]
+      },
       "BootstrapResponse": {
         "type": "object",
         "properties": {
@@ -49575,6 +49662,13 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/TrackingConfig"
+              }
+            ]
+          },
+          "visitRules": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BootstrapVisitRules"
               }
             ]
           },
@@ -55941,7 +56035,8 @@
               "EVENT_DISABLED",
               "CHANNEL_DISABLED",
               "NO_TOKEN",
-              "NO_ADDRESS"
+              "NO_ADDRESS",
+              "SKIPPED_STALE"
             ]
           },
           "attempts": {

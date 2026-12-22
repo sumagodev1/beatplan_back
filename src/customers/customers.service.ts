@@ -957,6 +957,15 @@ export class CustomersService implements OnModuleInit {
                  'WEB', ${auth.userId}::uuid
             FROM unnest(${ids}::uuid[], ${moved.map((m) => m.version)}::int[], ${changes}::text[]) AS m(id, v, ch)`;
       }
+      // I.8 ASSIGNMENT_NEW (P9-B2): the new owner hears about the customers moved to them (one notification per call)
+      if (body.assignedUserId && body.assignedUserId !== auth.userId && changing.length)
+        await tx.$executeRaw`
+          INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+          VALUES (gen_random_uuid(), ${auth.tenantId}::uuid, 'customer', ${body.assignedUserId}, 'notification.requested',
+                  jsonb_build_object('templateKey', 'assignment.new',
+                                     'recipients', jsonb_build_array(${body.assignedUserId}::text),
+                                     'data', jsonb_build_object('kind', 'CUSTOMER', 'count', ${changing.length}::int,
+                                                                'name', ${changing.length === 1 ? (changing[0]!.name ?? '') : ''}::text)))`;
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,

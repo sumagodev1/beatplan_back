@@ -107,6 +107,9 @@ export function localizeVars(data: Record<string, unknown>, locale: string): Rec
   return out;
 }
 
+/** Fallback when the policy field is missing (same as its seeded default). */
+const STALE_AFTER_HOURS_DEFAULT = 24;
+
 @Injectable()
 export class NotificationPipeline {
   private readonly log = new Logger('NotificationPipeline');
@@ -124,7 +127,7 @@ export class NotificationPipeline {
   async deliver(
     tx: Tx,
     tenantId: string,
-    req: NotificationRequest & { sourceEventId?: string; channels?: string[] },
+    req: NotificationRequest & { sourceEventId?: string; channels?: string[]; eventAt?: Date },
     now = new Date(),
   ): Promise<Delivered> {
     const out: Delivered = { notificationIds: [], userIds: [], skipped: { dedupe: 0, disabled: 0 } };
@@ -136,6 +139,7 @@ export class NotificationPipeline {
     }
     const recipients = await this.recipients(tx, req.recipients);
     if (!recipients.length) return out;
+    const stale = !!req.eventAt && now.getTime() - req.eventAt.getTime() > (await this.staleAfterMs(tx, tenantId));
     const metas = await eventMetas(tx);
     const eventCode = req.eventCode ?? entry.event;
     const meta: EventMeta = metas.get(eventCode) ?? {
@@ -218,6 +222,12 @@ export class NotificationPipeline {
         };
         const suppressed = (reason: string) =>
           deliveryRows.push({ ...base, status: 'SUPPRESSED', suppressedReason: reason });
+        // simulator H1: a backlog drained late never floods phones / inboxes — events older than
+        // notification.staleAfterHours stay in-app only; the external delivery is logged as SKIPPED_STALE
+        if (stale && !urgent) {
+          suppressed('SKIPPED_STALE');
+          continue;
+        }
         if (!switches[ch] || !this.channels.get(ch)?.configured) {
           suppressed('CHANNEL_DISABLED');
           continue;
@@ -478,6 +488,15 @@ export class NotificationPipeline {
     const find = (rows: { channel: string; locale: string; subject: string; body: string }[], l: string) =>
       rows.find((r) => r.channel === channel && r.locale === l);
     return find(t.tenant, locale) ?? find(t.tenant, 'en') ?? find(t.platform, locale) ?? find(t.platform, 'en') ?? null;
+  }
+
+  /** Policy notification.staleAfterHours (seeded default 24): older events are not sent on external channels. */
+  private async staleAfterMs(tx: Tx, tenantId: string): Promise<number> {
+    const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
+    const n = ((t?.policyDefaults ?? {}) as { notification?: { staleAfterHours?: unknown } }).notification
+      ?.staleAfterHours;
+    const hours = typeof n === 'number' && n > 0 ? n : STALE_AFTER_HOURS_DEFAULT;
+    return hours * 3_600_000;
   }
 
   async terms(tx: Tx, locale: string): Promise<Record<string, string>> {

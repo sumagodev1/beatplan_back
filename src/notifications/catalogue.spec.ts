@@ -26,6 +26,11 @@ describe('notification catalogue (PHASE9 §2)', () => {
     expect(CATALOGUE_BY_KEY.size).toBe(NOTIFICATION_CATALOGUE.length);
   });
 
+  it('P9-B2: every notification_event code has at least one catalogue template', () => {
+    const covered = new Set(NOTIFICATION_CATALOGUE.map((c) => c.event));
+    for (const code of events) expect(covered.has(code), code).toBe(true);
+  });
+
   it('every Phase 8 producer key resolves (exceptions, planning moves, issues incl. any workflow action)', () => {
     const p8 = [
       ...['missed', 'pending', 'absence', 'present_no_visit', 'planned_move', 'escalated'].map((k) => `exception.${k}`),

@@ -92,9 +92,14 @@ export class LocalDiskStorageAdapter extends FileStorageAdapter {
   constructor(
     private readonly dir: string,
     private readonly secret: string,
-    private readonly baseUrl: string,
+    /** absolute prefix, resolved per link (request origin in development) */
+    private readonly base: () => string,
   ) {
     super();
+  }
+
+  private get baseUrl(): string {
+    return this.base();
   }
 
   private file(key: string): string {

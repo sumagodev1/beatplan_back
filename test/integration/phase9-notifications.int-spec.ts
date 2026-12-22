@@ -241,6 +241,39 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
     );
   });
 
+  it('simulator H1: a stale backlog drains safely — in-app kept, external channels SKIPPED_STALE, nothing pushed', async () => {
+    await enqueue(A.tenantId, 'notification.requested', {
+      templateKey: 'plan.published',
+      recipients: [A.userId],
+      data: { planId: randomUUID(), date: 'Old backlog' },
+    });
+    // the event happened two days ago (policy notification.staleAfterHours = 24)
+    await h.owner.$executeRaw`
+      UPDATE outbox_events SET created_at = now() - interval '48 hours'
+       WHERE tenant_id = ${A.tenantId}::uuid AND status = 'PENDING' AND payload -> 'data' ->> 'date' = 'Old backlog'`;
+    await dispatcher.drain();
+    const n = await h.owner.notification.findFirstOrThrow({
+      where: { tenantId: A.tenantId, templateKey: 'plan.published', userId: A.userId },
+      orderBy: { createdAt: 'desc' },
+    });
+    const d = await h.owner.notificationDelivery.findMany({ where: { notificationId: n.id } });
+    expect(d.length).toBeGreaterThan(0);
+    for (const x of d) expect([x.status, x.suppressedReason]).toEqual(['SUPPRESSED', 'SKIPPED_STALE']);
+    // a fresh event of the same kind is still pushed normally
+    await enqueue(A.tenantId, 'notification.requested', {
+      templateKey: 'plan.published',
+      recipients: [A.userId],
+      data: { planId: randomUUID(), date: 'Fresh' },
+    });
+    await dispatcher.drain();
+    const fresh = await h.owner.notification.findFirstOrThrow({
+      where: { tenantId: A.tenantId, templateKey: 'plan.published', userId: A.userId },
+      orderBy: { createdAt: 'desc' },
+    });
+    const fd = await h.owner.notificationDelivery.findMany({ where: { notificationId: fresh.id } });
+    expect(fd.some((x) => x.suppressedReason === 'SKIPPED_STALE')).toBe(false);
+  });
+
   it('quiet hours defer non-urgent push (in-app immediate); urgent events are not deferred', async () => {
     const ist = (d: Date) =>
       new Intl.DateTimeFormat('en-GB', {

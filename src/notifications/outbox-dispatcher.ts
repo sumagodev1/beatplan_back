@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
-import type { AppConfig } from '../config/config.schema.js';
+import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { resolveTemplateKey, scalar } from './catalogue.js';
@@ -15,6 +15,8 @@ export type OutboxRow = {
   eventType: string;
   payload: Record<string, unknown>;
   attempts: number;
+  /** when the event happened (stale backlog guard) */
+  createdAt?: Date;
 };
 
 /** Outbox event types this worker consumes (everything else stays PENDING for its own consumer, e.g. webhooks). */
@@ -67,7 +69,8 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
   ) {}
 
   onApplicationBootstrap(): void {
-    if (!this.config.JOBS_ENABLED) return;
+    if (!jobsEnabled(this.config)) return;
+    this.log.log('outbox dispatcher started');
     this.timer = setInterval(() => {
       if (this.running) return;
       this.running = this.drain()
@@ -138,7 +141,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         async (tx) => {
           const [row] = await tx.$queryRaw<OutboxRow[]>`
             SELECT id::text, tenant_id::text AS "tenantId", aggregate_type AS "aggregateType", aggregate_id AS "aggregateId",
-                   event_type AS "eventType", payload, attempts
+                   event_type AS "eventType", payload, attempts, created_at AS "createdAt"
               FROM outbox_events WHERE id = ${id}::uuid AND status IN ('PENDING', 'FAILED') FOR UPDATE SKIP LOCKED`;
           if (!row) return 'skip' as const;
           if (row.eventType.startsWith('approval.'))
@@ -150,7 +153,12 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           const consumer = this.consumers.get(row.eventType);
           if (consumer) await consumer(tx, row);
           for (const req of await this.map(tx, row)) {
-            const d = await this.pipeline.deliver(tx, tenantId, { ...req, sourceEventId: row.id }, now);
+            const d = await this.pipeline.deliver(
+              tx,
+              tenantId,
+              { ...req, sourceEventId: row.id, eventAt: row.createdAt },
+              now,
+            );
             users = users.concat(d.userIds);
             notes = notes.concat(d.notificationIds);
           }

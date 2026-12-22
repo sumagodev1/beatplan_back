@@ -635,6 +635,18 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
   { path: 'tasks.recurring', kind: 'bool', default: false, label: 'Recurring tasks (future)', orgOnly: true },
   { path: 'tasks.subTasks', kind: 'bool', default: false, label: 'Sub-tasks (future)', orgOnly: true },
   { path: 'notification.digest', kind: 'bool', default: false, label: 'Notification digest (future)', orgOnly: true },
+  // Simulator H1 (2026-12-22): an outbox backlog drained late never floods phones — older events stay in-app only
+  {
+    path: 'notification.staleAfterHours',
+    kind: 'number',
+    default: 24,
+    label: 'Do not push notifications older than',
+    min: 1,
+    max: 168,
+    unit: 'h',
+    integer: true,
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

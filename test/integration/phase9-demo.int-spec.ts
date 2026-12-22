@@ -70,5 +70,8 @@ describeDb('Phase 9 DEMO seed — field day', () => {
     // a second seed adds nothing
     await seedDemo(h.owner);
     expect(await counts()).toEqual(first);
+    // simulator H3: no camera until Phase 10 → DEMO flags a missing visit photo instead of refusing Complete
+    const fresh = await h.owner.tenant.findUniqueOrThrow({ where: { id: t.id } });
+    expect((fresh.policyDefaults as { visit?: unknown }).visit).toEqual({ evidenceMissingAction: 'FLAG' });
   });
 });

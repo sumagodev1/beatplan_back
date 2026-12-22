@@ -5366,6 +5366,22 @@
       "labels": {
         "en": "Notification digest (future)"
       }
+    },
+    {
+      "path": "notification.staleAfterHours",
+      "section": "notification",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 168,
+      "integer": true,
+      "unit": "h",
+      "default": 24,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Do not push notifications older than"
+      }
     }
   ],
   "roleTemplates": [

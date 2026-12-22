@@ -171,6 +171,23 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     const short = await act(v1, 'complete', { outcome: 'ORDER', photoFileIds: [randomUUID()] });
     expect(short).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
     expect(JSON.stringify(short.error!.details)).toContain('MIN_DURATION');
+    // simulator M1: the phone shows "at least N minutes (you have M)"
+    expect(short.error!.details).toMatchObject({
+      issues: [{ code: 'MIN_DURATION', params: { minMinutes: expect.any(Number), actualMinutes: 0 } }],
+    });
+    // simulator H3: bootstrap carries the same requirements so the phone warns before Complete
+    const boot = await h.http().get(`${api}/mobile/bootstrap`).set(field.headers).expect(200);
+    const rules = boot.body.data.visitRules as {
+      minDurationMin: number;
+      evidenceMissingAction: string;
+      photoRequired: boolean;
+      purposes: { code: string; photoMin: number | null }[];
+    };
+    expect(rules).toMatchObject({ evidenceMissingAction: 'BLOCK', photoRequired: true, shortDurationAction: 'BLOCK' });
+    expect(
+      (short.error!.details as { issues: { params: { minMinutes: number } }[] }).issues[0]!.params.minMinutes,
+    ).toBe(rules.minDurationMin);
+    expect(rules.purposes.length).toBeGreaterThan(0);
     // nothing of the rejected op stays (savepoint): the referenced photo id was rolled back
     expect(await h.owner.fileMetadata.count({ where: { parentType: 'visit', parentId: v1 } })).toBe(0);
 

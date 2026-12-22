@@ -2,6 +2,8 @@ import { Injectable, Optional } from '@nestjs/common';
 import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
 import type { BootstrapResponse } from '../contracts/bootstrap.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -95,6 +97,7 @@ export class BootstrapService {
           ...(task ? { task: task.definition } : {}),
           ...(claim ? { expense_claim: claim.definition } : {}),
         },
+        visitRules: await this.visitRules(tx, effective),
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
         ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
@@ -106,6 +109,28 @@ export class BootstrapService {
             : null,
       };
     });
+  }
+
+  /** Simulator H3: Complete requirements (policy + active visit purposes), same rules as visit execution. */
+  private async visitRules(
+    tx: Tx,
+    effective: Record<string, unknown>,
+  ): Promise<NonNullable<BootstrapResponse['visitRules']>> {
+    const pol = visitPolicyOf(effective);
+    const rows = await tx.$queryRaw<{ code: string; metadata: unknown }[]>`
+      SELECT mv.code, mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'visit_purpose' AND mv.active ORDER BY mv.sort_order, mv.code`;
+    return {
+      minDurationMin: pol.minDurationMin,
+      shortDurationAction: pol.shortDurationAction,
+      photoRequired: pol.photoRequired,
+      signatureRequired: pol.signatureRequired,
+      evidenceMissingAction: pol.evidenceMissingAction,
+      purposes: rows.map((r) => ({
+        code: r.code,
+        ...purposeRuleOf(r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {}),
+      })),
+    };
   }
 }
 

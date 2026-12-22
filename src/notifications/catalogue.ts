@@ -56,6 +56,7 @@ const exLink = { route: 'exceptions', params: { id: 'exceptionId' } };
 const issueLink = { route: 'issues', params: { id: 'issueId' } };
 const apLink = { route: 'approvals', params: { id: 'requestId' } };
 const taskLink = { route: 'tasks', params: { id: 'taskId' } };
+const planLink = { route: 'plans', params: { id: 'planId' } };
 const expLink = { route: 'expenses', params: { id: 'claimId' } };
 const leaveLink = { route: 'leave', params: { id: 'leaveRequestId' } };
 const attLink = { route: 'attendance', params: { date: 'date' } };
@@ -683,6 +684,99 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     L('Maintenance', 'रखरखाव', 'देखभाल'),
     L('{{message}}', '{{message}}', '{{message}}'),
     { urgent: true, hint: 'everyone in the organization' },
+  ),
+  // ── Phase 9 audit P9-B2: I.8 events without a template before ──
+  e(
+    'plan.published',
+    'PLAN_NEW',
+    ['date'],
+    ['date'],
+    L('New plan', 'नया प्लान', 'नवीन प्लॅन'),
+    L('Your plan from {{date}} is ready', '{{date}} से आपका प्लान तैयार है', '{{date}} पासूनचा तुमचा प्लॅन तयार आहे'),
+    { link: planLink, hint: 'plan owner (daily publish, weekly / monthly publish)' },
+  ),
+  e(
+    'plan.submitted',
+    'PLAN_SUBMITTED',
+    ['date', 'ownerName'],
+    ['date'],
+    L('Plan submitted', 'प्लान जमा', 'प्लॅन सादर'),
+    L(
+      '{{ownerName}} submitted the plan from {{date}}',
+      '{{ownerName}} ने {{date}} से प्लान जमा किया',
+      '{{ownerName}} यांनी {{date}} पासूनचा प्लॅन सादर केला',
+    ),
+    { link: planLink, hint: 'workflow notify side effects (approvers get approval.requested)' },
+  ),
+  e(
+    'plan.approved',
+    'PLAN_APPROVED',
+    ['date'],
+    ['date'],
+    L('Plan approved', 'प्लान स्वीकृत', 'प्लॅन मंजूर'),
+    L('Your plan from {{date}} was approved', '{{date}} से आपका प्लान स्वीकृत हुआ', '{{date}} पासूनचा तुमचा प्लॅन मंजूर झाला'),
+    { link: planLink, hint: 'plan owner when someone else submitted it' },
+  ),
+  e(
+    'plan.rejected',
+    'PLAN_REJECTED',
+    ['date'],
+    ['date'],
+    L('Plan rejected', 'प्लान अस्वीकृत', 'प्लॅन नामंजूर'),
+    L('Your plan from {{date}} was rejected', '{{date}} से आपका प्लान अस्वीकृत हुआ', '{{date}} पासूनचा तुमचा प्लॅन नामंजूर झाला'),
+    { link: planLink, hint: 'plan owner when someone else submitted it' },
+  ),
+  e(
+    'assignment.new',
+    'ASSIGNMENT_NEW',
+    ['kind', 'name', 'count', 'from'],
+    [],
+    L('New assignment', 'नया असाइनमेंट', 'नवीन नेमणूक'),
+    L(
+      'You have a new assignment ({{count}}): {{name}}',
+      'आपको नया असाइनमेंट मिला ({{count}}): {{name}}',
+      'तुम्हाला नवीन नेमणूक मिळाली ({{count}}): {{name}}',
+    ),
+    { hint: 'the person (beat assignment, customers reassigned to them, transfer)' },
+  ),
+  e(
+    'target.shortfall',
+    'TARGET_SHORTFALL',
+    ['metric', 'achieved', 'target'],
+    ['metric'],
+    L('Target shortfall', 'लक्ष्य में कमी', 'लक्ष्यातील तूट'),
+    L(
+      '{{metric}}: {{achieved}} of {{target}} so far',
+      '{{metric}}: अब तक {{target}} में से {{achieved}}',
+      '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}',
+    ),
+    { hint: 'no producer yet (KPI threshold job, Phase 11)' },
+  ),
+  e(
+    'subscription.expiring',
+    'SUBSCRIPTION_EXPIRING',
+    ['daysLeft', 'periodEnd'],
+    ['daysLeft'],
+    L('Subscription ending', 'सदस्यता समाप्त हो रही है', 'सदस्यता संपत आहे'),
+    L(
+      'Your subscription ends in {{daysLeft}} days ({{periodEnd}}). Contact Sumago to renew.',
+      'आपकी सदस्यता {{daysLeft}} दिनों में ({{periodEnd}}) समाप्त होगी। नवीनीकरण के लिए Sumago से संपर्क करें।',
+      'तुमची सदस्यता {{daysLeft}} दिवसांत ({{periodEnd}}) संपेल. नूतनीकरणासाठी Sumago शी संपर्क करा.',
+    ),
+    { mandatory: true, hint: 'organization admins (renewal reminders 30 / 15 / 7 / 1 days)' },
+  ),
+  e(
+    'user.role_changed',
+    'ROLE_CHANGE',
+    ['roles'],
+    [],
+    L('Your access changed', 'आपकी पहुँच बदली', 'तुमचा प्रवेश बदलला'),
+    L(
+      'Your roles are now: {{roles}}. Sign in again if something is missing.',
+      'आपकी भूमिकाएँ अब: {{roles}}। कुछ न दिखे तो फिर से साइन इन करें।',
+      'तुमच्या भूमिका आता: {{roles}}. काही दिसत नसल्यास पुन्हा साइन इन करा.',
+    ),
+    { hint: 'the person whose roles changed' },
   ),
   e(
     'notification.test',

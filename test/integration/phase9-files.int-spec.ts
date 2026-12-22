@@ -35,10 +35,16 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
       .post(`${api}/files/presign-upload`)
       .set({ ...s.headers, 'Idempotency-Key': key })
       .send(body);
+  /** Links are absolute (simulator H2): the test server answers on the path. */
+  const local = (url: string) => {
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/files\/blob\//);
+    const u = new URL(url);
+    return u.pathname + u.search;
+  };
   const put = (t: Ticket, body: Buffer) =>
     h
       .http()
-      .put(t.url)
+      .put(local(t.url))
       .set('Content-Type', t.headers['Content-Type'] ?? 'application/octet-stream')
       .send(body);
   const complete = (s: Session | WebSession, id: string, sha: string) =>
@@ -94,7 +100,7 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     expect(Date.parse(dl.body.data.expiresAt) - Date.now()).toBeLessThanOrEqual(5 * 60_000 + 1000);
     const bytes = await h
       .http()
-      .get(dl.body.data.url)
+      .get(local(dl.body.data.url as string))
       .buffer(true)
       .parse((res, cb) => {
         const c: Buffer[] = [];

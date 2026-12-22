@@ -12,6 +12,8 @@ export const SUPPRESSED_REASONS = [
   'CHANNEL_DISABLED',
   'NO_TOKEN',
   'NO_ADDRESS',
+  /** simulator H1: the event was older than policy notification.staleAfterHours when drained (in-app only) */
+  'SKIPPED_STALE',
 ] as const;
 const Uuid = z.uuid();
 

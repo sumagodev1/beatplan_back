@@ -352,6 +352,7 @@ describe('billing.subscription-expiry decisions', () => {
 // ── Renewal reminder job ──
 function reminderJob(subs: TenantSubscription[], tenants: Tenant[], handled: number[] = []) {
   const created: Record<string, unknown>[] = [];
+  const outbox: unknown[][] = [];
   const sent: { subject: string; to: string; data?: Record<string, unknown> }[] = [];
   const tx = {
     renewalReminder: {
@@ -361,6 +362,11 @@ function reminderJob(subs: TenantSubscription[], tenants: Tenant[], handled: num
       update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(created[created.length - 1]!, data),
     },
     user: { findFirst: async () => ({ email: 'admin@acme.test' }) },
+    // P9-B2: the reminder is also queued for the notification pipeline (Org Admins, in-app + push)
+    $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (strings.join('?').includes('outbox_events')) outbox.push(values);
+      return 1;
+    },
   };
   const prisma = {
     withPlatform: async (fn: (tx: unknown) => unknown) => fn({ tenantSubscription: { findMany: async () => subs } }),
@@ -369,7 +375,13 @@ function reminderJob(subs: TenantSubscription[], tenants: Tenant[], handled: num
   };
   const subscriptions = { billingPolicy: async () => ({ renewalReminderDays: [30, 15, 7, 1], graceDays: 0 }) };
   const notifier = { send: vi.fn(async (m: { subject: string; to: string }) => void sent.push(m)) };
-  return { job: new RenewalReminderJob(prisma as never, subscriptions as never, notifier), created, sent, notifier };
+  return {
+    job: new RenewalReminderJob(prisma as never, subscriptions as never, notifier),
+    created,
+    sent,
+    notifier,
+    outbox,
+  };
 }
 
 describe('billing.renewal-reminders job', () => {
@@ -378,9 +390,17 @@ describe('billing.renewal-reminders job', () => {
   it('the 09:00 IST scheduled run on D-30 sends the 30-day reminder to the organization contact', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2027-01-01T03:30:00.000Z')); // 09:00 IST, D-30 of 31 Jan
-    const { job, created, sent } = reminderJob([sub()], [tenant()]);
+    const { job, created, sent, outbox } = reminderJob([sub()], [tenant()]);
     const r = await job.run({ asOf: '2027-01-01', asOfFixed: false, trigger: 'SCHEDULE' });
     expect(r).toMatchObject({ sent: 1, skipped: 0, failed: 0 });
+    // P9-B2: one pipeline request to the Org Admins, in-app + push, deduplicated per reminder
+    expect(outbox).toHaveLength(1);
+    expect(JSON.parse(outbox[0]!.at(-1) as string)).toMatchObject({
+      templateKey: 'subscription.expiring',
+      recipients: { audience: 'ADMINS' },
+      channels: ['IN_APP', 'PUSH'],
+      data: { daysLeft: 30, periodEnd: '2027-01-31' },
+    });
     expect(created[0]).toMatchObject({ daysBefore: 30, status: 'SENT', recipient: 'billing@acme.test' });
     expect(sent[0]).toMatchObject({ to: 'billing@acme.test', data: { daysBefore: 30, periodEnd: '2027-01-31' } });
     expect(sent[0]!.subject).toContain('30 days');

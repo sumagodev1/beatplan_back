@@ -1,7 +1,8 @@
 import { Global, Module, type OnModuleInit } from '@nestjs/common';
 import path from 'node:path';
 import { APP_CONFIG } from '../config/config.module.js';
-import type { AppConfig } from '../config/config.schema.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { type AppConfig, filesPublicBase } from '../config/config.schema.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { FieldMaintenanceJob, FilesMaintenanceJob } from '../jobs/field-jobs.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -51,10 +52,8 @@ export async function orphanDays(tx: Tx, tenantId: string): Promise<number> {
               accessKey: c.S3_ACCESS_KEY!,
               secretKey: c.S3_SECRET_KEY!,
             })
-          : new LocalDiskStorageAdapter(
-              path.resolve(c.STORAGE_LOCAL_DIR),
-              fileSecret(c),
-              c.FILES_PUBLIC_BASE_URL.replace(/\/$/, ''),
+          : new LocalDiskStorageAdapter(path.resolve(c.STORAGE_LOCAL_DIR), fileSecret(c), () =>
+              filesPublicBase(c, RequestContext.get()?.origin),
             ),
     },
     // Mock scanner only (CLAUDE.md rule 5): a real scanner is a GAPS row (Phase 14).

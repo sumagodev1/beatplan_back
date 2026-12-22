@@ -416,7 +416,14 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       if (durationMin !== null && durationMin < minDur) {
         if (pol.shortDurationAction === 'BLOCK')
           throw reject('VALIDATION_FAILED', `A visit lasts at least ${minDur} minutes`, {
-            issues: [{ path: 'payload', code: 'MIN_DURATION', params: { minutes: durationMin, required: minDur } }],
+            issues: [
+              {
+                path: 'payload',
+                code: 'MIN_DURATION',
+                // minMinutes / actualMinutes (simulator M1); minutes / required kept for older app builds
+                params: { minMinutes: minDur, actualMinutes: durationMin, minutes: durationMin, required: minDur },
+              },
+            ],
           });
         flags.add('SHORT_DURATION');
       }

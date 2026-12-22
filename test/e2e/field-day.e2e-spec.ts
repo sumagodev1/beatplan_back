@@ -158,7 +158,7 @@ describeDb('E2E: a field day (Phase 9)', () => {
     ).body.data as { fileId: string; url: string; headers: Record<string, string> };
     await h
       .http()
-      .put(ticket.url)
+      .put(new URL(ticket.url).pathname) // absolute link (simulator H2)
       .set('Content-Type', ticket.headers['Content-Type'] ?? 'image/jpeg')
       .send(photo)
       .expect(200);

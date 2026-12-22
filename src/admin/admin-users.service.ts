@@ -438,6 +438,19 @@ export class AdminUsersService {
         eventType: 'user.roles_changed',
         payload: { userId: user.id, roleKeys: after.roleKeys, revokedSessions },
       });
+      // I.8 ROLE_CHANGE (P9-B2): the person hears that their access changed
+      if (user.id !== auth.userId)
+        await this.outbox.enqueue(tx, {
+          tenantId: auth.tenantId,
+          aggregateType: 'user',
+          aggregateId: user.id,
+          eventType: 'notification.requested',
+          payload: {
+            templateKey: 'user.role_changed',
+            recipients: [user.id],
+            data: { roles: after.roleKeys.join(', ') },
+          },
+        });
       return { ...after, revokedSessions };
     });
   }

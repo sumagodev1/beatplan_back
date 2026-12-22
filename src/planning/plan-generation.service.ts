@@ -863,6 +863,15 @@ export class PlanGenerationService implements OnModuleInit {
              jsonb_build_object('planId', p.id, 'kind', p.kind, 'status', p.status, 'version', p.version,
                                 'ownerUserId', p.owner_user_id, 'periodId', p.period_id, 'date', ${day}::text)
         FROM plans p WHERE p.id = ANY(${ids}::uuid[])`;
+    // I.8 PLAN_NEW (P9-B2): each owner hears that their day plan is live (not when they published it themself)
+    await tx.$executeRaw`
+      INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+      SELECT gen_random_uuid(), p.tenant_id, 'plan', p.id::text, 'notification.requested',
+             jsonb_build_object('templateKey', 'plan.published', 'recipients', jsonb_build_array(p.owner_user_id),
+                                'data', jsonb_build_object('planId', p.id, 'date', ${day}::text))
+        FROM plans p
+       WHERE p.id = ANY(${ids}::uuid[]) AND p.owner_user_id IS NOT NULL
+         AND p.owner_user_id IS DISTINCT FROM ${actorId}::uuid`;
     await this.audit.record(tx, {
       tenantId,
       actorUserId: actorId,

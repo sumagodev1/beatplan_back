@@ -123,6 +123,36 @@ export const TenantPolicies = z
   .meta({ id: 'TenantPolicies' });
 export type TenantPolicies = z.infer<typeof TenantPolicies>;
 
+/**
+ * Simulator H3: what Complete will ask for, so the phone can warn BEFORE the user taps it (the server stays the judge).
+ * Organization / role / employee policy `visit.*`, then per purpose (visit_purpose master metadata overrides).
+ */
+export const VisitPurposeRule = z
+  .object({
+    code: z.string(),
+    /** photos needed (null = policy: visit.photoRequired → 1) */
+    photoMin: z.number().int().nullable(),
+    signatureRequired: z.boolean().nullable(),
+    formRequired: z.boolean(),
+    formKey: z.string().nullable(),
+    outcomeRequired: z.boolean(),
+    /** null = policy visit.minDurationMin */
+    minDurationMin: z.number().int().nullable(),
+  })
+  .meta({ id: 'VisitPurposeRule' });
+export const BootstrapVisitRules = z
+  .object({
+    minDurationMin: z.number().int(),
+    /** BLOCK = Complete refused under the minimum (VALIDATION_FAILED MIN_DURATION); FLAG = SHORT_DURATION flag */
+    shortDurationAction: z.enum(['BLOCK', 'FLAG']),
+    photoRequired: z.boolean(),
+    signatureRequired: z.boolean(),
+    /** photo / signature misses: BLOCK = EVIDENCE_REQUIRED, FLAG = completed with EVIDENCE_MISSING */
+    evidenceMissingAction: z.enum(['BLOCK', 'FLAG']),
+    purposes: z.array(VisitPurposeRule),
+  })
+  .meta({ id: 'BootstrapVisitRules' });
+
 export const BootstrapResponse = z
   .object({
     user: z.object({ id: z.uuid(), name: z.string(), mobile: z.string(), employeeCode: z.string() }),
@@ -180,6 +210,8 @@ export const BootstrapResponse = z
     calendar: BootstrapCalendar.nullable(),
     /** Phase 9 §5.1: GET /mobile/tracking/config at bootstrap time; null = module gps_tracking off or no mobile.tracking gate */
     tracking: TrackingConfig.nullable().optional(),
+    /** Simulator H3: visit completion requirements (evidence + minimum duration); optional for older clients */
+    visitRules: BootstrapVisitRules.optional(),
     /** Phase 9 (§10.1): whether the user leads anyone (reports-to chain); optional for older clients */
     team: BootstrapTeam.optional(),
   })
