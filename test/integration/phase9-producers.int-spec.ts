@@ -65,6 +65,38 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
   });
   afterAll(async () => h?.close());
 
+  it("PLAN_SUBMITTED: no approval rule + approval required → the owner's manager hears (not the submitter)", async () => {
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = t.policyDefaults as Record<string, unknown>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { ...pd, beat: { approvalRequired: true } } as never },
+    });
+    const week = addDays(A.today, 14);
+    const p = (
+      await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'WEEK',
+          date: week,
+          ownerUserId: A.userId,
+          items: [{ itemType: 'VISIT', customerId: A.customerIds[0], date: week }],
+        },
+        admin,
+      ).expect(200)
+    ).body.data as { id: string; version: number; status?: string };
+    const sub = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }, admin);
+    await h.owner.tenant.update({ where: { id: A.tenantId }, data: { policyDefaults: pd as never } });
+    expect(sub.status, JSON.stringify(sub.body)).toBe(200);
+    await drain();
+    const n = await notes(mgrId, 'plan.submitted');
+    expect(n).toHaveLength(1);
+    expect(n[0]!.body).toMatch(/submitted the plan from \d{2}\/\d{2}\/\d{4}$/);
+    expect(n[0]!.body).not.toMatch(/^ /);
+    expect(await notes(adminId, 'plan.submitted')).toHaveLength(0);
+  });
+
   it('PLAN_NEW: the daily publish tells each owner (not the publisher)', async () => {
     if (isSunday(A.today)) return; // no planned work on the weekly off
     // a weekly plan for the field user, submitted by the manager (approval rules off → approved on submit)

@@ -113,7 +113,7 @@ export class PlanStore {
   constructor(
     readonly scope: ScopeService,
     private readonly audit: AuditService,
-    private readonly outbox: OutboxService,
+    readonly outbox: OutboxService,
     private readonly orgSetup: OrgSetupService,
     private readonly policy: PolicyService,
     private readonly catalogue: PermissionCatalogueService,

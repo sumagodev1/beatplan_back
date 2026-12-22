@@ -1190,7 +1190,34 @@ export class PlansService implements OnModuleInit {
     }
     const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
     if (!pol.approvalRequired) return this.transitionIn(tx, c, null, plan, 'approve', 'AUTO_APPROVED');
+    // no approval rule but approval required: the plan waits for the owner's manager (I.8 PLAN_SUBMITTED) — with a
+    // rule the approval engine already tells the approvers (approval.requested)
+    await this.notifySubmitted(tx, c, plan);
     return plan;
+  }
+
+  /** `plan.submitted` → the owner's reporting manager (active, not the submitter). */
+  private async notifySubmitted(tx: Tx, c: PlanCtx, plan: PlanWithPeriod): Promise<void> {
+    if (!plan.ownerUserId) return;
+    const owner = await tx.user.findUnique({
+      where: { id: plan.ownerUserId },
+      select: { name: true, reportsToUserId: true },
+    });
+    const mgr = owner?.reportsToUserId
+      ? await tx.user.findFirst({ where: { id: owner.reportsToUserId, status: 'ACTIVE' }, select: { id: true } })
+      : null;
+    if (!mgr || mgr.id === c.actorId) return;
+    await this.store.outbox.enqueue(tx, {
+      tenantId: c.tenantId,
+      aggregateType: 'plan',
+      aggregateId: plan.id,
+      eventType: 'notification.requested',
+      payload: {
+        templateKey: 'plan.submitted',
+        recipients: [mgr.id],
+        data: { planId: plan.id, date: dateToDay(plan.period.startDate), ownerName: owner?.name ?? '' },
+      },
+    });
   }
 
   /** The plan as the approval engine sees a record (rule conditions read kind / counts / owner). */

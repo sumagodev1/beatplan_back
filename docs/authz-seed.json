@@ -3918,6 +3918,7 @@
       "default": "PERIODIC",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking mode"
       }
@@ -3934,6 +3935,7 @@
       "default": 15,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Periodic interval"
       }
@@ -3950,6 +3952,7 @@
       "default": 60,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Live interval"
       }
@@ -3966,6 +3969,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Track only inside work window"
       }
@@ -3985,6 +3989,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Mock location detected"
       }
@@ -4001,6 +4006,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Selfie at check-in"
       }
@@ -4017,6 +4023,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence check"
       }
@@ -4036,6 +4043,7 @@
       "default": "FIRST_CUSTOMER",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence anchor"
       }
@@ -4052,6 +4060,7 @@
       "default": 300,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence radius"
       }
@@ -4068,6 +4077,7 @@
       "default": false,
       "legacyKey": "allowOfflineAttendance",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Offline attendance"
       }
@@ -4084,6 +4094,7 @@
       "default": "22:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Auto check-out at"
       }
@@ -4100,6 +4111,7 @@
       "default": 15,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Late grace"
       }
@@ -4116,6 +4128,7 @@
       "default": 4,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Half-day below"
       }
@@ -4132,6 +4145,7 @@
       "default": 8,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Full day from"
       }
@@ -4148,6 +4162,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Correction window"
       }
@@ -4164,6 +4179,7 @@
       "default": 200,
       "legacyKey": "visitRadiusMeters",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Check-in radius"
       }
@@ -4183,6 +4199,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Out of radius"
       }
@@ -4199,6 +4216,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow unplanned visits"
       }
@@ -4215,6 +4233,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Unplanned visits need approval"
       }
@@ -4231,6 +4250,7 @@
       "default": 5,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Minimum duration"
       }
@@ -4247,6 +4267,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Photo required"
       }
@@ -4263,6 +4284,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Customer signature required"
       }
@@ -4279,6 +4301,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": true,
       "labels": {
         "en": "Customer OTP confirmation (future)"
       }
@@ -4295,6 +4318,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Plans need approval"
       }
@@ -4311,6 +4335,7 @@
       "default": "18:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Lock time"
       }
@@ -4327,6 +4352,7 @@
       "default": 1,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Lock days before start"
       }
@@ -4343,6 +4369,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow ad-hoc stops"
       }
@@ -4359,6 +4386,7 @@
       "default": 12,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Max stops per day"
       }
@@ -4375,6 +4403,7 @@
       "default": 1,
       "legacyKey": "device.maxPerUser",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Devices per user"
       }
@@ -4391,6 +4420,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Device binding"
       }
@@ -4407,6 +4437,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Biometric unlock"
       }
@@ -4423,6 +4454,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Mobile onboarding needs verification"
       }
@@ -4439,6 +4471,7 @@
       "default": 200,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Duplicate check radius"
       }
@@ -4455,6 +4488,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Fuzzy name matching"
       }
@@ -4471,6 +4505,7 @@
       "default": "21:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Quiet hours from"
       }
@@ -4487,6 +4522,7 @@
       "default": "07:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Quiet hours to"
       }
@@ -4503,6 +4539,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Daily digest email"
       }
@@ -4524,6 +4561,7 @@
       "default": "WORK_DAYS",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking days"
       }
@@ -4540,6 +4578,7 @@
       "default": "09:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking from"
       }
@@ -4556,6 +4595,7 @@
       "default": "19:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking to"
       }
@@ -4572,6 +4612,7 @@
       "default": 50,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Accuracy threshold (points less accurate are flagged)"
       }
@@ -4588,6 +4629,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Allow role policy overrides"
       }
@@ -4604,6 +4646,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Allow employee policy overrides"
       }
@@ -4620,6 +4663,7 @@
       "default": 0.8,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Duplicate name similarity"
       }
@@ -4636,6 +4680,7 @@
       "default": 100,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Weak GPS accuracy warning above"
       }
@@ -4652,6 +4697,7 @@
       "default": 5,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Contacts per customer"
       }
@@ -4668,6 +4714,7 @@
       "default": 20,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Planned visits per day (capacity)"
       }
@@ -4684,6 +4731,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow two visits to one customer a day"
       }
@@ -4700,6 +4748,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Re-approval after an approved plan changes"
       }
@@ -4716,6 +4765,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Employees may create their own weekly plan"
       }
@@ -4732,6 +4782,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Field users may propose plan changes"
       }
@@ -4748,6 +4799,7 @@
       "default": 3,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Escalate after this many carry-forwards"
       }
@@ -4764,6 +4816,7 @@
       "default": "14:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Present but no visit — check at"
       }
@@ -4780,6 +4833,7 @@
       "default": "23:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Close the week at (last day)"
       }
@@ -4796,6 +4850,7 @@
       "default": 24,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Issue reply due within"
       }
@@ -4812,6 +4867,7 @@
       "default": 35,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Phone keeps plans that ended up to this many days ago"
       }
@@ -4828,6 +4884,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Flag still-planned visits as pending for this many past days"
       }
@@ -4844,6 +4901,7 @@
       "default": 35,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Close ended weeks up to this many days late"
       }
@@ -4860,6 +4918,7 @@
       "default": 31,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Longest absence that can be marked at once"
       }
@@ -4876,6 +4935,7 @@
       "default": 3,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Teammates suggested per affected visit"
       }
@@ -4895,6 +4955,7 @@
       "default": "WARN",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Monthly commitments above the target"
       }
@@ -4911,6 +4972,7 @@
       "default": 72,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Evidence not uploaded after this many hours is marked missing"
       }
@@ -4930,6 +4992,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Check-in outside the geofence"
       }
@@ -4946,6 +5009,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Track breaks"
       }
@@ -4962,6 +5026,7 @@
       "default": 10,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Phone clock difference tolerated"
       }
@@ -4981,6 +5046,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Check-in without the required selfie"
       }
@@ -4997,6 +5063,7 @@
       "default": "11:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "No check-in by this time starts absence replanning (empty = off)"
       }
@@ -5013,6 +5080,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow leave beyond the balance"
       }
@@ -5029,6 +5097,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Leave can be applied for past days up to"
       }
@@ -5045,6 +5114,7 @@
       "default": 1,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Leave year starts in month"
       }
@@ -5061,6 +5131,7 @@
       "default": 30,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Alert the manager when no location for"
       }
@@ -5077,6 +5148,7 @@
       "default": 150,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Ignore jumps faster than"
       }
@@ -5093,6 +5165,7 @@
       "default": 100,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Stop radius"
       }
@@ -5109,6 +5182,7 @@
       "default": 5,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Stop after staying at least"
       }
@@ -5125,6 +5199,7 @@
       "default": 90,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Keep raw location points for"
       }
@@ -5141,6 +5216,7 @@
       "default": 13,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Keep daily distance summaries for"
       }
@@ -5157,6 +5233,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Check in to attendance before a visit"
       }
@@ -5177,6 +5254,7 @@
       "default": "OUTCOME",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "A visit is productive when"
       }
@@ -5193,6 +5271,7 @@
       "default": 30,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Submit expenses within (days after the expense)"
       }
@@ -5212,6 +5291,7 @@
       "default": "BLOCK",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Missing photo / signature on completion"
       }
@@ -5231,6 +5311,7 @@
       "default": "BLOCK",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Visit shorter than the minimum duration"
       }
@@ -5247,6 +5328,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Approver may approve more than the claimed amount"
       }
@@ -5263,6 +5345,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Files attached to no record are removed after"
       }
@@ -5279,6 +5362,7 @@
       "default": "18:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "New tasks are due by default at (next day)"
       }
@@ -5295,6 +5379,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Selfie face match (future)"
       }
@@ -5311,6 +5396,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Route playback (future)"
       }
@@ -5327,6 +5413,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Automatic task escalation (future)"
       }
@@ -5343,6 +5430,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Recurring tasks (future)"
       }
@@ -5359,6 +5447,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Sub-tasks (future)"
       }
@@ -5375,6 +5464,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": true,
+      "future": true,
       "labels": {
         "en": "Notification digest (future)"
       }
@@ -5391,6 +5481,7 @@
       "default": 24,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Do not push notifications older than"
       }

@@ -466,7 +466,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{userName}} की {{customerName}} की {{term.visit}} {{date}} को छूटी',
       '{{userName}} यांची {{customerName}} येथील {{term.visit}} {{date}} रोजी चुकली',
     ),
-    { link: { route: 'visit', params: { id: 'visitId' } }, hint: 'manager' },
+    { link: { route: 'visit', params: { id: 'visitId' } }, hint: 'manager (VISIT_MISSED is sent as exception.missed)' },
   ),
   e(
     'visit.unplanned_pending',
@@ -719,7 +719,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{ownerName}} ने {{date}} से प्लान जमा किया',
       '{{ownerName}} यांनी {{date}} पासूनचा प्लॅन सादर केला',
     ),
-    { link: planLink, hint: 'workflow notify side effects (approvers get approval.requested)' },
+    { link: planLink, hint: "owner's manager when no approval rule applies (with a rule: approval.requested)" },
   ),
   e(
     'plan.approved',
