@@ -3,6 +3,10 @@ import { z } from 'zod';
 export const SYNC_MAX_OPERATIONS = 100;
 export const SYNC_ENTITIES = [
   'customer',
+  // Phase 10 (PHASE10_CONTRACT §7.3): custom records + standalone form submissions (phone order: after customer,
+  // before visit — a visit form may look a record up)
+  'entity_record',
+  'form_submission',
   'visit',
   'attendance',
   'attendance_correction',
@@ -30,6 +34,8 @@ export const PULL_DATASETS = [
   'leave',
   'tasks',
   'expenses',
+  // Phase 10 (§7.3): own records of entities marked mobileOffline
+  'entity_records',
 ] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
@@ -96,6 +102,14 @@ export const SYNC_ERROR_REASONS = [
   'GUARD_FAILED',
   'DUPLICATE',
   'VERSION_CONFLICT',
+  // Phase 10 (§7.3): a form submission against a form / version that is no longer published (permanent)
+  'STALE_VERSION',
+  // Phase 10 (§7.3): the record waits for an approval (entity_record UPDATE / transition)
+  'PENDING_APPROVAL',
+  // Phase 10 (§7.3): the record's state no longer allows edits (permanent)
+  'RECORD_LOCKED',
+  // Phase 10 (§7.3): the transition is not possible from the record's current state / its guard fails (permanent)
+  'NOT_FROM_STATE',
 ] as const;
 export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 

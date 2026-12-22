@@ -159,6 +159,8 @@ export class EntityStudioService {
       ...(input.editPolicy ? { editPolicy: input.editPolicy } : {}),
       ...(input.autoNumber ? { autoNumber: input.autoNumber } : {}),
       ...(input.locationField ? { locationField: input.locationField } : {}),
+      // Phase 10 (§7.3): kept only when on (absent = false), so older definitions publish unchanged
+      ...(input.mobileOffline ? { mobileOffline: true } : {}),
     };
     const issues = definitionIssues(d).map((i) => ({ ...i, path: `definition.${i.path}` }));
     for (const [i, r] of d.relations.entries()) {

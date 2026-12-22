@@ -1433,6 +1433,18 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     anyOf: ['task.record.execute'],
     description: 'Accept / start / submit my tasks, progress notes (sync entity task)',
   },
+  // Phase 10 (PHASE10_CONTRACT §7.3): offline custom records (`*` = any organization entity key; the sync handler
+  // and the pull check entity.<key>.<action> of the record's own entity) and standalone form submissions
+  {
+    key: 'mobile.records',
+    anyOf: ['entity.*.view', 'entity.*.create', 'entity.*.update'],
+    description: 'Custom records on the phone: pull dataset entity_records, sync entity entity_record',
+  },
+  {
+    key: 'mobile.forms',
+    anyOf: ['form.submission.create'],
+    description: 'Fill custom forms on the phone (sync entity form_submission)',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {

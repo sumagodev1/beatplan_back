@@ -1853,6 +1853,14 @@
     "mobile.task.execute": [
       "task.record.execute"
     ],
+    "mobile.records": [
+      "entity.*.view",
+      "entity.*.create",
+      "entity.*.update"
+    ],
+    "mobile.forms": [
+      "form.submission.create"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -1890,7 +1898,15 @@
     "expense_claim/CREATE": "mobile.expense.submit",
     "expense_claim/UPDATE": "mobile.expense.submit",
     "expense_claim/DELETE": "mobile.expense.submit",
-    "expense_claim/ACTION": "mobile.expense.submit"
+    "expense_claim/ACTION": "mobile.expense.submit",
+    "entity_record/CREATE": "mobile.records",
+    "entity_record/UPDATE": "mobile.records",
+    "entity_record/DELETE": "mobile.records",
+    "entity_record/ACTION": "mobile.records",
+    "form_submission/CREATE": "mobile.forms",
+    "form_submission/UPDATE": "mobile.forms",
+    "form_submission/DELETE": "mobile.forms",
+    "form_submission/ACTION": "mobile.forms"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
@@ -1900,7 +1916,8 @@
     "plans": "mobile.plans",
     "leave": "mobile.leave",
     "tasks": "mobile.tasks",
-    "expenses": "mobile.expenses"
+    "expenses": "mobile.expenses",
+    "entity_records": "mobile.records"
   },
   "surfaces": [
     {

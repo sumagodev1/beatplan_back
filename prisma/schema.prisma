@@ -2035,10 +2035,15 @@ model EntityRecord {
   createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+  /// Phase 10: commit-ordered sync cursor (trigger set_sync_xid) — pull dataset entity_records
+  syncXid                  BigInt    @default(0) @map("sync_xid")
 
   /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
   @@unique([tenantId, id])
   @@index([tenantId, entityKey, lat, lng])
+  @@index([tenantId, ownerUserId, syncXid, id], map: "entity_records_tenant_owner_sync_idx")
+  @@index([tenantId, createdBy, syncXid, id], map: "entity_records_tenant_creator_sync_idx")
+  @@index([tenantId, entityKey, ownerUserId, updatedAt(sort: Desc)], map: "entity_records_entity_owner_updated_idx")
   @@map("entity_records")
 }
 

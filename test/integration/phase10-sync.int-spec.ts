@@ -1,0 +1,454 @@
+import { randomUUID } from 'node:crypto';
+import { ASSET_SCHEMA, ASSET_WORKFLOW, act, createRule } from '../support/approvals.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  type Session,
+  seedTestTenant,
+  syncOp,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+/**
+ * Phase 10 step N.3 (PHASE10_CONTRACT §7.3, module B3): custom records and standalone forms offline on the phone —
+ * sync entities `entity_record` / `form_submission`, pull dataset `entity_records`, the `mobileOffline` definition
+ * flag, bootstrap `forms`, records sort (§7.2) and the M.2-#23 acceptance block.
+ */
+const api = '/api/v1';
+const L = (en: string) => ({ en, hi: en, mr: en });
+type S = { headers: Record<string, string> };
+type Res = {
+  operationId: string;
+  status: string;
+  serverVersion?: number;
+  serverRecord?: Record<string, unknown>;
+  error?: { code: string; message: string; details?: Record<string, unknown> };
+};
+type Change = { entity: string; id: string; version: number; deleted: boolean; record?: Record<string, unknown> };
+
+describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
+  let h: Harness;
+  let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  let B: Awaited<ReturnType<typeof seedTestTenant>>;
+  let admin: WebSession;
+  let field: Session;
+  let fieldB: Session;
+  let mgr: WebSession;
+
+  const req = (method: 'get' | 'post' | 'patch', path: string, s: S, body?: object) => {
+    const r = h.http()[method](`${api}${path}`).set(s.headers);
+    return body ? r.send(body) : r;
+  };
+  const push = async (s: S, ops: object[]) =>
+    (await req('post', '/mobile/sync/push', s, { operations: ops }).expect(200)).body.data.results as Res[];
+  const pullAll = async (s: S, cursor?: string) => {
+    const out: Change[] = [];
+    let c = cursor;
+    let last = '';
+    for (let i = 0; i < 20; i++) {
+      const d = (
+        await req('get', `/mobile/sync/pull?dataset=entity_records${c ? `&cursor=${encodeURIComponent(c)}` : ''}`, s).expect(
+          200,
+        )
+      ).body.data as { changes: Change[]; nextCursor: string; hasMore: boolean };
+      out.push(...d.changes);
+      last = d.nextCursor;
+      if (!d.hasMore) break;
+      c = d.nextCursor;
+    }
+    return { changes: out, cursor: last };
+  };
+  let tagSeq = 0;
+  const assetOp = (amount: number, over: Record<string, unknown> = {}) =>
+    syncOp({
+      entity: 'entity_record',
+      op: 'CREATE',
+      payload: {
+        entityKey: 'asset',
+        data: { assetTag: `AT-${++tagSeq}-${randomUUID().slice(0, 4)}`, name: `Laptop ${tagSeq}`, amount },
+      },
+      ...over,
+    });
+
+  beforeAll(async () => {
+    h = await createHarness();
+    A = await seedTestTenant(h, 'P10S');
+    B = await seedTestTenant(h, 'P10T');
+    admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+    // Studio, API only: workflow + entity `asset` (mobileOffline) + amount rule; entity `gadget` (online only)
+    await req('post', '/admin/studio/workflows', admin, {
+      key: 'asset_flow',
+      labels: L('Asset flow'),
+      definition: ASSET_WORKFLOW,
+      reason: 'assets',
+    }).expect(201);
+    await req('post', '/admin/studio/workflows/asset_flow/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    for (const [key, mobileOffline] of [
+      ['asset', true],
+      ['gadget', false],
+    ] as const) {
+      await req('post', '/admin/studio/entities', admin, {
+        key,
+        labels: L(key),
+        pluralLabels: L(`${key}s`),
+        definition: {
+          schema: ASSET_SCHEMA,
+          titleTemplate: '{assetTag} – {name}',
+          searchFields: ['assetTag', 'name'],
+          ...(key === 'asset' ? { workflowKey: 'asset_flow' } : {}),
+          ownerMode: 'CREATOR',
+          mobileOffline,
+        },
+        reason: 'r',
+      }).expect(201);
+      await req('post', `/admin/studio/entities/${key}/publish`, admin, { version: 1, reason: 'go' }).expect(201);
+    }
+    await createRule(h, admin, 'asset_high', 50_000);
+    const roles = (await req('get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    for (const [key, extra] of [
+      ['FIELD_EMPLOYEE', ['entity.asset.view', 'entity.asset.create', 'entity.asset.update', 'entity.gadget.view', 'form.submission.create']],
+      ['MANAGER', ['entity.asset.view', 'entity.asset.create', 'entity.asset.update']],
+    ] as const) {
+      const id = roles.find((r) => r.key === key)!.id;
+      const role = (await req('get', `/admin/roles/${id}`, admin).expect(200)).body.data;
+      await req('patch', `/admin/roles/${id}`, admin, {
+        permissionKeys: [...role.permissionKeys, ...extra],
+        reason: 'records',
+        version: role.version,
+      }).expect(200);
+    }
+    // a standalone custom form
+    await req('post', '/admin/studio/forms', admin, {
+      key: 'shelf_check',
+      labels: L('Shelf check'),
+      schema: {
+        schemaVersion: 1,
+        fields: [
+          { key: 'facings', type: 'number', required: true, min: 0, max: 50 },
+          { key: 'photo', type: 'photo', maxFiles: 1 },
+          { key: 'where', type: 'geo' },
+        ],
+      },
+      reason: 'merchandising',
+    }).expect(201);
+    await req('post', '/admin/studio/forms/shelf_check/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    field = await login(h, A.code);
+    fieldB = await login(h, B.code);
+    mgr = await webLogin(h, A.code, '9876543211');
+  });
+  afterAll(async () => h.close());
+
+  it('bootstrap: records + forms in the menu, published forms for offline prefetch; studio stores mobileOffline', async () => {
+    const boot = (await req('get', '/mobile/bootstrap', field).expect(200)).body.data;
+    const keys = [...boot.navigation.tabs, ...boot.navigation.drawer].map((n: { key: string }) => n.key);
+    expect(keys).toEqual(expect.arrayContaining(['records', 'forms']));
+    expect(boot.forms).toEqual(
+      expect.arrayContaining([
+        { key: 'shelf_check', version: 1, purpose: 'custom', updatedAt: expect.any(String) as string },
+      ]),
+    );
+    const ent = (await req('get', '/entities/asset', field).expect(200)).body.data;
+    expect(ent.definition.mobileOffline).toBe(true);
+    // tenant B: nothing granted → no records menu, gate refuses the dataset
+    const bootB = (await req('get', '/mobile/bootstrap', fieldB).expect(200)).body.data;
+    expect([...bootB.navigation.tabs, ...bootB.navigation.drawer].map((n: { key: string }) => n.key)).not.toContain(
+      'records',
+    );
+    const denied = await req('get', '/mobile/sync/pull?dataset=entity_records', fieldB).expect(403);
+    expect(denied.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('entity_record CREATE / UPDATE / transition offline; approval → ACCEPTED waiting; manager approves', async () => {
+    const cheap = assetOp(1200);
+    const dear = assetOp(240_000);
+    const [r1, r2] = await push(field, [cheap, dear]);
+    expect(r1).toMatchObject({ status: 'ACCEPTED', serverVersion: 1 });
+    expect(r1!.serverRecord).toMatchObject({ id: cheap.entityId, entityKey: 'asset', stateKey: 'REQUESTED' });
+    expect(r2!.serverRecord).toMatchObject({ id: dear.entityId, ownerUserId: A.userId });
+    // edit offline
+    const [u] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'UPDATE',
+        entityId: cheap.entityId,
+        baseVersion: 1,
+        payload: { data: { name: 'Laptop (spare)' } },
+      }),
+    ]);
+    expect(u).toMatchObject({ status: 'ACCEPTED', serverVersion: 2 });
+    expect((u!.serverRecord!.data as Record<string, unknown>).name).toBe('Laptop (spare)');
+    // validation by the shared engine: path + code back to the phone
+    const [bad] = await push(field, [
+      syncOp({ entity: 'entity_record', op: 'CREATE', payload: { entityKey: 'asset', data: { name: 'x', amount: -1 } } }),
+    ]);
+    expect(bad).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
+    expect(JSON.stringify(bad!.error!.details)).toMatch(/assetTag/);
+    // transition: below the threshold moves, above waits for the manager
+    const [t1, t2] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'ACTION',
+        action: 'transition',
+        entityId: cheap.entityId,
+        baseVersion: 2,
+        payload: { transitionKey: 'issue' },
+      }),
+      syncOp({
+        entity: 'entity_record',
+        op: 'ACTION',
+        action: 'transition',
+        entityId: dear.entityId,
+        baseVersion: 1,
+        payload: { transitionKey: 'issue', comment: 'New laptop' },
+      }),
+    ]);
+    expect(t1).toMatchObject({ status: 'ACCEPTED', serverRecord: { stateKey: 'ISSUED', pendingApprovalRequestId: null } });
+    expect(t2).toMatchObject({ status: 'ACCEPTED', serverRecord: { stateKey: 'REQUESTED' } });
+    const requestId = t2!.serverRecord!.pendingApprovalRequestId as string;
+    expect(requestId).toEqual(expect.any(String));
+    // while pending: an offline edit is a visible CONFLICT with the server copy (never silently applied)
+    const [p] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'UPDATE',
+        entityId: dear.entityId,
+        baseVersion: t2!.serverVersion,
+        payload: { data: { amount: 1 } },
+      }),
+    ]);
+    expect(p).toMatchObject({ status: 'CONFLICT', serverRecord: { pendingApprovalRequestId: requestId } });
+    // not from this state → permanent refusal
+    const [nf] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'ACTION',
+        action: 'transition',
+        entityId: cheap.entityId,
+        baseVersion: t1!.serverVersion,
+        payload: { transitionKey: 'issue' },
+      }),
+    ]);
+    expect(nf).toMatchObject({ status: 'REJECTED', error: { details: { reason: 'NOT_FROM_STATE', permanent: true } } });
+    // the manager approves from the inbox → APPROVED target state, pulled by the phone
+    const inbox = (await req('get', '/approvals/inbox', mgr).expect(200)).body.data as { id: string }[];
+    expect(inbox.map((x) => x.id)).toContain(requestId);
+    const d = (await req('get', `/approvals/requests/${requestId}`, mgr).expect(200)).body.data;
+    await act(h, mgr, requestId, 'APPROVE', d.version, { comment: 'ok' }).expect(201);
+    const { changes } = await pullAll(field);
+    expect(changes.find((c) => c.id === dear.entityId)).toMatchObject({
+      deleted: false,
+      record: { stateKey: 'ISSUED', pendingApprovalRequestId: null },
+    });
+    // audit + outbox like the web
+    const audit = await h.owner.auditLog.findMany({ where: { tenantId: A.tenantId, entityId: cheap.entityId } });
+    expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(['entity_record.created', 'entity_record.updated', 'entity.record.transitioned']));
+  });
+
+  it('permissions: entity key missing → BLOCKED_BY_POLICY (liftable); delete refused; other tenant sees nothing', async () => {
+    const [g] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'CREATE',
+        payload: { entityKey: 'gadget', data: { assetTag: 'G-1', name: 'g', amount: 1 } },
+      }),
+    ]);
+    expect(g).toMatchObject({
+      status: 'BLOCKED_BY_POLICY',
+      error: { code: 'FORBIDDEN', details: { permission: 'entity.gadget.create' } },
+    });
+    expect(g!.error!.details!.permanent).toBeUndefined();
+    // tenant B holds no entity key: the gate blocks before the handler
+    const [gb] = await push(fieldB, [assetOp(1)]);
+    expect(gb).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { permission: 'entity.*.view' } } });
+    const mine = assetOp(10);
+    await push(field, [mine]);
+    const [del] = await push(field, [
+      syncOp({ entity: 'entity_record', op: 'DELETE', entityId: mine.entityId, baseVersion: 1 }),
+    ]);
+    expect(del).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
+    // a client cannot name another tenant's record (RLS): NOT_FOUND / DUPLICATE without a leak
+    const [x] = await push(field, [
+      syncOp({
+        entity: 'entity_record',
+        op: 'UPDATE',
+        entityId: randomUUID(),
+        baseVersion: 1,
+        payload: { data: { name: 'x' } },
+      }),
+    ]);
+    expect(x).toMatchObject({ status: 'REJECTED', error: { code: 'NOT_FOUND' } });
+    // the server owner / creator come from the token, never the payload
+    const forged = assetOp(5);
+    (forged.payload as Record<string, unknown>).ownerUserId = A.managerId;
+    const [fr] = await push(field, [forged]);
+    expect(fr!.status).not.toBe('ACCEPTED');
+  });
+
+  it('pull entity_records: only mine, only mobileOffline entities, tombstone when the flag is turned off', async () => {
+    // the manager's own record is not on the field phone
+    const m = await req('post', '/entities/asset/records', mgr, {
+      data: { assetTag: `MG-${randomUUID().slice(0, 4)}`, name: 'Mgr', amount: 1 },
+    }).expect(201);
+    const first = await pullAll(field);
+    const ids = first.changes.filter((c) => !c.deleted).map((c) => c.id);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids).not.toContain(m.body.data.id);
+    expect(new Set(first.changes.map((c) => c.record?.entityKey).filter(Boolean))).toEqual(new Set(['asset']));
+    // turn mobileOffline off (v2) → tombstones on the next pull for records that change
+    const e = (await req('get', '/admin/studio/entities/asset', admin).expect(200)).body.data;
+    const saved = await req('patch', '/admin/studio/entities/asset', admin, {
+      definition: { ...e.draft, mobileOffline: false },
+      version: e.version,
+      reason: 'online only',
+    });
+    if (saved.status !== 200) throw new Error(JSON.stringify(saved.body));
+    await req('post', '/admin/studio/entities/asset/publish', admin, {
+      version: saved.body.data.version,
+      reason: 'v2',
+    }).expect(201);
+    const one = ids[0]!;
+    const cur = (await req('get', `/entities/asset/records/${one}`, field).expect(200)).body.data;
+    await req('patch', `/entities/asset/records/${one}`, field, { data: { name: 'touched' }, version: cur.version }).expect(
+      200,
+    );
+    const next = await pullAll(field, first.cursor);
+    expect(next.changes.find((c) => c.id === one)).toMatchObject({ deleted: true });
+    expect(next.changes.find((c) => c.id === one)!.record).toBeUndefined();
+    // back on for the rest of the file
+    const e2 = (await req('get', '/admin/studio/entities/asset', admin).expect(200)).body.data;
+    const s2 = await req('patch', '/admin/studio/entities/asset', admin, {
+      definition: { ...e2.draft, mobileOffline: true },
+      version: e2.version,
+      reason: 'offline again',
+    }).expect(200);
+    await req('post', '/admin/studio/entities/asset/publish', admin, { version: s2.body.data.version, reason: 'v3' }).expect(
+      201,
+    );
+  });
+
+  it('form_submission CREATE: engine validation, replay, older version kept, withdrawn form → STALE_VERSION', async () => {
+    const op = syncOp({
+      entity: 'form_submission',
+      op: 'CREATE',
+      payload: {
+        formKey: 'shelf_check',
+        formVersion: 1,
+        values: { facings: 12, where: { lat: 19.99, lng: 73.78, accuracy: 9, capturedAt: new Date().toISOString() } },
+        context: { customerId: A.customerIds[0] },
+      },
+    });
+    const [ok] = await push(field, [op]);
+    expect(ok).toMatchObject({
+      status: 'ACCEPTED',
+      serverRecord: { id: op.entityId, formKey: 'shelf_check', formVersion: 1, customerId: A.customerIds[0] },
+    });
+    const [again] = await push(field, [op]);
+    expect(again!.status).toBe('DUPLICATE_ALREADY_PROCESSED');
+    expect(await h.owner.formSubmission.count({ where: { id: op.entityId } })).toBe(1);
+    const [bad] = await push(field, [
+      syncOp({ entity: 'form_submission', op: 'CREATE', payload: { formKey: 'shelf_check', values: { facings: 99 } } }),
+    ]);
+    expect(bad).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
+    expect(JSON.stringify(bad!.error!.details)).toContain('facings');
+    // the form is withdrawn while the phone is offline → permanent refusal, the phone stops retrying
+    const f = (await req('get', '/admin/studio/forms/shelf_check', admin).expect(200)).body.data;
+    await req('post', '/admin/studio/forms/shelf_check/deactivate', admin, { version: f.version, reason: 'retired' }).expect(
+      201,
+    );
+    const [stale] = await push(field, [
+      syncOp({ entity: 'form_submission', op: 'CREATE', payload: { formKey: 'shelf_check', formVersion: 1, values: { facings: 1 } } }),
+    ]);
+    expect(stale).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'CONFLICT', details: { reason: 'STALE_VERSION', permanent: true } },
+    });
+    const boot = (await req('get', '/mobile/bootstrap', field).expect(200)).body.data;
+    expect((boot.forms as { key: string }[]).map((x) => x.key)).not.toContain('shelf_check');
+  });
+
+  it('records sort (§7.2): by field asc / desc with keyset pages, empty values last, NOT_SORTABLE', async () => {
+    for (const amount of [300, 100, 200]) await push(field, [assetOp(amount)]);
+    const page = async (q: string) =>
+      (await req('get', `/entities/asset/records?${q}`, field).expect(200)).body as {
+        data: { data: Record<string, unknown> }[];
+        pagination: { nextCursor: string | null; hasMore: boolean };
+      };
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 50; i++) {
+      const b = await page(`sort=amount&order=asc&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      seen.push(...b.data.map((r) => r.data.amount as number));
+      cursor = b.pagination.nextCursor;
+      if (!b.pagination.hasMore) break;
+    }
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    const desc = (await page('sort=amount&order=desc&limit=200')).data.map((r) => r.data.amount as number);
+    expect(desc).toEqual([...seen].sort((a, b) => b - a));
+    const byName = (await page('sort=name&order=asc&limit=200')).data.map((r) => r.data.name as string);
+    expect(byName).toEqual([...byName].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+    const bad = await req('get', '/entities/asset/records?sort=nope', field).expect(400);
+    expect(bad.body.error.details).toEqual([{ path: 'sort', code: 'NOT_SORTABLE' }]);
+    // a cursor of another sort is refused
+    const c1 = (await page('sort=amount&order=asc&limit=1')).pagination.nextCursor!;
+    await req('get', `/entities/asset/records?sort=amount&order=desc&cursor=${encodeURIComponent(c1)}`, field).expect(400);
+  });
+
+  describe('M.2-#23 Offline sync never duplicates or silently loses data', () => {
+    it('the same operation twice (also concurrently) creates one record; every operation of a batch gets an answer', async () => {
+      const op = assetOp(77);
+      const [a, b] = await Promise.all([push(field, [op]), push(field, [op])]);
+      const statuses = [a[0]!.status, b[0]!.status].sort();
+      expect(statuses).toEqual(['ACCEPTED', 'DUPLICATE_ALREADY_PROCESSED']);
+      expect(await h.owner.entityRecord.count({ where: { id: op.entityId } })).toBe(1);
+      // a batch with a bad operation in the middle: the others apply, the bad one is answered, none disappears
+      const ops = [
+        assetOp(1),
+        syncOp({ entity: 'entity_record', op: 'CREATE', payload: { entityKey: 'asset', data: {} } }),
+        assetOp(2),
+      ];
+      const res = await push(field, ops);
+      expect(res.map((r) => r.operationId)).toEqual(ops.map((o) => o.operationId));
+      expect(res.map((r) => r.status)).toEqual(['ACCEPTED', 'REJECTED', 'ACCEPTED']);
+      expect(await h.owner.entityRecord.count({ where: { id: { in: ops.map((o) => o.entityId) } } })).toBe(2);
+    });
+
+    it('a stale offline edit never overwrites the server: CONFLICT with the server copy, then a rebased edit applies', async () => {
+      const op = assetOp(50);
+      await push(field, [op]);
+      const cur = (await req('get', `/entities/asset/records/${op.entityId}`, field).expect(200)).body.data;
+      await req('patch', `/entities/asset/records/${op.entityId}`, field, {
+        data: { name: 'Web edit' },
+        version: cur.version,
+      }).expect(200);
+      const [c] = await push(field, [
+        syncOp({
+          entity: 'entity_record',
+          op: 'UPDATE',
+          entityId: op.entityId,
+          baseVersion: 1,
+          payload: { data: { name: 'Phone edit' } },
+        }),
+      ]);
+      expect(c).toMatchObject({ status: 'CONFLICT', serverVersion: 2, serverRecord: { data: { name: 'Web edit' } } });
+      const [ok] = await push(field, [
+        syncOp({
+          entity: 'entity_record',
+          op: 'UPDATE',
+          entityId: op.entityId,
+          baseVersion: 2,
+          payload: { data: { name: 'Phone edit' } },
+        }),
+      ]);
+      expect(ok).toMatchObject({ status: 'ACCEPTED', serverVersion: 3 });
+      // pulled back exactly once with the latest version
+      const { changes } = await pullAll(field);
+      const mine = changes.filter((x) => x.id === op.entityId);
+      expect(mine).toHaveLength(1);
+      expect(mine[0]).toMatchObject({ version: 3, record: { data: expect.objectContaining({ name: 'Phone edit' }) } });
+    });
+  });
+});

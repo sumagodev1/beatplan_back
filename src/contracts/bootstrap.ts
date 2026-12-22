@@ -153,6 +153,15 @@ export const BootstrapVisitRules = z
   })
   .meta({ id: 'BootstrapVisitRules' });
 
+export const BootstrapForm = z
+  .object({
+    key: z.string(),
+    version: z.number().int(),
+    purpose: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'BootstrapForm' });
+
 export const BootstrapResponse = z
   .object({
     user: z.object({ id: z.uuid(), name: z.string(), mobile: z.string(), employeeCode: z.string() }),
@@ -214,6 +223,12 @@ export const BootstrapResponse = z
     visitRules: BootstrapVisitRules.optional(),
     /** Phase 9 (§10.1): whether the user leads anyone (reports-to chain); optional for older clients */
     team: BootstrapTeam.optional(),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §7.3): published forms the user may fill on the phone, to prefetch for offline use
+     * (`GET /forms/:key/published`; refetch when `version` / `updatedAt` moved). visit / task / claim forms with their
+     * module on; custom forms with form.submission.create; entity forms with entity.<key>.view. Optional.
+     */
+    forms: z.array(BootstrapForm).optional(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

@@ -444,6 +444,8 @@ export class FormsService {
     key: string,
     input: In<typeof FormSubmitRequest>,
     bound?: { entityKey: string; recordId: string },
+    /** Phase 10: the phone names its submission (sync form_submission CREATE: entityId) */
+    opts: { id?: string } = {},
   ) {
     {
       // Idempotent replay: the same operationId returns the first result (same submitter only).
@@ -491,6 +493,7 @@ export class FormsService {
       // submit() (or the transition) retries once and answers from the stored submission (replay).
       const s = await tx.formSubmission.create({
         data: {
+          ...(opts.id ? { id: opts.id } : {}),
           tenantId: auth.tenantId,
           formKey: key,
           formVersion: v.version,

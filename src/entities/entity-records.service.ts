@@ -91,6 +91,76 @@ function decodeCursor(c: string): { u: Date; id: string } {
   }
 }
 
+// ───────────────────────────── Phase 10: server-side sort (PHASE10_CONTRACT §7.2) ─────────────────────────────
+
+/** Field types a records list can be sorted by, and how their JSON value is compared. */
+const SORT_CAST: Record<string, 'text' | 'numeric' | 'timestamptz' | 'date'> = {
+  text: 'text',
+  qr: 'text',
+  dropdown: 'text',
+  radio: 'text',
+  number: 'numeric',
+  decimal: 'numeric',
+  currency: 'numeric',
+  rating: 'numeric',
+  date: 'date',
+  datetime: 'timestamptz',
+};
+export type SortSpec = {
+  key: string;
+  order: 'asc' | 'desc';
+  cast: 'text' | 'numeric' | 'timestamptz' | 'date';
+  expr: Prisma.Sql;
+};
+
+/** Sort key + order → SQL expression over `r` (400 NOT_SORTABLE for an unknown / non-sortable field). */
+export function sortSpec(def: EntityDefinition, sort = 'updatedAt', order: 'asc' | 'desc' = 'desc'): SortSpec {
+  if (sort === 'updatedAt') return { key: sort, order, cast: 'timestamptz', expr: Prisma.sql`r.updated_at` };
+  if (sort === 'createdAt') return { key: sort, order, cast: 'timestamptz', expr: Prisma.sql`r.created_at` };
+  if (sort === 'status') return { key: sort, order, cast: 'text', expr: Prisma.sql`r.state_key` };
+  // top-level fields only (a field inside a repeat / section has no single value)
+  const f = def.schema.fields.find((x) => x.key === sort);
+  const cast = f ? SORT_CAST[f.type] : undefined;
+  if (!f || !cast) throw invalid('This field cannot be sorted', [{ path: 'sort', code: 'NOT_SORTABLE' }]);
+  const raw = Prisma.sql`(r.data ->> ${sort})`;
+  // a value that does not parse as the field type sorts as empty (never a query error)
+  const expr =
+    cast === 'text'
+      ? Prisma.sql`NULLIF(${raw}, '')`
+      : cast === 'numeric'
+        ? Prisma.sql`(CASE WHEN ${raw} ~ '^-?[0-9]+(\.[0-9]+)?$' THEN ${raw}::numeric END)`
+        : cast === 'date'
+          ? Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN ${raw}::date END)`
+          : Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN ${raw}::timestamptz END)`;
+  return { key: sort, order, cast, expr };
+}
+
+type SortCursor = { n: boolean; v: string | null; id: string };
+export function encodeSortCursor(s: SortSpec, n: boolean, v: string | null, id: string): string {
+  return 's.' + Buffer.from(JSON.stringify([s.key, s.order, n, v, id])).toString('base64url');
+}
+export function decodeSortCursor(c: string, s: SortSpec): SortCursor {
+  try {
+    if (!c.startsWith('s.')) throw new Error('bad');
+    const [k, o, n, v, id] = JSON.parse(Buffer.from(c.slice(2), 'base64url').toString('utf8')) as unknown[];
+    if (k !== s.key || o !== s.order || typeof n !== 'boolean') throw new Error('bad');
+    if (!(v === null || typeof v === 'string') || typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
+      throw new Error('bad');
+    if (!n && v === null) throw new Error('bad');
+    return { n, v, id };
+  } catch {
+    throw invalid('Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
+  }
+}
+/** Keyset predicate "after the cursor row" for ORDER BY (expr IS NULL) ASC, expr <order>, id <order>. */
+export function sortAfter(s: SortSpec, c: SortCursor): Prisma.Sql {
+  const cmp = Prisma.raw(s.order === 'asc' ? '>' : '<');
+  const id = Prisma.sql`r.id ${cmp} ${c.id}::uuid`;
+  if (c.n) return Prisma.sql`(${s.expr} IS NULL AND ${id})`;
+  const v = Prisma.sql`${c.v}::${Prisma.raw(s.cast)}`;
+  return Prisma.sql`(${s.expr} IS NULL OR ${s.expr} ${cmp} ${v} OR (${s.expr} = ${v} AND ${id}))`;
+}
+
 /**
  * Records of organization entities (PHASE6_CONTRACT §2). Permission = generated entity.<key>.<action> (checked here:
  * the key depends on the path), with its login channel; scope per permission: OWN = owner, subtree = owner in the
@@ -321,6 +391,8 @@ export class EntityRecordsService {
       radiusM?: number;
       cursor?: string;
       limit: number;
+      sort?: string;
+      order?: 'asc' | 'desc';
     },
     filters: Record<string, string>,
   ) {
@@ -357,6 +429,29 @@ export class EntityRecordsService {
         const typed = filterValue(idx.get(f)?.type, val);
         if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
         conds.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
+      }
+      // Phase 10 (§7.2): an explicit sort (anything but the default updatedAt desc) pages on (sort value, id)
+      const sorted = q.sort !== undefined || q.order !== undefined ? sortSpec(p.def, q.sort, q.order) : null;
+      if (sorted && !(sorted.key === 'updatedAt' && sorted.order === 'desc')) {
+        if (q.cursor) conds.push(sortAfter(sorted, decodeSortCursor(q.cursor, sorted)));
+        const dir = Prisma.raw(sorted.order === 'asc' ? 'ASC' : 'DESC');
+        const ids = await tx.$queryRaw<{ id: string; n: boolean; v: string | null }[]>`
+          SELECT r.id, (${sorted.expr} IS NULL) AS n, (${sorted.expr})::text AS v
+            FROM entity_records r WHERE ${Prisma.join(conds, ' AND ')}
+           ORDER BY (${sorted.expr} IS NULL) ASC, ${sorted.expr} ${dir}, r.id ${dir} LIMIT ${q.limit + 1}`;
+        const page = ids.slice(0, q.limit);
+        const rows = page.length
+          ? await tx.entityRecord.findMany({ where: { id: { in: page.map((r) => r.id) } } })
+          : [];
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const items = page.map((r) => byId.get(r.id)!).filter(Boolean);
+        const last = page.at(-1);
+        const hasMore = ids.length > q.limit;
+        return {
+          items: await this.withSla(tx, items),
+          nextCursor: hasMore && last ? encodeSortCursor(sorted, last.n, last.v, last.id) : null,
+          hasMore,
+        };
       }
       if (q.cursor) {
         const c = decodeCursor(q.cursor);
@@ -545,7 +640,7 @@ export class EntityRecordsService {
     p: Published,
     v: Visible,
     input: In<typeof RecordCreateRequest>,
-    opts: { audit?: boolean; prepared?: Record<string, unknown> } = {},
+    opts: { audit?: boolean; prepared?: Record<string, unknown>; id?: string } = {},
   ) {
     await this.checkNode(tx, p, v, input.nodeId);
     await this.checkOwner(tx, p, v, auth, input.ownerUserId);
@@ -564,6 +659,8 @@ export class EntityRecordsService {
     const title = recordTitle(p.def, data);
     const r = await tx.entityRecord.create({
       data: {
+        // Phase 10: the phone names its record (sync entity_record CREATE: entityId)
+        ...(opts.id ? { id: opts.id } : {}),
         tenantId: auth.tenantId,
         entityKey: p.key,
         entityVersion: p.version,
@@ -613,7 +710,25 @@ export class EntityRecordsService {
     const perm = await this.need(auth, authz, key, 'update');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      const v = this.scope.visible(auth, perm);
+      return this.view(await this.updateIn(tx, auth, authz, p, this.scope.visible(auth, perm), id, input));
+    });
+  }
+
+  /**
+   * Update inside an open tenant transaction (records API, phone sync entity_record UPDATE — Phase 10). The record must
+   * be visible for `v` (404), at `input.version` (409 VERSION_CONFLICT), not waiting for an approval and editable.
+   */
+  async updateIn(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Authz,
+    p: Published,
+    v: Visible,
+    id: string,
+    input: In<typeof RecordUpdateRequest>,
+  ): Promise<EntityRecord> {
+    const key = p.key;
+    {
       const cur = await this.loadVisible(tx, p, v, id, true);
       if (cur.version !== input.version) throw conflict(cur.version);
       this.assertNotPending(cur);
@@ -684,8 +799,8 @@ export class EntityRecordsService {
         eventType: 'entity.record.updated',
         payload: { entityKey: key, recordId: id, changed: changedKeys },
       });
-      return this.view(saved);
-    });
+      return saved;
+    }
   }
 
   async remove(auth: AuthContext, authz: Authz, key: string, id: string, input: In<typeof RecordDeleteRequest>) {

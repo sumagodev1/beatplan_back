@@ -20,6 +20,8 @@ export type EntityDefinition = {
   autoNumber?: AutoNumber | null;
   /** Phase 7: the geo field stored as the record location (default: the first geo field) */
   locationField?: string | null;
+  /** Phase 10: records are available offline on the phone (pull dataset entity_records) */
+  mobileOffline?: boolean;
 };
 
 /** Default edit policy (a definition may override it): finished / cancelled records are read-only. */

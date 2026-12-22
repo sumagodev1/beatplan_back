@@ -149,8 +149,12 @@ export class EntityRecordsController {
   @ApiOperation({
     summary:
       'Records in scope (entity.<key>.view), newest change first, keyset cursor. Filters: state, ownerUserId, nodeId, ' +
-      'search (full text over title + search fields), f.<searchField>=<value>',
+      'search (full text over title + search fields), f.<searchField>=<value>. Phase 10: sort=updatedAt|createdAt|' +
+      'status|<sortable field key> + order=asc|desc (keyset on sort value + id, empty values last); unknown or ' +
+      'non-sortable field → 400 NOT_SORTABLE',
   })
+  @ApiQuery({ name: 'sort', required: false })
+  @ApiQuery({ name: 'order', required: false, enum: ['asc', 'desc'] })
   @ApiQuery({ name: 'cursor', required: false })
   @ApiQuery({ name: 'limit', required: false })
   @ApiQuery({ name: 'search', required: false })

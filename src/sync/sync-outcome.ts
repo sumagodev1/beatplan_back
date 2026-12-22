@@ -33,6 +33,11 @@ export const PERMANENT_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   'OUTSIDE_GEOFENCE',
   'MOCK_LOCATION',
   'OFFLINE_NOT_ALLOWED',
+  // Phase 10 (§7.3)
+  'STALE_VERSION',
+  'RECORD_LOCKED',
+  'NOT_FROM_STATE',
+  'GUARD_FAILED',
 ]);
 const isPermanent = (details?: Details) =>
   typeof details?.reason === 'string' && PERMANENT_REFUSAL_REASONS.has(details.reason);

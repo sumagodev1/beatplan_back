@@ -48,12 +48,12 @@ describe('form engine conformance fixtures (shared with web + mobile)', () => {
 });
 
 describe('engine version and $ctx (1.2.1)', () => {
-  it('ENGINE_VERSION equals package.json version; 17 fixture files', () => {
+  it('ENGINE_VERSION equals package.json version; 18 fixture files', () => {
     const pkg = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(ENGINE_VERSION).toBe(pkg.version);
-    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(17);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(18);
   });
   it('buildContextData gives the documented shape (roles sorted + unique, channel WEB | MOBILE | null)', () => {
     const c = buildContextData({ userId: 'u1', roles: ['MANAGER', 'AUDITOR', 'MANAGER'], channel: 'MOBILE' });

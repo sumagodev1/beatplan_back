@@ -19,6 +19,7 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
+import { holdsKey } from '../rbac/navigation.js';
 import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
@@ -159,7 +160,7 @@ export class SyncPushService {
     const gate = SYNC_PUSH_GATES[op.entity][op.op];
     // Unknown gate / empty set: nobody passes (fail closed).
     const anyOf = (gate && actor.authz.gates.get(gate)) || [];
-    if (!anyOf.some((k) => actor.authz!.permissions.has(k))) {
+    if (!anyOf.some((k) => holdsKey(actor.authz!.permissions, k))) {
       return {
         operationId: op.operationId,
         status: 'BLOCKED_BY_POLICY',

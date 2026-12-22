@@ -1,0 +1,128 @@
+[
+  {
+    "name": "mobile media + capture fields: valid phone values (photo / file / signature / geo with accuracy + capturedAt / qr / datetime / entity lookup) are kept as sent",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        { "key": "serial", "type": "qr", "required": true, "regex": "SN-[0-9]{4}" },
+        { "key": "photos", "type": "photo", "required": true, "maxFiles": 2 },
+        { "key": "invoice", "type": "file" },
+        { "key": "sign", "type": "signature", "required": true },
+        { "key": "where", "type": "geo", "required": true },
+        { "key": "seenAt", "type": "datetime", "min": "2026-01-01T00:00:00+05:30" },
+        { "key": "site", "type": "lookup", "lookup": { "entity": "site" } },
+        { "key": "tags", "type": "lookup", "lookup": { "entity": "asset", "multiple": true } },
+        { "key": "kind", "type": "lookup", "lookup": { "master": "asset_kind" } }
+      ]
+    },
+    "ctx": { "options": { "master:asset_kind": ["IT", "VEHICLE"] } },
+    "values": {
+      "serial": "SN-0042",
+      "photos": ["files/0b8c7d2e-1111-4a5b-9c3d-000000000001"],
+      "invoice": "files/0b8c7d2e-1111-4a5b-9c3d-000000000002",
+      "sign": "files/0b8c7d2e-1111-4a5b-9c3d-000000000003",
+      "where": { "lat": 19.9975, "lng": 73.7898, "accuracy": 12.5, "capturedAt": "2026-12-20T10:15:00+05:30" },
+      "seenAt": "2026-12-20T10:15:00+05:30",
+      "site": "5f0c1e5a-2b7e-4b9b-8f1e-000000000010",
+      "tags": ["5f0c1e5a-2b7e-4b9b-8f1e-000000000011", "5f0c1e5a-2b7e-4b9b-8f1e-000000000012"],
+      "kind": "IT"
+    },
+    "expected": {
+      "errors": [],
+      "cleaned": {
+        "serial": "SN-0042",
+        "photos": ["files/0b8c7d2e-1111-4a5b-9c3d-000000000001"],
+        "invoice": "files/0b8c7d2e-1111-4a5b-9c3d-000000000002",
+        "sign": "files/0b8c7d2e-1111-4a5b-9c3d-000000000003",
+        "where": { "lat": 19.9975, "lng": 73.7898, "accuracy": 12.5, "capturedAt": "2026-12-20T10:15:00+05:30" },
+        "seenAt": "2026-12-20T10:15:00+05:30",
+        "site": "5f0c1e5a-2b7e-4b9b-8f1e-000000000010",
+        "tags": ["5f0c1e5a-2b7e-4b9b-8f1e-000000000011", "5f0c1e5a-2b7e-4b9b-8f1e-000000000012"],
+        "kind": "IT"
+      }
+    }
+  },
+  {
+    "name": "mobile media + capture fields: wrong phone values (too many photos, file ref not a string, geo out of range / negative accuracy, qr pattern, datetime before min / without offset, unknown master code, single lookup sent as a list)",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        { "key": "serial", "type": "qr", "required": true, "regex": "SN-[0-9]{4}" },
+        { "key": "photos", "type": "photo", "required": true, "maxFiles": 2 },
+        { "key": "invoice", "type": "file" },
+        { "key": "sign", "type": "signature", "required": true },
+        { "key": "where", "type": "geo", "required": true },
+        { "key": "far", "type": "geo" },
+        { "key": "seenAt", "type": "datetime", "min": "2026-01-01T00:00:00+05:30" },
+        { "key": "localAt", "type": "datetime" },
+        { "key": "site", "type": "lookup", "lookup": { "entity": "site" } },
+        { "key": "kind", "type": "lookup", "lookup": { "master": "asset_kind" } }
+      ]
+    },
+    "ctx": { "options": { "master:asset_kind": ["IT", "VEHICLE"] } },
+    "values": {
+      "serial": "XX-1",
+      "photos": ["files/a", "files/b", "files/c"],
+      "invoice": 42,
+      "where": { "lat": 95, "lng": 73.7 },
+      "far": { "lat": 19.9, "lng": 73.7, "accuracy": -1 },
+      "seenAt": "2025-12-31T23:00:00+05:30",
+      "localAt": "2026-12-20T10:15:00",
+      "site": ["5f0c1e5a-2b7e-4b9b-8f1e-000000000010"],
+      "kind": "BOAT"
+    },
+    "expected": {
+      "errors": [
+        { "path": "serial", "code": "PATTERN" },
+        { "path": "photos", "code": "MAX" },
+        { "path": "invoice", "code": "TYPE" },
+        { "path": "sign", "code": "REQUIRED" },
+        { "path": "where", "code": "TYPE" },
+        { "path": "far", "code": "TYPE" },
+        { "path": "seenAt", "code": "MIN" },
+        { "path": "localAt", "code": "TYPE" },
+        { "path": "site", "code": "TYPE" },
+        { "path": "kind", "code": "OPTION" }
+      ]
+    }
+  },
+  {
+    "name": "mobile repeat with media: per-row errors carry the row path (parts.1.photo), a hidden row field is dropped, rows past maxRows refused",
+    "schema": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "parts",
+          "type": "repeat",
+          "minRows": 1,
+          "maxRows": 3,
+          "fields": [
+            { "key": "sku", "type": "qr", "required": true },
+            { "key": "damaged", "type": "checkbox" },
+            {
+              "key": "photo",
+              "type": "photo",
+              "maxFiles": 1,
+              "visibleIf": { "==": [{ "var": "damaged" }, true] },
+              "required": true
+            },
+            { "key": "at", "type": "geo" }
+          ]
+        }
+      ]
+    },
+    "values": {
+      "parts": [
+        { "sku": "P-1", "damaged": false, "photo": ["files/x"] },
+        { "sku": "P-2", "damaged": true },
+        { "damaged": false, "at": { "lat": 19.9, "lng": 73.7, "accuracy": 8 } }
+      ]
+    },
+    "expected": {
+      "errors": [
+        { "path": "parts.1.photo", "code": "REQUIRED" },
+        { "path": "parts.2.sku", "code": "REQUIRED" }
+      ]
+    }
+  }
+]

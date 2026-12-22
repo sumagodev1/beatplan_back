@@ -77,7 +77,9 @@ describe('seeded catalogue consistency', () => {
     for (const g of Object.values(SYNC_PULL_GATES)) expect(seeded.has(g!), g).toBe(true);
     for (const [g, anyOf] of seeded) {
       expect(anyOf.length, g).toBeGreaterThan(0);
-      for (const k of anyOf) expect(keys.has(k), `${g}:${k}`).toBe(true);
+      // Phase 10: `entity.*.<action>` = any organization entity (gate mobile.records)
+      for (const k of anyOf)
+        expect(keys.has(k) || /^entity\.\*\.(view|create|update)$/.test(k), `${g}:${k}`).toBe(true);
     }
   });
   it('navigation (review M5): surfaces = the contract enum, items use seeded gates, access keys exist', () => {

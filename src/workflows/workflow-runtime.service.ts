@@ -272,7 +272,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
     }
   }
 
-  private async transitionIn(
+  /** Transition inside an open tenant transaction (records API; phone sync entity_record ACTION — Phase 10). */
+  async transitionIn(
     tx: Tx,
     auth: AuthContext,
     authz: Authz,
