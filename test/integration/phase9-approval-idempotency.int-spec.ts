@@ -227,7 +227,7 @@ describeDb('Phase 9 exit criterion 3 — approvals idempotent for every core ent
         entityKey: 'task',
         status: 'ACTIVE',
         publishedVersion: 1,
-        draft: def as Prisma.InputJsonObject,
+        draft: def,
         draftDirty: false,
       },
     });
@@ -237,7 +237,7 @@ describeDb('Phase 9 exit criterion 3 — approvals idempotent for every core ent
         ruleId: rule.id,
         ruleKey: rule.key,
         version: 1,
-        definition: def as Prisma.InputJsonObject,
+        definition: def,
         reason: 'test',
       },
     });

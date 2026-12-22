@@ -5270,6 +5270,102 @@
       "labels": {
         "en": "New tasks are due by default at (next day)"
       }
+    },
+    {
+      "path": "attendance.faceMatch",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Selfie face match (future)"
+      }
+    },
+    {
+      "path": "tracking.routePlayback",
+      "section": "tracking",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Route playback (future)"
+      }
+    },
+    {
+      "path": "tasks.autoEscalate",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Automatic task escalation (future)"
+      }
+    },
+    {
+      "path": "tasks.recurring",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Recurring tasks (future)"
+      }
+    },
+    {
+      "path": "tasks.subTasks",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Sub-tasks (future)"
+      }
+    },
+    {
+      "path": "notification.digest",
+      "section": "notification",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Notification digest (future)"
+      }
     }
   ],
   "roleTemplates": [
