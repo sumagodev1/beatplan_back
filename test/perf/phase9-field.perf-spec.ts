@@ -215,6 +215,8 @@ describeDb('Phase 9 stress — GPS ingest, live map, attendance register at 10 0
                               WHERE date = ${A.today}::date AND check_out_at IS NULL AND user_id IN (${pg})`),
     ).toBe(0);
     // day close of the three previous days: one ABSENT / WEEKLY_OFF / HOLIDAY row per employee and day
+    // (rows are only made for days after an employee joined: the seeded people joined a month ago)
+    await h.owner.$executeRaw`UPDATE users SET created_at = now() - interval '30 days' WHERE id IN (${pg})`;
     const closeDay = await time('dayClose', () =>
       field.runTenant(tid, { only: ['dayClose'], day: A.today, hhmm: '00:00' }),
     );
