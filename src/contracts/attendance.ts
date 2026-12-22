@@ -117,6 +117,12 @@ export const AttendanceCorrectionRow = z
     status: z.string(),
     statusLabels: Labels,
     approvalRequestId: z.uuid().nullable(),
+    /**
+     * Who filed it (§11.12, web round 7): the employee for their own request, else the person who filed it on their
+     * behalf — that person can never decide it (clients hide Approve / Reject when requestedBy = me).
+     */
+    requestedBy: z.uuid(),
+    requestedByName: z.string().nullable(),
     decidedBy: z.uuid().nullable(),
     decidedByName: z.string().nullable(),
     decidedAt: z.string().nullable(),

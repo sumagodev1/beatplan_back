@@ -473,6 +473,14 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
       id: string;
     }[];
     expect(inbox.map((i) => i.id)).not.toContain(c.approvalRequestId);
+    // web round 7: the row says who filed it (clients hide Approve / Reject when it is me)
+    const mgrId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, mobile: '9876543211' } })).id;
+    expect(c).toMatchObject({ requestedBy: mgrId, requestedByName: expect.any(String) as string });
+    const listed = (await h.http().get(`${api}/admin/attendance/corrections`).set(admin.headers).expect(200)).body
+      .data as { id: string; userId: string; requestedBy: string }[];
+    expect(listed.find((x) => x.id === c.id)!.requestedBy).toBe(mgrId);
+    const own = listed.find((x) => x.userId === A.userId && x.id !== c.id);
+    if (own) expect(own.requestedBy).toBe(A.userId);
     expect(
       await h.owner.auditLog.count({
         where: { tenantId: A.tenantId, entityId: c.id, metadata: { path: ['onBehalfOf'], equals: A.userId } },
@@ -494,6 +502,13 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
       .set({ ...mgr.headers, 'Idempotency-Key': randomUUID() })
       .send({ decision: 'APPROVE', version: m.version })
       .expect(403);
+  });
+
+  it('web round 7: nav item me-attendance opens for any permission GET /me/attendance accepts', async () => {
+    const nav = await h.owner.navigationItem.findFirstOrThrow({
+      where: { key: 'me-attendance', surface: 'WEB_EMPLOYEE' },
+    });
+    expect([...nav.permissionKeys].sort()).toEqual(['att.correction.request', 'att.record.mark', 'att.record.view']);
   });
 
   it('web ask: GET /me/attendance — my own days with shift; phone token refused; range capped', async () => {

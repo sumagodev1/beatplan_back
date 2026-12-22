@@ -538,7 +538,11 @@ export class AttendanceCorrectionsService implements OnModuleInit {
   async views(tx: Tx, rows: AttendanceCorrection[]): Promise<AttendanceCorrectionRow[]> {
     if (!rows.length) return [];
     const users = await tx.user.findMany({
-      where: { id: { in: [...new Set(rows.flatMap((r) => [r.userId, r.decidedBy].filter((x): x is string => !!x)))] } },
+      where: {
+        id: {
+          in: [...new Set(rows.flatMap((r) => [r.userId, r.decidedBy, r.createdBy].filter((x): x is string => !!x)))],
+        },
+      },
       select: { id: true, name: true },
     });
     const name = new Map(users.map((u) => [u.id, u.name]));
@@ -575,6 +579,8 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         status: r.status,
         statusLabels: st.get(r.status) ?? {},
         approvalRequestId: r.approvalRequestId,
+        requestedBy: r.createdBy ?? r.userId,
+        requestedByName: name.get(r.createdBy ?? r.userId) ?? null,
         decidedBy: r.decidedBy,
         decidedByName: r.decidedBy ? (name.get(r.decidedBy) ?? null) : null,
         decidedAt: iso(r.decidedAt),

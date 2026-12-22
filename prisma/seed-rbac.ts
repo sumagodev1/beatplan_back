@@ -2016,7 +2016,7 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'me.me',
     icon: 'CalendarCheck',
     route: '/me/attendance',
-    perms: ['att.record.view'],
+    perms: ['att.record.view', 'att.record.mark', 'att.correction.request'],
     module: 'attendance',
   }),
   N('WEB_EMPLOYEE', 'me-leave', L('Leave', 'छुट्टी', 'रजा'), {
