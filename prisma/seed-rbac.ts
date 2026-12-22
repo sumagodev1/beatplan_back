@@ -1474,6 +1474,8 @@ type NavSeed = {
   /** Shared any-of set (PERMISSION_GATES key) — replaces `perms` (single source with sync push / pull). */
   gate?: string;
   module?: string;
+  /** Capped surface (mobile tabs): the item always keeps its slot (Phase 10, §7.1) */
+  pinned?: boolean;
 };
 const N = (
   surface: NavSeed['surface'],
@@ -2044,7 +2046,21 @@ export const NAVIGATION: NavSeed[] = [
     route: '/me/profile',
   }),
   // Mobile (max 4 tabs; the rest is the drawer)
-  N('MOBILE_TAB', 'home', L('Home', 'होम', 'मुख्यपृष्ठ'), { icon: 'home', route: 'home' }),
+  // Phase 10 (PHASE10_CONTRACT §7.1): Home and Sync are pinned; a manager's Team + Approvals come before Today /
+  // Outlets, so a manager gets Home · Team · Approvals · Sync and a field user Home · Today · Outlets · Sync (the rest
+  // overflows to the top of the drawer).
+  N('MOBILE_TAB', 'home', L('Home', 'होम', 'मुख्यपृष्ठ'), { icon: 'home', route: 'home', pinned: true }),
+  N('MOBILE_TAB', 'team', L('Team', 'टीम', 'टीम'), {
+    icon: 'people',
+    route: 'team',
+    perms: ['gps.live.view', 'att.record.view', 'visit.record.view'],
+  }),
+  N('MOBILE_TAB', 'approvals', L('Approvals', 'अनुमोदन', 'मंजुरी'), {
+    icon: 'checkmark-done',
+    route: 'approvals',
+    perms: ['approval.inbox.view'],
+    module: 'approvals',
+  }),
   N('MOBILE_TAB', 'today', L('Today', 'आज', 'आज'), {
     icon: 'today',
     route: 'today',
@@ -2057,7 +2073,7 @@ export const NAVIGATION: NavSeed[] = [
     gate: 'mobile.customers',
     module: 'customers',
   }),
-  N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync' }),
+  N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync', pinned: true }),
   N('MOBILE_DRAWER', 'profile', L('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'), { icon: 'person', route: 'profile' }),
   // Phase 9 (§10.2): in-app notifications list (every signed-in user; /me/notifications needs no key)
   N('MOBILE_DRAWER', 'notifications', L('Notifications', 'सूचनाएँ', 'सूचना'), {
@@ -2100,6 +2116,62 @@ export const NAVIGATION: NavSeed[] = [
     gate: 'mobile.issues',
     module: 'beat_planning',
   }),
+  // Phase 10 (PHASE10_CONTRACT §1.4 / §7.1): field screens, records + forms, manager screens, device screens
+  N('MOBILE_DRAWER', 'tasks', L('Tasks', 'कार्य', 'कामे'), {
+    icon: 'checkbox',
+    route: 'tasks',
+    gate: 'mobile.tasks',
+    module: 'tasks',
+  }),
+  N('MOBILE_DRAWER', 'expenses', L('Expenses', 'खर्च', 'खर्च'), {
+    icon: 'receipt',
+    route: 'expenses',
+    gate: 'mobile.expenses',
+    module: 'expenses',
+  }),
+  N('MOBILE_DRAWER', 'leave', L('Leave', 'छुट्टी', 'रजा'), {
+    icon: 'airplane',
+    route: 'leave',
+    gate: 'mobile.leave',
+    module: 'attendance',
+  }),
+  // one Records item (D-8): visible with the view key of any organization entity (`*` = any entity key)
+  N('MOBILE_DRAWER', 'records', L('Records', 'रिकॉर्ड', 'नोंदी'), {
+    icon: 'albums',
+    route: 'records',
+    perms: ['entity.*.view'],
+    module: 'dynamic_entities',
+  }),
+  N('MOBILE_DRAWER', 'forms', L('Forms', 'फ़ॉर्म', 'फॉर्म'), {
+    icon: 'document-text',
+    route: 'forms',
+    perms: ['form.submission.create'],
+    module: 'dynamic_entities',
+  }),
+  N('MOBILE_DRAWER', 'team-exceptions', L('Team exceptions', 'टीम अपवाद', 'टीम अपवाद'), {
+    icon: 'alert-circle',
+    route: 'team-exceptions',
+    perms: ['exception.record.view', 'exception.record.action'],
+    module: 'beat_planning',
+  }),
+  N('MOBILE_DRAWER', 'team-tasks', L('Team tasks', 'टीम के कार्य', 'टीमची कामे'), {
+    icon: 'list',
+    route: 'team-tasks',
+    perms: ['task.record.create', 'task.record.close'],
+    module: 'tasks',
+  }),
+  N('MOBILE_DRAWER', 'map', L('My day map', 'मेरे दिन का नक्शा', 'माझ्या दिवसाचा नकाशा'), {
+    icon: 'navigate',
+    route: 'map',
+    gate: 'mobile.tracking',
+    module: 'gps_tracking',
+  }),
+  N('MOBILE_DRAWER', 'activity', L('My activity', 'मेरी गतिविधि', 'माझी कृती'), { icon: 'time', route: 'activity' }),
+  N('MOBILE_DRAWER', 'permissions', L('App permissions', 'ऐप अनुमतियाँ', 'ॲप परवानग्या'), {
+    icon: 'key',
+    route: 'permissions',
+  }),
+  N('MOBILE_DRAWER', 'settings', L('Settings', 'सेटिंग्स', 'सेटिंग्ज'), { icon: 'settings', route: 'settings' }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),
   N('MOBILE_DRAWER', 'security', L('Security', 'सुरक्षा', 'सुरक्षा'), { icon: 'shield', route: 'security' }),
   N('MOBILE_DRAWER', 'updates', L('Updates', 'अपडेट', 'अपडेट'), { icon: 'download', route: 'updates' }),
@@ -2158,6 +2230,7 @@ export function navigationRows() {
       permissionKeys: n.gate ? [] : (n.perms ?? []),
       gateKey: n.gate ?? null,
       moduleKey: n.module ?? null,
+      pinned: n.pinned ?? false,
     };
   });
 }

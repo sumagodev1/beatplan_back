@@ -4,7 +4,11 @@
  * test seed; organizations edit / reorder / deactivate them afterwards. Seeded values are `isSystem` (they cannot be
  * deleted, only deactivated). hi / mr labels are first drafts for the i18n review.
  */
+import { ROLE_TEMPLATES } from './seed-rbac.js';
+
 type L3 = { en: string; hi: string; mr: string };
+/** Terminology key naming a system role template (Phase 10): `role_<template key in lower case>`. */
+export const roleTermKey = (templateKey: string) => `role_${templateKey.toLowerCase()}`;
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
 
 export type MasterValueSeed = {
@@ -622,6 +626,13 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'status_paid', group: 'status', labels: L('Paid', 'भुगतान हुआ', 'पैसे दिले') },
   { key: 'status_active', group: 'status', labels: L('Active', 'सक्रिय', 'सक्रिय') },
   { key: 'status_suspended', group: 'status', labels: L('Suspended', 'निलंबित', 'निलंबित') },
+  // Phase 10 (PHASE10_CONTRACT §7.1, GAPS "server role names not translated"): `role_<template key>` names the system
+  // roles in hi / mr; an organization renames them like any term. Generated from the role templates (one source).
+  ...ROLE_TEMPLATES.filter((t) => !t.platformOnly).map((t) => ({
+    key: roleTermKey(t.key),
+    group: 'role',
+    labels: L(t.labels.en, t.labels.hi, t.labels.mr),
+  })),
 ];
 
 /**

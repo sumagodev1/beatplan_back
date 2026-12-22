@@ -34,6 +34,8 @@ export const AppConfigResponse = z
     maintenanceMode: z.boolean(),
     message: LanguageLabels.optional(),
     configurationVersion: z.number().int(),
+    /** Phase 10 (D-12): builds from this number must send `deviceTime` on sync push / GPS batches (absent = never) */
+    deviceTimeRequiredFromBuild: z.number().int().nullable().optional(),
   })
   .meta({ id: 'AppConfigResponse' });
 export type AppConfigResponse = z.infer<typeof AppConfigResponse>;

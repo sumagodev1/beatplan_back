@@ -48972,6 +48972,9 @@
             "nullable": true,
             "type": "string"
           },
+          "pinned": {
+            "type": "boolean"
+          },
           "children": {
             "type": "array",
             "items": {
@@ -56185,6 +56188,12 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "deviceTimeRequiredFromBuild": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -61437,6 +61446,12 @@
               "maximum": 2000000000
             }
           },
+          "deviceTimeRequiredFromBuild": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000000000
+          },
           "forceUpdate": {
             "default": false,
             "type": "boolean"
@@ -61497,6 +61512,12 @@
               "minimum": 0,
               "maximum": 2000000000
             }
+          },
+          "deviceTimeRequiredFromBuild": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000000000
           },
           "forceUpdate": {
             "type": "boolean"
@@ -61565,6 +61586,12 @@
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             }
+          },
+          "deviceTimeRequiredFromBuild": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           },
           "forceUpdate": {
             "type": "boolean"

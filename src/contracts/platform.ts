@@ -64,6 +64,8 @@ export const AppVersionCreateRequest = z
     minimumSupportedBuild: Build.optional(),
     latestBuild: Build.optional(),
     blockedBuilds: z.array(Build).max(500).optional(),
+    /** Phase 10 (D-12): builds from this number must send `deviceTime` (null = not required) — platform policy */
+    deviceTimeRequiredFromBuild: Build.nullable().optional(),
     forceUpdate: z.boolean().default(false),
     gracePeriodHours: z
       .number()
@@ -84,6 +86,7 @@ export const AppVersionUpdateRequest = z
     minimumSupportedBuild: Build.optional(),
     latestBuild: Build.optional(),
     blockedBuilds: z.array(Build).max(500).optional(),
+    deviceTimeRequiredFromBuild: Build.nullable().optional(),
     forceUpdate: z.boolean().optional(),
     gracePeriodHours: z
       .number()
@@ -109,6 +112,8 @@ export const AppVersionRow = z
     minimumSupportedBuild: z.number().int(),
     latestBuild: z.number().int(),
     blockedBuilds: z.array(z.number().int()),
+    /** Phase 10: platform policy — builds from this number must send `deviceTime` (null = not required) */
+    deviceTimeRequiredFromBuild: z.number().int().nullable().optional(),
     forceUpdate: z.boolean(),
     gracePeriodHours: z.number().int().nullable(),
     configurationVersion: z.number().int(),

@@ -89,7 +89,9 @@ describe('seeded catalogue consistency', () => {
         expect(gates.has(n.gate), n.key).toBe(true);
         expect(n.perms, `${n.key}: gate OR perms, never both`).toBeUndefined();
       }
-      for (const k of n.perms ?? []) expect(keys.has(k), `${n.key}:${k}`).toBe(true);
+      // Phase 10: `entity.*.<action>` = the generated key of any organization entity (records item, D-8)
+      for (const k of n.perms ?? [])
+        expect(keys.has(k) || /^entity\.\*\.(view|create|update)$/.test(k), `${n.key}:${k}`).toBe(true);
     }
   });
   it('grantedChannel = confirmed ∩ calculated (review M8: a plan change can only shrink a confirmed channel)', () => {

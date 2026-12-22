@@ -397,6 +397,9 @@ model AppVersion {
   /// Localised message { en?, hi?, mr? }
   message               Json?
   configurationVersion  Int         @default(1) @map("configuration_version")
+  /// Phase 10 (PHASE10_CONTRACT §7.1 / D-12): builds from this number must send `deviceTime` with offline operations
+  /// and GPS batches (null = not required yet; older builds keep the NO_DEVICE_TIME flag).
+  deviceTimeRequiredFromBuild Int?    @map("device_time_required_from_build")
   updatedBy             String?     @map("updated_by") @db.Uuid
   createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -1736,6 +1739,9 @@ model NavigationItem {
   moduleKey      String?  @map("module_key")
   /// Shared any-of set (permission_gates.key); when set it replaces permission_keys (single source with sync)
   gateKey        String?  @map("gate_key")
+  /// Phase 10 (PHASE10_CONTRACT §7.1): a capped surface (mobile tabs) always keeps a pinned item (Home, Sync); the
+  /// other items fill the remaining slots in order and the rest overflows.
+  pinned         Boolean  @default(false)
   isActive       Boolean  @default(true) @map("is_active")
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 

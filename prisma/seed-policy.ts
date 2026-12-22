@@ -5,6 +5,7 @@
  * path (kept in sync on every organization write so older readers keep working).
  */
 import type { PrismaClient } from '../src/generated/prisma/client.js';
+import { POLICY_LABELS_HI_MR } from './seed-policy-labels.js';
 
 export type PolicyFieldSeed = {
   path: string;
@@ -684,6 +685,14 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     integer: true,
     orgOnly: true,
   },
+  // Phase 10 (PHASE10_CONTRACT §7.4, S04-457, D-11): after check-in the phone shows a "Start field work" step; while it
+  // is on, visits need the step (visit.requireAttendance) and tracking starts at it. Off = Phase 9 behaviour.
+  {
+    path: 'attendance.startFieldWorkStep',
+    kind: 'bool',
+    default: false,
+    label: 'Start field work step after check-in',
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {
@@ -696,7 +705,7 @@ export function policyFieldRow(f: PolicyFieldSeed, i: number) {
     isInteger: f.integer ?? false,
     unit: f.unit ?? null,
     defaultValue: f.default,
-    labels: { en: f.label },
+    labels: { en: f.label, ...(POLICY_LABELS_HI_MR[f.path] ?? {}) },
     legacyKey: f.legacyKey ?? null,
     orgOnly: f.orgOnly ?? false,
     future: f.future ?? false,

@@ -25,7 +25,9 @@ describe('docs/authz-seed.json (PHASE4_CONTRACT §11)', () => {
         g,
       ).toBe(true);
     for (const n of s.navigation) {
-      for (const k of n.permissionKeys) expect(keys.has(k), `${n.key}:${k}`).toBe(true);
+      // Phase 10: `entity.*.<action>` = the generated key of any organization entity (src/entities/entity-permissions.ts)
+      for (const k of n.permissionKeys)
+        expect(keys.has(k) || /^entity\.\*\.(view|create|update)$/.test(k), `${n.key}:${k}`).toBe(true);
       if (n.gateKey) expect(s.gates[n.gateKey], n.key).toBeDefined();
     }
     for (const r of [...s.roleTemplates, ...s.systemRoles])

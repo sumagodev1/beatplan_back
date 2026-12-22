@@ -98,6 +98,8 @@ try {
   const [before] = await query(`SELECT count(*)::int AS n FROM visits`);
   log(`base seeded (${before.n} visits)`);
   let own = null;
+  let ownClaim = null;
+  let claimRunnable = false;
   if (customized) {
     [own] =
       await query(`UPDATE workflow_definitions d SET published_by = (SELECT u.id FROM users u WHERE u.tenant_id = d.tenant_id
@@ -111,6 +113,19 @@ try {
                            ORDER BY u.created_at LIMIT 1)
                           WHERE d.key = 'expense_claim' AND d.is_published RETURNING d.id::text, d.version`);
     if (claimWf) log(`scenario customized: expense_claim workflow v${claimWf.version} published by a person`);
+    // Phase 10: from a phase-09 base the organization's expense_claim already carries every action the code runs —
+    // then the upgrade keeps it published (like the task workflow); the M13 replacement applies to older shapes only
+    if (claimWf) {
+      const [r] = await query(
+        `SELECT NOT EXISTS (SELECT 1 FROM unnest(ARRAY['submit','withdraw','approve','reject','mark_paid']) a(action)
+                   WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.definition -> 'transitions') x
+                                      WHERE x ->> 'action' = a.action)) AS ok
+           FROM workflow_definitions d WHERE d.id = $1::uuid`,
+        [claimWf.id],
+      );
+      claimRunnable = !!r?.ok;
+      ownClaim = claimWf;
+    }
   }
 
   log('current migrations');
@@ -149,9 +164,17 @@ try {
                       WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.definition -> 'transitions') x
                                          WHERE x ->> 'action' = a.action))`);
     if (broken.length) problems.push(`expense_claim workflows the code cannot run: ${JSON.stringify(broken)}`);
-    const kept = await query(`SELECT count(*)::int AS n FROM workflow_definitions
-                               WHERE key = 'expense_claim' AND published_by IS NOT NULL AND NOT is_published`);
-    if (!kept[0]?.n) problems.push('customized expense_claim version not kept in the history');
+    if (claimRunnable) {
+      const [now] = await query(
+        `SELECT id::text FROM workflow_definitions WHERE key = 'expense_claim' AND is_published AND id = $1::uuid`,
+        [ownClaim.id],
+      );
+      if (!now) problems.push('customized (runnable) expense_claim workflow replaced');
+    } else {
+      const kept = await query(`SELECT count(*)::int AS n FROM workflow_definitions
+                                 WHERE key = 'expense_claim' AND published_by IS NOT NULL AND NOT is_published`);
+      if (!kept[0]?.n) problems.push('customized expense_claim version not kept in the history');
+    }
     // a claim left in RETURNED (a state of the customized v1) is moved to DRAFT, where its owner edits and resubmits
     const [claim] = await query(`
       INSERT INTO expense_claims (id, tenant_id, number, user_id, period_from, period_to, status, currency)
@@ -163,6 +186,13 @@ try {
     if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
     await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
   }
+  // Phase 10 N.1: every policy field labelled in hi / mr; Home and Sync pinned mobile tabs
+  const unlabelled = await query(
+    `SELECT path FROM policy_fields WHERE is_active AND NOT (labels ? 'hi' AND labels ? 'mr')`,
+  );
+  if (unlabelled.length) problems.push(`policy fields without hi / mr: ${JSON.stringify(unlabelled)}`);
+  const pinned = await query(`SELECT key FROM navigation_items WHERE surface = 'MOBILE_TAB' AND pinned ORDER BY key`);
+  if (pinned.map((r) => r.key).join(',') !== 'home,sync') problems.push(`pinned tabs: ${JSON.stringify(pinned)}`);
   const missing =
     await query(`SELECT t.id, w.key FROM tenants t CROSS JOIN (VALUES ('visit'), ('task'), ('expense_claim'),
        ('leave_request'), ('attendance_correction')) w(key)
