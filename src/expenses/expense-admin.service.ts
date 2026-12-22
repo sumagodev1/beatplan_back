@@ -194,24 +194,40 @@ export class ExpenseAdminService {
   }
 
   async deactivatePolicy(auth: AuthContext, id: string, input: In<typeof ExpensePolicyVersionRequest>) {
+    return this.setActive(auth, id, input, false);
+  }
+
+  /** Web ask (§11.12): switch a deactivated policy back on (versioned + audited, like deactivate). */
+  async activatePolicy(auth: AuthContext, id: string, input: In<typeof ExpensePolicyVersionRequest>) {
+    return this.setActive(auth, id, input, true);
+  }
+
+  private async setActive(
+    auth: AuthContext,
+    id: string,
+    input: In<typeof ExpensePolicyVersionRequest>,
+    active: boolean,
+  ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await tx.expensePolicy.findUnique({ where: { id } });
       if (!p) throw new AppError('NOT_FOUND', 'Expense policy not found');
       if (p.version !== input.version)
         throw new AppError('CONFLICT', 'The policy changed', { reason: 'VERSION_CONFLICT', currentVersion: p.version });
+      if (p.active === active) return this.row(p);
       const saved = await tx.expensePolicy.update({
         where: { id },
-        data: { active: false, version: { increment: 1 }, updatedAt: new Date() },
+        data: { active, version: { increment: 1 }, updatedAt: new Date() },
       });
-      await this.version(tx, saved, 'deactivated', auth.userId, input.reason ?? null);
+      const what = active ? 'activated' : 'deactivated';
+      await this.version(tx, saved, what, auth.userId, input.reason ?? null);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
-        action: 'expense_policy.deactivated',
+        action: `expense_policy.${what}`,
         entity: 'expense_policy',
         entityId: id,
-        before: { active: true },
-        after: { active: false },
+        before: { active: p.active },
+        after: { active },
       });
       return this.row(saved);
     });

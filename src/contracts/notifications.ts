@@ -145,7 +145,15 @@ export const NotificationTemplateUpdate = z
   .strict()
   .meta({ id: 'NotificationTemplateUpdate' });
 export const NotificationTemplatePreviewRequest = z
-  .object({ data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional() })
+  .object({
+    data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    /**
+     * Web ask (§11.12): preview an unsaved draft — same variable allow-list as saving (400 UNKNOWN_VARIABLE /
+     * PUSH_VARIABLE_NOT_ALLOWED); rendered in one pass (values are never re-rendered). Omitted = the stored text.
+     */
+    subject: z.string().max(300).optional(),
+    body: z.string().max(4000).optional(),
+  })
   .strict()
   .meta({ id: 'NotificationTemplatePreviewRequest' });
 export const NotificationTemplatePreview = z

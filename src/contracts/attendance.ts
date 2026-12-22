@@ -29,7 +29,8 @@ export const MobileAttendanceToday = z
     anchors: z.array(
       z.object({ kind: z.string(), name: z.string(), lat: z.number(), lng: z.number(), radiusM: z.number() }),
     ),
-    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF', 'LEAVE']), label: z.string() }).nullable(),
+    /** review L7: `label` = holiday name / leave type code; null for WEEKLY_OFF (clients translate `kind`) */
+    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF', 'LEAVE']), label: z.string().nullable() }).nullable(),
   })
   .meta({ id: 'MobileAttendanceToday' });
 
@@ -213,8 +214,8 @@ export const MyAttendanceDay = z
     flags: z.array(z.string()),
     correctionPending: z.boolean(),
     leaveTypeCode: z.string().nullable(),
-    /** calendar of the date: HOLIDAY / WEEKLY_OFF (label = holiday name or code), null = working day */
-    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF']), label: z.string() }).nullable(),
+    /** calendar of the date: HOLIDAY (label = holiday name) / WEEKLY_OFF (label null), null = working day */
+    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF']), label: z.string().nullable() }).nullable(),
     /** the employee's resolved shift of the date (correction dialog defaults), null = none configured */
     shift: z
       .object({ code: z.string(), start: z.string(), end: z.string(), graceMinutes: z.number().int() })

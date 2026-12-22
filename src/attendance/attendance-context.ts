@@ -90,7 +90,7 @@ export type AttMasters = {
 };
 
 export type DayClass = {
-  nonWorking: { kind: 'HOLIDAY' | 'WEEKLY_OFF'; label: string } | null;
+  nonWorking: { kind: 'HOLIDAY' | 'WEEKLY_OFF'; label: string | null } | null;
   calendarId: string | null;
   nodeId: string | null;
   shift: { id: string; code: string; start: string; end: string; graceMinutes: number } | null;
@@ -218,7 +218,7 @@ export class AttendanceContext {
         nonWorking: hol
           ? { kind: 'HOLIDAY', label: hol.name }
           : off === 'FULL'
-            ? { kind: 'WEEKLY_OFF', label: 'WEEKLY_OFF' }
+            ? { kind: 'WEEKLY_OFF', label: null }
             : null,
         calendarId: cal,
         nodeId: p.node_id,

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { Prisma } from '../../src/generated/prisma/client.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
+import { addDays } from '../../src/common/dates.js';
+import { FieldMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { TrackingService } from '../../src/tracking/tracking.service.js';
 import {
   createHarness,
@@ -23,6 +25,12 @@ const INGEST_CEILING_MS = ceiling('GPS_INGEST', 125_000);
 const LIVE_CEILING_MS = ceiling('LIVE_MAP', 400);
 const REGISTER_CEILING_MS = ceiling('REGISTER', 250);
 const TEAM_CEILING_MS = ceiling('TEAM_LIVE', 600);
+// review M14: field jobs at N employees (chunked set-based steps). Measured 2026-12-22 — see PROGRESS.md.
+const OFFLINE_CEILING_MS = ceiling('OFFLINE_ALERTS', 30_000);
+const SUMMARIES_CEILING_MS = ceiling('SUMMARIES', 90_000);
+const AUTO_CHECKOUT_CEILING_MS = ceiling('AUTO_CHECKOUT', 60_000);
+const DAY_CLOSE_CEILING_MS = ceiling('DAY_CLOSE', 90_000);
+const ACCRUAL_CEILING_MS = ceiling('ACCRUAL', 30_000);
 
 /**
  * PHASE9_CONTRACT §10.11 perf (module 11): GPS ingest of N batches × 20 samples through the real ingest path (consent,
@@ -151,7 +159,8 @@ describeDb('Phase 9 stress — GPS ingest, live map, attendance register at 10 0
       };
       await Promise.all(Array.from({ length: CONCURRENCY }, worker));
     });
-    expect(stored).toBeGreaterThan(N * SAMPLES * 0.5);
+    // review L14: every sample is inside the work window, accurate, plausible and unique → all stored
+    expect(stored).toBe(N * SAMPLES);
     expect(await h.owner.locationLatest.count({ where: { tenantId: tid } })).toBeGreaterThanOrEqual(N);
     expect(times.gpsIngest).toBeLessThan(INGEST_CEILING_MS);
   });
@@ -176,5 +185,63 @@ describeDb('Phase 9 stress — GPS ingest, live map, attendance register at 10 0
     expect(times.liveMap).toBeLessThan(LIVE_CEILING_MS);
     expect(times.teamLive).toBeLessThan(TEAM_CEILING_MS);
     expect(times.registerMonthPage).toBeLessThan(REGISTER_CEILING_MS);
+  });
+  it(`field jobs at ${N} employees: offline alerts, daily summaries, auto check-out, day close, leave accrual`, async () => {
+    const pg = Prisma.sql`SELECT id FROM users WHERE tenant_id = ${tid}::uuid AND employee_code LIKE 'PG-%'`;
+    const count = async (q: Prisma.Sql) => Number((await h.owner.$queryRaw<{ n: bigint }[]>(q))[0]!.n);
+    const field = h.app.get(FieldMaintenanceJob);
+    // offline alerts: 40 minutes on, every checked-in employee's last sample (25 min old at ingest) is > 30 min old
+    const later = new Date(Date.now() + 40 * 60_000);
+    const off = await time('offlineAlerts', () =>
+      field.runTenant(tid, { only: ['offlineAlerts'], now: later, day: A.today }),
+    );
+    expect(off.offline).toBe(N);
+    // daily summaries of today's samples (run as of tomorrow: "yesterday" = today)
+    const sum = await time('summaries', () =>
+      h.app.get(TrackingMaintenanceJob).runTenant(tid, { only: ['summaries'], day: addDays(A.today, 1) }),
+    );
+    expect(sum.summaries).toBeGreaterThanOrEqual(N);
+    expect(
+      await count(Prisma.sql`SELECT count(*) AS n FROM location_daily_summaries
+                              WHERE date = ${A.today}::date AND user_id IN (${pg})`),
+    ).toBe(N);
+    // auto check-out of every open day (as of two days later: all due)
+    const auto = await time('autoCheckout', () =>
+      field.runTenant(tid, { only: ['autoCheckout'], now: new Date(Date.now() + 2 * 86_400_000) }),
+    );
+    expect(auto.autoCheckedOut).toBeGreaterThanOrEqual(N);
+    expect(
+      await count(Prisma.sql`SELECT count(*) AS n FROM attendance_days
+                              WHERE date = ${A.today}::date AND check_out_at IS NULL AND user_id IN (${pg})`),
+    ).toBe(0);
+    // day close of the three previous days: one ABSENT / WEEKLY_OFF / HOLIDAY row per employee and day
+    const closeDay = await time('dayClose', () =>
+      field.runTenant(tid, { only: ['dayClose'], day: A.today, hhmm: '00:00' }),
+    );
+    expect(closeDay.daysClosed).toBeGreaterThanOrEqual(3 * N);
+    expect(
+      await count(Prisma.sql`SELECT count(*) AS n FROM attendance_days
+                              WHERE date BETWEEN ${addDays(A.today, -3)}::date AND ${addDays(A.today, -1)}::date
+                                AND deleted_at IS NULL AND user_id IN (${pg})`),
+    ).toBe(3 * N);
+    // leave accrual of the month (set-based): one ACCRUAL row per employee and accruing type
+    const first = `${A.today.slice(0, 7)}-01`;
+    const acc = await time('accrual', () =>
+      h.app.get(LeaveAccrualJob).runTenant(tid, { only: ['accrual'], day: first }),
+    );
+    const { k } = (
+      await h.owner.$queryRaw<{ k: bigint }[]>`
+      SELECT count(DISTINCT type_code) AS k FROM leave_accruals WHERE kind = 'ACCRUAL' AND user_id IN (${pg})`
+    )[0]!;
+    expect(Number(k)).toBeGreaterThan(0);
+    expect(
+      await count(Prisma.sql`SELECT count(*) AS n FROM leave_accruals WHERE kind = 'ACCRUAL' AND user_id IN (${pg})`),
+    ).toBe(N * Number(k));
+    expect(acc.accrued).toBeGreaterThanOrEqual(N * Number(k));
+    expect(times.offlineAlerts).toBeLessThan(OFFLINE_CEILING_MS);
+    expect(times.summaries).toBeLessThan(SUMMARIES_CEILING_MS);
+    expect(times.autoCheckout).toBeLessThan(AUTO_CHECKOUT_CEILING_MS);
+    expect(times.dayClose).toBeLessThan(DAY_CLOSE_CEILING_MS);
+    expect(times.accrual).toBeLessThan(ACCRUAL_CEILING_MS);
   });
 });

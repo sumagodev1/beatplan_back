@@ -75,6 +75,7 @@ export class LeaveService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
+    this.ledger.setRules(async (tx, code) => (await this.types(tx)).get(code) ?? null);
     this.approvals.registerCore('leave_request', {
       decided: (tx, req, outcome, actor, comment) => this.engineDecided(tx, req.recordId, outcome, actor, comment),
     });
@@ -415,7 +416,7 @@ export class LeaveService implements OnModuleInit {
     const wf = await loadPublishedWorkflow(tx, 'leave_request');
     const me = await tx.user.findUnique({ where: { id: actor.userId }, select: { name: true, reportsToUserId: true } });
     const req = await this.approvals.requestCore(tx, {
-      auth: actor as AuthContext,
+      auth: actor,
       entityKey: 'leave_request',
       record: {
         id,
@@ -440,7 +441,7 @@ export class LeaveService implements OnModuleInit {
         ownerUserId: actor.userId,
         nodeId: null,
         entityVersion: 0,
-      } as never,
+      },
       workflowKey: 'leave_request',
       workflowVersion: wf?.version ?? 1,
       transition: { from: 'PENDING', to: 'APPROVED', action: 'request', labels: {} },

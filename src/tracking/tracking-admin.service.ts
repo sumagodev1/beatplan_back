@@ -10,6 +10,7 @@ import { RequestContext } from '../common/context/request-context.js';
 import type {
   GeofenceEventsQuery,
   LIVE_STATUSES,
+  NOT_TRACKING_REASONS,
   LocationAccessAuditQuery,
   LOCATION_ACCESS_KINDS,
   TrackingAlertsQuery,
@@ -66,6 +67,22 @@ export function liveStatus(
   if (since && age <= 2 * expectedIntervalSec(p)) return 'LIVE';
   if (age <= p.offlineAlertMinutes * 60) return 'STALE';
   return 'OFFLINE';
+}
+
+/** Web ask (§11.12): the reason behind a non-live status (null while LIVE / STALE). */
+export function notTrackingReason(
+  p: TrackPolicy,
+  status: LiveStatus,
+  o: { onLeave: boolean; checkIn: Date | null; checkOut: Date | null; inWindow: boolean; consent: boolean },
+): (typeof NOT_TRACKING_REASONS)[number] | null {
+  if (status === 'LIVE' || status === 'STALE') return null;
+  if (p.mode === 'DISABLED') return 'TRACKING_DISABLED';
+  if (o.onLeave) return 'ON_LEAVE';
+  if (!o.checkIn) return 'NOT_CHECKED_IN';
+  if (o.checkOut) return 'CHECKED_OUT';
+  if (!o.inWindow) return 'OUTSIDE_WORK_WINDOW';
+  if (!o.consent) return 'NO_CONSENT';
+  return status === 'GPS_OFF' ? 'GPS_OFF' : 'OFFLINE';
 }
 
 /**
@@ -272,6 +289,8 @@ export class TrackingAdminService implements OnModuleInit {
           check_in: Date | null;
           check_out: Date | null;
           on_break: Date | null;
+          on_leave: boolean;
+          consent: boolean;
           permission: string | null;
           visit_id: string | null;
           customer_id: string | null;
@@ -288,8 +307,12 @@ export class TrackingAdminService implements OnModuleInit {
                (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
                  ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission,
                cv.id::text AS visit_id, cv.customer_id::text AS customer_id, cv.customer_name,
-               (SELECT count(*)::int FROM plan_items i WHERE i.user_id = u.id AND i.date = ${today}::date
-                  AND i.item_type = 'VISIT' AND i.deleted_at IS NULL) AS planned,
+               (d.source = 'LEAVE') IS TRUE AS on_leave,
+               EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = u.id) AS consent,
+               -- planned = today's visits from the published plan (as visit monitoring; plan items of every plan
+               -- version were counted before — web M16)
+               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                  AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
                (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                   AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done
           FROM users u
@@ -315,6 +338,7 @@ export class TrackingAdminService implements OnModuleInit {
       const out = rows
         .map((r) => {
           const checkedIn = !!r.check_in && !r.check_out;
+          const status = liveStatus(p, checkedIn, inWindow, r.at, r.permission, r.check_in, now);
           return {
             userId: r.id,
             userName: r.name,
@@ -324,7 +348,14 @@ export class TrackingAdminService implements OnModuleInit {
             lng: r.lng,
             accuracyM: r.acc,
             recordedAt: iso(r.at),
-            status: liveStatus(p, checkedIn, inWindow, r.at, r.permission, r.check_in, now),
+            status,
+            notTrackingReason: notTrackingReason(p, status, {
+              onLeave: r.on_leave,
+              checkIn: r.check_in,
+              checkOut: r.check_out,
+              inWindow,
+              consent: r.consent,
+            }),
             attendanceState: !r.check_in
               ? ('NOT_CHECKED_IN' as const)
               : r.check_out

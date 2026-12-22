@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { LeaveBalance } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
-import { availableOf, r2 } from './leave-rules.js';
+import { randomUUID } from 'node:crypto';
+import { availableOf, type LeaveTypeRule, r2, yearEnd } from './leave-rules.js';
 
 export type LedgerKind =
   'ACCRUAL' | 'USE' | 'RESTORE' | 'ADJUST' | 'CARRY_FORWARD' | 'LAPSE' | 'PENDING_HOLD' | 'PENDING_RELEASE';
@@ -31,8 +32,26 @@ export const availableOfRow = (b: LeaveBalance | null) => (b ? availableOf(figur
  * The leave ledger (PHASE9_CONTRACT §4): every balance change is one append-only `leave_accruals` row and the matching
  * field of `leave_balances` (row locked, version + 1). Balances are never edited directly.
  */
+/** Ledger kinds that change what is available in a year (a posting to a closed year re-balances its year end). */
+const MOVES_AVAILABLE = new Set<LedgerKind>([
+  'ACCRUAL',
+  'USE',
+  'RESTORE',
+  'ADJUST',
+  'CARRY_FORWARD',
+  'PENDING_HOLD',
+  'PENDING_RELEASE',
+]);
+
 @Injectable()
 export class LeaveLedger {
+  private rules: ((tx: Tx, typeCode: string) => Promise<LeaveTypeRule | null>) | null = null;
+
+  /** The leave module tells the ledger the carry-forward rule of a type (year-end deltas, review M16). */
+  setRules(fn: (tx: Tx, typeCode: string) => Promise<LeaveTypeRule | null>): void {
+    this.rules = fn;
+  }
+
   /** The balance row (created at zero when missing), locked for the transaction. */
   async row(tx: Tx, tenantId: string, userId: string, typeCode: string, year: number): Promise<LeaveBalance> {
     await tx.$executeRaw`
@@ -80,9 +99,59 @@ export class LeaveLedger {
     });
     const f = FIELD[e.kind];
     const next = r2(Number(b[f.field]) + f.sign * amount);
-    return tx.leaveBalance.update({
+    const saved = await tx.leaveBalance.update({
       where: { id: b.id },
       data: { [f.field]: next, version: { increment: 1 }, updatedAt: new Date() },
     });
+    // review M16: a decision / backdated request / adjustment that posts to a year whose year end already ran
+    // re-balances that year end (more or less lapse / carry), so released days are never lost and approved days never
+    // drive a closed year negative unnoticed
+    if (saved.closedAt && MOVES_AVAILABLE.has(e.kind) && !(e.periodKey ?? '').startsWith(`YEAR_END:${e.year}`))
+      return this.reconcileYearEnd(tx, saved, e.actorUserId ?? null);
+    return saved;
+  }
+
+  /** Year-end delta of a closed year: target = yearEnd(rule, available before the year end) vs what was posted. */
+  async reconcileYearEnd(tx: Tx, b: LeaveBalance, actorUserId: string | null): Promise<LeaveBalance> {
+    const rule = this.rules ? await this.rules(tx, b.typeCode) : null;
+    if (!rule) return b;
+    const y = b.year;
+    const rows = await tx.$queryRaw<{ kind: string; year: number; amount: string }[]>`
+      SELECT kind, year, sum(amount)::text AS amount FROM leave_accruals
+       WHERE user_id = ${b.userId}::uuid AND type_code = ${b.typeCode}
+         AND (period_key = ${`YEAR_END:${y}`} OR period_key LIKE ${`YEAR_END:${y}:%`})
+       GROUP BY kind, year`;
+    const sum = (kind: string, year: number) =>
+      rows.filter((r) => r.kind === kind && r.year === year).reduce((a, r) => a + Number(r.amount), 0);
+    const lapsed = r2(sum('LAPSE', y) - sum('ADJUST', y));
+    const carried = r2(sum('CARRY_FORWARD', y + 1) + sum('ADJUST', y + 1));
+    const before = r2(availableOf(figures(b)) + lapsed);
+    const target = yearEnd(rule, before);
+    const dl = r2(target.lapse - lapsed);
+    const dc = r2(target.carry - carried);
+    const key = `YEAR_END:${y}:${randomUUID()}`;
+    const base = { tenantId: b.tenantId, userId: b.userId, typeCode: b.typeCode, actorUserId, periodKey: key };
+    let out = b;
+    if (dl > 0)
+      out = await this.post(tx, { ...base, year: y, kind: 'LAPSE', amount: dl, reason: 'Year end (re-balanced)' });
+    if (dl < 0)
+      out = await this.post(tx, { ...base, year: y, kind: 'ADJUST', amount: -dl, reason: 'Year end (re-balanced)' });
+    if (dc > 0)
+      await this.post(tx, {
+        ...base,
+        year: y + 1,
+        kind: 'CARRY_FORWARD',
+        amount: dc,
+        reason: `Carried from ${y} (re-balanced)`,
+      });
+    if (dc < 0)
+      await this.post(tx, {
+        ...base,
+        year: y + 1,
+        kind: 'ADJUST',
+        amount: dc,
+        reason: `Carried from ${y} (re-balanced)`,
+      });
+    return dl !== 0 ? out : tx.leaveBalance.findUniqueOrThrow({ where: { id: b.id } });
   }
 }

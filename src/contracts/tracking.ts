@@ -12,6 +12,17 @@ export const TRACKING_INACTIVE_REASONS = [
   'NOT_CHECKED_IN',
 ] as const;
 export const LIVE_STATUSES = ['LIVE', 'STALE', 'OFFLINE', 'GPS_OFF', 'NOT_TRACKING'] as const;
+/** Why a person shows no live position (web ask, §11.12); fixed engine reasons, clients translate them. */
+export const NOT_TRACKING_REASONS = [
+  'TRACKING_DISABLED',
+  'ON_LEAVE',
+  'NOT_CHECKED_IN',
+  'CHECKED_OUT',
+  'OUTSIDE_WORK_WINDOW',
+  'NO_CONSENT',
+  'GPS_OFF',
+  'OFFLINE',
+] as const;
 export const TRACKING_ALERT_KINDS = ['MOCK_LOCATION', 'OFFLINE', 'GPS_OFF', 'OUTSIDE_TERRITORY'] as const;
 export const LOCATION_ACCESS_KINDS = [
   'LIVE_VIEW',
@@ -126,6 +137,8 @@ export const LivePosition = z
     accuracyM: z.number().nullable(),
     recordedAt: z.string().nullable(),
     status: z.enum(LIVE_STATUSES),
+    /** null while LIVE / STALE; else the first reason that applies, in this order (§11.12) */
+    notTrackingReason: z.enum(NOT_TRACKING_REASONS).nullable(),
     attendanceState: z.enum(['NOT_CHECKED_IN', 'CHECKED_IN', 'ON_BREAK', 'CHECKED_OUT']),
     batteryPct: z.number().nullable(),
     isMock: z.boolean(),

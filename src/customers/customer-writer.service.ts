@@ -245,7 +245,7 @@ export class CustomerWriter implements OnModuleInit {
     if (!t) return;
     const creator = await tx.user.findUnique({ where: { id: ctx.actorId }, select: { name: true } });
     await this.approvals.requestCore(tx, {
-      auth: { tenantId: ctx.tenantId, userId: ctx.actorId, tenantCode: '', sessionId: '' },
+      auth: { tenantId: ctx.tenantId, userId: ctx.actorId },
       entityKey: 'customer_verification',
       record: {
         id: c.id,
@@ -256,7 +256,7 @@ export class CustomerWriter implements OnModuleInit {
         ownerUserId: c.assignedUserId ?? ctx.actorId,
         nodeId: null,
         entityVersion: c.version,
-      } as never,
+      },
       workflowKey: 'customer_verification',
       workflowVersion: ctx.verification.version,
       transition: { from: c.verificationStatus, to: t.to, action: 'request', labels: t.labels ?? {} },

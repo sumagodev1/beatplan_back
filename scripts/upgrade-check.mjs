@@ -8,7 +8,9 @@
  *      that release's own code (its DEMO data, NODE_ENV=development);
  *   3. applies this tree's migrations (`prisma migrate deploy`), the API role, and the current seed twice;
  *   4. asserts: one published version per (organization, workflow), every default-only organization on the current
- *      default task / expense_claim workflow, the DEMO tenant intact, the second seed adds no rows.
+ *      default task / expense_claim workflow, the DEMO tenant intact, the second seed adds no rows; `customized`: a
+ *      customized task workflow is kept, a customized expense_claim the code cannot run is replaced (kept in the
+ *      history) and a claim in RETURNED is moved to DRAFT (review M13).
  *
  * Needs git, PostgreSQL reachable at TEST_DATABASE_URL and DATABASE_URL (API login template, as for test:int).
  * Never touches the TEST database itself or the dev database.
@@ -102,6 +104,13 @@ try {
                            ORDER BY u.created_at LIMIT 1)
                           WHERE d.key = 'task' AND d.is_published RETURNING d.id::text, d.version`);
     log(`scenario customized: task workflow v${own.version} published by a person`);
+    // review M13: the organization also published its own expense_claim v1 (RETURNED / resubmit / export, no
+    // withdraw / mark_paid) — the code cannot run it, so the upgrade must publish the default as its next version
+    const [claimWf] =
+      await query(`UPDATE workflow_definitions d SET published_by = (SELECT u.id FROM users u WHERE u.tenant_id = d.tenant_id
+                           ORDER BY u.created_at LIMIT 1)
+                          WHERE d.key = 'expense_claim' AND d.is_published RETURNING d.id::text, d.version`);
+    if (claimWf) log(`scenario customized: expense_claim workflow v${claimWf.version} published by a person`);
   }
 
   log('current migrations');
@@ -131,6 +140,29 @@ try {
     if (now?.id !== own.id) problems.push(`customized task workflow replaced: ${JSON.stringify(now)}`);
   }
   if (stale.length) problems.push(`organizations without the current default workflow: ${JSON.stringify(stale)}`);
+  if (customized) {
+    // review M13: every published expense_claim carries the actions the code runs; the customized version is history
+    const broken = await query(`
+      SELECT d.tenant_id, d.version FROM workflow_definitions d
+       WHERE d.key = 'expense_claim' AND d.is_published
+         AND EXISTS (SELECT 1 FROM unnest(ARRAY['submit','withdraw','approve','reject','mark_paid']) a(action)
+                      WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.definition -> 'transitions') x
+                                         WHERE x ->> 'action' = a.action))`);
+    if (broken.length) problems.push(`expense_claim workflows the code cannot run: ${JSON.stringify(broken)}`);
+    const kept = await query(`SELECT count(*)::int AS n FROM workflow_definitions
+                               WHERE key = 'expense_claim' AND published_by IS NOT NULL AND NOT is_published`);
+    if (!kept[0]?.n) problems.push('customized expense_claim version not kept in the history');
+    // a claim left in RETURNED (a state of the customized v1) is moved to DRAFT, where its owner edits and resubmits
+    const [claim] = await query(`
+      INSERT INTO expense_claims (id, tenant_id, number, user_id, period_from, period_to, status, currency)
+      SELECT gen_random_uuid(), u.tenant_id, 'UPGRADE-RETURNED', u.id, CURRENT_DATE, CURRENT_DATE, 'RETURNED', 'INR'
+        FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE t.tenant_code = 'DEMO' ORDER BY u.created_at LIMIT 1
+      RETURNING id::text`);
+    await query(`SELECT phase9_core_workflow_guard()`);
+    const [after] = await query(`SELECT status FROM expense_claims WHERE id = $1`, [claim.id]);
+    if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
+    await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
+  }
   const missing =
     await query(`SELECT t.id, w.key FROM tenants t CROSS JOIN (VALUES ('visit'), ('task'), ('expense_claim'),
        ('leave_request'), ('attendance_correction')) w(key)

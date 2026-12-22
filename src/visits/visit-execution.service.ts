@@ -5,7 +5,7 @@ import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
-import type { AuthContext } from '../common/decorators/auth-context.js';
+import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, localPartsIn, startOfDayIn, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -178,7 +178,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     await tx.$executeRawUnsafe('SAVEPOINT visit_unplanned');
     try {
       const req = await this.approvals.requestCore(tx, {
-        auth: { tenantId: c.tenantId, userId: c.actor.userId, tenantCode: '', sessionId: '' },
+        auth: { tenantId: c.tenantId, userId: c.actor.userId },
         entityKey: 'visit',
         record: {
           id: row.id,
@@ -199,7 +199,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
           ownerUserId: row.userId,
           nodeId: null,
           entityVersion: 0,
-        } as never,
+        },
         workflowKey: 'visit',
         workflowVersion: wf?.version ?? 1,
         transition: { from: row.status, to: row.status, action: 'unplanned', labels: {} },
@@ -555,7 +555,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     try {
       const s = await this.forms.submitIn(
         tx,
-        { tenantId: c.tenantId, userId: c.actor.userId, tenantCode: '', sessionId: '' },
+        systemActor(c.tenantId, c.actor.userId),
         { permissions: c.actor.permissions ?? new Set<string>() },
         form.formKey,
         {

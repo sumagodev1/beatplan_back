@@ -2,7 +2,7 @@ import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { WorkflowDefinition } from '../contracts/bootstrap.js';
-import type { AuthContext } from '../common/decorators/auth-context.js';
+import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -158,6 +158,25 @@ export type CoreApprovalHandler = {
   };
 };
 
+/**
+ * A core record (task, claim, leave, correction, plan, …) handed to the approval engine (review L9): the fields the
+ * engine reads, with the record's own data for rule conditions.
+ */
+export type CoreApprovalRecord = {
+  id: string;
+  version: number;
+  title: string;
+  stateKey: string;
+  data: Record<string, unknown>;
+  ownerUserId: string | null;
+  nodeId: string | null;
+  entityVersion?: number;
+};
+export type CoreApprovalContext = Omit<ApprovalContext, 'auth' | 'record'> & {
+  auth: Pick<AuthContext, 'tenantId' | 'userId'>;
+  record: CoreApprovalRecord;
+};
+
 @Injectable()
 export class ApprovalsService implements OnModuleInit {
   private readonly core = new Map<string, CoreApprovalHandler>();
@@ -195,8 +214,10 @@ export class ApprovalsService implements OnModuleInit {
    * otherwise (the caller applies its own fallback: manual approval by a permission holder). Refuses with 409
    * NO_APPROVER like entity records.
    */
-  requestCore(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
-    return this.createRequest(tx, ctx);
+  requestCore(tx: Tx, ctx: CoreApprovalContext): Promise<{ requestId: string } | null> {
+    // the engine reads only these fields of a record (review L9: one typed seam instead of casts in every module)
+    const record = { ...ctx.record, deletedAt: null } as unknown as ApprovalContext['record'];
+    return this.createRequest(tx, { ...ctx, auth: systemActor(ctx.auth.tenantId, ctx.auth.userId), record });
   }
 
   /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */

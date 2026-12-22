@@ -5236,6 +5236,38 @@
       "labels": {
         "en": "Approver may approve more than the claimed amount"
       }
+    },
+    {
+      "path": "files.orphanDays",
+      "section": "files",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 90,
+      "integer": true,
+      "unit": "days",
+      "default": 7,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Files attached to no record are removed after"
+      }
+    },
+    {
+      "path": "task.defaultDueTime",
+      "section": "task",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "18:00",
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "New tasks are due by default at (next day)"
+      }
     }
   ],
   "roleTemplates": [

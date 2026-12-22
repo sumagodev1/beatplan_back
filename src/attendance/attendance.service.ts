@@ -1020,9 +1020,7 @@ export class AttendanceService implements OnModuleInit {
           trackBreaks: policy.trackBreaks,
         },
         anchors: anchors.map((a) => ({ kind: a.kind, name: a.name, lat: a.lat, lng: a.lng, radiusM: a.radiusM })),
-        nonWorking: leave
-          ? { kind: 'LEAVE' as const, label: row?.leaveTypeCode ?? 'LEAVE' }
-          : (cls?.nonWorking ?? null),
+        nonWorking: leave ? { kind: 'LEAVE' as const, label: row?.leaveTypeCode ?? null } : (cls?.nonWorking ?? null),
       };
     });
   }

@@ -683,7 +683,7 @@ export class ExpensesService implements OnModuleInit {
         SELECT type_code AS "typeCode", sum(amount)::float8 AS amount FROM expense_items
          WHERE claim_id = ${c.id}::uuid GROUP BY type_code ORDER BY type_code`;
       const req = await this.approvals.requestCore(tx, {
-        auth: { tenantId: c.tenantId, userId: actor.userId, tenantCode: '', sessionId: '' },
+        auth: { tenantId: c.tenantId, userId: actor.userId },
         entityKey: 'expense_claim',
         record: {
           id: c.id,
@@ -706,7 +706,7 @@ export class ExpensesService implements OnModuleInit {
           ownerUserId: c.userId,
           nodeId: null,
           entityVersion: saved.version,
-        } as never,
+        },
         workflowKey: 'expense_claim',
         workflowVersion: wf.version,
         transition: { from: c.status, to: tr.to, action: 'submit', labels: tr.labels ?? {} },

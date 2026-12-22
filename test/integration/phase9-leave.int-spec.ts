@@ -352,6 +352,38 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     expect(Number(lapse.amount)).toBe(2);
   });
 
+  it('review M16: a posting to a closed leave year re-balances its year end (lapse / carry deltas)', async () => {
+    const row = (typeCode: string, y: number) =>
+      h.owner.leaveBalance.findFirstOrThrow({ where: { tenantId: A.tenantId, userId: A.userId, typeCode, year: y } });
+    expect((await row('CASUAL', year - 1)).closedAt).not.toBeNull();
+    // CASUAL does not carry: one more day released into the closed year lapses too
+    await send(
+      '/admin/leave/balances/adjust',
+      { userId: A.userId, typeCode: 'CASUAL', year: year - 1, delta: 1, reason: 'Late release' },
+      admin,
+    ).expect(200);
+    const lapses = await h.owner.leaveAccrual.findMany({
+      where: { tenantId: A.tenantId, userId: A.userId, typeCode: 'CASUAL', year: year - 1, kind: 'LAPSE' },
+    });
+    expect(lapses.reduce((a, l) => a + Number(l.amount), 0)).toBe(3);
+    const casual = await row('CASUAL', year - 1);
+    expect(Number(casual.adjusted)).toBe(0); // +2 +1 adjusted, −3 lapsed
+    // EARNED carried 12: two days taken back from the closed year → the carry shrinks by 2 in the new year
+    await send(
+      '/admin/leave/balances/adjust',
+      { userId: A.userId, typeCode: 'EARNED', year: year - 1, delta: -2, reason: 'Backdated use' },
+      admin,
+    ).expect(200);
+    const earned = await row('EARNED', year);
+    expect(Number(earned.opening)).toBe(12);
+    expect(Number(earned.adjusted)).toBe(-2);
+    const back = await h.owner.leaveAccrual.findFirstOrThrow({
+      where: { tenantId: A.tenantId, userId: A.userId, typeCode: 'EARNED', year, kind: 'ADJUST' },
+    });
+    expect(back.periodKey).toMatch(new RegExp(`^YEAR_END:${year - 1}:`));
+    expect(Number(back.amount)).toBe(-2);
+  });
+
   it('no check-in by the cut-off → NO_CHECK_IN replanning to the manager; a late check-in cancels it', async () => {
     if (isSunday(A.today)) return; // no planned work on the weekly off
     await send('/admin/planning/daily/generate', { date: A.today, ownerUserIds: [A.userId] }, mgr).expect(200);

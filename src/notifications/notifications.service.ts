@@ -443,11 +443,21 @@ export class NotificationsService {
     return (await this.templates(auth, { templateKey: key, channel: channel as 'PUSH', locale }))[0] ?? null;
   }
 
-  async preview(auth: AuthContext, key: string, channel: string, locale: string, data: Record<string, unknown> = {}) {
+  async preview(
+    auth: AuthContext,
+    key: string,
+    channel: string,
+    locale: string,
+    data: Record<string, unknown> = {},
+    draft: { subject?: string; body?: string } = {},
+  ) {
     const c = CATALOGUE_BY_KEY.get(key);
     if (!c) throw notFound('Template');
-    const row = (await this.templates(auth, { templateKey: key, channel: channel as 'PUSH', locale }))[0];
-    if (!row) throw notFound('Template');
+    const stored = (await this.templates(auth, { templateKey: key, channel: channel as 'PUSH', locale }))[0];
+    if (!stored) throw notFound('Template');
+    const row = { subject: draft.subject ?? stored.subject, body: draft.body ?? stored.body };
+    if (draft.subject !== undefined || draft.body !== undefined)
+      this.checkText(key, channel, row.subject ?? '', row.body);
     const sample = Object.fromEntries(c.variables.map((v) => [v, `‹${v}›`]));
     const vars = { ...sample, ...data };
     const used = channel === 'PUSH' ? Object.fromEntries(c.pushVariables.map((v) => [v, vars[v]])) : vars;

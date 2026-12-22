@@ -41,6 +41,13 @@ export class VisitsAdminController {
     return this.visits.summary(auth, parseOrThrow(VisitSummaryQuery, q));
   }
 
+  @Get('states')
+  @ApiOperation({ summary: 'States of the published visit workflow (code, category, labels, colour) for filters' })
+  @ApiEnvelope('VisitStateView', { array: true })
+  states(@Auth() auth: AuthContext) {
+    return this.visits.stateViews(auth);
+  }
+
   @Get(':id')
   @ApiOperation({
     summary:

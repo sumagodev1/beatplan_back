@@ -105,6 +105,17 @@ export class LeaveAdminController {
     return this.admin.list(auth, parseOrThrow(LeaveRequestsQuery, q));
   }
 
+  @Get('preview')
+  @RequirePermissions(PERM.leaveRequestCreate)
+  @ApiOperation({
+    summary: 'My own leave quote before applying on the web: working days, balance after approval, planned visits',
+  })
+  @ApiZodQuery(LeavePreviewQuery)
+  @ApiEnvelope('LeavePreview')
+  preview(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.admin.preview(auth, parseOrThrow(LeavePreviewQuery, q));
+  }
+
   @Post('requests')
   @HttpCode(200)
   @Idempotent()

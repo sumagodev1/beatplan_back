@@ -387,6 +387,21 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     await h.http().get(`${api}/files/${meta.id}`).set(field.headers).expect(404);
   });
 
+  it('review L3: a file attached to no record is removed after files.orphanDays (object purged on the same run)', async () => {
+    const young = await upload(field, plainJpeg('orphan young'));
+    const old = await upload(field, plainJpeg('orphan old'));
+    await h.owner.fileMetadata.update({
+      where: { id: old.id },
+      data: { createdAt: new Date(Date.now() - 8 * 86_400_000) },
+    });
+    const r = await h.app.get(FilesMaintenanceJob).runTenant(A.tenantId);
+    expect(r.filesOrphaned).toBeGreaterThanOrEqual(1);
+    const o = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: old.id } });
+    expect(o.status).toBe('DELETED');
+    expect(o.purgedAt).not.toBeNull(); // orphans (order 5) run before purge (order 10)
+    expect((await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: young.id } })).status).toBe('READY');
+  });
+
   it('workflow evidence and form file fields take real file ids (other organization → refused)', async () => {
     // a READY file of tenant B named by tenant A's evidence → FILE_NOT_OWNED (RLS hides it)
     const bFile = await upload(fieldB, plainJpeg('tenant b'));

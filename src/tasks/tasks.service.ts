@@ -204,9 +204,19 @@ export class TasksService implements OnModuleInit {
     return r ? obj(r.metadata) : null;
   }
 
+  /** Label of a task category in the organization's default language (review L7), else null. */
+  private async categoryLabel(tx: Tx, code: string): Promise<string | null> {
+    const [r] = await tx.$queryRaw<{ label: string | null }[]>`
+      SELECT COALESCE(mv.labels ->> COALESCE((SELECT o.default_language FROM org_settings o LIMIT 1), 'en'),
+                      mv.labels ->> 'en') AS label
+        FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'task_category' AND mv.code = ${code} AND mv.deleted_at IS NULL AND ml.deleted_at IS NULL LIMIT 1`;
+    return r?.label ?? null;
+  }
+
   // ───────────────────────────── create ─────────────────────────────
 
-  async create(auth: AuthContext, authz: Authz, input: In<typeof TaskCreateRequest>) {
+  async create(auth: AuthContext, input: In<typeof TaskCreateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const wf = await this.wf(tx);
       const initial = wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!;
@@ -305,7 +315,6 @@ export class TasksService implements OnModuleInit {
         entityId: batchId,
         after: { title: input.title, categoryCode: input.categoryCode, assignees: people.length, dueAt: input.dueAt },
       });
-      void authz;
       return { batchId, tasks: await this.rows(tx, tasks, wf) };
     });
   }
@@ -407,12 +416,14 @@ export class TasksService implements OnModuleInit {
       if (!first) throw invalid('No task category is configured', [{ path: 'payload.followUp', code: 'NO_CATEGORY' }]);
       category = first.code;
     }
-    const cust = await tx.customer.findUnique({ where: { id: f.customerId }, select: { name: true } });
+    // review L7: no English / generated text in data — the title is the employee's note, else the category label of
+    // the organization's default language (customer + visit stay linked fields the clients show)
+    const label = await this.categoryLabel(tx, category);
     const t = await tx.task.create({
       data: {
         tenantId,
         batchId: randomUUID(),
-        title: (f.note?.trim() || cust?.name || '').slice(0, 200),
+        title: (f.note?.trim() || label || category).slice(0, 200),
         description: f.note,
         categoryCode: category,
         dueAt: f.dueAt,
@@ -830,7 +841,7 @@ export class TasksService implements OnModuleInit {
     // optional approval rule on core entity `task` (none seeded): the submit waits in the inbox for close / return
     if (this.isExecutor(tr) && tr.action === this.submitAction(wf)) {
       const req = await this.approvals.requestCore(tx, {
-        auth: { tenantId: auth.tenantId, userId: auth.userId, tenantCode: '', sessionId: '' },
+        auth: { tenantId: auth.tenantId, userId: auth.userId },
         entityKey: 'task',
         record: {
           id: t.id,
@@ -850,7 +861,7 @@ export class TasksService implements OnModuleInit {
           ownerUserId: t.assigneeUserId,
           nodeId: null,
           entityVersion: saved.version,
-        } as never,
+        },
         workflowKey: 'task',
         workflowVersion: wf.version,
         transition: { from: t.status, to: tr.to, action: 'submit', labels: tr.labels ?? {} },

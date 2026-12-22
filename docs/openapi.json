@@ -32102,6 +32102,115 @@
         ]
       }
     },
+    "/api/v1/admin/leave/preview": {
+      "get": {
+        "operationId": "LeaveAdminController_preview",
+        "parameters": [
+          {
+            "name": "typeCode",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "fromDate",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "toDate",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "fromHalf",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "FIRST",
+                "SECOND"
+              ]
+            }
+          },
+          {
+            "name": "toHalf",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "FIRST",
+                "SECOND"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/LeavePreview"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My own leave quote before applying on the web: working days, balance after approval, planned visits",
+        "tags": [
+          "leave"
+        ]
+      }
+    },
     "/api/v1/admin/leave/requests/{id}/decision": {
       "post": {
         "operationId": "LeaveAdminController_decide",
@@ -33724,6 +33833,65 @@
         ]
       }
     },
+    "/api/v1/admin/visits/states": {
+      "get": {
+        "operationId": "VisitsAdminController_states",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/VisitStateView"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "States of the published visit workflow (code, category, labels, colour) for filters",
+        "tags": [
+          "visits"
+        ]
+      }
+    },
     "/api/v1/admin/visits/{id}": {
       "get": {
         "operationId": "VisitsAdminController_detail",
@@ -35299,6 +35467,81 @@
             "bearer": []
           }
         ],
+        "tags": [
+          "expenses"
+        ]
+      }
+    },
+    "/api/v1/admin/expense-policies/{id}/activate": {
+      "post": {
+        "operationId": "ExpensesAdminController_activatePolicy",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpensePolicyVersionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExpensePolicyRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Switch a deactivated expense policy back on (versioned, audited)",
         "tags": [
           "expenses"
         ]
@@ -45542,6 +45785,20 @@
               "NOT_TRACKING"
             ]
           },
+          "notTrackingReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "TRACKING_DISABLED",
+              "ON_LEAVE",
+              "NOT_CHECKED_IN",
+              "CHECKED_OUT",
+              "OUTSIDE_WORK_WINDOW",
+              "NO_CONSENT",
+              "GPS_OFF",
+              "OFFLINE"
+            ]
+          },
           "attendanceState": {
             "type": "string",
             "enum": [
@@ -45616,6 +45873,7 @@
           "accuracyM",
           "recordedAt",
           "status",
+          "notTrackingReason",
           "attendanceState",
           "batteryPct",
           "isMock",
@@ -55550,6 +55808,14 @@
                 }
               ]
             }
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 4000
           }
         },
         "additionalProperties": false
@@ -63786,6 +64052,7 @@
                 ]
               },
               "label": {
+                "nullable": true,
                 "type": "string"
               }
             },
@@ -64505,6 +64772,7 @@
                 ]
               },
               "label": {
+                "nullable": true,
                 "type": "string"
               }
             },
@@ -77701,6 +77969,41 @@
           "carryForwardCount",
           "exceptionId",
           "version"
+        ]
+      },
+      "VisitStateView": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "initial": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "category",
+          "labels",
+          "color",
+          "initial",
+          "terminal"
         ]
       },
       "VisitSummaryQuery": {

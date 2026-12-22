@@ -3832,6 +3832,8 @@ model LeaveBalance {
   pending   Decimal  @default(0) @db.Decimal(7, 2)
   adjusted  Decimal  @default(0) @db.Decimal(7, 2)
   version   Int      @default(1)
+  /// Year end of this leave year done (review M16): later postings to the year re-balance its lapse / carry
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
 

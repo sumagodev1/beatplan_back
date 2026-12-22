@@ -602,6 +602,26 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     label: 'Approver may approve more than the claimed amount',
     orgOnly: true,
   },
+  // Phase 9 review (L3): files attached to no record are removed after
+  {
+    path: 'files.orphanDays',
+    kind: 'number',
+    default: 7,
+    label: 'Files attached to no record are removed after',
+    min: 1,
+    max: 90,
+    unit: 'days',
+    integer: true,
+    orgOnly: true,
+  },
+  // Phase 9 review (web ask): default due time of a new task (web form default: this time on the next day)
+  {
+    path: 'task.defaultDueTime',
+    kind: 'time',
+    default: '18:00',
+    label: 'New tasks are due by default at (next day)',
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

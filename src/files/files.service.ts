@@ -441,6 +441,11 @@ export class FilesService {
     if (!unique.length) return { ids: [], pending: false };
     const purpose = await this.purpose(purposeKey);
     if (!purpose) throw new AppError('INTERNAL_ERROR', 'Unknown file purpose', { purpose: purposeKey });
+    // review L4: the parent type is checked before anything is inserted (new references included)
+    if (parent && !purpose.parentTypes.includes(parent.type))
+      throw new AppError('VALIDATION_FAILED', 'This file cannot be attached here', [
+        { path: 'fileIds', code: 'NOT_ALLOWED', params: { parentType: parent.type } },
+      ]);
     const rows = await tx.fileMetadata.findMany({ where: { id: { in: unique } } });
     const by = new Map(rows.map((r) => [r.id, r]));
     let pending = false;
@@ -473,10 +478,6 @@ export class FilesService {
           reason: 'FILE_ATTACHED_ELSEWHERE',
           fileId: id,
         });
-      if (parent && !purpose.parentTypes.includes(parent.type))
-        throw new AppError('VALIDATION_FAILED', 'This file cannot be attached here', [
-          { path: 'fileIds', code: 'NOT_ALLOWED', params: { fileId: id } },
-        ]);
       if (parent && !f.parentId)
         await tx.fileMetadata.update({ where: { id }, data: { parentType: parent.type, parentId: parent.id } });
       if (f.status !== 'READY') pending = true;
@@ -625,6 +626,21 @@ export class FilesService {
    * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
    * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.
    */
+  /**
+   * Review L3: files of purposes that belong to a record, still attached to none after `days` days, are soft-deleted
+   * (status DELETED; `purge` removes the object). System files (exports) and purposes without parent types are kept.
+   */
+  async removeOrphans(tx: Tx, days: number, now = new Date()): Promise<number> {
+    const cut = new Date(now.getTime() - days * 86_400_000);
+    return tx.$executeRaw`
+      UPDATE file_metadata f SET deleted_at = ${now}, status = 'DELETED'
+       WHERE f.id IN (
+         SELECT m.id FROM file_metadata m JOIN file_purposes p ON p.key = m.purpose
+          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL AND m.created_at < ${cut}
+            AND cardinality(p.parent_types) > 0 AND NOT p.system_only
+          LIMIT 5000)`;
+  }
+
   async purge(tx: Tx, now = new Date()): Promise<number> {
     const rows = await tx.fileMetadata.findMany({
       where: {

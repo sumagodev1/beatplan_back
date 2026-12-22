@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { applyLogic } from '../form-engine/index.js';
 import type { z } from 'zod';
-import type { AuthContext } from '../common/decorators/auth-context.js';
+import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import type {
@@ -1311,7 +1311,7 @@ export class PlansService implements OnModuleInit {
 
   /** Context for system work (approval outcomes, jobs): ORG visibility, actor = the deciding person or null. */
   async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
-    const auth = { tenantId, tenantCode: '', userId: actorId ?? '00000000-0000-0000-0000-000000000000', sessionId: '' };
+    const auth = systemActor(tenantId, actorId ?? '00000000-0000-0000-0000-000000000000');
     const c = await this.store.ctx(tx, auth, PERM.planView);
     return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
   }

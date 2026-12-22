@@ -181,13 +181,8 @@ export class NotificationsAdminController {
     @Param('locale') locale: string,
     @Body() body: unknown,
   ) {
-    return this.s.preview(
-      auth,
-      key,
-      channel,
-      locale,
-      parseOrThrow(NotificationTemplatePreviewRequest, body ?? {}).data,
-    );
+    const b = parseOrThrow(NotificationTemplatePreviewRequest, body ?? {});
+    return this.s.preview(auth, key, channel, locale, b.data, { subject: b.subject, body: b.body });
   }
 
   @Get('channels')

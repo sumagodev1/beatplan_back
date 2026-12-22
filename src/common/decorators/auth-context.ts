@@ -11,6 +11,14 @@ export type AuthContext = {
   devicePk?: string;
 };
 
+/**
+ * Actor of work done outside a request (sync handlers, jobs, engine callbacks) — review L9: one helper instead of
+ * ad-hoc `{ tenantCode: '', sessionId: '' }` objects. Never used for authorization decisions (no session).
+ */
+export function systemActor(tenantId: string, userId: string): AuthContext {
+  return { tenantId, userId, tenantCode: '', sessionId: '' };
+}
+
 export function requireAuthContext(): AuthContext {
   const c = RequestContext.get();
   if (!c?.tenantId || !c.userId || !c.sessionId || !c.tenantCode) {

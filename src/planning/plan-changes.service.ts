@@ -275,7 +275,7 @@ export class PlanChangesService implements OnModuleInit {
               ownerUserId: plan.ownerUserId,
               nodeId: plan.nodeId,
               entityVersion: 0,
-            } as never,
+            },
             workflowKey: 'plan',
             workflowVersion: plan.workflowVersion,
             // the change request's own states (PLAN_CHANGE_DISPLAY), not the plan's

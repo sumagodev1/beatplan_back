@@ -223,7 +223,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     const wf = await loadPublishedWorkflow(tx, 'attendance_correction');
     const me = await tx.user.findUnique({ where: { id: subjectId }, select: { name: true, reportsToUserId: true } });
     const req = await this.approvals.requestCore(tx, {
-      auth: actor as AuthContext,
+      auth: actor,
       entityKey: 'attendance_correction',
       record: {
         id,
@@ -249,7 +249,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         ownerUserId: subjectId,
         nodeId: null,
         entityVersion: 0,
-      } as never,
+      },
       workflowKey: 'attendance_correction',
       workflowVersion: wf?.version ?? 1,
       transition: { from: 'PENDING', to: 'APPROVED', action: 'request', labels: {} },

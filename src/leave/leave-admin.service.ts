@@ -1,6 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
-import { AttendanceContext } from '../attendance/attendance-context.js';
+import { AttendanceContext, attendanceEmployeeSql } from '../attendance/attendance-context.js';
 import { AttendanceService } from '../attendance/attendance.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -25,12 +25,10 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { PullProviders } from '../sync/visit-events.js';
 import { availableOfRow, figures, LeaveLedger } from './leave-ledger.js';
-import { accrualFor, leaveYearOf, r2, yearEnd } from './leave-rules.js';
+import { leaveYearOf, r2 } from './leave-rules.js';
 import { LEAVE_MODULE, LeaveService } from './leave.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
-const obj = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
 /**
  * Leave reads and balances (PHASE9_CONTRACT §4): request lists, leave calendar, phone summary, preview, balances +
@@ -417,99 +415,95 @@ export class LeaveAdminService implements OnModuleInit {
    * moves forward (CARRY_FORWARD ≤ carryForwardMax) or lapses (LAPSE).
    */
   async accrue(tx: Tx, tenantId: string, day: IsoDay): Promise<Record<string, number>> {
+    // review M14: set-based (a handful of statements per run whatever the head count); rules are the leave_type
+    // master metadata, people = attendance employees (PERM.attendanceMark, review L8)
     const pol = await this.leave.policyOf(tx, tenantId, null);
     const year = leaveYearOf(day, pol.yearStartMonth);
+    const prev = year - 1;
     const period = day.slice(0, 7);
     const types = [...(await this.leave.types(tx)).values()].filter((t) => t.active);
-    const people = await tx.$queryRaw<{ id: string }[]>`
-      SELECT u.id::text FROM users u
-       WHERE u.status = 'ACTIVE' AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-                     WHERE ur.user_id = u.id AND r.deleted_at IS NULL AND 'att.record.mark' = ANY(r.permission_keys))`;
-    let accrued = 0;
-    let carried = 0;
-    let lapsed = 0;
-    const done = new Set(
-      (
-        await tx.leaveAccrual.findMany({
-          where: {
-            kind: { in: ['ACCRUAL', 'LAPSE', 'CARRY_FORWARD'] },
-            periodKey: { in: [period, `YEAR_END:${year - 1}`] },
-          },
-          select: { userId: true, typeCode: true, kind: true, periodKey: true },
-        })
-      ).map((r) => `${r.userId}|${r.typeCode}|${r.kind === 'ACCRUAL' ? 'A' : 'Y'}|${r.periodKey}`),
-    );
-    const key = (u: string, t: string) => `${u}|${t}`;
-    const prevB = new Map(
-      (await tx.leaveBalance.findMany({ where: { year: year - 1 } })).map((b) => [key(b.userId, b.typeCode), b]),
-    );
-    const curB = new Map(
-      (await tx.leaveBalance.findMany({ where: { year } })).map((b) => [key(b.userId, b.typeCode), b]),
-    );
-    for (const p of people)
-      for (const t of types) {
-        // year end of the previous leave year (once)
-        const ye = `YEAR_END:${year - 1}`;
-        if (!done.has(`${p.id}|${t.code}|Y|${ye}`)) {
-          const prev = prevB.get(key(p.id, t.code));
-          if (prev) {
-            const { carry, lapse } = yearEnd(t, availableOfRow(prev));
-            if (lapse > 0) {
-              await this.ledger.post(tx, {
-                tenantId,
-                userId: p.id,
-                typeCode: t.code,
-                year: year - 1,
-                kind: 'LAPSE',
-                amount: lapse,
-                periodKey: ye,
-                reason: 'Year end',
-              });
-              lapsed++;
-            }
-            if (carry > 0) {
-              await this.ledger.post(tx, {
-                tenantId,
-                userId: p.id,
-                typeCode: t.code,
-                year,
-                kind: 'CARRY_FORWARD',
-                amount: carry,
-                periodKey: ye,
-                reason: `Carried from ${year - 1}`,
-              });
-              carried++;
-            }
-          }
-        }
-        if (t.accrualPerMonth <= 0 || done.has(`${p.id}|${t.code}|A|${period}`)) continue;
-        const b = curB.get(key(p.id, t.code));
-        const amount = r2(accrualFor(t, b ? Number(b.accrued) : 0));
-        if (amount <= 0) continue;
-        await this.ledger.post(tx, {
-          tenantId,
-          userId: p.id,
-          typeCode: t.code,
-          year,
-          kind: 'ACCRUAL',
-          amount,
-          periodKey: period,
-          reason: `Accrual ${period}`,
-        });
-        accrued++;
-      }
+    if (!types.length) return { accrued: 0, carried: 0, lapsed: 0 };
+    const rules = Prisma.sql`(VALUES ${Prisma.join(
+      types.map(
+        (t) =>
+          Prisma.sql`(${t.code}::text, ${t.accrualPerMonth}::numeric, ${t.maxPerYear}::numeric, ${t.carryForward}::boolean, ${t.carryForwardMax}::numeric)`,
+      ),
+    )}) AS t(code, per, max, carry, carry_max)`;
+    const people = Prisma.sql`SELECT u.id FROM users u WHERE u.status = 'ACTIVE' AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}`;
+    const ye = `YEAR_END:${prev}`;
+
+    // ── year end of the previous leave year (once: closed_at; review M16 keeps it balanced afterwards) ──
+    await tx.$executeRaw`
+      INSERT INTO leave_balances (id, tenant_id, user_id, type_code, year)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, p.id, t.code, ${prev}
+        FROM (${people}) p CROSS JOIN ${rules}
+      ON CONFLICT (tenant_id, user_id, type_code, year) DO NOTHING`;
+    await tx.$executeRaw`DROP TABLE IF EXISTS _leave_ye`;
+    await tx.$executeRaw`
+      CREATE TEMP TABLE _leave_ye ON COMMIT DROP AS
+      SELECT b.user_id, b.type_code,
+             round(CASE WHEN t.carry THEN LEAST(x.avail, COALESCE(t.carry_max, x.avail)) ELSE 0 END, 2) AS carry,
+             round(x.avail - CASE WHEN t.carry THEN LEAST(x.avail, COALESCE(t.carry_max, x.avail)) ELSE 0 END, 2) AS lapse
+        FROM leave_balances b
+        JOIN ${rules} ON t.code = b.type_code
+        CROSS JOIN LATERAL (SELECT GREATEST(b.opening + b.accrued + b.adjusted - b.used - b.pending, 0) AS avail) x
+       WHERE b.year = ${prev} AND b.closed_at IS NULL AND b.user_id IN (${people})`;
+    await tx.$executeRaw`
+      UPDATE leave_balances b SET closed_at = now()
+        FROM _leave_ye y WHERE b.user_id = y.user_id AND b.type_code = y.type_code AND b.year = ${prev}`;
+    const lapsed = await tx.$executeRaw`
+      WITH ins AS (
+        INSERT INTO leave_accruals (id, tenant_id, user_id, type_code, year, kind, amount, period_key, reason)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, y.user_id, y.type_code, ${prev}, 'LAPSE', y.lapse, ${ye}, 'Year end'
+          FROM _leave_ye y WHERE y.lapse > 0
+        ON CONFLICT DO NOTHING
+        RETURNING user_id, type_code, amount)
+      UPDATE leave_balances b SET adjusted = b.adjusted - ins.amount, version = b.version + 1, updated_at = now()
+        FROM ins WHERE b.user_id = ins.user_id AND b.type_code = ins.type_code AND b.year = ${prev}`;
+    await tx.$executeRaw`
+      INSERT INTO leave_balances (id, tenant_id, user_id, type_code, year)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, y.user_id, y.type_code, ${year} FROM _leave_ye y WHERE y.carry > 0
+      ON CONFLICT (tenant_id, user_id, type_code, year) DO NOTHING`;
+    const carried = await tx.$executeRaw`
+      WITH ins AS (
+        INSERT INTO leave_accruals (id, tenant_id, user_id, type_code, year, kind, amount, period_key, reason)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, y.user_id, y.type_code, ${year}, 'CARRY_FORWARD', y.carry, ${ye},
+               ${`Carried from ${prev}`}
+          FROM _leave_ye y WHERE y.carry > 0
+        ON CONFLICT DO NOTHING
+        RETURNING user_id, type_code, amount)
+      UPDATE leave_balances b SET opening = b.opening + ins.amount, version = b.version + 1, updated_at = now()
+        FROM ins WHERE b.user_id = ins.user_id AND b.type_code = ins.type_code AND b.year = ${year}`;
+
+    // ── this month's accrual (once per period: the ledger's unique period key) ──
+    await tx.$executeRaw`
+      INSERT INTO leave_balances (id, tenant_id, user_id, type_code, year)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, p.id, t.code, ${year}
+        FROM (${people}) p CROSS JOIN ${rules} WHERE t.per > 0
+      ON CONFLICT (tenant_id, user_id, type_code, year) DO NOTHING`;
+    const accrued = await tx.$executeRaw`
+      WITH due AS (
+        SELECT b.user_id, b.type_code,
+               round(GREATEST(LEAST(t.per, COALESCE(t.max - b.accrued, t.per)), 0), 2) AS amount
+          FROM leave_balances b JOIN ${rules} ON t.code = b.type_code
+         WHERE b.year = ${year} AND t.per > 0 AND b.user_id IN (${people})
+      ), ins AS (
+        INSERT INTO leave_accruals (id, tenant_id, user_id, type_code, year, kind, amount, period_key, reason)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, d.user_id, d.type_code, ${year}, 'ACCRUAL', d.amount, ${period},
+               ${`Accrual ${period}`}
+          FROM due d WHERE d.amount > 0
+        ON CONFLICT DO NOTHING
+        RETURNING user_id, type_code, amount)
+      UPDATE leave_balances b SET accrued = b.accrued + ins.amount, version = b.version + 1, updated_at = now()
+        FROM ins WHERE b.user_id = ins.user_id AND b.type_code = ins.type_code AND b.year = ${year}`;
     return { accrued, carried, lapsed };
   }
 
   /**
-   * After the organization's `attendance.noCheckInCutoff`: employees with VISIT items on today's published daily plan,
+   * After each employee's effective `attendance.noCheckInCutoff` (review L13): employees with VISIT items on today's published daily plan,
    * a working day, no leave and no check-in → replanning event NO_CHECK_IN for today (once per employee per day).
    */
   async noCheckIn(tx: Tx, tenantId: string, day: IsoDay, hhmm: string): Promise<number> {
-    const org = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
-    const raw = obj(obj(org.policyDefaults).attendance).noCheckInCutoff;
-    const cutoff = raw === undefined ? '11:00' : raw;
-    if (typeof cutoff !== 'string' || !/^\d{2}:\d{2}$/.test(cutoff) || hhmm < cutoff) return 0;
     const rows = await tx.$queryRaw<{ user_id: string }[]>`
       SELECT DISTINCT p.owner_user_id::text AS user_id
         FROM plans p
@@ -523,13 +517,24 @@ export class LeaveAdminService implements OnModuleInit {
          AND NOT EXISTS (SELECT 1 FROM leave_requests l WHERE l.user_id = p.owner_user_id AND l.status = 'APPROVED'
                            AND l.from_date <= ${day}::date AND l.to_date >= ${day}::date)`;
     if (!rows.length) return 0;
+    // review L13: the cut-off is each employee's effective policy (empty = off), not the organization default only
+    const policies = await this.att.policiesOf(
+      tx,
+      tenantId,
+      rows.map((r) => r.user_id),
+    );
+    const due = rows.filter((r) => {
+      const cutoff = policies.get(r.user_id)?.noCheckInCutoff ?? null;
+      return cutoff !== null && hhmm >= cutoff;
+    });
+    if (!due.length) return 0;
     const cls = await this.att.classify(
       tx,
       day,
-      rows.map((r) => r.user_id),
+      due.map((r) => r.user_id),
     );
     let n = 0;
-    for (const r of rows) {
+    for (const r of due) {
       if (cls.get(r.user_id)?.nonWorking) continue;
       const evs = await this.replanning.systemRaise(tx, tenantId, {
         userId: r.user_id,

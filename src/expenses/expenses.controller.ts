@@ -202,6 +202,17 @@ export class ExpensesAdminController {
     return this.admin.deactivatePolicy(auth, uuidParam(id), parseOrThrow(ExpensePolicyVersionRequest, body));
   }
 
+  @Post('expense-policies/:id/activate')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.expPolicyManage)
+  @ApiOperation({ summary: 'Switch a deactivated expense policy back on (versioned, audited)' })
+  @ApiZodBody('ExpensePolicyVersionRequest')
+  @ApiEnvelope('ExpensePolicyRow')
+  activatePolicy(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.admin.activatePolicy(auth, uuidParam(id), parseOrThrow(ExpensePolicyVersionRequest, body));
+  }
+
   @Post('expense-exports')
   @HttpCode(200)
   @Idempotent()

@@ -25,6 +25,13 @@ export async function pendingUploadHours(tx: Tx, tenantId: string): Promise<numb
   return Number.isInteger(n) && n > 0 ? n : 72;
 }
 
+/** Organization-only policy `files.orphanDays` (review L3; fallback = the seeded default). */
+export async function orphanDays(tx: Tx, tenantId: string): Promise<number> {
+  const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
+  const n = Number(((t?.policyDefaults ?? {}) as Record<string, Record<string, unknown>>).files?.orphanDays);
+  return Number.isInteger(n) && n > 0 ? n : 7;
+}
+
 /** PHASE9_CONTRACT §1 — files service, storage + scan adapters, parent resolvers, maintenance steps. */
 @Global()
 @Module({
@@ -125,6 +132,15 @@ export class FilesModule implements OnModuleInit {
       key: 'purge',
       order: 10,
       run: async (tx, _t, _d, _h, now) => ({ filesPurged: await this.files.purge(tx, now) }),
+    });
+    // review L3: files attached to no record (detached receipts, uploads never referenced) are removed after
+    // `files.orphanDays`; the purge step deletes their objects on its next run
+    this.maintenance.addStep({
+      key: 'orphans',
+      order: 5,
+      run: async (tx, tenantId, _d, _h, now) => ({
+        filesOrphaned: await this.files.removeOrphans(tx, await orphanDays(tx, tenantId), now),
+      }),
     });
   }
 }

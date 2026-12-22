@@ -49,6 +49,23 @@ export class VisitsAdminService {
     return wf?.definition.states ?? [];
   }
 
+  /** GET /admin/visits/states (web ask, §11.12): the published visit workflow's states. */
+  async stateViews(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) =>
+      (await this.states(tx)).map((st) => {
+        const s = st as typeof st & { color?: string | null; initial?: boolean; terminal?: boolean };
+        return {
+          code: s.code,
+          category: s.category,
+          labels: (s.labels ?? {}),
+          color: s.color ?? null,
+          initial: !!s.initial,
+          terminal: !!s.terminal,
+        };
+      }),
+    );
+  }
+
   private async tz(tx: Tx, tenantId: string): Promise<string> {
     return (await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } })).timezone;
   }

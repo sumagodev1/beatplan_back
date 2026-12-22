@@ -67,6 +67,18 @@ export const VisitRow = z
   .meta({ id: 'VisitRow' });
 export type VisitRow = z.infer<typeof VisitRow>;
 
+/** Web ask (§11.12): states of the published visit workflow (filters / legends), workflow order. */
+export const VisitStateView = z
+  .object({
+    code: z.string(),
+    category: z.string(),
+    labels: z.record(z.string(), z.string()),
+    color: z.string().nullable(),
+    initial: z.boolean(),
+    terminal: z.boolean(),
+  })
+  .meta({ id: 'VisitStateView' });
+
 export const VisitSummaryQuery = z
   .object({ date: IsoDate.optional(), nodeId: z.uuid().optional(), teamId: z.uuid().optional() })
   .meta({ id: 'VisitSummaryQuery' });

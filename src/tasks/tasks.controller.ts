@@ -46,8 +46,8 @@ export class TasksController {
   @ApiOperation({ summary: 'Assign a task to people / a team in my scope (one task per person, shared batchId)' })
   @ApiZodBody('TaskCreateRequest')
   @ApiEnvelope('TaskCreateResult')
-  create(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
-    return this.tasks.create(auth, authzOf(req), parseOrThrow(TaskCreateRequest, body));
+  create(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.tasks.create(auth, parseOrThrow(TaskCreateRequest, body));
   }
 
   @Get()

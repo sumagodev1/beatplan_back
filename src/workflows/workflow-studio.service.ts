@@ -10,6 +10,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { CORE_WORKFLOWS, coreWorkflowIssues, liveStatesOf } from './core-workflows.js';
 import { parseWorkflow, type WorkflowIssue, workflowDiff, workflowIssues, type WorkflowSpec } from './workflow-spec.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -183,6 +184,18 @@ export class WorkflowStudioService {
       }
     }
     for (const c of this.extraChecks) issues.push(...(await c(tx, spec)));
+    if (CORE_WORKFLOWS[key]) {
+      // review M12 / M13: core workflows stay within the code's vocabulary; live states cannot be dropped
+      const current = (await this.state(tx, key)).current;
+      issues.push(
+        ...coreWorkflowIssues(
+          key,
+          spec,
+          current ? parseWorkflow(current.definition) : null,
+          await liveStatesOf(tx, key),
+        ),
+      );
+    }
     if (issues.length) {
       throw new AppError(
         'VALIDATION_FAILED',

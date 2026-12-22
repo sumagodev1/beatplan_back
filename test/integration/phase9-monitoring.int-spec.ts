@@ -98,6 +98,35 @@ describeDb('Phase 9 module 10 — monitoring + mobile plumbing (§10.1)', () => 
     await get('/admin/team/live?depth=7', mgr).expect(400);
   });
 
+  it('UI M16: team live visit counts = visit monitoring for the same day (published plan regenerated → no double count)', async () => {
+    const send = (path: string, body: object) =>
+      h
+        .http()
+        .post(`/api/v1${path}`)
+        .set({ ...mgr.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    if (new Date(`${A.today}T00:00:00Z`).getUTCDay() !== 0) {
+      for (let i = 0; i < 2; i++) {
+        // two versions of today's plan (generate + publish twice): only the current one counts
+        await send('/admin/planning/daily/generate', { date: A.today, ownerUserIds: [A.userId] }).expect(200);
+        await send('/admin/planning/daily/publish', { date: A.today, ownerUserIds: [A.userId] }).expect(200);
+      }
+    }
+    const t = (await get('/admin/team/live', mgr).expect(200)).body.data as Tree;
+    const live = t.people.find((x) => x.userId === A.userId)!.visits!;
+    const sum = (await get(`/admin/visits/summary?date=${A.today}`, mgr).expect(200)).body.data as {
+      byUser: { userId: string; planned: number; completed: number; missed: number }[];
+    };
+    const mine = sum.byUser.find((u) => u.userId === A.userId) ?? { planned: 0, completed: 0, missed: 0 };
+    expect(live).toMatchObject({ planned: mine.planned, done: mine.completed, missed: mine.missed });
+    const states = (await get('/admin/visits/states', mgr).expect(200)).body.data as {
+      code: string;
+      category: string;
+    }[];
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.every((s) => s.code && s.category)).toBe(true);
+  });
+
   it('blocks follow the permission + module: tracking module off → tracking null, attendance stays', async () => {
     await h.owner.tenantEntitlementOverride.upsert({
       where: { tenantId_featureKey: { tenantId: A.tenantId, featureKey: 'gps_tracking' } },
