@@ -29,6 +29,8 @@ export const PLAN_ITEM_SOURCES = [
   'TEMPLATE',
   'COPY',
   'DUE',
+  'TASK',
+  'ISSUE',
 ] as const;
 /** What happened to the item (technical lifecycle; the visit itself follows the visit workflow). */
 export const PLAN_ITEM_STATES = [
@@ -149,6 +151,8 @@ export const PlanItem = z
     title: z.string().nullable(),
     source: z.enum(PLAN_ITEM_SOURCES),
     originItemId: z.uuid().nullable(),
+    /** Phase 10 (D-13): the plannable issue a `source = ISSUE` item came from */
+    originIssueId: z.uuid().nullable().optional(),
     sourceItemId: z.uuid().nullable(),
     state: z.enum(PLAN_ITEM_STATES),
     visitId: z.uuid().nullable(),

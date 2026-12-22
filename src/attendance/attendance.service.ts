@@ -197,6 +197,7 @@ export class AttendanceService implements OnModuleInit {
     if (row.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
     if (op.baseVersion !== row.version) throw conflictWith(row.version, this.client(row, masters));
     if (op.op === 'UPDATE') return this.checkOut(tx, c, row, base);
+    if (op.op === 'ACTION' && op.action === 'start_field_work') return this.startFieldWork(tx, c, row, base);
     if (op.op === 'ACTION') return this.breakAction(tx, c, row, base);
     throw reject('FORBIDDEN', `${op.op} is not supported for attendance`);
   }
@@ -483,6 +484,62 @@ export class AttendanceService implements OnModuleInit {
     });
     await this.written(tx, actor, op, 'attendance.check_out', row, done, b.masters);
     return this.ctx.view(done, b.masters, cls?.shift?.code ?? null);
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.4, S04-457): "Start field work" on an open day → FIELD_WORK_STARTED event and
+   * `fieldWorkStartedAt` (recorded time, skew-corrected like every attendance action). Only with the policy
+   * `attendance.startFieldWorkStep`; once per day.
+   */
+  private async startFieldWork(
+    tx: Tx,
+    c: SyncHandlerContext,
+    row: AttendanceDay,
+    b: { tz: string; policy: AttPolicy; masters: AttMasters; threshold: number },
+  ) {
+    const { op, now, actor } = c;
+    if (!b.policy.startFieldWorkStep)
+      throw reject('VALIDATION_FAILED', 'Your organization does not use the start field work step', {
+        issues: [{ path: 'action', code: 'NOT_ALLOWED' }],
+      });
+    const p = this.payload(AttendanceActionPayload, op.payload);
+    if (!row.checkInAt || row.checkOutAt) throw reject('INVALID_TRANSITION', 'Not checked in');
+    if (row.fieldWorkStartedAt) throw reject('INVALID_TRANSITION', 'Field work already started');
+    if (p.isMock && b.policy.mockLocationAction === 'BLOCK')
+      throw blocked('Mock locations are not allowed', { reason: 'MOCK_LOCATION' });
+    const t = recordedTime({
+      clientTime: new Date(op.clientTime),
+      now,
+      skewMs: c.skewMs,
+      toleranceMin: b.policy.clockSkewToleranceMin,
+      offlineThresholdMs: b.threshold,
+      previous: row.checkInAt,
+    });
+    const n = await tx.attendanceDay.updateMany({
+      where: { id: row.id, version: row.version },
+      data: { fieldWorkStartedAt: t.at, version: { increment: 1 }, updatedBy: actor.userId, updatedAt: now },
+    });
+    if (n.count !== 1) throw conflictWith(undefined, undefined);
+    const done = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
+    const flags = [...t.flags];
+    if (p.isMock) flags.push('MOCK_LOCATION');
+    if (p.accuracyM != null && p.accuracyM > b.policy.accuracyThresholdM) flags.push('LOW_ACCURACY');
+    await this.ctx.event(tx, {
+      tenantId: actor.tenantId,
+      day: done,
+      kind: 'FIELD_WORK_STARTED',
+      at: t.at,
+      clientAt: new Date(op.clientTime),
+      lat: p.lat ?? null,
+      lng: p.lng ?? null,
+      accuracyM: p.accuracyM ?? null,
+      source: 'SYNC',
+      actorUserId: actor.userId,
+      operationId: op.operationId,
+      data: { flags },
+    });
+    await this.written(tx, actor, op, 'attendance.start_field_work', row, done, b.masters);
+    return this.ctx.view(done, b.masters);
   }
 
   private async breakAction(

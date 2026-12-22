@@ -186,6 +186,8 @@ export const AttendanceRegisterRow = z
         flags: z.array(z.string()),
         correctionPending: z.boolean(),
         leaveTypeCode: z.string().nullable(),
+        /** Phase 10 (§7.4): when "Start field work" was recorded (null = not yet / step not used) */
+        fieldWorkStartedAt: z.string().nullable().optional(),
       }),
     ),
     totals: z.object({

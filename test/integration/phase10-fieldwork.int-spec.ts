@@ -1,0 +1,311 @@
+import { randomUUID } from 'node:crypto';
+import {
+  ANDROID,
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  type Session,
+  seedTestTenant,
+  syncOp,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+/**
+ * Phase 10 step N.5 (PHASE10_CONTRACT §7.4, module B4): "Start field work" (S04-457), deviceTime required from a
+ * build, plannable INSTRUCTION issues → weekly plan items (source ISSUE), tracking batch meta in compliance.
+ */
+const api = '/api/v1';
+type Res = {
+  status: string;
+  error?: { code: string; message: string; details?: Record<string, unknown> };
+  serverRecord?: Record<string, unknown> | null;
+};
+const AT = { lat: 19.9975, lng: 73.7898 };
+
+describeDb('Phase 10 — field-work rules (§7.4)', () => {
+  let h: Harness;
+  let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  let field: Session;
+  let mgr: WebSession;
+  let admin: WebSession;
+  let dayId = '';
+
+  const send = (path: string, body: object, s: WebSession | Session, key = randomUUID()) =>
+    h
+      .http()
+      .post(`${api}${path}`)
+      .set({ ...s.headers, 'Idempotency-Key': key })
+      .send(body);
+  const get = (path: string, s: WebSession | Session) => h.http().get(`${api}${path}`).set(s.headers);
+  const push = async (ops: Record<string, unknown>[], s: Session = field) =>
+    (await send('/mobile/sync/push', { operations: ops, deviceTime: new Date().toISOString() }, s).expect(200)).body
+      .data.results as Res[];
+  const setPolicy = async (section: string, values: Record<string, unknown>) => {
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = (t.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: {
+        policyDefaults: { ...pd, [section]: { ...(pd[section] ?? {}), ...values } } as never,
+        configVersion: { increment: 1 },
+      },
+    });
+  };
+  const visitAct = async (id: string, action: string, payload: Record<string, unknown>) => {
+    const v = await h.owner.visit.findUniqueOrThrow({ where: { id } });
+    return (
+      await push([syncOp({ entity: 'visit', entityId: id, op: 'ACTION', action, baseVersion: v.version, payload })])
+    )[0]!;
+  };
+  const startFieldWork = async () => {
+    const d = await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: dayId } });
+    return (
+      await push([
+        syncOp({
+          entity: 'attendance',
+          entityId: dayId,
+          op: 'ACTION',
+          action: 'start_field_work',
+          baseVersion: d.version,
+          payload: { ...AT, accuracyM: 12 },
+        }),
+      ])
+    )[0]!;
+  };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    A = await seedTestTenant(h, 'P10F');
+    field = await login(h, A.code);
+    mgr = await webLogin(h, A.code, '9876543211');
+    admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+    const [r] = await push([
+      syncOp({
+        entity: 'attendance',
+        op: 'CREATE',
+        payload: { date: A.today, checkInLat: AT.lat, checkInLng: AT.lng },
+      }),
+    ]);
+    expect(r!.status).toBe('ACCEPTED');
+    dayId = (
+      await h.owner.attendanceDay.findFirstOrThrow({
+        where: { tenantId: A.tenantId, userId: A.userId, deletedAt: null },
+      })
+    ).id;
+  });
+  afterAll(async () => {
+    await h?.owner.appVersion.updateMany({ data: { deviceTimeRequiredFromBuild: null } });
+    await h?.close();
+  });
+
+  it('start field work: refused while the policy step is off; policy field is data (default false)', async () => {
+    const f = await h.owner.policyField.findUnique({ where: { path: 'attendance.startFieldWorkStep' } });
+    expect(f).toMatchObject({ kind: 'bool', defaultValue: false });
+    const r = await startFieldWork();
+    expect(r).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'VALIDATION_FAILED', details: { issues: [{ path: 'action', code: 'NOT_ALLOWED' }] } },
+    });
+  });
+
+  it('with the step on: visit before field work → BLOCKED FIELD_WORK_NOT_STARTED (liftable); after → visit goes through', async () => {
+    await setPolicy('attendance', { startFieldWorkStep: true });
+    await setPolicy('visit', { requireAttendance: true });
+    const v0 = A.visitIds[0]!;
+    const blocked = await visitAct(v0, 'check_in', AT);
+    expect(blocked.status).toBe('BLOCKED_BY_POLICY');
+    expect(blocked.error).toMatchObject({ code: 'FORBIDDEN', details: { reason: 'FIELD_WORK_NOT_STARTED' } });
+    expect(blocked.error!.details!.permanent).not.toBe(true);
+
+    const s = await startFieldWork();
+    expect(s.status).toBe('ACCEPTED');
+    expect(s.serverRecord).toMatchObject({ id: dayId });
+    expect(typeof s.serverRecord!.fieldWorkStartedAt).toBe('string');
+    const ev = await h.owner.attendanceEvent.findFirst({ where: { tenantId: A.tenantId, kind: 'FIELD_WORK_STARTED' } });
+    expect(ev).toMatchObject({ source: 'SYNC', actorUserId: A.userId });
+    // once per day
+    expect((await startFieldWork()).status).toBe('REJECTED');
+
+    const ok = await visitAct(v0, 'check_in', AT);
+    expect(ok.status).toBe('ACCEPTED');
+
+    // day detail (web) shows the event + the day field; the register shows the time
+    const d = (await get(`/admin/attendance/days/${dayId}`, mgr).expect(200)).body.data as {
+      day: { fieldWorkStartedAt: string | null };
+      events: { kind: string }[];
+    };
+    expect(d.day.fieldWorkStartedAt).toEqual(expect.any(String));
+    expect(d.events.map((e) => e.kind)).toContain('FIELD_WORK_STARTED');
+    const reg = (await get(`/admin/attendance/register?from=${A.today}&to=${A.today}`, mgr).expect(200)).body.data as {
+      userId: string;
+      days: { fieldWorkStartedAt?: string | null }[];
+    }[];
+    const mine = reg.find((i) => i.userId === A.userId)!;
+    expect(mine.days[0]!.fieldWorkStartedAt).toEqual(expect.any(String));
+    await setPolicy('visit', { requireAttendance: false });
+  });
+
+  it('tracking: work window opens at FIELD_WORK_STARTED; batch meta stored and shown in compliance', async () => {
+    await setPolicy('gps', {
+      trackingDays: 'ALL_DAYS',
+      trackingStart: '00:00',
+      trackingEnd: '23:59',
+      periodicMinutes: 5,
+    });
+    const cfg = (await get('/mobile/tracking/config', field).expect(200)).body.data as {
+      consent: { disclosureVersion: string; policyHash: string };
+    };
+    await send(
+      '/mobile/tracking/consent',
+      { disclosureVersion: cfg.consent.disclosureVersion, policyHash: cfg.consent.policyHash },
+      field,
+    ).expect(200);
+    // checked in 60 min ago, field work started 20 min ago: samples before field work are outside the window
+    await h.owner.attendanceDay.update({
+      where: { id: dayId },
+      data: { checkInAt: new Date(Date.now() - 60 * 60_000), fieldWorkStartedAt: new Date(Date.now() - 20 * 60_000) },
+    });
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const batchId = randomUUID();
+    const r = (
+      await send(
+        '/mobile/tracking/batches',
+        {
+          batchId,
+          deviceTime: new Date().toISOString(),
+          samples: [
+            { recordedAt: ago(40), ...AT, accuracyM: 10 },
+            { recordedAt: ago(10), ...AT, accuracyM: 10 },
+            { recordedAt: ago(5), lat: AT.lat + 0.001, lng: AT.lng, accuracyM: 10 },
+          ],
+          meta: { droppedOnDevice: 7, provider: 'expo' },
+        },
+        field,
+        batchId,
+      ).expect(200)
+    ).body.data as { stored: number; dropped: { outsideWorkWindow: number }; active: boolean };
+    expect(r).toMatchObject({ stored: 2, dropped: { outsideWorkWindow: 1 }, active: true });
+    const row = await h.owner.trackingBatchReceipt.findFirstOrThrow({ where: { tenantId: A.tenantId, batchId } });
+    expect(row).toMatchObject({ received: 3, stored: 2, droppedOnDevice: 7, provider: 'expo', userId: A.userId });
+    // unknown meta keys / providers are refused (strict)
+    await send(
+      '/mobile/tracking/batches',
+      {
+        batchId: randomUUID(),
+        deviceTime: new Date().toISOString(),
+        samples: [{ recordedAt: ago(1), ...AT, accuracyM: 10 }],
+        meta: { provider: 'gps-x' },
+      },
+      field,
+    ).expect(400);
+    const c = (await get(`/admin/tracking/compliance?date=${A.today}`, admin).expect(200)).body.data as {
+      userId: string;
+      droppedOnDevice?: number;
+      providers?: string[];
+      expectedMinutes: number;
+    }[];
+    const me = c.find((i) => i.userId === A.userId)!;
+    expect(me).toMatchObject({ droppedOnDevice: 7, providers: ['expo'] });
+    // expected time counts from field-work start (~20 min), not check-in (~60 min)
+    expect(me.expectedMinutes).toBeGreaterThanOrEqual(19);
+    expect(me.expectedMinutes).toBeLessThanOrEqual(22);
+  });
+
+  it('deviceTime required from the platform build: newer build without it → 400 REQUIRED; older build accepted', async () => {
+    await h.owner.appVersion.updateMany({ where: { platform: 'android' }, data: { deviceTimeRequiredFromBuild: 2 } });
+    const body = { operations: [syncOp({ entity: 'attendance', op: 'ACTION', action: 'noop', payload: {} })] };
+    const newer = { ...field.headers, ...ANDROID(2) };
+    const r = await h
+      .http()
+      .post(`${api}/mobile/sync/push`)
+      .set({ ...newer, 'Idempotency-Key': randomUUID() })
+      .send(body)
+      .expect(400);
+    expect(r.body.error).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(JSON.stringify(r.body.error.details)).toContain('"path":"deviceTime"');
+    expect(JSON.stringify(r.body.error.details)).toContain('"code":"REQUIRED"');
+    // with deviceTime: processed (per-operation result)
+    await h
+      .http()
+      .post(`${api}/mobile/sync/push`)
+      .set({ ...newer, 'Idempotency-Key': randomUUID() })
+      .send({ ...body, deviceTime: new Date().toISOString() })
+      .expect(200);
+    // build 1 (older) keeps the NO_DEVICE_TIME path
+    await h
+      .http()
+      .post(`${api}/mobile/sync/push`)
+      .set({ ...field.headers, 'Idempotency-Key': randomUUID() })
+      .send(body)
+      .expect(200);
+    await h.owner.appVersion.updateMany({ data: { deviceTimeRequiredFromBuild: null } });
+  });
+
+  it('plannable INSTRUCTION issue with a customer → weekly plan item source ISSUE; linked to the visit on completion', async () => {
+    const type = await h.owner.masterValue.findFirstOrThrow({
+      where: { tenantId: A.tenantId, code: 'INSTRUCTION', list: { key: 'issue_type' } },
+    });
+    expect(type.metadata).toMatchObject({ plannable: true });
+    // an open visit of the field user (not the one used above); its customer gets the instruction
+    const visit = await h.owner.visit.findUniqueOrThrow({ where: { id: A.visitIds.at(-1)! } });
+    const cust = visit.customerId;
+    const issue = (
+      await send(
+        '/admin/issues',
+        { title: 'Check the display', typeCode: 'INSTRUCTION', toUserId: A.userId, customerId: cust },
+        mgr,
+      ).expect(200)
+    ).body.data as { id: string };
+    // a non-plannable type does not feed generation
+    await send(
+      '/admin/issues',
+      { title: 'Route blocked', typeCode: 'ROUTE_ISSUE', toUserId: A.userId, customerId: A.customerIds[1] },
+      mgr,
+    ).expect(200);
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: {
+        policyDefaults: {
+          beat: { approvalRequired: false },
+          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+        },
+        configVersion: { increment: 1 },
+      },
+    });
+    const plan = (
+      await send(
+        '/admin/plans',
+        { kind: 'WEEK', date: A.today, ownerUserId: A.userId, title: 'Issue week', items: [] },
+        mgr,
+      ).expect(200)
+    ).body.data as { id: string; version: number };
+    await send(`/admin/plans/${plan.id}/generate`, { version: plan.version }, mgr).expect(200);
+    const items = await h.owner.planItem.findMany({ where: { planId: plan.id, source: 'ISSUE', deletedAt: null } });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ customerId: cust, originIssueId: issue.id, itemType: 'VISIT' });
+    // the API shows the link
+    const detail = (await get(`/admin/plans/${plan.id}`, mgr).expect(200)).body.data as {
+      items: { id: string; source: string; originIssueId?: string | null }[];
+    };
+    expect(detail.items.find((i) => i.id === items[0]!.id)).toMatchObject({ source: 'ISSUE', originIssueId: issue.id });
+    // regenerating does not add it twice
+    const p2 = await h.owner.plan.findUniqueOrThrow({ where: { id: plan.id } });
+    await send(`/admin/plans/${plan.id}/generate`, { version: p2.version }, mgr).expect(200);
+    expect(await h.owner.planItem.count({ where: { planId: plan.id, source: 'ISSUE', deletedAt: null } })).toBe(1);
+
+    // the visit of that item completes → the issue gets the visit + a thread entry
+    await h.owner.planItem.update({ where: { id: items[0]!.id }, data: { visitId: visit.id } });
+    await setPolicy('attendance', { startFieldWorkStep: false });
+    const cu = await h.owner.customer.findUniqueOrThrow({ where: { id: cust } });
+    const c = { lat: Number(cu.lat), lng: Number(cu.lng) };
+    expect((await visitAct(visit.id, 'check_in', c)).status).toBe('ACCEPTED');
+    const done = await visitAct(visit.id, 'complete', { outcome: 'ORDER' });
+    expect(done.status).toBe('ACCEPTED');
+    const after = await h.owner.issue.findUniqueOrThrow({ where: { id: issue.id } });
+    expect(after.visitId).toBe(visit.id);
+    expect(await h.owner.issueComment.count({ where: { issueId: issue.id, kind: 'VISIT_COMPLETED' } })).toBe(1);
+  });
+});

@@ -38,6 +38,8 @@ export type AttPolicy = {
   fullDayMinHours: number;
   correctionWindowDays: number;
   trackBreaks: boolean;
+  /** Phase 10 (§7.4): the day needs "Start field work" after check-in before visits / tracking */
+  startFieldWorkStep: boolean;
   clockSkewToleranceMin: number;
   mockLocationAction: 'FLAG' | 'BLOCK';
   accuracyThresholdM: number;
@@ -70,6 +72,7 @@ export function attPolicy(effective: unknown): AttPolicy {
     fullDayMinHours: n(a.fullDayMinHours, 8),
     correctionWindowDays: n(a.correctionWindowDays, 7),
     trackBreaks: b(a.trackBreaks, false),
+    startFieldWorkStep: b(a.startFieldWorkStep, false),
     clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
     mockLocationAction: s(g.mockLocationAction, ['FLAG', 'BLOCK'], 'FLAG'),
     accuracyThresholdM: n(g.accuracyThresholdM, 50),
@@ -346,6 +349,7 @@ export class AttendanceContext {
       workedMinutes: a.workedMinutes,
       breakMinutes: a.breakMinutes,
       onBreakSince: iso(a.onBreakSince),
+      fieldWorkStartedAt: iso(a.fieldWorkStartedAt),
       checkInAccuracyM: a.checkInAccuracyM,
       checkOutAccuracyM: a.checkOutAccuracyM,
       checkInGeofence: (a.checkInGeofence as Record<string, unknown> | null) ?? null,

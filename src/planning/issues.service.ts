@@ -19,7 +19,10 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
-import { masterIssues } from './planning-masters.js';
+import { masterIssues, masterValues } from './planning-masters.js';
+import type { Candidate } from './generation-rules.js';
+import { PlanGenerationService } from './plan-generation.service.js';
+import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const ISSUE_PERMS = [PERM.issueView, PERM.issueCreate, PERM.issueRespond] as const;
@@ -42,9 +45,14 @@ export class IssuesService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
+    private readonly generation: PlanGenerationService,
+    private readonly hub: VisitEventsHub,
   ) {}
 
   onModuleInit(): void {
+    // Phase 10 (PHASE10_CONTRACT §7.4, D-13): plannable issues → weekly plan items (source ISSUE), linked on completion
+    this.generation.registerInputs((tx, owner, from, to) => this.planInputs(tx, owner, from, to));
+    this.hub.onTransition((tx, e) => this.visitDone(tx, e));
     this.exceptions.onEscalation((tx, ex, _from, to, reason) => this.fromEscalation(tx, ex, to, reason));
     this.job.addStep({
       key: 'issues',
@@ -521,6 +529,66 @@ export class IssuesService implements OnModuleInit {
       eventType,
       payload: { issueId: issue.id, status: issue.status, ownerUserId: issue.ownerUserId, version: issue.version },
     });
+  }
+
+  /**
+   * Weekly-generation input (P8-D5 second half): open issues of a type whose `issue_type` metadata says
+   * `plannable: true`, with a customer, owned by the plan owner, not yet on a live plan item → one visit item per
+   * issue (`source = ISSUE`, `originIssueId`), placed like carried work on the first working day with room (rank 0),
+   * one per customer (the existing duplicate rule merges it with a beat visit the same day).
+   */
+  private async planInputs(tx: Tx, owner: string, from: string, _to: string): Promise<Candidate[]> {
+    const types = [...(await masterValues(tx, 'issue_type')).entries()]
+      .filter(([, v]) => v.metadata.plannable === true)
+      .map(([code]) => code);
+    if (!types.length) return [];
+    const wf = await loadPublishedWorkflow(tx, 'issue');
+    if (!wf) return [];
+    const open = wf.definition.states
+      .filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS')
+      .map((s) => s.code);
+    const rows = await tx.$queryRaw<{ id: string; customer_id: string }[]>`
+      SELECT i.id::text, i.customer_id::text FROM issues i
+        JOIN customers c ON c.id = i.customer_id AND c.deleted_at IS NULL
+       WHERE i.owner_user_id = ${owner}::uuid AND i.customer_id IS NOT NULL AND i.resolved_at IS NULL
+         AND i.type_code = ANY(${types}::text[]) AND i.status = ANY(${open}::text[]) AND i.created_at <= now()
+         AND NOT EXISTS (SELECT 1 FROM plan_items pi JOIN plans p ON p.id = pi.plan_id AND p.deleted_at IS NULL
+                          WHERE pi.origin_issue_id = i.id AND pi.deleted_at IS NULL
+                            AND pi.state = ANY(${['PLANNED', 'EXECUTED', 'PENDING']}::text[]))
+       ORDER BY i.created_at, i.id`;
+    const seen = new Set<string>();
+    return rows
+      .filter((r) => (seen.has(r.customer_id) ? false : (seen.add(r.customer_id), true)))
+      .map((r, n) => ({
+        customerId: r.customer_id,
+        date: from,
+        rank: 0,
+        sequence: n,
+        source: 'ISSUE',
+        beatId: null,
+        originIssueId: r.id,
+      }));
+  }
+
+  /** The issue behind a planned visit gets the visit linked (and a thread entry) when that visit completes. */
+  private async visitDone(tx: Tx, e: VisitTransitionEvent): Promise<void> {
+    if (e.category !== 'DONE') return;
+    const items = await tx.planItem.findMany({
+      where: { visitId: e.visitId, deletedAt: null, originIssueId: { not: null } },
+      select: { originIssueId: true },
+    });
+    for (const id of new Set(items.map((i) => i.originIssueId!))) {
+      const issue = await tx.issue.findUnique({ where: { id } });
+      if (!issue) continue;
+      const saved = issue.visitId
+        ? issue
+        : await tx.issue.update({
+            where: { id },
+            data: { visitId: e.visitId, version: { increment: 1 }, updatedAt: new Date() },
+          });
+      await this.thread(tx, saved, 'VISIT_COMPLETED', e.actorUserId, '', { visitId: e.visitId });
+      await this.event(tx, saved, 'issue.visit_completed');
+    }
   }
 
   /** Job step: reminder at half of the SLA, escalation one level up when overdue (once per SLA window). */

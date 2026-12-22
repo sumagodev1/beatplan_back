@@ -108,6 +108,8 @@ export const SYNC_ERROR_REASONS = [
   'PENDING_APPROVAL',
   // Phase 10 (§7.3): the record's state no longer allows edits (permanent)
   'RECORD_LOCKED',
+  // Phase 10 (§7.4): visit before "Start field work" with attendance.startFieldWorkStep (liftable, not permanent)
+  'FIELD_WORK_NOT_STARTED',
   // Phase 10 (§7.3): the transition is not possible from the record's current state / its guard fails (permanent)
   'NOT_FROM_STATE',
 ] as const;

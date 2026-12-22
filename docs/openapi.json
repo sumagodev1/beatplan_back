@@ -38789,7 +38789,7 @@
             "bearer": []
           }
         ],
-        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded).",
+        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }].",
         "tags": [
           "mobile"
         ]
@@ -46719,6 +46719,25 @@
                 "accuracyM"
               ]
             }
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "droppedOnDevice": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "expo",
+                  "licensed",
+                  "mock"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": [
@@ -47438,6 +47457,17 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "droppedOnDevice": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -65290,6 +65320,10 @@
             "nullable": true,
             "type": "string"
           },
+          "fieldWorkStartedAt": {
+            "nullable": true,
+            "type": "string"
+          },
           "checkInAccuracyM": {
             "nullable": true,
             "type": "number"
@@ -66161,6 +66195,10 @@
                   "type": "boolean"
                 },
                 "leaveTypeCode": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "fieldWorkStartedAt": {
                   "nullable": true,
                   "type": "string"
                 }
@@ -67175,10 +67213,18 @@
               "RECURRENCE",
               "TEMPLATE",
               "COPY",
-              "DUE"
+              "DUE",
+              "TASK",
+              "ISSUE"
             ]
           },
           "originItemId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "originIssueId": {
             "nullable": true,
             "type": "string",
             "format": "uuid",
@@ -74959,6 +75005,7 @@
           "STALE_VERSION",
           "PENDING_APPROVAL",
           "RECORD_LOCKED",
+          "FIELD_WORK_NOT_STARTED",
           "NOT_FROM_STATE"
         ]
       },

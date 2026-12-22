@@ -450,7 +450,8 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('CUSTOMER_ISSUE', 2, L('Customer issue', 'ग्राहक समस्या', 'ग्राहक अडचण')),
       v('ROUTE_ISSUE', 3, L('Route issue', 'रास्ते की समस्या', 'मार्गाची अडचण')),
       v('STOCK_ISSUE', 4, L('Stock issue', 'स्टॉक समस्या', 'साठ्याची अडचण')),
-      v('INSTRUCTION', 5, L('Instruction', 'निर्देश', 'सूचना')),
+      // Phase 10 (D-13): an open INSTRUCTION issue with a customer becomes a weekly plan visit (source ISSUE)
+      v('INSTRUCTION', 5, L('Instruction', 'निर्देश', 'सूचना'), { metadata: { plannable: true } }),
       v('ESCALATION', 6, L('Escalation', 'आगे भेजना', 'वरिष्ठांकडे पाठवणे')),
     ],
   },

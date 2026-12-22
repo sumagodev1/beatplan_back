@@ -20,6 +20,8 @@ export type TrackPolicy = {
   stopMinMinutes: number;
   rawRetentionDays: number;
   summaryRetentionMonths: number;
+  /** Phase 10 (§7.4): attendance.startFieldWorkStep — the work window opens at FIELD_WORK_STARTED, not at check-in */
+  fieldWorkStep: boolean;
 };
 
 const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -29,7 +31,9 @@ const s = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.i
 
 export function trackPolicyOf(effective: Record<string, unknown>): TrackPolicy {
   const g = (effective.gps ?? {}) as Record<string, unknown>;
+  const a = (effective.attendance ?? {}) as Record<string, unknown>;
   return {
+    fieldWorkStep: b(a.startFieldWorkStep, false),
     mode: s(g.mode, TRACKING_MODES, 'PERIODIC'),
     periodicMinutes: n(g.periodicMinutes, 15),
     liveSeconds: n(g.liveSeconds, 60),

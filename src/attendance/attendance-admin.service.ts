@@ -129,6 +129,7 @@ export class AttendanceAdminService {
             flags: d.flags,
             correctionPending: pending.has(`${r.id}|${dateToDay(d.date)}`),
             leaveTypeCode: d.leaveTypeCode,
+            fieldWorkStartedAt: iso(d.fieldWorkStartedAt),
           })),
           totals,
         });

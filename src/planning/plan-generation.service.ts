@@ -479,6 +479,7 @@ export class PlanGenerationService implements OnModuleInit {
           timeTo: p.timeTo ?? null,
           source: p.source,
           originItemId: p.originItemId ?? null,
+          originIssueId: p.originIssueId ?? null,
           createdBy: c.actorId,
         };
       });

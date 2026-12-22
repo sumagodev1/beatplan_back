@@ -1381,6 +1381,8 @@ model AttendanceDay {
   workedMinutes     Int?      @map("worked_minutes")
   breakMinutes      Int       @default(0) @map("break_minutes")
   onBreakSince      DateTime? @map("on_break_since") @db.Timestamptz(3)
+  /// Phase 10 (§7.4): "Start field work" after check-in (attendance.startFieldWorkStep); event FIELD_WORK_STARTED
+  fieldWorkStartedAt DateTime? @map("field_work_started_at") @db.Timestamptz(3)
   checkInAccuracyM  Float?    @map("check_in_accuracy_m")
   checkOutAccuracyM Float?    @map("check_out_accuracy_m")
   checkInGeofence   Json?     @map("check_in_geofence")
@@ -3103,6 +3105,8 @@ model PlanItem {
   /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY
   source          String    @default("MANUAL")
   originItemId    String?   @map("origin_item_id") @db.Uuid
+  /// Phase 10 (D-13): plannable issue this item was generated from (source ISSUE)
+  originIssueId   String?   @map("origin_issue_id") @db.Uuid
   /// Weekly item a daily item was copied from
   sourceItemId    String?   @map("source_item_id") @db.Uuid
   /// PLANNED | EXECUTED | MISSED | PENDING | CARRIED_FORWARD | REASSIGNED | RESCHEDULED | CANCELLED
@@ -3123,6 +3127,7 @@ model PlanItem {
   @@index([tenantId, visitId])
   @@index([tenantId, originItemId])
   @@index([tenantId, sourceItemId])
+  @@index([tenantId, originIssueId])
   @@map("plan_items")
 }
 
@@ -3781,7 +3786,7 @@ model AttendanceEvent {
   dayId       String    @map("day_id") @db.Uuid
   userId      String    @map("user_id") @db.Uuid
   date        DateTime  @db.Date
-  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
+  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | FIELD_WORK_STARTED | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
   kind        String
   at          DateTime  @db.Timestamptz(3)
   serverAt    DateTime  @default(now()) @map("server_at") @db.Timestamptz(3)
@@ -4058,6 +4063,25 @@ model TrackingAlert {
 }
 
 /// Append-only: every read of location data.
+/// Phase 10 (§7.4, D-9): one row per accepted GPS batch — the phone's own drop count + location provider
+/// (never updated; purged with the raw samples; FORCE RLS). Shown in tracking compliance.
+model TrackingBatchReceipt {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  batchId         String   @map("batch_id") @db.Uuid
+  deviceId        String?  @map("device_id") @db.Uuid
+  received        Int
+  stored          Int
+  droppedOnDevice Int?     @map("dropped_on_device")
+  provider        String?
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, batchId])
+  @@index([tenantId, userId, receivedAt])
+  @@map("tracking_batches")
+}
+
 model LocationAccessAudit {
   id            String    @id @default(uuid()) @db.Uuid
   tenantId      String    @map("tenant_id") @db.Uuid

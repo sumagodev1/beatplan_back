@@ -85,11 +85,24 @@ export const TrackingSample = z.object({
   activity: z.enum(['STILL', 'WALKING', 'VEHICLE', 'UNKNOWN']).optional(),
   trigger: z.enum(['PERIODIC', 'LIVE', 'GEOFENCE', 'CHECK_IN', 'CHECK_OUT', 'VISIT']).optional(),
 });
+/** Phase 10 (§7.4, D-9): location providers the phone reports (technical enum) */
+export const TRACKING_PROVIDERS = ['expo', 'licensed', 'mock'] as const;
 export const TrackingBatch = z
   .object({
     batchId: z.uuid(),
     deviceTime: z.iso.datetime({ offset: true }),
     samples: z.array(TrackingSample).min(1).max(500),
+    /**
+     * Phase 10 (optional): `droppedOnDevice` = samples the phone dropped since the last accepted batch (buffer cap
+     * 20 000, oldest first); `provider` = the location provider in use. Stored per batch, shown in compliance.
+     */
+    meta: z
+      .object({
+        droppedOnDevice: z.number().int().min(0).max(1_000_000).optional(),
+        provider: z.enum(TRACKING_PROVIDERS).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .meta({ id: 'TrackingBatch' });
 
@@ -268,6 +281,10 @@ export const TrackingComplianceRow = z
     expectedMinutes: z.number().int(),
     coveragePct: z.number().nullable(),
     mockCount: z.number().int(),
+    /** Phase 10: samples the phone reported as dropped on the device that day (sum of batch meta), 0 = none */
+    droppedOnDevice: z.number().int().optional(),
+    /** Phase 10: location providers the phone reported that day (sorted) */
+    providers: z.array(z.string()).optional(),
   })
   .meta({ id: 'TrackingComplianceRow' });
 

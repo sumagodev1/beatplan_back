@@ -259,7 +259,8 @@ export class PlansService implements OnModuleInit {
              i.beat_id AS "beatId", i.date, i.end_date AS "endDate", i.sequence, i.time_from AS "timeFrom",
              i.time_to AS "timeTo", i.purpose, i.priority, i.expected_outcome AS "expectedOutcome",
              i.task_ref AS "taskRef", i.target_ref AS "targetRef", i.metric_code AS "metricCode", i.value, i.title,
-             i.source, i.origin_item_id AS "originItemId", i.source_item_id AS "sourceItemId", i.state,
+             i.source, i.origin_item_id AS "originItemId", i.origin_issue_id AS "originIssueId",
+             i.source_item_id AS "sourceItemId", i.state,
              i.visit_id AS "visitId", i.version, i.tenant_id AS "tenantId", i.created_at AS "createdAt",
              u.full_name AS user_name, cu.code AS customer_code, cu.name AS customer_name, cu.lat AS customer_lat,
              cu.lng AS customer_lng, b.code AS beat_code, v.status AS visit_status
@@ -299,6 +300,7 @@ export class PlansService implements OnModuleInit {
       title: i.title,
       source: i.source as never,
       originItemId: i.originItemId,
+      originIssueId: i.originIssueId ?? null,
       sourceItemId: i.sourceItemId,
       state: i.state as never,
       visitId: i.visitId,

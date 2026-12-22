@@ -190,17 +190,29 @@ export class TrackingService {
   // ───────────────────────────── config ─────────────────────────────
 
   /** Attendance intervals of a user overlapping [from, to] (open day → until now). */
-  private async intervals(tx: Tx, userId: string, from: Date, to: Date, now: Date): Promise<Interval[]> {
+  private async intervals(
+    tx: Tx,
+    userId: string,
+    from: Date,
+    to: Date,
+    now: Date,
+    fieldWorkStep = false,
+  ): Promise<Interval[]> {
     const days = await tx.attendanceDay.findMany({
       where: {
         userId,
         deletedAt: null,
         checkInAt: { not: null, lte: to },
+        // Phase 10 (§7.4): with the start-field-work step the window opens at FIELD_WORK_STARTED
+        ...(fieldWorkStep ? { fieldWorkStartedAt: { not: null, lte: to } } : {}),
         OR: [{ checkOutAt: null }, { checkOutAt: { gte: from } }],
       },
-      select: { checkInAt: true, checkOutAt: true },
+      select: { checkInAt: true, checkOutAt: true, fieldWorkStartedAt: true },
     });
-    return days.map((d) => ({ from: d.checkInAt!.getTime(), to: (d.checkOutAt ?? now).getTime() }));
+    return days.map((d) => ({
+      from: (fieldWorkStep ? d.fieldWorkStartedAt! : d.checkInAt!).getTime(),
+      to: (d.checkOutAt ?? now).getTime(),
+    }));
   }
 
   /** Is tracking on right now for this employee, and if not, why. */
@@ -215,7 +227,9 @@ export class TrackingService {
       if (!isTrackingDay(p.trackingDays, day, !!cls?.nonWorking)) reason = 'NOT_TRACKING_DAY';
       else if (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd)) reason = 'OUTSIDE_HOURS';
       else if (
-        !(await this.intervals(tx, userId, now, now, now)).some((i) => i.from <= now.getTime() && i.to >= now.getTime())
+        !(await this.intervals(tx, userId, now, now, now, p.fieldWorkStep)).some(
+          (i) => i.from <= now.getTime() && i.to >= now.getTime(),
+        )
       )
         reason = 'NOT_CHECKED_IN';
     }
@@ -286,7 +300,7 @@ export class TrackingService {
     const oldest = now.getTime() - p.rawRetentionDays * 86_400_000;
     const times = batch.samples.map((s) => Date.parse(s.recordedAt) - shift);
     const span = { from: new Date(Math.min(...times)), to: new Date(Math.max(...times)) };
-    const intervals = await this.intervals(tx, auth.userId, span.from, span.to, now);
+    const intervals = await this.intervals(tx, auth.userId, span.from, span.to, now, p.fieldWorkStep);
     const dayOk = new Map<IsoDay, boolean>();
     const cands: Candidate[] = [];
     const seen = new Set<number>();
@@ -430,6 +444,12 @@ export class TrackingService {
     const mock = mockBlocked ?? [...stored].reverse().find((c) => c.mock) ?? null;
     if (mock) await this.mockAlert(tx, auth, mock, p.mockLocationAction, now);
     const a = await this.activeNow(tx, auth.tenantId, auth.userId, p, true, now);
+    // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first)
+    await tx.$executeRaw`
+      INSERT INTO tracking_batches (tenant_id, user_id, batch_id, device_id, received, stored, dropped_on_device, provider)
+      VALUES (${auth.tenantId}::uuid, ${auth.userId}::uuid, ${batch.batchId}::uuid, ${auth.devicePk ?? null}::uuid,
+              ${batch.samples.length}, ${stored.length}, ${batch.meta?.droppedOnDevice ?? null}, ${batch.meta?.provider ?? null})
+      ON CONFLICT (tenant_id, batch_id) DO NOTHING`;
     return {
       result: {
         batchId: batch.batchId,

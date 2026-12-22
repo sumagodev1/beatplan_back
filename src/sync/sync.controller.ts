@@ -1,5 +1,8 @@
-import { Body, Controller, Get, HttpCode, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Optional, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
+import { AppVersionService } from '../app-config/app-version.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { AppError } from '../common/errors/app-error.js';
 import type { GuardedRequest } from '../common/guards/guard-utils.js';
 import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission } from '../rbac/decorators.js';
@@ -26,7 +29,23 @@ export class SyncController {
     private readonly pushService: SyncPushService,
     private readonly pullService: SyncPullService,
     private readonly gates: GatesService,
+    @Optional() private readonly versions?: AppVersionService,
   ) {}
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.4, D-12): a build ≥ the platform's `deviceTimeRequiredFromBuild` must send
+   * `deviceTime` (skew correction); older builds keep the NO_DEVICE_TIME flag path.
+   */
+  private async assertDeviceTime(deviceTime: string | undefined): Promise<void> {
+    if (deviceTime || !this.versions) return;
+    const c = RequestContext.get();
+    if (!c?.platform || c.appBuild === undefined) return;
+    const from = (await this.versions.getPolicy(c.platform))?.deviceTimeRequiredFromBuild ?? null;
+    if (from !== null && c.appBuild >= from)
+      throw new AppError('VALIDATION_FAILED', 'deviceTime is required by this app build', [
+        { path: 'deviceTime', code: 'REQUIRED', params: { fromBuild: from } },
+      ]);
+  }
 
   @Post('push')
   @HttpCode(200)
@@ -38,12 +57,14 @@ export class SyncController {
       'BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not ' +
       "recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → " +
       'BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN ' +
-      'details.reason LOCATION_DISCLOSURE (also not recorded).',
+      'details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting ' +
+      'deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }].',
   })
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')
   async push(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request): Promise<SyncPushResponse> {
     const { operations, deviceTime } = parseOrThrow(SyncPushRequest, body);
+    await this.assertDeviceTime(deviceTime);
     const authz = authzOf(req);
     const actor = {
       ...auth,

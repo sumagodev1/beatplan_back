@@ -10,6 +10,7 @@ export type VisitPolicy = {
   photoRequired: boolean;
   signatureRequired: boolean;
   requireAttendance: boolean;
+  startFieldWorkStep: boolean;
   productiveRule: 'OUTCOME' | 'OUTCOME_OR_FORM' | 'OUTCOME_OR_TASK';
   evidenceMissingAction: 'BLOCK' | 'FLAG';
   shortDurationAction: 'BLOCK' | 'FLAG';
@@ -46,6 +47,8 @@ export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
     photoRequired: b(v.photoRequired, true),
     signatureRequired: b(v.signatureRequired, false),
     requireAttendance: b(v.requireAttendance, true),
+    // Phase 10 (§7.4): with requireAttendance, "attendance" also means field work started
+    startFieldWorkStep: b(a.startFieldWorkStep, false),
     productiveRule: s(v.productiveRule, ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'] as const, 'OUTCOME'),
     evidenceMissingAction: s(v.evidenceMissingAction, BF, 'BLOCK'),
     shortDurationAction: s(v.shortDurationAction, BF, 'BLOCK'),

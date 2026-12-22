@@ -56,6 +56,8 @@ export type Candidate = {
   originItemId?: string | null;
   /** carry_forward_records row this input comes from (linked to the generated item) */
   recordId?: string | null;
+  /** Phase 10 (D-13): the plannable issue this input comes from (plan_items.origin_issue_id) */
+  originIssueId?: string | null;
   purpose?: string | null;
   priority?: string | null;
   timeFrom?: string | null;

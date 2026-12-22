@@ -130,6 +130,8 @@ export const AttendanceRecord = z
     workedMinutes: z.number().int().nullable().optional(),
     breakMinutes: z.number().int().optional(),
     onBreakSince: z.string().nullable().optional(),
+    /** Phase 10 (§7.4): when "Start field work" was recorded (attendance.startFieldWorkStep); null = not yet */
+    fieldWorkStartedAt: z.string().nullable().optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     checkOutAccuracyM: z.number().nullable().optional(),
     /** `{ result: INSIDE | OUTSIDE | NO_ANCHOR | NO_FIX | SKIPPED, anchor, geofenceId, customerId, distanceM, radiusM }` */
@@ -329,5 +331,5 @@ export const AttendanceUpdatePayload = z.object({
   ...PositionEvidence,
   note: z.string().max(1000).nullish(),
 });
-/** ACTION break_start / break_end (policy attendance.trackBreaks) */
+/** ACTION break_start / break_end (policy attendance.trackBreaks); Phase 10: start_field_work (attendance.startFieldWorkStep) */
 export const AttendanceActionPayload = z.object({ lat: Lat.nullish(), lng: Lng.nullish(), ...PositionEvidence });
