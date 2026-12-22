@@ -416,6 +416,100 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
     ).toBe(1);
   });
 
+  it('review H1 / SEC9-L3: date must match the recorded time, closed past days refused, NO_DEVICE_TIME flag', async () => {
+    // online push (server time = now) for a date 10 days back → DATE_MISMATCH, nothing written
+    const back = addDays(A.today, -10);
+    const [mm] = await push(field, [checkIn(back)]);
+    expect(mm!).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'DATE_MISMATCH', recordedDate: A.today } },
+    });
+    expect(
+      await h.owner.attendanceDay.count({ where: { userId: A.userId, date: new Date(`${back}T00:00:00Z`) } }),
+    ).toBe(0);
+    // a past day closed by the day-close job is never replaced by a late check-in
+    const tpl = await h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: A.tenantId, source: { in: ['JOB', 'CALENDAR'] } },
+    });
+    const day = addDays(A.today, -12);
+    const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = tpl;
+    const closed = await h.owner.attendanceDay.create({
+      data: {
+        ...(rest as unknown as Prisma.AttendanceDayUncheckedCreateInput),
+        id: randomUUID(),
+        userId: A.userId,
+        date: new Date(`${day}T00:00:00Z`),
+      },
+    });
+    const [dc] = await push(field, [checkIn(day, {}, new Date(`${day}T10:00:00+05:30`).toISOString())]);
+    expect(dc!).toMatchObject({ error: { details: { reason: 'DAY_CLOSED', dayId: closed.id } } });
+    expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: closed.id } })).source).toBe(closed.source);
+    // the backdated check-in of the jobs test had no deviceTime → reviewable flag
+    const late = await h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: A.tenantId, userId: A.userId, date: new Date(`${addDays(A.today, -3)}T00:00:00Z`) },
+    });
+    expect(late.flags).toEqual(expect.arrayContaining(['OFFLINE', 'NO_DEVICE_TIME']));
+  });
+
+  it('UI H5: correction on behalf — routed through the workflow, the filer never decides it, scope + audit', async () => {
+    const post = (body: Record<string, unknown>, s: WebSession | Session = mgr) =>
+      h
+        .http()
+        .post(`${api}/admin/attendance/corrections`)
+        .set({ ...s.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const rule = { tenantId: A.tenantId, key: 'attendance_correction_manager' };
+    await h.owner.approvalRule.updateMany({ where: rule, data: { status: 'ACTIVE' } });
+    const date = addDays(A.today, -4);
+    const c = (await post({ userId: A.userId, date, kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' }).expect(200)).body
+      .data as { id: string; userId: string; status: string; approvalRequestId: string | null; version: number };
+    expect(c).toMatchObject({ userId: A.userId, status: 'PENDING' });
+    expect(c.approvalRequestId).toBeTruthy();
+    const req = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: c.approvalRequestId! } });
+    expect((req.recordSnapshot as { data: Record<string, unknown> }).data.requestedBy).toBeTruthy();
+    expect(req.ownerUserId).toBe(A.userId);
+    // the filer does not get it to decide
+    const inbox = (await h.http().get(`${api}/approvals/inbox`).set(mgr.headers).expect(200)).body.data as {
+      id: string;
+    }[];
+    expect(inbox.map((i) => i.id)).not.toContain(c.approvalRequestId);
+    expect(
+      await h.owner.auditLog.count({
+        where: { tenantId: A.tenantId, entityId: c.id, metadata: { path: ['onBehalfOf'], equals: A.userId } },
+      }),
+    ).toBe(1);
+    // outside my scope (another organization's person) → 404; phone token refused
+    const other = await h.owner.user.findFirstOrThrow({ where: { tenantId: B.tenantId }, select: { id: true } });
+    await post({ userId: other.id, date, kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' }).expect(404);
+    await post({ userId: A.userId, date, kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' }, field).expect(403);
+    // without a rule the filer still cannot decide it directly
+    await h.owner.approvalRule.updateMany({ where: rule, data: { status: 'INACTIVE' } });
+    const d5 = addDays(A.today, -5);
+    const m = (await post({ userId: A.userId, date: d5, kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' }).expect(200))
+      .body.data as { id: string; version: number; approvalRequestId: string | null };
+    expect(m.approvalRequestId).toBeNull();
+    await h
+      .http()
+      .post(`${api}/admin/attendance/corrections/${m.id}/decision`)
+      .set({ ...mgr.headers, 'Idempotency-Key': randomUUID() })
+      .send({ decision: 'APPROVE', version: m.version })
+      .expect(403);
+  });
+
+  it('web ask: GET /me/attendance — my own days with shift; phone token refused; range capped', async () => {
+    const from = addDays(A.today, -6);
+    const mine = (await h.http().get(`${api}/me/attendance?from=${from}&to=${A.today}`).set(mgr.headers).expect(200))
+      .body.data as { userId: string; days: { date: string }[] };
+    expect(mine.userId).not.toBe(A.userId);
+    expect(mine.days.map((d) => d.date)).toEqual(Array.from({ length: 7 }, (_, i) => addDays(from, i)));
+    await h.http().get(`${api}/me/attendance?from=${from}&to=${A.today}`).set(field.headers).expect(403);
+    await h
+      .http()
+      .get(`${api}/me/attendance?from=${addDays(A.today, -60)}&to=${A.today}`)
+      .set(mgr.headers)
+      .expect(400);
+  });
+
   it('web: register, team today, day detail (audited), export; permissions, scope, isolation, module off', async () => {
     const from = addDays(A.today, -6);
     const reg = await h

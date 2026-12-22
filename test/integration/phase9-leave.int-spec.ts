@@ -149,6 +149,11 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     const pv = (await get(`/mobile/leave/preview?typeCode=CASUAL&fromDate=${d1}&toDate=${d2}`, field).expect(200)).body
       .data;
     expect(pv).toMatchObject({ days: 2, available: 3, afterApproval: 1, plannedVisits: 2 });
+    // web ask: GET /admin/leave/preview — same quote on the WEB channel, guarded by leave.request.create (the seeded
+    // web roles leave it out, so the org admin is refused on the permission, not the channel); phone token refused
+    const wq = await get(`/admin/leave/preview?typeCode=CASUAL&fromDate=${d1}&toDate=${d2}`, admin).expect(403);
+    expect(wq.body.error.details).toMatchObject({ permission: 'leave.request.create' });
+    await get(`/admin/leave/preview?typeCode=CASUAL&fromDate=${d1}&toDate=${d2}`, field).expect(403);
     const apply = (body: object) => send('/mobile/leave/requests', body, field);
     type Err = {
       code: string;
@@ -220,6 +225,22 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       (await send(`/admin/leave/requests/${r.id}/decision`, { decision: 'APPROVE', version: 1 }, mgr).expect(409)).body
         .error.details.reason,
     ).toBe('APPROVAL_PENDING');
+    // UI M15: the row says what I may do and where (pending engine request → APPROVE / REJECT via INBOX)
+    const pend = (await get(`/admin/leave/requests?userId=${A.userId}`, mgr).expect(200)).body.data as {
+      id: string;
+      actions: { action: string; via: string; reasonRequired: boolean }[];
+    }[];
+    expect(pend.find((x) => x.id === r.id)!.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'APPROVE', via: 'INBOX' }),
+        expect.objectContaining({ action: 'REJECT', via: 'INBOX' }),
+      ]),
+    );
+    const viewer = (await get(`/admin/leave/requests?userId=${A.userId}`, admin).expect(200)).body.data as {
+      id: string;
+      actions: unknown[];
+    }[];
+    expect(Array.isArray(viewer.find((x) => x.id === r.id)!.actions)).toBe(true);
     const inbox = (await get('/approvals/inbox', mgr).expect(200)).body.data as {
       id: string;
       entityKey: string;
@@ -246,6 +267,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     ).toBe(2);
     const row = (await get(`/admin/leave/requests?userId=${A.userId}`, mgr).expect(200)).body.data[0];
     expect(row).toMatchObject({ status: 'APPROVED', impact: { plannedVisits: 2, replanningEventId: ev.id } });
+    expect(row.actions).toEqual([]);
     const cal = (await get(`/admin/leave/calendar?from=${A.today}&to=${addDays(A.today, 20)}`, mgr).expect(200)).body
       .data;
     expect(cal[0].days.map((d: { date: string }) => d.date)).toEqual([d1, d2]);

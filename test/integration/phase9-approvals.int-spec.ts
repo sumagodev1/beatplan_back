@@ -262,11 +262,27 @@ describeDb('Phase 9 module 9 — approvals completion, side effects, carried gap
         },
       });
     const w = await mk();
+    // web ask (§11.12): rows carry `version`; a stale version → 409 VERSION_CONFLICT, nothing changed
+    const listed = (await get('/admin/carry-forwards?waiting=true&pageSize=100', admin).expect(200)).body.data as {
+      id: string;
+      version: number;
+    }[];
+    const v0 = listed.find((x) => x.id === w.id)!.version;
+    expect(typeof v0).toBe('number');
+    const stale = await send(
+      `/admin/carry-forwards/${w.id}/reassign`,
+      { version: v0 + 1, userId: mgrId, reason: 'stale' },
+      admin,
+    ).expect(409);
+    expect(stale.body.error.details.reason).toBe('VERSION_CONFLICT');
+    expect((await h.owner.carryForwardRecord.findUniqueOrThrow({ where: { id: w.id } })).closedAt).toBeNull();
     // no carry_forward rule for reassign in the defaults → applied at once
     const row = (
-      await send(`/admin/carry-forwards/${w.id}/reassign`, { userId: mgrId, reason: 'Covers the route' }, admin).expect(
-        200,
-      )
+      await send(
+        `/admin/carry-forwards/${w.id}/reassign`,
+        { version: v0, userId: mgrId, reason: 'Covers the route' },
+        admin,
+      ).expect(200)
     ).body.data as { id: string; newUserId: string; chainCount: number; decision: string };
     expect(row).toMatchObject({ newUserId: mgrId, chainCount: 2, decision: 'REASSIGN', pendingRequestId: null });
     const old = await h.owner.carryForwardRecord.findUniqueOrThrow({ where: { id: w.id } });

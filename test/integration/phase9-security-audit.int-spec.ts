@@ -147,24 +147,21 @@ describeDb('Phase 9 security audit — extra attacks', () => {
     await get(`/admin/tracking/timeline?userId=${outsiderId}&date=${A.today}`, mgr).expect(404);
   });
 
-  it(
-    'SEC9-H1: team live shows tracking / attendance blocks only for people inside THAT block permission scope',
-    async () => {
-      // the manager also holds an ORG-wide visit viewer role (e.g. MIS) — gps.live.view stays at the subtree
-      const roleId = await extraRole(A.tenantId, A.managerId, ['visit.record.view', 'portal.manager.access'], 'ORG');
-      try {
-        const m = await webLogin(h, A.code, '9876543211');
-        const t = (await get(`/admin/team/live?rootUserId=${A.adminId}&depth=6&pageSize=200`, m).expect(200)).body
-          .data as { people: { userId: string; tracking: unknown; attendance: unknown }[] };
-        const out = t.people.find((p) => p.userId === outsiderId);
-        // secure: either the outsider is not listed, or the tracking / attendance blocks are withheld
-        expect(out?.tracking ?? null).toBeNull();
-        expect(out?.attendance ?? null).toBeNull();
-      } finally {
-        await dropRole(A.tenantId, roleId);
-      }
-    },
-  );
+  it('SEC9-H1: team live shows tracking / attendance blocks only for people inside THAT block permission scope', async () => {
+    // the manager also holds an ORG-wide visit viewer role (e.g. MIS) — gps.live.view stays at the subtree
+    const roleId = await extraRole(A.tenantId, A.managerId, ['visit.record.view', 'portal.manager.access'], 'ORG');
+    try {
+      const m = await webLogin(h, A.code, '9876543211');
+      const t = (await get(`/admin/team/live?rootUserId=${A.adminId}&depth=6&pageSize=200`, m).expect(200)).body
+        .data as { people: { userId: string; tracking: unknown; attendance: unknown }[] };
+      const out = t.people.find((p) => p.userId === outsiderId);
+      // secure: either the outsider is not listed, or the tracking / attendance blocks are withheld
+      expect(out?.tracking ?? null).toBeNull();
+      expect(out?.attendance ?? null).toBeNull();
+    } finally {
+      await dropRole(A.tenantId, roleId);
+    }
+  });
 
   // ───────────────────────────── WebSocket live tracking (SEC9-M1) ─────────────────────────────
 

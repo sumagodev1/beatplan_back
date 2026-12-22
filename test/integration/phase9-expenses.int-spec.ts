@@ -127,6 +127,12 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
       (await send(`/admin/expense-policies/${tmp.id}/deactivate`, { version: 2 }, admin).expect(200)).body.data.active,
     ).toBe(false);
     expect(await h.owner.expensePolicyVersion.count({ where: { policyId: tmp.id } })).toBe(3);
+    // web ask: activate again (versioned + audited); mgr refused
+    await send(`/admin/expense-policies/${tmp.id}/activate`, { version: 3 }, mgr).expect(403);
+    const on = (await send(`/admin/expense-policies/${tmp.id}/activate`, { version: 3 }, admin).expect(200)).body.data;
+    expect(on).toMatchObject({ active: true, version: 4 });
+    expect(await h.owner.auditLog.count({ where: { entityId: tmp.id, action: 'expense_policy.activated' } })).toBe(1);
+    await send(`/admin/expense-policies/${tmp.id}/deactivate`, { version: 4 }, admin).expect(200);
     // the field user may not manage policies
     await send('/admin/expense-policies', { code: 'Z' }, mgr).expect(403);
     // phone: my policy + distance
@@ -368,5 +374,68 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
     await h.owner.tenant.update({ where: { id: B.tenantId }, data: { entitlementVersion: { increment: 1 } } });
     const b = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);
     expect((await get('/admin/expense-claims', b).expect(403)).body.error.code).toBe('MODULE_NOT_ENABLED');
+  });
+
+  it('review fixes: approve above claimed needs the policy (UI M5), actions carry allowsItemAdjustments, export once (M1), concurrent mark_paid (H4)', async () => {
+    const draft = (
+      await send(
+        '/mobile/expense-claims',
+        { periodFrom: month0, periodTo: addDays(month0, 27), items: [{ typeCode: 'MISC', date: today, amount: 100 }] },
+        field,
+      ).expect(200)
+    ).body.data as Claim;
+    const sub = (
+      await send(
+        `/mobile/expense-claims/${draft.id}/transitions`,
+        { action: 'submit', version: draft.version },
+        field,
+      ).expect(200)
+    ).body.data as Claim;
+    const inbox = (await get('/approvals/inbox', mgr).expect(200)).body.data as { id: string; version: number }[];
+    const req = inbox.find((i) => i.id === sub.approvalRequestId)!;
+    const approve = (amount: number) =>
+      send(
+        `/approvals/requests/${req.id}/actions`,
+        {
+          action: 'APPROVE',
+          version: req.version,
+          operationId: randomUUID(),
+          itemAdjustments: [{ itemId: sub.items[0]!.id, approvedAmount: amount }],
+        },
+        mgr,
+      );
+    const over = await approve(150).expect(400);
+    expect(JSON.stringify(over.body.error)).toContain('MAX');
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = (t.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { ...pd, expense: { ...(pd.expense ?? {}), approveAboveClaimed: true } } },
+    });
+    await approve(150).expect(201);
+    let d = (await get(`/admin/expense-claims/${draft.id}`, admin).expect(200)).body.data as Claim & {
+      actions: { action: string; allowsItemAdjustments: boolean }[];
+    };
+    expect(d).toMatchObject({ status: 'APPROVED', approvedAmount: 150 });
+    expect(d.actions.find((a) => a.action === 'mark_paid')).toMatchObject({ allowsItemAdjustments: false });
+    for (const a of d.actions) expect(typeof a.allowsItemAdjustments).toBe('boolean');
+    // M1: a claim is exported once; a second export leaves it out unless includeExported
+    const exp = (body: object) =>
+      send('/admin/expense-exports', { from: month0, to: addDays(month0, 40), profile: 'ACCOUNTING', ...body }, admin);
+    expect((await exp({ markExported: true }).expect(200)).body.data.claimCount).toBe(1);
+    const first = (await h.owner.expenseClaim.findUniqueOrThrow({ where: { id: draft.id } })).exportedAt;
+    expect(first).toBeTruthy();
+    expect((await exp({ markExported: true }).expect(200)).body.data.claimCount).toBe(0);
+    expect((await exp({ markExported: true, includeExported: true }).expect(200)).body.data.claimCount).toBe(1);
+    expect((await h.owner.expenseClaim.findUniqueOrThrow({ where: { id: draft.id } })).exportedAt).toEqual(first);
+    // H4: two mark_paid with the same version at once → exactly one wins
+    d = (await get(`/admin/expense-claims/${draft.id}`, admin).expect(200)).body.data;
+    const both = await Promise.all(
+      [0, 1].map(() =>
+        send(`/admin/expense-claims/${draft.id}/transitions`, { action: 'mark_paid', version: d.version }, admin),
+      ),
+    );
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await h.owner.expenseClaimHistory.count({ where: { claimId: draft.id, toState: 'PAID' } })).toBe(1);
   });
 });

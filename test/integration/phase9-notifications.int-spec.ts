@@ -423,6 +423,23 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
       .send({ data: { title: 'Collect cheque' } })
       .expect(200);
     expect(prev.body.data.body).toMatch(/^Collect cheque by ‹dueAt› \(/);
+    // web ask: preview an unsaved draft (same allow-list; values are not re-rendered)
+    const draft = (
+      await h
+        .http()
+        .post(`${api}/admin/notifications/templates/task.assigned/IN_APP/en/preview`)
+        .set(admin.headers)
+        .send({ subject: 'Draft {{title}}', body: 'Due {{dueAt}}', data: { title: '{{dueAt}}', dueAt: 'Mon' } })
+        .expect(200)
+    ).body.data;
+    expect(draft).toEqual({ subject: 'Draft {{dueAt}}', body: 'Due Mon' });
+    const badDraft = await h
+      .http()
+      .post(`${api}/admin/notifications/templates/task.assigned/IN_APP/en/preview`)
+      .set(admin.headers)
+      .send({ body: 'Hi {{password}}' })
+      .expect(400);
+    expect(JSON.stringify(badDraft.body.error)).toContain('UNKNOWN_VARIABLE');
     await enqueue(A.tenantId, 'notification.requested', {
       templateKey: 'task.assigned',
       recipients: [A.userId],

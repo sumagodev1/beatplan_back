@@ -284,11 +284,15 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     }
   }
 
-  private async entityLabel(tx: Tx, entityKey: string, title: string): Promise<string> {
-    const [t] = await tx.$queryRaw<{ label: string | null }[]>`
-      SELECT COALESCE(t.labels ->> 'en', c.labels ->> 'en') AS label FROM terminology_terms c
+  /** Review L6: the entity's term in every language (the pipeline picks the recipient's), else the title. */
+  private async entityLabel(tx: Tx, entityKey: string, title: string): Promise<Record<string, string>> {
+    const [t] = await tx.$queryRaw<{ labels: Record<string, string> | null }[]>`
+      SELECT COALESCE(c.labels, '{}'::jsonb) || COALESCE(t.labels, '{}'::jsonb) AS labels FROM terminology_terms c
         LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL
        WHERE c.key = ${entityKey}`;
-    return t?.label ?? (title || humanize(entityKey));
+    const labels = Object.fromEntries(
+      Object.entries(t?.labels ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]),
+    );
+    return { ...labels, en: labels.en ?? (title || humanize(entityKey)) };
   }
 }

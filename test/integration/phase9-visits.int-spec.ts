@@ -387,4 +387,20 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
       flags: expect.any(Array),
     });
   });
+
+  it('review M4 / M6: FLAG policies complete with SHORT_DURATION + EVIDENCE_MISSING; earlier follow-up date adjusted', async () => {
+    // visit 1 is still checked in (its short completion was refused above)
+    const v1 = A.visitIds[1]!;
+    await policy(A.tenantId, { evidenceMissingAction: 'FLAG', shortDurationAction: 'FLAG' });
+    const r = await act(v1, 'complete', {
+      outcome: 'ORDER',
+      followUp: { kind: 'VISIT', date: addDays(A.today, -2), note: 'past date' },
+    });
+    expect(r.status).toBe('ACCEPTED');
+    expect(r.serverRecord!.flags).toEqual(expect.arrayContaining(['SHORT_DURATION', 'EVIDENCE_MISSING']));
+    const ev = await h.owner.visitEvent.findMany({ where: { visitId: v1, kind: 'FLAGGED' } });
+    const adj = ev.find((e) => (e.data as { flags?: string[] }).flags?.includes('FOLLOW_UP_DATE_ADJUSTED'));
+    expect(adj?.data).toMatchObject({ requestedDate: addDays(A.today, -2), date: A.today });
+    await policy(A.tenantId, { evidenceMissingAction: 'BLOCK', shortDurationAction: 'BLOCK' });
+  });
 });

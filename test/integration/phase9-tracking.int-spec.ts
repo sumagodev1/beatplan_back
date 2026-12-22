@@ -332,7 +332,11 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
       status: string;
       attendanceState: string;
     }[];
-    expect(live.find((x) => x.userId === A.userId)).toMatchObject({ status: 'LIVE', attendanceState: 'CHECKED_IN' });
+    expect(live.find((x) => x.userId === A.userId)).toMatchObject({
+      status: 'LIVE',
+      attendanceState: 'CHECKED_IN',
+      notTrackingReason: null,
+    });
     const tl = (await get(`/admin/tracking/timeline?userId=${A.userId}&date=${A.today}`, mgr).expect(200)).body.data;
     expect(tl.rawCount).toBeGreaterThanOrEqual(10);
     expect(tl.filteredCount).toBeLessThan(tl.rawCount); // mock + low accuracy removed
@@ -390,8 +394,12 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
         where: { tenantId: A.tenantId, payload: { path: ['templateKey'], equals: 'tracking.offline' } },
       }),
     ).toBe(1);
-    const live = (await get('/admin/tracking/live', mgr).expect(200)).body.data as { userId: string; status: string }[];
-    expect(live.find((x) => x.userId === A.userId)!.status).toBe('OFFLINE');
+    const live = (await get('/admin/tracking/live', mgr).expect(200)).body.data as {
+      userId: string;
+      status: string;
+      notTrackingReason: string | null;
+    }[];
+    expect(live.find((x) => x.userId === A.userId)).toMatchObject({ status: 'OFFLINE', notTrackingReason: 'OFFLINE' });
     await batch([sample(0.5)]);
     expect(await h.owner.trackingAlert.count({ where: { userId: A.userId, kind: 'OFFLINE', endedAt: null } })).toBe(0);
     // summaries of "yesterday" = today when run for tomorrow

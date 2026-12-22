@@ -97,6 +97,16 @@ export async function channelSwitches(tx: Tx): Promise<Record<string, boolean>> 
  * per channel: organization switch, preference (mandatory locked), quiet hours (non-urgent PUSH / SMS / WhatsApp),
  * delivery row; `sendDue` sends with retries (1 m, 5 m, 30 m, 2 h, 6 h → DEAD).
  */
+/** Review L6: data values given as labels (`{ en, hi, mr }`) render in the recipient's language (else English). */
+export function localizeVars(data: Record<string, unknown>, locale: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    const l = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    out[k] = l && typeof l.en === 'string' ? (typeof l[locale] === 'string' ? l[locale] : l.en) : v;
+  }
+  return out;
+}
+
 @Injectable()
 export class NotificationPipeline {
   private readonly log = new Logger('NotificationPipeline');
@@ -165,8 +175,12 @@ export class NotificationPipeline {
       const locale = r.language ?? settings.defaultLanguage ?? 'en';
       let terms = termsByLocale.get(locale);
       if (!terms) termsByLocale.set(locale, (terms = await this.terms(tx, locale)));
-      const inApp = this.pick(templates, 'IN_APP', locale) ?? { subject: entry.title.en, body: entry.body.en };
-      const vars = { ...data, userName: data.userName ?? r.name, recipientName: r.name };
+      // review L6: the recipient's language for the fallback text and for label values ({ en, hi, mr } objects)
+      const inApp = this.pick(templates, 'IN_APP', locale) ?? {
+        subject: (entry.title as Record<string, string>)[locale] ?? entry.title.en,
+        body: (entry.body as Record<string, string>)[locale] ?? entry.body.en,
+      };
+      const vars = { ...localizeVars(data, locale), userName: data.userName ?? r.name, recipientName: r.name };
       const id = crypto.randomUUID();
       notifRows.push({
         id,
