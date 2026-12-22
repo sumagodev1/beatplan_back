@@ -1006,6 +1006,19 @@ export const ExceptionActionEntry = z
   })
   .meta({ id: 'ExceptionActionEntry' });
 
+/** Moves the exception engine runs after an approval (MoveAction): system operations, not organization data */
+export const PENDING_MOVE_ACTIONS = ['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD'] as const;
+/** The change a pending approval request asks for (exception rows, waiting carry-forward rows) */
+export const PendingAction = z
+  .object({
+    action: z.enum(PENDING_MOVE_ACTIONS),
+    userId: z.uuid(),
+    date: IsoDate.nullable(),
+    reason: z.string().nullable(),
+    remark: z.string().nullable(),
+  })
+  .meta({ id: 'PendingAction' });
+
 export const CarryForwardRecordRow = z
   .object({
     id: z.string(),
@@ -1032,9 +1045,8 @@ export const CarryForwardRecordRow = z
     actorUserId: z.string().nullable(),
     /** approval request waiting on this record (reassign routed to the inbox); null = nothing pending (Phase 9 §11.11) */
     pendingRequestId: z.uuid().nullable(),
-    /** the change the pending request asks for (`{ action: 'REASSIGN', userId, date, reason, remark }`), as on
-     * ExceptionRow.pendingAction; null when nothing is pending */
-    pendingAction: z.record(z.string(), z.unknown()).nullable(),
+    /** the change the pending request asks for; null when nothing is pending */
+    pendingAction: PendingAction.nullable(),
     at: z.string(),
   })
   .meta({ id: 'CarryForwardRecordRow' });
@@ -1071,7 +1083,7 @@ export const ExceptionRow = z
     source: z.string(),
     replanningEventId: z.string().nullable(),
     carryForwardCount: z.number().int(),
-    pendingAction: z.record(z.string(), z.unknown()).nullable(),
+    pendingAction: PendingAction.nullable(),
     approvalRequestId: z.string().nullable(),
     lastAction: z.string().nullable(),
     version: z.number().int(),

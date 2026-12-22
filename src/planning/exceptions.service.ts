@@ -13,7 +13,7 @@ import type {
   ExceptionsQuery,
   PlanItemsMoveRequest,
 } from '../contracts/planning.js';
-import { EXCEPTION_KINDS } from '../contracts/planning.js';
+import { EXCEPTION_KINDS, PENDING_MOVE_ACTIONS, type PendingAction } from '../contracts/planning.js';
 import {
   type ApprovalRequest,
   type CarryForwardRecord,
@@ -58,6 +58,15 @@ export type EscalationListener = (
 ) => Promise<void>;
 
 type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
+/** stored pending_action JSON → the PendingAction contract shape (null when absent or not a move) */
+function pendingOf(v: unknown): z.infer<typeof PendingAction> | null {
+  if (!v || typeof v !== 'object') return null;
+  const p = v as Record<string, unknown>;
+  const action = p.action as (typeof PENDING_MOVE_ACTIONS)[number];
+  if (!PENDING_MOVE_ACTIONS.includes(action) || typeof p.userId !== 'string') return null;
+  const str = (x: unknown) => (typeof x === 'string' ? x : null);
+  return { action, userId: p.userId, date: str(p.date), reason: str(p.reason), remark: str(p.remark) };
+}
 const MOVE_STATE: Record<MoveAction, string> = {
   RESCHEDULE: 'RESCHEDULED',
   REASSIGN: 'REASSIGNED',
@@ -720,7 +729,7 @@ export class ExceptionsService implements OnModuleInit {
       source: e.source,
       replanningEventId: e.replanningEventId,
       carryForwardCount: e.planItemId ? (cm.get(rootOf.get(e.planItemId) ?? '') ?? 0) : 0,
-      pendingAction: (e.pendingAction ?? null) as Record<string, unknown> | null,
+      pendingAction: pendingOf(e.pendingAction),
       approvalRequestId: e.approvalRequestId,
       lastAction: lm.get(e.id) ?? null,
       version: e.version,
@@ -999,7 +1008,7 @@ export class ExceptionsService implements OnModuleInit {
       chainCount: r.chainCount,
       actorUserId: r.actorUserId,
       pendingRequestId: r.pendingRequestId,
-      pendingAction: (r.pendingAction ?? null) as Record<string, unknown> | null,
+      pendingAction: pendingOf(r.pendingAction),
       at: r.createdAt.toISOString(),
     }));
   }
