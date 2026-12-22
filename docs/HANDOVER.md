@@ -1,6 +1,6 @@
 # Sumago Beatplan — Project Handover
 
-Written 2026-12-22 (IST), during Phase 10. Use it to continue the work from **any Claude account or by any developer**
+Written 2026-12-22 (IST), during Phase 10. Last updated 2026-12-22 night, when the work was **paused by the owner** (all builders and local servers stopped; nothing uncommitted in any repository). Use it to continue the work from **any Claude account or by any developer**
 with no earlier conversation. Read it top to bottom once. After that, `PROGRESS.md` is the live status file: it is
 updated after every task, and it wins over this document where they disagree.
 
@@ -76,10 +76,10 @@ steps N.1–N.18. The backend records the final API shapes in §11.1–§11.6.
 | N.9 | mobile | Media: check-in selfie, visit photo / signature / documents, upload pipeline | **Mostly done.** Check the customer-add photo and the sync-centre media rows (contract §1.2 and §2.3) before closing. | `ae0c8ed`, `af2522d` |
 | N.10 | mobile | Form renderer (all 22 field types), drafts, Records hub, Forms, Asset exit test | **Done** | `8d6a461`, `96216fd` |
 | N.11 | mobile | Tasks, expenses, leave, attendance corrections, day summary, activity | **Done** | `5a429f4` |
-| N.12 | mobile | Start field work screen, background tracker, GPS buffer and batches, own map | **In progress.** Uncommitted work exists in `beatplan_mobileapp`: `field-start.tsx`, `src/core/tracking/*`, `src/ui/tracking.tsx`, and tests `phase10Tracking*.test.ts(x)`. | — |
-| N.13 | mobile | Manager: team live, member day, join / leave joint visit, team map, exceptions + replanning, team tasks, full approvals | Pending | — |
+| N.12 | mobile | Start field work screen, background tracker, GPS buffer and batches, own day positions (list; a real map needs the owner's map key) | **Done** (Jest 1614/1614 twice) | `cd1fc57` |
+| N.13 | mobile | Manager: team live, member day, join / leave joint visit, team map, exceptions + replanning, team tasks, full approvals | **Next.** The builder was stopped just as it started; nothing of N.13 is committed. Start it fresh. | — |
 | N.14 | mobile | Push + deep links + hints + badge; settings (theme, notification preferences, quiet hours, privacy, device info) | Pending | — |
-| N.15 | front | Web §8: form uploads (done), records sort and offline toggle (done), new badges and FIELD_WORK_STARTED (done), Policy Center label (done), Super Admin app-version field `deviceTimeRequiredFromBuild` (**in progress**, uncommitted in `src/portals/sa/AppVersions.tsx` and `src/features/platform/*`), gen:api (done from back `36e1942`) | **Mostly done** | `af0825d`, `18962a3`, `59a3869`, `9ab7433`, `134de66` |
+| N.15 | front | Web §8: form uploads (done), records sort and offline toggle (done), new badges and FIELD_WORK_STARTED (done), Policy Center label (done), Super Admin app-version field `deviceTimeRequiredFromBuild` (done, `802fa21`), gen:api (done from back `36e1942`). Notification open + record deep links committed (`f8c86c3`). The builder was stopped before its final gates: re-run tsc, lint, Vitest, build, `gen:api:check` and full Playwright, and check the `?record=` deep link in the records workspace works. | **Mostly done** | `af0825d`, `18962a3`, `59a3869`, `9ab7433`, `134de66`, `802fa21`, `f8c86c3` |
 | N.16 | back | DEMO seed: evidence BLOCK, latest build 2, Asset + offline shelf check, manager team day; re-runnable | **Done** | `880d710`, `d20f581`, `e2c6289` |
 | N.17 | mobile | EAS profiles, `app.config` env handling, Maestro flows 02–04 / 08 updated and 22–35 written, README, `STORE_DISCLOSURES.md` | Pending | — |
 | N.18 | all | End-of-phase agents, fix all, merge `phase-10-mobile` → `main`, tag `phase-10` | Pending | — |
@@ -281,7 +281,7 @@ Organization code: `DEMO`. Seeded password for DEMO users: `Demo@1234`. The deve
 | Org Admin of DEMO | Web (organization portal) | `admin@demo.local` or mobile `9876543212` |
 | Rahul Patil, field employee | Mobile app | mobile `9876543210` (OTP or password) |
 | Sneha Kulkarni, manager (Rahul's manager) | Web manager portal + mobile | mobile `9876543211` |
-| Priya Deshmukh, field employee in Sneha's team (checked in today with visits) | Mobile | mobile `9876543213` |
+| Priya Deshmukh, field employee in Sneha's team (checked in today with visits) | Mobile | mobile `9876543213` (fresh database only; skipped on the existing local dev database) |
 | Amit Shinde, field employee in Sneha's team (not checked in, one planned visit) | Mobile | mobile `9876543214` |
 
 ---
@@ -351,21 +351,18 @@ Organization code: `DEMO`. Seeded password for DEMO users: `Demo@1234`. The deve
    §2 native, §3 forms, §4 manager, §5 push, §6 EAS, §9 tests, §10 order, §11 final backend shapes, §12 decisions D-1 …
    D-22).
 2. **Check each repository**: run `git status --short` and `git log --oneline -5` on `phase-10-mobile`.
-   - Uncommitted work from an earlier session may still be there: N.12 in mobile, the N.15 app-versions field in the
-     web.
-   - Finish it, test it, and commit it. Do not throw it away.
+   - At the pause on 2026-12-22 every repository was clean (nothing uncommitted, nothing unpushed). Heads:
+     back `phase-10-mobile` (handover commit on top of `e2c6289`), front `f8c86c3`, mobile `cd1fc57`.
+   - If you find uncommitted work anyway, finish it, test it and commit it. Do not throw it away.
 3. **Start the stack** (section 4): database, migrate, seed, backend, web on 5190, Metro on 8082. Rebuild the dev client
    if it is older than N.7.
 4. **Finish the remaining steps in this order:**
-   1. **N.12 (mobile).** Start field work screen (policy `attendance.startFieldWorkStep`, contract §11.4); background
-      tracker through the location adapter (Expo implementation plus a stub for the licensed SDK); GPS buffer (cap
-      20 000, `meta.droppedOnDevice`); batches; own map. Prove it with Jest and with a simulator location route
-      (`xcrun simctl location`).
+   1. **N.12 (mobile)** is done (`cd1fc57`). Prove the tracker on the simulator later with a location route
+      (`xcrun simctl location`) during the mobile-tester run.
    2. **N.9 leftovers (mobile).** Customer-add photo and the sync-centre media rows, if they are missing.
-   3. **N.15 leftovers (web).** Super Admin app-version `deviceTimeRequiredFromBuild`. Run `gen:api:check`, Vitest and
-      Playwright.
+   3. **N.15 leftovers (web).** Finish any uncommitted web work. Run `gen:api:check`, Vitest and Playwright.
    4. **N.13 (mobile).** Manager screens. They are online-only and use only the `/mobile/*` mirrors (§11.3, D-22), with
-      a 60-second poll and push hints (D-10). Test with the manager login `9876543211`, whose team is Priya and Amit.
+      a 60-second poll and push hints (D-10). Test with the manager login `9876543211`. On a fresh database the team is Rahul, Priya (`9876543213`) and Amit (`9876543214`); on the existing local dev database Priya is skipped (her employee code was already used by an app-made person), so the team there is Rahul and Amit.
    5. **N.14 (mobile).** Push, deep links (catalogue links from §11.5; re-check auth and scope; same-user rule D-18),
       badge, and settings.
    6. **N.17 (mobile).**
