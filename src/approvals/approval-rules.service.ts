@@ -121,7 +121,11 @@ export function pickRule<T extends { rule: { key: string; entityKey: string }; d
         reason = 'CONDITION_ERROR';
       }
     }
-    candidates.push({ ruleKey: c.rule.key, matched: ok && !matched, reason: ok && matched ? 'LOWER_PRIORITY' : reason });
+    candidates.push({
+      ruleKey: c.rule.key,
+      matched: ok && !matched,
+      reason: ok && matched ? 'LOWER_PRIORITY' : reason,
+    });
     if (ok && !matched) matched = c;
   }
   return { matched, candidates };

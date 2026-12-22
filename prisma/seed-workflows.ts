@@ -56,41 +56,73 @@ const BEAT_PLAN: WorkflowDefinition = {
   ],
 };
 
+/**
+ * Task workflow v2 (PHASE9_CONTRACT §7): accept / start / submit by the assignee (task.record.execute), close / return
+ * by a supervisor in scope (task.record.close), cancel by the creator or scope (task.record.create). Data, not code.
+ */
+const EXEC = { permissions: ['task.record.execute'] };
 const TASK: WorkflowDefinition = {
   states: [
     st('OPEN', 'OPEN', L('Open', 'खुला', 'उघडे'), { initial: true }),
-    st('ACCEPTED', 'IN_PROGRESS', L('Accepted', 'स्वीकार किया', 'स्वीकारले')),
+    st('ACCEPTED', 'OPEN', L('Accepted', 'स्वीकार किया', 'स्वीकारले')),
     st('IN_PROGRESS', 'IN_PROGRESS', L('In progress', 'जारी', 'सुरू आहे')),
     st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
-    st('RETURNED', 'IN_PROGRESS', L('Returned', 'लौटाया', 'परत केले')),
     st('CLOSED', 'DONE', L('Closed', 'बंद', 'बंद'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
   ],
   transitions: [
-    tr('OPEN', 'accept', 'ACCEPTED', L('Accept', 'स्वीकार करें', 'स्वीकारा')),
-    tr('ACCEPTED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा')),
-    tr('IN_PROGRESS', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), { evidence: { comment: true } }),
-    tr('SUBMITTED', 'close', 'CLOSED', L('Close', 'बंद करें', 'बंद करा')),
-    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
-    tr('RETURNED', 'resume', 'IN_PROGRESS', L('Resume', 'फिर शुरू करें', 'पुन्हा सुरू करा')),
+    tr('OPEN', 'accept', 'ACCEPTED', L('Accept', 'स्वीकार करें', 'स्वीकारा'), EXEC),
+    tr('ACCEPTED', 'start', 'IN_PROGRESS', L('Start', 'शुरू करें', 'सुरू करा'), EXEC),
+    tr('IN_PROGRESS', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), { ...EXEC, evidence: {} }),
+    tr('SUBMITTED', 'close', 'CLOSED', L('Close', 'बंद करें', 'बंद करा'), { permissions: ['task.record.close'] }),
+    tr('SUBMITTED', 'return', 'IN_PROGRESS', L('Return', 'लौटाएँ', 'परत करा'), {
+      permissions: ['task.record.close'],
+      reasonRequired: true,
+    }),
+    ...['OPEN', 'ACCEPTED', 'IN_PROGRESS'].map((from) =>
+      tr(from, 'cancel', 'CANCELLED', L('Cancel', 'रद्द करें', 'रद्द करा'), {
+        permissions: ['task.record.create'],
+        reasonRequired: true,
+      }),
+    ),
+    // Phase 9 audit P9-B3 (v2): manual escalation — the state stays, the task goes one manager further up the
+    // assignee's reporting chain each time (history + notification task.escalated); the code runs it by action name.
+    ...['OPEN', 'ACCEPTED', 'IN_PROGRESS', 'SUBMITTED'].map((from) =>
+      tr(from, 'escalate', from, L('Escalate', 'आगे भेजें', 'वरिष्ठांकडे पाठवा'), {
+        // the assignee (execute, own task only) or a manager in scope (escalate)
+        permissions: ['task.record.escalate', 'task.record.execute'],
+        reasonRequired: true,
+      }),
+    ),
   ],
 };
 
+/**
+ * Expense claim workflow v2 (PHASE9_CONTRACT §8): the owner submits / withdraws (exp.claim.submit); approve / reject /
+ * return through the approval engine (core entity expense_claim) or manually (exp.claim.approve); mark_paid
+ * (exp.claim.export). Data, not code.
+ */
+const OWNER = { permissions: ['exp.claim.submit'] };
+const APPROVER = { permissions: ['exp.claim.approve'] };
 const EXPENSE_CLAIM: WorkflowDefinition = {
   states: [
     st('DRAFT', 'OPEN', L('Draft', 'ड्राफ़्ट', 'मसुदा'), { initial: true }),
     st('SUBMITTED', 'IN_PROGRESS', L('Submitted', 'जमा किया', 'सादर केले')),
     st('APPROVED', 'IN_PROGRESS', L('Approved', 'स्वीकृत', 'मंजूर')),
-    st('RETURNED', 'OPEN', L('Returned', 'लौटाया', 'परत केले')),
+    st('PAID', 'DONE', L('Paid', 'भुगतान हुआ', 'दिले'), { terminal: true }),
     st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
-    st('EXPORTED', 'DONE', L('Exported', 'निर्यात किया', 'निर्यात केले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
   ],
   transitions: [
-    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा')),
-    tr('SUBMITTED', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा')),
-    tr('SUBMITTED', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
-    tr('SUBMITTED', 'return', 'RETURNED', L('Return', 'लौटाएँ', 'परत करा'), { reasonRequired: true }),
-    tr('RETURNED', 'resubmit', 'SUBMITTED', L('Resubmit', 'फिर जमा करें', 'पुन्हा सादर करा')),
-    tr('APPROVED', 'export', 'EXPORTED', L('Export', 'निर्यात करें', 'निर्यात करा')),
+    tr('DRAFT', 'submit', 'SUBMITTED', L('Submit', 'जमा करें', 'सादर करा'), OWNER),
+    tr('DRAFT', 'withdraw', 'CANCELLED', L('Discard', 'हटाएँ', 'रद्द करा'), OWNER),
+    tr('SUBMITTED', 'withdraw', 'DRAFT', L('Withdraw', 'वापस लें', 'मागे घ्या'), OWNER),
+    tr('SUBMITTED', 'approve', 'APPROVED', L('Approve', 'स्वीकृत करें', 'मंजूर करा'), APPROVER),
+    tr('SUBMITTED', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { ...APPROVER, reasonRequired: true }),
+    tr('SUBMITTED', 'return', 'DRAFT', L('Return', 'लौटाएँ', 'परत करा'), { ...APPROVER, reasonRequired: true }),
+    tr('APPROVED', 'mark_paid', 'PAID', L('Mark paid', 'भुगतान दर्ज करें', 'दिले म्हणून नोंदवा'), {
+      permissions: ['exp.claim.export'],
+    }),
   ],
 };
 
@@ -233,6 +265,39 @@ const TARGET: WorkflowDefinition = {
 };
 
 /** key → labels + definition (visit excluded: see the file comment). */
+/**
+ * Phase 9 (§3.4): an attendance correction request. The approval engine routes `request` (PENDING → APPROVED); the
+ * labels of the states and actions are data (the request has no editable life of its own beyond these).
+ */
+const ATTENDANCE_CORRECTION: WorkflowDefinition = {
+  states: [
+    st('PENDING', 'OPEN', L('Pending', 'लंबित', 'प्रलंबित'), { initial: true }),
+    st('APPROVED', 'DONE', L('Approved', 'स्वीकृत', 'मंजूर'), { terminal: true }),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
+  ],
+  transitions: [
+    tr('PENDING', 'request', 'APPROVED', L('Correct attendance', 'उपस्थिति सुधारें', 'उपस्थिती दुरुस्त करा')),
+    tr('PENDING', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('PENDING', 'cancel', 'CANCELLED', L('Cancel', 'रद्द करें', 'रद्द करा')),
+  ],
+};
+
+const LEAVE_REQUEST: WorkflowDefinition = {
+  states: [
+    st('PENDING', 'OPEN', L('Pending', 'लंबित', 'प्रलंबित'), { initial: true }),
+    st('APPROVED', 'DONE', L('Approved', 'स्वीकृत', 'मंजूर')),
+    st('REJECTED', 'CANCELLED', L('Rejected', 'अस्वीकृत', 'नाकारले'), { terminal: true }),
+    st('CANCELLED', 'CANCELLED', L('Cancelled', 'रद्द', 'रद्द'), { terminal: true }),
+  ],
+  transitions: [
+    tr('PENDING', 'request', 'APPROVED', L('Approve leave', 'छुट्टी स्वीकृत करें', 'रजा मंजूर करा')),
+    tr('PENDING', 'reject', 'REJECTED', L('Reject', 'अस्वीकार करें', 'नाकारा'), { reasonRequired: true }),
+    tr('PENDING', 'cancel', 'CANCELLED', L('Withdraw', 'वापस लें', 'मागे घ्या')),
+    tr('APPROVED', 'cancel_approved', 'CANCELLED', L('Cancel approved leave', 'स्वीकृत छुट्टी रद्द करें', 'मंजूर रजा रद्द करा')),
+  ],
+};
+
 export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; definition: WorkflowDefinition }[] = [
   { key: 'beat_plan', labels: L('Beat plan', 'बीट प्लान', 'बीट प्लॅन'), definition: BEAT_PLAN },
   { key: 'task', labels: L('Task', 'कार्य', 'कार्य'), definition: TASK },
@@ -247,5 +312,12 @@ export const DEFAULT_WORKFLOWS: { key: string; labels: ReturnType<typeof L>; def
   { key: 'plan', labels: L('Plan', 'प्लान', 'प्लॅन'), definition: PLAN },
   { key: 'issue', labels: L('Issue', 'समस्या', 'अडचण'), definition: ISSUE },
   { key: 'target', labels: L('Target', 'लक्ष्य', 'लक्ष्य'), definition: TARGET },
+  // Phase 9
+  {
+    key: 'attendance_correction',
+    labels: L('Attendance correction', 'उपस्थिति सुधार', 'उपस्थिती दुरुस्ती'),
+    definition: ATTENDANCE_CORRECTION,
+  },
+  { key: 'leave_request', labels: L('Leave request', 'छुट्टी अनुरोध', 'रजा विनंती'), definition: LEAVE_REQUEST },
 ];
 export const VISIT_WORKFLOW_LABELS = L('Visit', 'विज़िट', 'भेट');

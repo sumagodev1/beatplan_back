@@ -22,6 +22,7 @@ import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
+import { seedDemoField } from './seed-demo-field.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
@@ -99,6 +100,8 @@ export type SeedTenantInput = {
   security?: { loginMethods?: ('OTP' | 'PASSWORD')[]; maxDevicesPerUser?: number };
   /** Phase 5 trees: compact 3-level trees (tests, default) or the realistic DEMO trees */
   hierarchy?: SeedHierarchyShape;
+  /** Organization-level `visit.*` policy values (DEMO: photo misses FLAG until the Phase 10 camera — DECISIONS 2026-12-22) */
+  visitPolicy?: Record<string, string | number | boolean>;
 };
 
 /** Creates/updates one tenant with its field employee, masters, terminology, visit workflow, customers, today's visits. */
@@ -193,6 +196,7 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
         loginMethods: input.security?.loginMethods ?? DEFAULT_TENANT_SECURITY.auth.loginMethods,
       },
       device: { maxPerUser: input.security?.maxDevicesPerUser ?? DEFAULT_TENANT_SECURITY.device.maxPerUser },
+      ...(input.visitPolicy ? { visit: input.visitPolicy } : {}),
     },
   };
   await prisma.tenant.upsert({
@@ -1030,6 +1034,9 @@ export async function seedDemo(prisma: PrismaClient) {
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
     hierarchy: 'demo',
+    // Simulator H3: the phone has no camera until Phase 10 — a missing visit photo is FLAGGED (EVIDENCE_MISSING),
+    // not refused, so field users are not dead-ended. Revert to the default (BLOCK) when Phase 10 ships the camera.
+    visitPolicy: { evidenceMissingAction: 'FLAG' },
   });
   await seedDemoRoles(prisma, demo.tenantId);
   // DEMO only: databases seeded before NSK-B3 moved to Rahul's team (beats are create-only) — 2026-12-17
@@ -1043,5 +1050,7 @@ export async function seedDemo(prisma: PrismaClient) {
   });
   // Phase 8: month targets down the tree, Rahul's weekly + daily plans, a carry-forward chain, open exceptions
   const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning };
+  // Phase 9: Rahul's field day — attendance + GPS trail, visits with evidence, tasks, a claim two levels up, leave
+  const field = await seedDemoField(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field };
 }

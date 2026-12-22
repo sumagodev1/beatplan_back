@@ -845,7 +845,7 @@ export class TargetsService implements OnModuleInit {
             ownerUserId: null,
             nodeId: t.nodeId,
             entityVersion: 0,
-          } as never,
+          },
           workflowKey: TARGET_WORKFLOW_KEY,
           workflowVersion: wf.version,
           transition: { from: move.from, to: move.to, action: move.action, labels: move.labels ?? {} },

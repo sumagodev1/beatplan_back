@@ -86,6 +86,13 @@ export type PlanCtx = {
   visible: Visible;
 };
 
+/** Plan workflow action → owner notification template (P9-B2). */
+const PLAN_OWNER_TEMPLATES: Record<string, string> = {
+  publish: 'plan.published',
+  approve: 'plan.approved',
+  reject: 'plan.rejected',
+};
+
 export type PlanWithPeriod = Plan & { period: PlanningPeriod };
 
 export const planNotFound = () => new AppError('NOT_FOUND', 'Plan not found');
@@ -106,7 +113,7 @@ export class PlanStore {
   constructor(
     readonly scope: ScopeService,
     private readonly audit: AuditService,
-    private readonly outbox: OutboxService,
+    readonly outbox: OutboxService,
     private readonly orgSetup: OrgSetupService,
     private readonly policy: PolicyService,
     private readonly catalogue: PermissionCatalogueService,
@@ -342,6 +349,38 @@ export class PlanStore {
         nodeId: plan.nodeId,
         periodId: plan.periodId,
         ...extra,
+      },
+    });
+    await this.notifyOwner(tx, actorId, plan, action);
+  }
+
+  /**
+   * I.8 producers (Phase 9 audit P9-B2): the owner hears that their plan went live (PLAN_NEW on `publish`) or was
+   * approved / rejected (PLAN_APPROVED / PLAN_REJECTED) — not when they did it themself, and not when the approval
+   * engine already told them as the requester (`approval.decided`).
+   */
+  private async notifyOwner(tx: Tx, actorId: string | null, plan: Plan, action: string): Promise<void> {
+    const template = PLAN_OWNER_TEMPLATES[action.toLowerCase()];
+    const owner = plan.ownerUserId;
+    if (!template || !owner || owner === actorId) return;
+    if (
+      template !== 'plan.published' &&
+      (await tx.approvalRequest.findFirst({
+        where: { entityKey: 'plan', recordId: plan.id, requesterUserId: owner, status: { not: 'PENDING' } },
+        select: { id: true },
+      }))
+    )
+      return;
+    const period = await tx.planningPeriod.findUnique({ where: { id: plan.periodId }, select: { startDate: true } });
+    await this.outbox.enqueue(tx, {
+      tenantId: plan.tenantId,
+      aggregateType: 'plan',
+      aggregateId: plan.id,
+      eventType: 'notification.requested',
+      payload: {
+        templateKey: template,
+        recipients: [owner],
+        data: { planId: plan.id, date: period ? dateToDay(period.startDate) : '' },
       },
     });
   }

@@ -6,6 +6,7 @@ import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/rou
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
+  CarryForwardReassignRequest,
   CarryForwardsQuery,
   ExceptionActionRequest,
   ExceptionBulkActionRequest,
@@ -58,6 +59,20 @@ export class ExceptionsController {
     const q = parseOrThrow(CarryForwardsQuery, query);
     const r = await this.s.carryForwards(auth, q);
     return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Post('carry-forwards/:id/reassign')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.exceptionAction)
+  @ApiOperation({
+    summary:
+      'Reassign a carry-forward still waiting for a plan (new record in the chain, old one closed; approval rules as REASSIGN). 409 NOT_WAITING / APPROVAL_PENDING',
+  })
+  @ApiZodBody('CarryForwardReassignRequest')
+  @ApiEnvelope('CarryForwardRecordRow')
+  reassignWaiting(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.s.reassignWaiting(auth, uuidParam(id), parseOrThrow(CarryForwardReassignRequest, body));
   }
 
   @Post('exceptions/bulk-actions')

@@ -420,6 +420,8 @@ export const PERMISSIONS: PermRow[] = [
   ),
   P('task', 'task.record.execute', 'MOBILE', 'tasks', L('Execute assigned tasks', 'सौंपे गए कार्य करें', 'सोपवलेली कामे करणे')),
   P('task', 'task.record.close', 'BOTH', 'tasks', L('Close / return tasks', 'कार्य बंद / वापस करें', 'कामे बंद / परत करणे')),
+  // Phase 9 audit P9-B3: manual escalation to the next manager up the reporting chain
+  P('task', 'task.record.escalate', 'BOTH', 'tasks', L('Escalate tasks', 'कार्य आगे भेजें', 'कामे वरिष्ठांकडे पाठवणे')),
   // Expenses
   P('exp', 'exp.claim.view', 'BOTH', 'expenses', L('View claims', 'दावे देखें', 'दावे पाहणे')),
   P('exp', 'exp.claim.submit', 'MOBILE', 'expenses', L('Submit claims', 'दावे जमा करें', 'दावे सादर करणे')),
@@ -742,6 +744,18 @@ export const PERMISSIONS: PermRow[] = [
     'beat_planning',
     L('Close planning weeks', 'योजना सप्ताह बंद करें', 'नियोजन आठवडा बंद करणे'),
   ),
+  // Phase 9 (PHASE9_CONTRACT §10.5)
+  P(
+    'att',
+    'leave.balance.manage',
+    'WEB',
+    'attendance',
+    L(
+      'Manage leave balances (opening, adjustments)',
+      'छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)',
+      'रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)',
+    ),
+  ),
 ];
 
 /**
@@ -816,6 +830,7 @@ const TEAM = [
   'task.record.view',
   'task.record.create',
   'task.record.close',
+  'task.record.escalate',
   'exp.claim.view',
   'exp.claim.approve',
   'approval.inbox.view',
@@ -1006,6 +1021,10 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'visit.record.view',
       'att.record.view',
       'task.record.create',
+      // Phase 9 (§10.5): the Team Leader closes / returns the team's submitted tasks
+      'task.record.close',
+      // Phase 9 audit P9-B3: and escalates the team's tasks (the assignee escalates with task.record.execute)
+      'task.record.escalate',
       // Phase 8: the Team Leader publishes the daily plans of the team (P.2 step 4) and follows its exceptions / issues
       'plan.record.view',
       'plan.record.publish',
@@ -1226,6 +1245,7 @@ export const DEMO_ROLES: DemoRoleSeed[] = [
       'att.record.view',
       'att.correction.approve',
       'leave.request.approve',
+      'leave.balance.manage',
       'approval.inbox.view',
       'approval.request.act',
       'notify.center.view',
@@ -1377,6 +1397,42 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     anyOf: ['plan.change.request', 'visit.record.create'],
     description: 'Propose a change to my approved plan (online; organization policy planning.fieldCanProposeChanges)',
   },
+  // Phase 9 (PHASE9_CONTRACT §10.5): field roles keep only MOBILE keys — the gates open the new field functions
+  {
+    key: 'mobile.attendance.correction',
+    anyOf: ['att.correction.request', 'att.record.mark'],
+    description: 'Request an attendance correction (online or sync attendance_correction)',
+  },
+  {
+    key: 'mobile.leave',
+    anyOf: ['leave.request.create', 'att.record.mark'],
+    description: 'Leave: balances, apply / withdraw (online or sync leave_request), leave pull dataset',
+  },
+  {
+    key: 'mobile.tracking',
+    anyOf: ['att.record.mark'],
+    description: 'GPS tracking: config, consent, sample batches (only inside the work window)',
+  },
+  {
+    key: 'mobile.tasks',
+    anyOf: ['task.record.view', 'task.record.execute'],
+    description: 'Tasks assigned to me (pull dataset tasks)',
+  },
+  {
+    key: 'mobile.expenses',
+    anyOf: ['exp.claim.view', 'exp.claim.submit'],
+    description: 'My expense claims, policy and GPS distance (pull dataset expenses)',
+  },
+  {
+    key: 'mobile.expense.submit',
+    anyOf: ['exp.claim.submit'],
+    description: 'Create / edit / submit / withdraw my expense claims (sync entity expense_claim)',
+  },
+  {
+    key: 'mobile.task.execute',
+    anyOf: ['task.record.execute'],
+    description: 'Accept / start / submit my tasks, progress notes (sync entity task)',
+  },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
   {
@@ -1457,6 +1513,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['notify.center.view', 'notify.template.manage', 'notify.channel.manage'],
     module: 'notifications',
   }),
+  N('WEB_ORG', 'org-notification-templates', L('Notification settings', 'सूचना सेटिंग', 'सूचना सेटिंग्ज'), {
+    parent: 'org.overview',
+    icon: 'BellRing',
+    route: '/org/notifications/settings',
+    perms: ['notify.template.manage', 'notify.channel.manage'],
+    module: 'notifications',
+  }),
   N('WEB_ORG', 'org.field', L('Field operations', 'फ़ील्ड संचालन', 'फील्ड कामकाज')),
   N('WEB_ORG', 'org-beat', L('Beat plans', 'बीट प्लान', 'बीट प्लॅन'), {
     parent: 'org.field',
@@ -1508,11 +1571,25 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['gps.live.view', 'gps.timeline.view'],
     module: 'gps_tracking',
   }),
+  N('WEB_ORG', 'org-tracking-compliance', L('Tracking compliance', 'ट्रैकिंग अनुपालन', 'ट्रॅकिंग अनुपालन'), {
+    parent: 'org.field',
+    icon: 'ShieldCheck',
+    route: '/org/tracking/compliance',
+    perms: ['gps.live.view', 'gps.alert.view'],
+    module: 'gps_tracking',
+  }),
   N('WEB_ORG', 'org-attendance', L('Attendance & leave', 'उपस्थिति और छुट्टी', 'उपस्थिती आणि रजा'), {
     parent: 'org.field',
     icon: 'CalendarCheck',
     route: '/org/attendance',
     perms: ['att.record.view'],
+    module: 'attendance',
+  }),
+  N('WEB_ORG', 'org-leave', L('Leave', 'छुट्टी', 'रजा'), {
+    parent: 'org.field',
+    icon: 'CalendarOff',
+    route: '/org/leave',
+    perms: ['leave.request.approve', 'leave.balance.manage'],
     module: 'attendance',
   }),
   N('WEB_ORG', 'org-visits', L('Visits', 'विज़िट', 'भेटी'), {
@@ -1534,6 +1611,13 @@ export const NAVIGATION: NavSeed[] = [
     icon: 'Receipt',
     route: '/org/expenses',
     perms: ['exp.claim.view'],
+    module: 'expenses',
+  }),
+  N('WEB_ORG', 'org-expense-policies', L('Expense policies', 'खर्च नीतियाँ', 'खर्च धोरणे'), {
+    parent: 'org.field',
+    icon: 'FileCog',
+    route: '/org/expenses/policies',
+    perms: ['exp.policy.manage'],
     module: 'expenses',
   }),
   N('WEB_ORG', 'org.customers', L('Customers & territory', 'ग्राहक और क्षेत्र', 'ग्राहक आणि क्षेत्र')),
@@ -1797,6 +1881,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['att.record.view'],
     module: 'attendance',
   }),
+  N('WEB_MANAGER', 'mgr-leave', L('Leave', 'छुट्टी', 'रजा'), {
+    parent: 'mgr.team',
+    icon: 'CalendarOff',
+    route: '/mgr/leave',
+    perms: ['leave.request.approve'],
+    module: 'attendance',
+  }),
   N('WEB_MANAGER', 'mgr.work', L('Work', 'काम', 'काम')),
   N('WEB_MANAGER', 'mgr-approvals', L('Approvals inbox', 'अनुमोदन इनबॉक्स', 'मंजुरी इनबॉक्स'), {
     parent: 'mgr.work',
@@ -1869,6 +1960,13 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['task.record.create', 'task.record.view'],
     module: 'tasks',
   }),
+  N('WEB_MANAGER', 'mgr-expenses', L('Team expenses', 'टीम खर्च', 'टीम खर्च'), {
+    parent: 'mgr.work',
+    icon: 'Receipt',
+    route: '/mgr/expenses',
+    perms: ['exp.claim.view', 'exp.claim.approve'],
+    module: 'expenses',
+  }),
   N('WEB_MANAGER', 'mgr.performance', L('Performance', 'प्रदर्शन', 'कामगिरी')),
   N('WEB_MANAGER', 'mgr-perf', L('Employee performance', 'कर्मचारी प्रदर्शन', 'कर्मचारी कामगिरी'), {
     parent: 'mgr.performance',
@@ -1923,7 +2021,7 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'me.me',
     icon: 'CalendarCheck',
     route: '/me/attendance',
-    perms: ['att.record.view'],
+    perms: ['att.record.view', 'att.record.mark', 'att.correction.request'],
     module: 'attendance',
   }),
   N('WEB_EMPLOYEE', 'me-leave', L('Leave', 'छुट्टी', 'रजा'), {
@@ -1961,6 +2059,11 @@ export const NAVIGATION: NavSeed[] = [
   }),
   N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync' }),
   N('MOBILE_DRAWER', 'profile', L('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'), { icon: 'person', route: 'profile' }),
+  // Phase 9 (§10.2): in-app notifications list (every signed-in user; /me/notifications needs no key)
+  N('MOBILE_DRAWER', 'notifications', L('Notifications', 'सूचनाएँ', 'सूचना'), {
+    icon: 'notifications',
+    route: 'notifications',
+  }),
   N('MOBILE_DRAWER', 'attendance', L('Attendance', 'उपस्थिति', 'उपस्थिती'), {
     icon: 'calendar',
     route: 'attendance',

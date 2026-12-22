@@ -1,8 +1,10 @@
+import { BootstrapTeam } from './monitoring.js';
 import { z } from 'zod';
 import { BootstrapCalendar, BootstrapOrgSettings } from './org-setup.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 import { LanguageLabels } from './common.js';
+import { TrackingConfig } from './tracking.js';
 import { MobileNavigation } from './rbac.js';
 
 export const WORKFLOW_STATE_CATEGORIES = ['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
@@ -104,6 +106,11 @@ export const WorkflowTransition = z
     approvalRule: z.string().max(64).optional(),
     /** Where the record goes when the approval is rejected (default: stays in `from`) */
     rejectTo: WfCode.optional(),
+    /**
+     * Review fix (§11.12): the action may carry per-item approved amounts (expense claims). Omitted = true only for the
+     * action `approve` (the seeded default), false otherwise.
+     */
+    allowsItemAdjustments: z.boolean().optional(),
   })
   .meta({ id: 'WorkflowTransition' });
 export const WorkflowDefinition = z
@@ -115,6 +122,36 @@ export const TenantPolicies = z
   .object({ allowOfflineAttendance: z.boolean(), visitRadiusMeters: z.number().int().positive() })
   .meta({ id: 'TenantPolicies' });
 export type TenantPolicies = z.infer<typeof TenantPolicies>;
+
+/**
+ * Simulator H3: what Complete will ask for, so the phone can warn BEFORE the user taps it (the server stays the judge).
+ * Organization / role / employee policy `visit.*`, then per purpose (visit_purpose master metadata overrides).
+ */
+export const VisitPurposeRule = z
+  .object({
+    code: z.string(),
+    /** photos needed (null = policy: visit.photoRequired → 1) */
+    photoMin: z.number().int().nullable(),
+    signatureRequired: z.boolean().nullable(),
+    formRequired: z.boolean(),
+    formKey: z.string().nullable(),
+    outcomeRequired: z.boolean(),
+    /** null = policy visit.minDurationMin */
+    minDurationMin: z.number().int().nullable(),
+  })
+  .meta({ id: 'VisitPurposeRule' });
+export const BootstrapVisitRules = z
+  .object({
+    minDurationMin: z.number().int(),
+    /** BLOCK = Complete refused under the minimum (VALIDATION_FAILED MIN_DURATION); FLAG = SHORT_DURATION flag */
+    shortDurationAction: z.enum(['BLOCK', 'FLAG']),
+    photoRequired: z.boolean(),
+    signatureRequired: z.boolean(),
+    /** photo / signature misses: BLOCK = EVIDENCE_REQUIRED, FLAG = completed with EVIDENCE_MISSING */
+    evidenceMissingAction: z.enum(['BLOCK', 'FLAG']),
+    purposes: z.array(VisitPurposeRule),
+  })
+  .meta({ id: 'BootstrapVisitRules' });
 
 export const BootstrapResponse = z
   .object({
@@ -159,13 +196,24 @@ export const BootstrapResponse = z
     policy: z.record(z.string(), z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))),
     /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */
     policies: TenantPolicies,
-    workflows: z.object({ visit: WorkflowDefinition }),
+    /** published workflows the phone needs offline; task / expense_claim only when the module is on (Phase 9) */
+    workflows: z.object({
+      visit: WorkflowDefinition,
+      task: WorkflowDefinition.optional(),
+      expense_claim: WorkflowDefinition.optional(),
+    }),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
     /** Phase 7 §1: organization settings needed offline */
     orgSettings: BootstrapOrgSettings,
     /** Phase 7 §1: the user's calendar today (shifts, weekly offs, holidays ±1 year); null = none configured */
     calendar: BootstrapCalendar.nullable(),
+    /** Phase 9 §5.1: GET /mobile/tracking/config at bootstrap time; null = module gps_tracking off or no mobile.tracking gate */
+    tracking: TrackingConfig.nullable().optional(),
+    /** Simulator H3: visit completion requirements (evidence + minimum duration); optional for older clients */
+    visitRules: BootstrapVisitRules.optional(),
+    /** Phase 9 (§10.1): whether the user leads anyone (reports-to chain); optional for older clients */
+    team: BootstrapTeam.optional(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

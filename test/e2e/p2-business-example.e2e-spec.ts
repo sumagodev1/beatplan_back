@@ -83,7 +83,14 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     // fixture: the platform plan allows the 7 levels this example needs (P.2 step 10 adds one)
     await h.owner.tenant.update({
       where: { id: T.tenantId },
-      data: { maxHierarchyLevels: 8, policyDefaults: { planning: { maxVisitsPerDay: 40 } } },
+      data: {
+        maxHierarchyLevels: 8,
+        policyDefaults: {
+          planning: { maxVisitsPerDay: 40 },
+          // harness defaults of the Phase 9 visit rules (kept when the policy document is replaced)
+          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+        },
+      },
     });
     head = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     regional = await webLogin(h, T.code, '9876543211');
@@ -539,120 +546,75 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     expect(moved.every((i) => i.date === absDay && i.origin?.moves.some((m) => m.action === 'REASSIGN'))).toBe(true);
   });
 
-  it('9. expense claim ₹6,200 by Executive A routes two levels up (rule > ₹5,000)', async () => {
-    await send(
-      'post',
-      '/admin/studio/workflows',
-      {
-        key: 'claim_flow',
-        labels: L('Claim'),
-        definition: {
-          states: [
-            { code: 'DRAFT', category: 'OPEN', labels: L('Draft'), initial: true },
-            { code: 'SUBMITTED', category: 'IN_PROGRESS', labels: L('Submitted') },
-            { code: 'PAID', category: 'DONE', labels: L('Paid'), terminal: true },
-          ],
-          transitions: [
-            { from: 'DRAFT', to: 'SUBMITTED', action: 'submit', labels: L('Submit') },
-            { from: 'SUBMITTED', to: 'PAID', action: 'pay', labels: L('Pay') },
-          ],
-        },
-        reason: 'claims',
-      },
-      head,
-    ).expect(201);
-    await send('post', '/admin/studio/workflows/claim_flow/publish', { version: 1, reason: 'go' }, head).expect(201);
-    await send(
-      'post',
-      '/admin/studio/entities',
-      {
-        key: 'expense_claim',
-        labels: L('Expense claim'),
-        pluralLabels: L('Expense claims'),
-        definition: {
-          schema: {
-            schemaVersion: 1,
-            fields: [
-              { key: 'title', type: 'text', labels: L('Title'), required: true },
-              { key: 'amount', type: 'currency', labels: L('Amount'), required: true, min: 0 },
-            ],
-          },
-          titleTemplate: '{title}',
-          searchFields: ['title'],
-          workflowKey: 'claim_flow',
-          ownerMode: 'CREATOR',
-        },
-        reason: 'claims',
-      },
-      head,
-    ).expect(201);
-    await send('post', '/admin/studio/entities/expense_claim/publish', { version: 1, reason: 'go' }, head).expect(201);
-    await send(
-      'post',
-      '/admin/studio/approval-rules',
-      {
-        key: 'claim_over_5000',
-        labels: L('Claims over 5 000'),
-        entityKey: 'expense_claim',
-        definition: {
-          triggerActions: ['submit'],
-          condition: { '>': [{ var: 'amount' }, 5000] },
-          steps: [
-            { route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY' },
-            { route: { type: 'LEVELS_UP', levels: 2 }, mode: 'ANY' },
-          ],
-        },
-        reason: 'claims',
-      },
-      head,
-    ).expect(201);
-    await send(
-      'post',
-      '/admin/studio/approval-rules/claim_over_5000/publish',
-      { version: 1, reason: 'go' },
-      head,
-    ).expect(201);
-    const roles = (await get('/admin/roles', head).expect(200)).body.data as { id: string; key: string }[];
-    for (const key of ['FIELD_EMPLOYEE', 'MANAGER']) {
-      const id = roles.find((r) => r.key === key)!.id;
-      const role = (await get(`/admin/roles/${id}`, head).expect(200)).body.data;
-      await send(
-        'patch',
-        `/admin/roles/${id}`,
-        {
-          permissionKeys: [
-            ...role.permissionKeys,
-            'entity.expense_claim.view',
-            'entity.expense_claim.create',
-            'entity.expense_claim.update',
-          ],
-          reason: 'claims',
-          version: role.version,
-        },
-        head,
-      ).expect(200);
-    }
-    // a new session on the same registered phone carries the new permissions (one device per employee)
-    {
-      const re = await login(h, T.code, undefined, false);
-      execA = { ...re, deviceId: execA.deviceId, headers: { ...re.headers, 'X-Device-Id': execA.deviceId } };
-    }
-    const claim = (
+  it('6 (leave variant). Executive D applies for leave on the phone; Team Leader approves → absence replanning', async () => {
+    // Phase 9 (§3): the absence comes from an approved leave instead of the manager's replanning event
+    const leaveDay = shift(today, 3); // D's generated visits of the week's 4th day
+    const execD = await login(h, T.code, '9822400008');
+    const lr = (
       await h
         .http()
-        .post(`${api}/entities/expense_claim/records`)
-        .set(execA.headers)
-        .send({ data: { title: 'Travel to Nashik Road', amount: 6200 } })
-        .expect(201)
-    ).body.data;
-    const sub = await h
+        .post(`${api}/mobile/leave/requests`)
+        .set({ ...execD.headers, 'Idempotency-Key': randomUUID() })
+        .send({ typeCode: 'UNPAID', fromDate: leaveDay, toDate: leaveDay, reason: 'Family function' })
+        .expect(200)
+    ).body.data as { id: string; status: string; approvalRequestId: string; impact: { plannedVisits: number } };
+    expect(lr.status).toBe('PENDING');
+    expect(lr.impact.plannedVisits).toBe(10);
+    // routed one level up: the Team Leader's inbox (period + subject on the row)
+    const item = (
+      (await get('/approvals/inbox', tl1).expect(200)).body.data as {
+        id: string;
+        version: number;
+        recordId: string;
+        period: { start: string } | null;
+        subject: { id: string } | null;
+      }[]
+    ).find((i) => i.recordId === lr.id)!;
+    expect(item).toMatchObject({ period: { start: leaveDay }, subject: { id: ids.D } });
+    await h
       .http()
-      .post(`${api}/entities/expense_claim/records/${claim.id}/transitions`)
-      .set(execA.headers)
-      .send({ transition: 'submit', version: claim.version, operationId: randomUUID(), comment: 'Fuel + toll' })
+      .post(`${api}/approvals/requests/${item.id}/actions`)
+      .set(tl1.headers)
+      .send({ action: 'APPROVE', version: item.version, operationId: randomUUID() })
       .expect(201);
-    expect(sub.body.data.outcome).toBe('PENDING_APPROVAL');
-    claimRequestId = sub.body.data.record.pendingApprovalRequestId as string;
+    expect((await h.owner.leaveRequest.findUniqueOrThrow({ where: { id: lr.id } })).status).toBe('APPROVED');
+    const ev = await h.owner.replanningEvent.findFirstOrThrow({ where: { leaveRequestId: lr.id } });
+    expect(ev).toMatchObject({ trigger: 'LEAVE', status: 'OPEN', affectedCount: 10 });
+    expect(
+      await h.owner.exceptionEvent.count({ where: { replanningEventId: ev.id, kind: 'ABSENCE', status: 'OPEN' } }),
+    ).toBe(10);
+  });
+
+  it('9. expense claim ₹6,200 by Executive A routes two levels up (rule > ₹5,000)', async () => {
+    // Phase 9 (§8): the expenses module with the seed rule expense_claim_over_5000 (two levels up)
+    const weekStart = shift(weekEnd, -6);
+    const draft = (
+      await h
+        .http()
+        .post(`${api}/mobile/expense-claims`)
+        .set({ ...execA.headers, 'Idempotency-Key': randomUUID() })
+        .send({
+          title: 'Travel to Nashik Road',
+          periodFrom: weekStart,
+          periodTo: weekEnd,
+          items: [
+            { typeCode: 'FUEL', date: weekStart, amount: 4200, description: 'Fuel' },
+            { typeCode: 'MISC', date: weekStart, amount: 2000, description: 'Toll' },
+          ],
+        })
+        .expect(200)
+    ).body.data as { id: string; version: number; totalAmount: number };
+    expect(draft.totalAmount).toBe(6200);
+    const sub = (
+      await h
+        .http()
+        .post(`${api}/mobile/expense-claims/${draft.id}/transitions`)
+        .set({ ...execA.headers, 'Idempotency-Key': randomUUID() })
+        .send({ action: 'submit', version: draft.version, comment: 'Fuel + toll' })
+        .expect(200)
+    ).body.data as { status: string; approvalRequestId: string };
+    expect(sub.status).toBe('SUBMITTED');
+    claimRequestId = sub.approvalRequestId;
     const d = (await get(`/approvals/requests/${claimRequestId}`, tl1).expect(200)).body.data;
     expect(d.steps).toHaveLength(2);
     expect(d.steps[0].approvers).toEqual([expect.objectContaining({ userId: ids.TL1 })]);

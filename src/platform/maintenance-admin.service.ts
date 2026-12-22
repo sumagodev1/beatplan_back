@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { PlatformNotifier } from '../notifications/platform-notifier.js';
 import { Injectable } from '@nestjs/common';
 import { AppVersionService } from '../app-config/app-version.service.js';
 import { isWindowActive } from '../app-config/maintenance.js';
@@ -34,6 +36,7 @@ export class MaintenanceAdminService {
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
     private readonly versions: AppVersionService,
+    @Optional() private readonly notifier?: PlatformNotifier,
   ) {}
 
   async list() {
@@ -78,6 +81,12 @@ export class MaintenanceAdminService {
       return out;
     });
     this.versions.clearCache();
+    await this.notifier?.fanOut(
+      'platform.maintenance',
+      { message: input.message },
+      result.tenantId ?? null,
+      `maintenance:${result.id}`,
+    );
     return result;
   }
 

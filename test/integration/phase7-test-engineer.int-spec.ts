@@ -148,9 +148,8 @@ describeDb('Phase 7 test-engineer gaps', () => {
       reason: 'rls',
     }).expect(200);
     await send('post', `/customers/${cust.id}/notes`, { text: 'rls note' }).expect(200);
-    const beat = (
-      await send('post', '/beats', { name: 'RLS beat', customerIds: [cust.id], reason: 'rls' }).expect(200)
-    ).body.data;
+    const beat = (await send('post', '/beats', { name: 'RLS beat', customerIds: [cust.id], reason: 'rls' }).expect(200))
+      .body.data;
     await send('post', `/beats/${beat.id}/assignments`, {
       kind: 'USER',
       targetId: A.userId,
@@ -188,15 +187,15 @@ describeDb('Phase 7 test-engineer gaps', () => {
     }).expect(200);
     const team = (await send('post', '/teams', { code: 'RLS-T', name: 'RLS team', reason: 'rls' }).expect(200)).body
       .data;
-    await send('post', `/teams/${team.id}/members`, { add: [{ userId: A.managerId, isPrimary: false }], reason: 'x' })
-      .expect(200);
+    await send('post', `/teams/${team.id}/members`, {
+      add: [{ userId: A.managerId, isPrimary: false }],
+      reason: 'x',
+    }).expect(200);
     await send('post', `/teams/${team.id}/members`, { remove: [A.managerId], reason: 'same day' }).expect(200);
     const mods = (await get('/modules').expect(200)).body.data;
     const tgt = mods.modules.find((m: { key: string; enabled: boolean }) => m.enabled && m.key !== 'customers');
     await send('patch', `/modules/${tgt.key}`, { enabled: false, version: tgt.version, reason: 'rls' }).expect(200);
-    await send('patch', `/modules/${tgt.key}`, { enabled: true, version: tgt.version + 1, reason: 'rls' }).expect(
-      200,
-    );
+    await send('patch', `/modules/${tgt.key}`, { enabled: true, version: tgt.version + 1, reason: 'rls' }).expect(200);
     const hire = (
       await send('post', '/employees', {
         employeeCode: 'RLS-1',
@@ -233,8 +232,12 @@ describeDb('Phase 7 test-engineer gaps', () => {
       reason: 'rls',
     }).expect(200);
     const holidayType = await masterCode(A.tenantId, 'holiday_type');
-    await send('post', '/holidays', { date: shift(A.today, 30), name: 'RLS Day', typeCode: holidayType, reason: 'x' })
-      .expect(201);
+    await send('post', '/holidays', {
+      date: shift(A.today, 30),
+      name: 'RLS Day',
+      typeCode: holidayType,
+      reason: 'x',
+    }).expect(201);
     const up = await upload(admin, 'holiday', `date,name,type\n${shift(A.today, 40)},Imported Day,${holidayType}\n`);
     expect(up.status, JSON.stringify(up.body)).toBe(202);
     await idle();
@@ -413,7 +416,12 @@ describeDb('Phase 7 test-engineer gaps', () => {
       adminC,
     ).expect(200);
     const u = (await get(`/users/${C.managerId}`, adminC).expect(200)).body.data;
-    const put = await send('put', `/users/${C.managerId}/roles`, { roleIds: [role.id], reason: 'x', version: u.version }, adminC);
+    const put = await send(
+      'put',
+      `/users/${C.managerId}/roles`,
+      { roleIds: [role.id], reason: 'x', version: u.version },
+      adminC,
+    );
     expect(put.status, JSON.stringify(put.body)).toBe(200);
     const auditor = await webLogin(h, C.code, '9876543211');
     const wrong: string[] = [];
@@ -438,8 +446,12 @@ describeDb('Phase 7 test-engineer gaps', () => {
   it('organization B cannot read or change A through the remaining Phase 7 id-routes (A data unchanged)', async () => {
     const terr = A.nodeIds.TERRITORY!;
     const c = (
-      await send('post', '/customers', { name: 'Cross Org Mart', phone: '9440001001', assignedUserId: A.userId, reason: 'x' })
-        .expect(200)
+      await send('post', '/customers', {
+        name: 'Cross Org Mart',
+        phone: '9440001001',
+        assignedUserId: A.userId,
+        reason: 'x',
+      }).expect(200)
     ).body.data;
     const reason = await masterCode(A.tenantId, 'duplicate_override_reason');
     const dupCust = (
@@ -465,12 +477,15 @@ describeDb('Phase 7 test-engineer gaps', () => {
       }).expect(200)
     ).body.data;
     const asgId = asg.assignees[0].id as string;
-    const team = (await send('post', '/teams', { code: 'XO-T', name: 'Cross team', reason: 'x' }).expect(200)).body.data;
+    const team = (await send('post', '/teams', { code: 'XO-T', name: 'Cross team', reason: 'x' }).expect(200)).body
+      .data;
     const cal = (await get('/calendars').expect(200)).body.data[0];
     const shiftId = (cal.shifts?.[0]?.id ?? null) as string | null;
     const htype = await masterCode(A.tenantId, 'holiday_type');
     const hol = (
-      await send('post', '/holidays', { date: shift(A.today, 50), name: 'A Day', typeCode: htype, reason: 'x' }).expect(201)
+      await send('post', '/holidays', { date: shift(A.today, 50), name: 'A Day', typeCode: htype, reason: 'x' }).expect(
+        201,
+      )
     ).body.data;
     const gf = (
       await send('post', '/geofences', {
@@ -508,16 +523,32 @@ describeDb('Phase 7 test-engineer gaps', () => {
       ['get', `/beats/${beat.id}/history`],
       ['post', `/beats/${beat.id}/impact`, { op: 'DEACTIVATE' }],
       ['patch', `/beats/${beat.id}`, { name: 'Hacked', version: asg.version, reason: 'x' }],
-      ['put', `/beats/${beat.id}/customers`, { customerIds: [], version: asg.version, reason: 'x', confirmImpact: true }],
-      ['post', `/beats/${beat.id}/assignments`, { kind: 'USER', targetId: B.userId, effectiveFrom: A.today, version: asg.version, reason: 'x' }],
-      ['post', `/beats/${beat.id}/assignments/${asgId}/end`, { version: asg.version, reason: 'x', confirmImpact: true }],
+      [
+        'put',
+        `/beats/${beat.id}/customers`,
+        { customerIds: [], version: asg.version, reason: 'x', confirmImpact: true },
+      ],
+      [
+        'post',
+        `/beats/${beat.id}/assignments`,
+        { kind: 'USER', targetId: B.userId, effectiveFrom: A.today, version: asg.version, reason: 'x' },
+      ],
+      [
+        'post',
+        `/beats/${beat.id}/assignments/${asgId}/end`,
+        { version: asg.version, reason: 'x', confirmImpact: true },
+      ],
       ['patch', `/teams/${team.id}`, { name: 'Hacked', version: team.version, reason: 'x' }],
       ['get', `/teams/${team.id}/members`],
       ['post', `/teams/${team.id}/members`, { add: [{ userId: B.userId, isPrimary: false }], reason: 'x' }],
       ['get', `/calendars/${cal.id}/days?from=${A.today}&to=${A.today}`],
       ['patch', `/calendars/${cal.id}`, { name: 'Hacked', version: cal.version, reason: 'x' }],
       ['put', `/calendars/${cal.id}/weekly-offs`, { items: [], version: cal.version, reason: 'x' }],
-      ['post', `/calendars/${cal.id}/shifts`, { code: 'X', name: 'X', startTime: '09:00', endTime: '10:00', reason: 'x' }],
+      [
+        'post',
+        `/calendars/${cal.id}/shifts`,
+        { code: 'X', name: 'X', startTime: '09:00', endTime: '10:00', reason: 'x' },
+      ],
       ['delete', `/calendars/${cal.id}`, { version: cal.version, reason: 'x' }],
       ...(shiftId
         ? ([['patch', `/calendars/${cal.id}/shifts/${shiftId}`, { name: 'Hacked', version: 1, reason: 'x' }]] as [
@@ -531,7 +562,25 @@ describeDb('Phase 7 test-engineer gaps', () => {
       ['patch', `/geofences/${gf.id}`, { name: 'Hacked', version: gf.version, reason: 'x' }],
       ['delete', `/geofences/${gf.id}`, { version: gf.version, reason: 'x' }],
       ['get', `/territories/${terr.city}/boundary`],
-      ['put', `/territories/${terr.city}/boundary`, { format: 'GEOJSON', geometry: { type: 'Polygon', coordinates: [[[1, 1], [2, 1], [2, 2], [1, 1]]] }, reason: 'x' }],
+      [
+        'put',
+        `/territories/${terr.city}/boundary`,
+        {
+          format: 'GEOJSON',
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [1, 1],
+                [2, 1],
+                [2, 2],
+                [1, 1],
+              ],
+            ],
+          },
+          reason: 'x',
+        },
+      ],
       ['delete', `/territories/${terr.city}/boundary`, { version: 1, reason: 'x' }],
       ['post', `/imports/${jobId}/cancel`, {}],
     ];
@@ -543,7 +592,8 @@ describeDb('Phase 7 test-engineer gaps', () => {
     expect(crossed).toEqual([]);
     // correction/resolve: B gets the same answer for A's employee as for an id that exists nowhere (no oracle);
     // the status itself is TE7-2 below
-    const cr = (id: string) => call('post', `/employees/${id}/correction/resolve`, adminB, { resolution: 'x', reason: 'x' });
+    const cr = (id: string) =>
+      call('post', `/employees/${id}/correction/resolve`, adminB, { resolution: 'x', reason: 'x' });
     expect((await cr(A.userId)).status).toBe((await cr(randomUUID())).status);
 
     // A's data is untouched
@@ -556,7 +606,10 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const b2 = (await get(`/beats/${beat.id}`).expect(200)).body.data;
     expect(b2).toMatchObject({ version: asg.version, name: 'Cross beat' });
     expect(b2.assignees.map((x: { targetId: string }) => x.targetId)).toEqual([A.userId]);
-    expect((await get(`/teams/${team.id}`).expect(200)).body.data).toMatchObject({ version: team.version, memberCount: 0 });
+    expect((await get(`/teams/${team.id}`).expect(200)).body.data).toMatchObject({
+      version: team.version,
+      memberCount: 0,
+    });
     expect((await get(`/geofences/${gf.id}`).expect(200)).body.data.version).toBe(gf.version);
     expect((await get(`/imports/${jobId}`).expect(200)).body.data.status).toBe('PREVIEW_READY');
     const emp = (await get(`/employees/${A.userId}`).expect(200)).body.data;
@@ -568,9 +621,15 @@ describeDb('Phase 7 test-engineer gaps', () => {
   // TE7-2 (fixed): ORG-scope ScopeService.isVisible checks that the user exists in the organization, so
   // correction/resolve with an unknown / other-organization id is 404 (was 409 INVALID_TRANSITION).
   it('TE7-2: correction/resolve on an unknown or other-organization employee is 404', async () => {
-    const r1 = await call('post', `/employees/${randomUUID()}/correction/resolve`, admin, { resolution: 'x', reason: 'x' });
+    const r1 = await call('post', `/employees/${randomUUID()}/correction/resolve`, admin, {
+      resolution: 'x',
+      reason: 'x',
+    });
     expect(r1.status).toBe(404);
-    const r2 = await call('post', `/employees/${A.userId}/correction/resolve`, adminB, { resolution: 'x', reason: 'x' });
+    const r2 = await call('post', `/employees/${A.userId}/correction/resolve`, adminB, {
+      resolution: 'x',
+      reason: 'x',
+    });
     expect(r2.status).toBe(404);
   });
 
@@ -600,13 +659,20 @@ describeDb('Phase 7 test-engineer gaps', () => {
     expect(await h.owner.beatAssignment.count({ where: { beatId: b1.id } })).toBe(1);
 
     const k3 = randomUUID();
-    const eb = { employeeCode: 'IDEM-1', name: 'Idem Person', mobile: '9440002009', roleKeys: ['FIELD_EMPLOYEE'], reason: 'x' };
+    const eb = {
+      employeeCode: 'IDEM-1',
+      name: 'Idem Person',
+      mobile: '9440002009',
+      roleKeys: ['FIELD_EMPLOYEE'],
+      reason: 'x',
+    };
     const e1 = (await send('post', '/employees', eb, admin, k3).expect(200)).body.data;
     const e2 = (await send('post', '/employees', eb, admin, k3).expect(200)).body.data;
     expect(e2.id).toBe(e1.id);
     expect(await h.owner.user.count({ where: { tenantId: A.tenantId, employeeCode: 'IDEM-1' } })).toBe(1);
 
-    const team = (await send('post', '/teams', { code: 'IDEM-T', name: 'Idem team', reason: 'x' }).expect(200)).body.data;
+    const team = (await send('post', '/teams', { code: 'IDEM-T', name: 'Idem team', reason: 'x' }).expect(200)).body
+      .data;
     const k4 = randomUUID();
     const tb = { teamId: team.id, reassignments: [], reason: 'Idem transfer' };
     const t1 = (await send('post', `/employees/${e1.id}/transfer`, tb, admin, k4).expect(200)).body.data;
@@ -627,7 +693,11 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const mk = (b: object) => send('post', '/customers', { reason: 'x', ...b }, ad);
     const base = (await mk({ name: 'Shree Ganesh Traders', lat: 19.95, lng: 73.75 }).expect(200)).body.data;
     const inside = await mk({ name: 'Shree Ganesh Traders', lat: north(19.95, 199.99), lng: 73.75 }).expect(409);
-    expect(inside.body.error.details.candidates[0]).toMatchObject({ id: base.id, matchedOn: ['name'], outOfScope: false });
+    expect(inside.body.error.details.candidates[0]).toMatchObject({
+      id: base.id,
+      matchedOn: ['name'],
+      outOfScope: false,
+    });
     await mk({ name: 'Shree Ganesh Traders', lat: north(19.95, 200.01), lng: 73.75 }).expect(200);
 
     // an inactive customer never flags (exact phone)
@@ -690,13 +760,13 @@ describeDb('Phase 7 test-engineer gaps', () => {
     ).body.data;
     const onDay = async (d?: string): Promise<Record<string, unknown> | undefined> =>
       (
-      (
-        await h
-          .http()
-          .get(`${api}/mobile/beats${d ? `?date=${d}` : ''}`)
-          .set(field.headers)
-          .expect(200)
-      ).body.data as Record<string, unknown>[]
+        (
+          await h
+            .http()
+            .get(`${api}/mobile/beats${d ? `?date=${d}` : ''}`)
+            .set(field.headers)
+            .expect(200)
+        ).body.data as Record<string, unknown>[]
       ).find((x) => x.id === beat.id);
     expect(await onDay()).toBeUndefined();
     expect(await onDay(shift(A.today, 6))).toBeUndefined();
@@ -780,8 +850,12 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const bp = mods.modules.find((m: { key: string }) => m.key === 'beat_planning');
     expect(bp).toMatchObject({ inSubscription: true, enabled: true });
     expect(bp.settings.sections).toEqual(['beat', 'planning']);
-    await send('patch', '/modules/beat_planning', { enabled: false, version: bp.version, reason: 'Pause beats' }, ae)
-      .expect(200);
+    await send(
+      'patch',
+      '/modules/beat_planning',
+      { enabled: false, version: bp.version, reason: 'Pause beats' },
+      ae,
+    ).expect(200);
 
     const admin403 = await get('/beats', ae).expect(403);
     expect(admin403.body.error.code).toBe('MODULE_NOT_ENABLED');
@@ -798,9 +872,12 @@ describeDb('Phase 7 test-engineer gaps', () => {
     expect(await h.owner.beat.count({ where: { tenantId: E.tenantId, id: b.id, deletedAt: null } })).toBe(1);
     expect(await h.owner.beatAssignment.count({ where: { beatId: b.id } })).toBe(1);
 
-    await send('patch', '/modules/beat_planning', { enabled: true, version: bp.version + 1, reason: 'Back' }, ae).expect(
-      200,
-    );
+    await send(
+      'patch',
+      '/modules/beat_planning',
+      { enabled: true, version: bp.version + 1, reason: 'Back' },
+      ae,
+    ).expect(200);
     expect((await get(`/beats/${b.id}`, ae).expect(200)).body.data.assignees).toHaveLength(1);
     const mine = (await h.http().get(`${api}/mobile/beats`).set(fe.headers).expect(200)).body.data;
     expect(mine.map((x: { id: string }) => x.id)).toContain(b.id);
@@ -833,8 +910,9 @@ describeDb('Phase 7 test-engineer gaps', () => {
     const unplanned = await mk('UNPLANNED', A.today);
     const pv = (await send('post', `/customers/${c.id}/deactivate/preview`, {}).expect(200)).body.data;
     expect(pv).toMatchObject({ futureVisits: 3, cancellableVisits: 2 });
-    const r = (await send('post', `/customers/${c.id}/deactivate`, { version: c.version, reason: 'Moved away' }).expect(200))
-      .body.data;
+    const r = (
+      await send('post', `/customers/${c.id}/deactivate`, { version: c.version, reason: 'Moved away' }).expect(200)
+    ).body.data;
     expect(r.effects).toEqual({ visitsCancelled: 2, visitsKept: 1, beatsUpdated: 0 });
     const st = async (id: string) => (await h.owner.visit.findUniqueOrThrow({ where: { id } })).status;
     expect(await st(planned.id)).toBe('CANCELLED');

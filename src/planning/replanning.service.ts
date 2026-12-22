@@ -19,7 +19,7 @@ import { ExceptionsService } from './exceptions.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { capacityOf, intPolicy, type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
-import { LIVE_ITEM_STATES } from './plans.service.js';
+import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -60,6 +60,7 @@ export class ReplanningService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
+    private readonly plans: PlansService,
   ) {}
 
   onModuleInit(): void {
@@ -138,6 +139,7 @@ export class ReplanningService implements OnModuleInit {
       fromDate: dateToDay(e.fromDate),
       toDate: dateToDay(e.toDate),
       trigger: e.trigger,
+      leaveRequestId: e.leaveRequestId,
       reason: e.reason,
       remark: e.remark,
       status: e.status,
@@ -376,8 +378,8 @@ export class ReplanningService implements OnModuleInit {
         });
         await this.exceptions.notify(tx, c.tenantId, 'planning.absence_replanning', [input.userId], {
           replanningEventId: ev.id,
-          fromDate: input.fromDate,
-          toDate: input.toDate,
+          from: input.fromDate,
+          to: input.toDate,
         });
         return this.detailOf(tx, c, saved);
       },
@@ -414,11 +416,151 @@ export class ReplanningService implements OnModuleInit {
         source: 'USER',
         createdBy: c.actorId,
         replanningEventId: ev.id,
-        ownerUserId: c.actorId,
+        ownerUserId: ev.ownerUserId ?? c.actorId,
       });
       if (ex) n++;
     }
     return n;
+  }
+
+  /** Live PLANNED weekly VISIT items of an employee in [from, to] (today onwards). */
+  private async plannedCount(tx: Tx, userId: string, from: IsoDay, to: IsoDay): Promise<number> {
+    const [{ n }] = (await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.kind = 'WEEK' AND p.deleted_at IS NULL
+       WHERE i.user_id = ${userId}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
+         AND i.date BETWEEN ${from}::date AND ${to}::date
+         AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                          WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                            AND s ->> 'category' IN ('CANCELLED', 'DONE'))`) as [{ n: bigint }];
+    return Number(n);
+  }
+
+  /**
+   * Phase 9 absence triggers (PHASE9_CONTRACT §4): approved leave (LEAVE) and no check-in by the cut-off (NO_CHECK_IN)
+   * open a replanning event owned by the reporting manager, only when the employee has planned visits in the range;
+   * ranges longer than `planning.absenceMaxDays` are split. Returns the events created (none when nothing is planned).
+   */
+  async systemRaise(
+    tx: Tx,
+    tenantId: string,
+    e: {
+      userId: string;
+      fromDate: IsoDay;
+      toDate: IsoDay;
+      trigger: 'LEAVE' | 'NO_CHECK_IN';
+      reason: string | null;
+      leaveRequestId?: string | null;
+      actorId: string | null;
+    },
+  ): Promise<ReplanningEvent[]> {
+    const c = await this.plans.systemCtx(tx, tenantId, e.actorId);
+    const from = e.fromDate < c.today ? c.today : e.fromDate;
+    if (e.toDate < from || !(await this.plannedCount(tx, e.userId, from, e.toDate))) return [];
+    const u = await tx.user.findUnique({ where: { id: e.userId }, select: { reportsToUserId: true } });
+    const owner = u?.reportsToUserId ?? null;
+    const maxDays = Math.max(1, intPolicy(await this.store.policyOf(tx, tenantId, null), 'absenceMaxDays'));
+    const out: ReplanningEvent[] = [];
+    const days = eachDay(from, e.toDate);
+    for (let i = 0; i < days.length; i += maxDays) {
+      const chunk = days.slice(i, i + maxDays);
+      const ev = await tx.replanningEvent.create({
+        data: {
+          tenantId,
+          userId: e.userId,
+          fromDate: dayToDate(chunk[0]!),
+          toDate: dayToDate(chunk[chunk.length - 1]!),
+          trigger: e.trigger,
+          reason: e.reason,
+          leaveRequestId: e.leaveRequestId ?? null,
+          ownerUserId: owner,
+          createdBy: e.actorId,
+        },
+      });
+      const n = await this.raiseAffected(tx, c, ev);
+      out.push(await tx.replanningEvent.update({ where: { id: ev.id }, data: { affectedCount: n } }));
+      await this.audit.record(tx, {
+        tenantId,
+        actorUserId: e.actorId,
+        action: 'replanning.created',
+        entity: 'replanning_event',
+        entityId: ev.id,
+        after: {
+          userId: e.userId,
+          fromDate: chunk[0],
+          toDate: chunk[chunk.length - 1],
+          affected: n,
+          trigger: e.trigger,
+        },
+      });
+      await this.outbox.enqueue(tx, {
+        tenantId,
+        aggregateType: 'replanning_event',
+        aggregateId: ev.id,
+        eventType: 'replanning.created',
+        payload: { replanningEventId: ev.id, userId: e.userId, affected: n, trigger: e.trigger },
+      });
+      // approved leave: like a manager-marked absence, the employee hears their work is replanned; no check-in: the
+      // manager decides what happens to today's work
+      if (e.trigger === 'LEAVE')
+        await this.exceptions.notify(tx, tenantId, 'planning.absence_replanning', [e.userId], {
+          replanningEventId: ev.id,
+          from: chunk[0],
+          to: chunk[chunk.length - 1],
+        });
+      else if (owner) {
+        const name = await tx.user.findUnique({ where: { id: e.userId }, select: { name: true } });
+        await this.exceptions.notify(tx, tenantId, 'planning.no_check_in', [owner], {
+          replanningEventId: ev.id,
+          userName: name?.name ?? '',
+          date: chunk[0],
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Cancels open system events (approved leave cancelled, a late check-in after NO_CHECK_IN): their open ABSENCE
+   * exceptions CLOSE with `closeReason`; exceptions already acted on (or waiting for approval) stay as they are.
+   */
+  async systemCancel(
+    tx: Tx,
+    tenantId: string,
+    where: { leaveRequestId?: string; userId?: string; date?: IsoDay; trigger: 'LEAVE' | 'NO_CHECK_IN' },
+    closeReason: string,
+    actorId: string | null,
+  ): Promise<number> {
+    const evs = await tx.replanningEvent.findMany({
+      where: {
+        status: 'OPEN',
+        trigger: where.trigger,
+        ...(where.leaveRequestId ? { leaveRequestId: where.leaveRequestId } : {}),
+        ...(where.userId ? { userId: where.userId } : {}),
+        ...(where.date ? { fromDate: { lte: dayToDate(where.date) }, toDate: { gte: dayToDate(where.date) } } : {}),
+      },
+    });
+    if (!evs.length) return 0;
+    const c = await this.plans.systemCtx(tx, tenantId, actorId);
+    for (const ev of evs) {
+      const open = await tx.exceptionEvent.findMany({
+        where: { replanningEventId: ev.id, status: 'OPEN', approvalRequestId: null },
+      });
+      for (const x of open) await this.exceptions.actIn(tx, c, x, { action: 'CLOSE', reason: closeReason });
+      await tx.replanningEvent.update({
+        where: { id: ev.id },
+        data: { status: 'CANCELLED', closedAt: new Date(), version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.audit.record(tx, {
+        tenantId,
+        actorUserId: actorId,
+        action: 'replanning.cancel',
+        entity: 'replanning_event',
+        entityId: ev.id,
+        before: { status: ev.status },
+        after: { status: 'CANCELLED', reason: closeReason },
+      });
+    }
+    return evs.length;
   }
 
   async transition(auth: AuthContext, id: string, input: In<typeof ReplanningTransitionRequest>) {

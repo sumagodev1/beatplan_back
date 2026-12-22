@@ -212,10 +212,20 @@ describe('record location (Phase 7)', () => {
       locationAccuracyM: 5,
       locationCapturedAt: new Date('2026-12-16T00:00:00.000Z'),
     });
-    expect(recordLocation(def('b'), data)).toMatchObject({ lat: 3, lng: 4, locationAccuracyM: null, locationCapturedAt: null });
+    expect(recordLocation(def('b'), data)).toMatchObject({
+      lat: 3,
+      lng: 4,
+      locationAccuracyM: null,
+      locationCapturedAt: null,
+    });
   });
   it('clears the columns when the value is missing or malformed', () => {
-    expect(recordLocation(def(), {})).toEqual({ lat: null, lng: null, locationAccuracyM: null, locationCapturedAt: null });
+    expect(recordLocation(def(), {})).toEqual({
+      lat: null,
+      lng: null,
+      locationAccuracyM: null,
+      locationCapturedAt: null,
+    });
     expect(recordLocation(def(), { a: { lat: 'x', lng: 2 } }).lat).toBeNull();
     expect(recordLocation({ schema: { fields: [{ key: 't', type: 'text' }] } }, { t: 'x' }).lat).toBeNull();
   });

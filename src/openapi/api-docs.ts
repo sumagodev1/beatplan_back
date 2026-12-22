@@ -5,7 +5,7 @@ import { z } from 'zod';
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
 /** Documents the standard success envelope around a contract schema (+ the standard error envelope). */
-export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean }) {
+export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean; array?: boolean }) {
   return applyDecorators(
     ApiOkResponse({
       schema: {
@@ -13,7 +13,7 @@ export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean }) 
         required: ['success', 'data', 'meta'],
         properties: {
           success: { type: 'boolean', enum: [true] },
-          data: ref(dataSchema),
+          data: opts?.array ? { type: 'array', items: ref(dataSchema) } : ref(dataSchema),
           meta: ref('ResponseMeta'),
           ...(opts?.paginated ? { pagination: ref('Pagination') } : {}),
         },
@@ -30,7 +30,7 @@ export const ApiZodBody = (schema: string) => ApiBody({ schema: ref(schema) });
  * contract (§11.8), not only `page` / `pageSize`.
  */
 export function ApiZodQuery(schema: z.ZodObject) {
-  const js = z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' }) as {
+  const js = componentRefs(z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' })) as {
     properties?: Record<string, Record<string, unknown>>;
     required?: string[];
   };
@@ -44,4 +44,22 @@ export function ApiZodQuery(schema: z.ZodObject) {
       }),
     ),
   );
+}
+
+/**
+ * A query parameter that uses a registered schema (`.meta({ id })`, e.g. NotifyChannel) comes out of zod as
+ * `#/definitions/<id>` with a local `definitions` block, which does not resolve inside an OpenAPI parameter. Every
+ * registered id is also a component (document.ts), so the reference is rewritten to `#/components/schemas/<id>`.
+ */
+export function componentRefs(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(componentRefs);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    if (k === 'definitions' || k === '$defs') continue;
+    if (k === '$ref' && typeof v === 'string')
+      out[k] = v.replace(/^#\/(definitions|\$defs)\//, '#/components/schemas/');
+    else out[k] = componentRefs(v);
+  }
+  return out;
 }

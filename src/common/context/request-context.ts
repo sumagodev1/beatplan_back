@@ -13,6 +13,8 @@ export type RequestContextStore = {
   platformSessionId?: string;
   appBuild?: number;
   ip?: string;
+  /** scheme + Host of the request (dev fallback of absolute file links, simulator H2); validated where used */
+  origin?: string;
   userAgent?: string;
   /** Broadest data scope of the caller (TenantGuard, from the database — Phase 4 §5); display / audit only */
   dataScope?: 'OWN' | 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'ORG';

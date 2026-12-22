@@ -164,8 +164,14 @@ function setup(opts: { modules?: string[]; managers?: { total: number; actor: bo
     bump: vi.fn(() => Promise.resolve({ id: auth.tenantId, authzVersion: 2, entitlementVersion: 1, timezone: 'UTC' })),
     revokeLostChannelSessions: vi.fn(() => Promise.resolve(3)),
   };
-  const audit = { record: vi.fn(() => Promise.resolve(undefined)) };
-  const outbox = { enqueue: vi.fn(() => Promise.resolve(undefined)) };
+  const audit = {
+    record: vi.fn(() => Promise.resolve(undefined)),
+    recordMany: vi.fn(() => Promise.resolve(undefined)),
+  };
+  const outbox = {
+    enqueue: vi.fn(() => Promise.resolve(undefined)),
+    enqueueMany: vi.fn(() => Promise.resolve(undefined)),
+  };
   const config = { bump: vi.fn(() => Promise.resolve(2)) };
   const modules = new Set(opts.modules ?? ALL_MODULES);
   const svc = new RolesService(

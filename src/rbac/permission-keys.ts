@@ -1,3 +1,4 @@
+import type { SyncEntity } from '../contracts/sync.js';
 /**
  * Permission keys the CODE refers to (route decorators, sync entity checks, recipients). They are contract
  * identifiers of the permission catalogue (platform data, prisma/seed-rbac.ts), like error codes: which ROLE holds
@@ -96,6 +97,29 @@ export const PERM = {
   issueCreate: 'issue.record.create',
   issueRespond: 'issue.record.respond',
   periodClose: 'period.record.close',
+  // Phase 9 (PHASE9_CONTRACT §10.5)
+  notifyCenterView: 'notify.center.view',
+  notifyTemplateManage: 'notify.template.manage',
+  notifyChannelManage: 'notify.channel.manage',
+  gpsLiveView: 'gps.live.view',
+  gpsTimelineView: 'gps.timeline.view',
+  gpsAlertView: 'gps.alert.view',
+  attCorrectionRequest: 'att.correction.request',
+  attCorrectionApprove: 'att.correction.approve',
+  leaveRequestCreate: 'leave.request.create',
+  leaveRequestApprove: 'leave.request.approve',
+  leaveBalanceManage: 'leave.balance.manage',
+  visitJoint: 'visit.joint.create',
+  taskView: 'task.record.view',
+  taskCreate: 'task.record.create',
+  taskExecute: 'task.record.execute',
+  taskClose: 'task.record.close',
+  taskEscalate: 'task.record.escalate',
+  expClaimView: 'exp.claim.view',
+  expClaimSubmit: 'exp.claim.submit',
+  expClaimApprove: 'exp.claim.approve',
+  expClaimExport: 'exp.claim.export',
+  expPolicyManage: 'exp.policy.manage',
 } as const;
 export type PermKey = (typeof PERM)[keyof typeof PERM];
 
@@ -118,6 +142,14 @@ export const GATE = {
   targets: 'mobile.targets',
   issues: 'mobile.issues',
   planChange: 'mobile.plan.change',
+  // Phase 9 (§10.5)
+  attendanceCorrection: 'mobile.attendance.correction',
+  leave: 'mobile.leave',
+  tracking: 'mobile.tracking',
+  tasks: 'mobile.tasks',
+  taskExecute: 'mobile.task.execute',
+  expenses: 'mobile.expenses',
+  expenseSubmit: 'mobile.expense.submit',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -141,7 +173,7 @@ export const TREE_ACTION_ANY: Record<TreeAction, readonly PermKey[]> = {
 };
 
 /** Gate of each sync push operation (entity × op). */
-export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record<string, GateKey>> = {
+export const SYNC_PUSH_GATES: Record<SyncEntity, Record<string, GateKey>> = {
   customer: {
     CREATE: GATE.customerCreate,
     UPDATE: GATE.customerEdit,
@@ -155,6 +187,20 @@ export const SYNC_PUSH_GATES: Record<'customer' | 'visit' | 'attendance', Record
     DELETE: GATE.attendanceMark,
     ACTION: GATE.attendanceMark,
   },
+  attendance_correction: {
+    CREATE: GATE.attendanceCorrection,
+    UPDATE: GATE.attendanceCorrection,
+    DELETE: GATE.attendanceCorrection,
+    ACTION: GATE.attendanceCorrection,
+  },
+  leave_request: { CREATE: GATE.leave, UPDATE: GATE.leave, DELETE: GATE.leave, ACTION: GATE.leave },
+  task: { CREATE: GATE.taskExecute, UPDATE: GATE.taskExecute, DELETE: GATE.taskExecute, ACTION: GATE.taskExecute },
+  expense_claim: {
+    CREATE: GATE.expenseSubmit,
+    UPDATE: GATE.expenseSubmit,
+    DELETE: GATE.expenseSubmit,
+    ACTION: GATE.expenseSubmit,
+  },
 };
 /** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */
 export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
@@ -163,6 +209,9 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   attendance: GATE.attendance,
   beats: GATE.beats,
   plans: GATE.plans,
+  leave: GATE.leave,
+  tasks: GATE.tasks,
+  expenses: GATE.expenses,
 };
 
 /**

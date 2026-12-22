@@ -49,6 +49,17 @@ import { GeoModule } from './geo/geo.module.js';
 import { CustomersModule } from './customers/customers.module.js';
 import { BeatsModule } from './beats/beats.module.js';
 import { PlanningModule } from './planning/planning.module.js';
+import { FieldJobsModule } from './jobs/field-jobs.js';
+import { FilesModule } from './files/files.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { SyncHandlersModule } from './sync/sync-handlers.js';
+import { AttendanceModule } from './attendance/attendance.module.js';
+import { LeaveModule } from './leave/leave.module.js';
+import { TrackingModule } from './tracking/tracking.module.js';
+import { VisitsModule } from './visits/visits.module.js';
+import { TasksModule } from './tasks/tasks.module.js';
+import { ExpensesModule } from './expenses/expenses.module.js';
+import { MonitoringModule } from './monitoring/monitoring.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 
@@ -72,6 +83,17 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     CustomersModule,
     BeatsModule,
     PlanningModule,
+    FieldJobsModule,
+    FilesModule,
+    NotificationsModule,
+    SyncHandlersModule,
+    AttendanceModule,
+    LeaveModule,
+    TrackingModule,
+    VisitsModule,
+    TasksModule,
+    ExpensesModule,
+    MonitoringModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

@@ -4,7 +4,6 @@ import type { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
-import type { ErrorCode } from '../contracts/error-codes.js';
 import {
   AttendanceCreatePayload,
   AttendanceUpdatePayload,
@@ -22,9 +21,11 @@ import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
+import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
-import { SyncUnitOfWork } from './sync.types.js';
+import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
+import { blocked, OpOutcome, reject } from './sync-outcome.js';
 
 /**
  * `authz` = the caller's effective permissions + location-disclosure state (set by the controller from the request;
@@ -40,21 +41,12 @@ type Actor = {
     gates: ReadonlyMap<string, readonly string[]>;
   };
 };
-type Row = CustomerRow | VisitRow | AttendanceRow;
+type Row = CustomerRow | VisitRow | AttendanceRow | SyncHandlerRow;
 /** Subscription + module state of the organization, read once per push. */
 type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
 
-/** Business outcome of one operation (thrown inside the transaction to stop processing). */
-class OpOutcome extends Error {
-  constructor(readonly result: Omit<SyncPushResult, 'operationId'>) {
-    super(result.status);
-  }
-}
-const reject = (code: ErrorCode, message: string, details?: NonNullable<SyncPushResult['error']>['details']) =>
-  new OpOutcome({ status: 'REJECTED', error: { code, message, ...(details ? { details } : {}) } });
-
 /** A business error of the shared customer writer → the operation's REJECTED result (other ops go on). */
-function rejectFrom(e: AppError): OpOutcome {
+export function rejectFrom(e: AppError): OpOutcome {
   if (e.code === 'VALIDATION_FAILED' && Array.isArray(e.details)) {
     const issues = e.details as { path: string; code?: string }[];
     return reject('VALIDATION_FAILED', issues.map((x) => `${x.path}: ${x.code ?? 'invalid'}`).join('; ') || e.message, {
@@ -75,8 +67,6 @@ function rejectFrom(e: AppError): OpOutcome {
     ...(d.reason ? { reason: d.reason } : {}),
   });
 }
-const blocked = (message: string) =>
-  new OpOutcome({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN', message } });
 
 /** Strips server-internal fields before a record is sent to the client. */
 export function toClientRecord(row: Row): Record<string, unknown> {
@@ -108,12 +98,23 @@ export class SyncPushService {
     @Optional() private readonly entitlements?: EntitlementService,
   ) {}
 
-  async push(actor: Actor, operations: unknown[], now: () => Date = () => new Date()): Promise<SyncPushResult[]> {
+  /**
+   * `deviceTime` (Phase 9 §3.2): the phone's clock when it sent the batch; skew = deviceTime − server receipt, used by
+   * entity handlers to correct the client times of late offline operations.
+   */
+  async push(
+    actor: Actor,
+    operations: unknown[],
+    now: () => Date = () => new Date(),
+    opts: { deviceTime?: string | null } = {},
+  ): Promise<SyncPushResult[]> {
     // Entitlements are read once per push (cached by entitlement_version); null = not wired (unit tests).
     const policy = await this.policy(actor.tenantId);
+    const received = now();
+    const skewMs = opts.deviceTime ? Date.parse(opts.deviceTime) - received.getTime() : null;
     const results: SyncPushResult[] = [];
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now(), policy));
+      results.push(await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null));
     }
     return results;
   }
@@ -183,7 +184,13 @@ export class SyncPushService {
     return null;
   }
 
-  async pushOne(actor: Actor, raw: unknown, now: Date, policy: PushPolicy | null = null): Promise<SyncPushResult> {
+  async pushOne(
+    actor: Actor,
+    raw: unknown,
+    now: Date,
+    policy: PushPolicy | null = null,
+    skewMs: number | null = null,
+  ): Promise<SyncPushResult> {
     const rawId = (raw as { operationId?: unknown }).operationId;
     const operationId = typeof rawId === 'string' ? rawId : '';
     const parsed = SyncOperation.safeParse(raw);
@@ -205,6 +212,7 @@ export class SyncPushService {
         // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
         //    earlier is a duplicate even if its module has been switched off since (review L12).
         const seen = await store.findProcessed(op.operationId);
+        if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
         if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
         // 2. Subscription / module (nothing written, nothing recorded).
         const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
@@ -213,9 +221,12 @@ export class SyncPushService {
         //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
         await store.lockOperation(op.operationId);
         const prior = await store.findProcessed(op.operationId);
+        if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
         if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
+        // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
+        await store.savepoint?.();
         try {
-          const row = await this.apply(store, actor, op, now);
+          const row = await this.apply(store, actor, op, now, skewMs);
           await store.insertProcessed({
             operationId: op.operationId,
             entity: op.entity,
@@ -234,7 +245,11 @@ export class SyncPushService {
             serverRecord: toClientRecord(row),
           };
         } catch (e) {
-          if (e instanceof OpOutcome) return { operationId: op.operationId, ...e.result };
+          if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
+            await store.rollbackToSavepoint?.();
+            const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
+            return { operationId: op.operationId, ...r };
+          }
           throw e;
         }
       });
@@ -245,6 +260,7 @@ export class SyncPushService {
         try {
           const dup = await this.uow.run(actor.tenantId, actor.userId, async (store) => {
             const prior = await store.findProcessed(op.operationId);
+            if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
             return prior
               ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion)
               : null;
@@ -275,8 +291,10 @@ export class SyncPushService {
     entityId: string,
     serverVersion: number | null,
   ): Promise<SyncPushResult> {
-    const current =
-      entity === 'customer'
+    const h = store.handler?.(entity);
+    const current = h
+      ? await h.get(entityId)
+      : entity === 'customer'
         ? await store.getCustomer(entityId)
         : entity === 'visit'
           ? await store.getVisit(entityId)
@@ -346,14 +364,31 @@ export class SyncPushService {
     }
   }
 
-  private async apply(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<Row> {
+  private async apply(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null,
+  ): Promise<Row> {
+    // Phase 9: entities owned by a module handler (attendance rules, corrections, leave, tasks, claims)
+    const h = store.handler?.(op.entity);
+    if (h)
+      return h.apply({
+        op,
+        now,
+        skewMs,
+        actor: { tenantId: actor.tenantId, userId: actor.userId, permissions: actor.authz?.permissions ?? null },
+      });
     switch (op.entity) {
       case 'customer':
         return this.applyCustomer(store, actor, op);
       case 'visit':
-        return this.applyVisit(store, actor, op, now);
+        return this.applyVisit(store, actor, op, now, skewMs);
       case 'attendance':
         return this.applyAttendance(store, actor, op, now);
+      default:
+        throw reject('FORBIDDEN', `${op.entity} is not supported here`);
     }
   }
 
@@ -459,8 +494,27 @@ export class SyncPushService {
   }
 
   // ───────────────────────── visit ─────────────────────────
-  private async applyVisit(store: SyncStore, actor: Actor, op: SyncOperation, now: Date): Promise<VisitRow> {
+  private async applyVisit(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null = null,
+  ): Promise<VisitRow> {
     const owner = (r: VisitRow) => r.userId === actor.userId;
+    // Phase 9 (§6.2): visit execution rules of the visits module, bound to this transaction
+    const bound = store.visitRules?.() ?? null;
+    const hc = bound
+      ? {
+          tx: bound.tx,
+          tenantId: bound.tenantId,
+          actor: { userId: actor.userId, permissions: actor.authz?.permissions ?? null },
+          op,
+          now,
+          skewMs,
+        }
+      : null;
+    const raw = op.payload ?? {};
     const wf = await store.loadWorkflow('visit');
     if (!wf)
       throw new OpOutcome({
@@ -510,8 +564,9 @@ export class SyncPushService {
         wf.version,
         actor.userId,
       );
-      await this.record(store, op, 'visit.created', null, row);
-      return row;
+      const created = bound && hc ? await bound.rules.created(hc, row, raw, initial.code !== firstOpen.code) : row;
+      await this.record(store, op, 'visit.created', null, created);
+      return created;
     }
     if (op.op === 'UPDATE') {
       const p = this.payload(VisitUpdatePayload, op.payload);
@@ -530,6 +585,11 @@ export class SyncPushService {
     if (op.op === 'ACTION') {
       if (!op.action) throw reject('VALIDATION_FAILED', 'action is required for ACTION');
       const p = this.payload(VisitActionPayload, op.payload);
+      // Phase 9: technical actions (join / leave_joint) change no workflow state
+      if (bound && hc) {
+        const tech = await bound.rules.technical(hc);
+        if (tech) return tech;
+      }
       const before = this.checkExisting(await store.getVisit(op.entityId), op, owner);
       const t = wf.definition.transitions.find((x) => x.from === before.status && x.action === op.action);
       if (!t || (p.status !== undefined && p.status !== t.to)) {
@@ -601,9 +661,19 @@ export class SyncPushService {
         Object.assign(patch, { checkOutAt: now.toISOString(), checkOutLat: lat, checkOutLng: lng });
       }
       if (category === 'DONE') patch.completedAt = now.toISOString();
-      const after =
+      const ref = {
+        from: t.from,
+        to: t.to,
+        action: t.action,
+        evidence: t.evidence,
+        // P9-B4: state hooks + transition side effects of the visit workflow (run by the visit rules)
+        effects: orderedEffects(wf.definition, before.status, t.to, t, true),
+      };
+      if (bound && hc) Object.assign(patch, await bound.rules.beforeTransition(hc, before, ref, category, raw));
+      let after =
         (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
         (await this.lostRace(() => store.getVisit(op.entityId)));
+      if (bound && hc) after = await bound.rules.afterTransition(hc, before, after, ref, category, raw);
       await store.visitTransitioned?.(before, after, category);
       await this.record(store, op, `visit.${op.action}`, before, after);
       return after;
@@ -617,7 +687,7 @@ export class SyncPushService {
     const settings = await store.getSettings();
     const offlineMs = now.getTime() - Date.parse(op.clientTime);
     if (!settings.policies.allowOfflineAttendance && offlineMs > this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000) {
-      throw blocked('Offline attendance is not allowed by your organization policy');
+      throw blocked('Offline attendance is not allowed by your organization policy', { reason: 'OFFLINE_NOT_ALLOWED' });
     }
     if (op.op === 'CREATE') {
       const p = this.payload(AttendanceCreatePayload, op.payload);
@@ -687,3 +757,11 @@ function categoryOf(def: WorkflowDefinition, code: string) {
 function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
+
+/** SEC9-L7: an operation id someone else already used — rejected, nothing of their record revealed. */
+const foreign = (p: { userId?: string }, userId: string) => !!p.userId && p.userId !== userId;
+const foreignDuplicate = (operationId: string): SyncPushResult => ({
+  operationId,
+  status: 'REJECTED',
+  error: { code: 'DUPLICATE', message: 'Record already exists' },
+});

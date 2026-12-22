@@ -100,7 +100,14 @@ describeDb('Phase 8 module 4 — missed / pending exceptions, actions, carry-for
     await h.owner.approvalRule.updateMany({ where: { tenantId: A.tenantId }, data: { status: 'INACTIVE' } });
     await h.owner.tenant.update({
       where: { id: A.tenantId },
-      data: { policyDefaults: { beat: { approvalRequired: false }, planning: { carryForwardEscalateAfter: 2 } } },
+      data: {
+        policyDefaults: {
+          beat: { approvalRequired: false },
+          planning: { carryForwardEscalateAfter: 2 },
+          // harness defaults of the Phase 9 visit rules (kept when the policy document is replaced)
+          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+        },
+      },
     });
     // the seed's own visits of today are not part of a plan
     await h.owner.visit.updateMany({ where: { tenantId: A.tenantId }, data: { status: 'CANCELLED' } });

@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { fileIdsInValues } from '../files/content.js';
+import { FilesService } from '../files/files.service.js';
+import { Injectable, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -67,6 +69,7 @@ export class FormsService {
     private readonly scope: ScopeService,
     private readonly records: EntityRecordsService,
     private readonly entitlements: EntitlementService,
+    @Optional() private readonly files?: FilesService,
   ) {}
 
   // ───────────────────────────── studio ─────────────────────────────
@@ -480,6 +483,10 @@ export class FormsService {
         lookups: this.records.lookupsFor(auth, authz),
         readOnly: { changes: input.values },
       });
+      // Phase 9 (§1): photo / file / signature values that are file ids must be this organization's files owned by
+      // the submitter (unknown ids become PENDING_UPLOAD references); attached to the submission once it exists.
+      const fileIds = this.files ? fileIdsInValues(asSchema(v.schema).fields, data) : [];
+      if (fileIds.length) await this.files!.reference(tx, auth.tenantId, auth.userId, fileIds, 'FORM_FILE', null);
       // A concurrent delivery of the same operationId may win the race: its unique violation is rethrown as is, and
       // submit() (or the transition) retries once and answers from the stored submission (replay).
       const s = await tx.formSubmission.create({
@@ -496,6 +503,7 @@ export class FormsService {
           clientTime: input.clientTime ? new Date(input.clientTime) : null,
         },
       });
+      if (fileIds.length) await this.files!.attach(tx, fileIds, { type: 'form_submission', id: s.id });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,

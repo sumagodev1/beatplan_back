@@ -10,6 +10,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { CORE_WORKFLOWS, coreWorkflowIssues, liveStatesOf } from './core-workflows.js';
 import { parseWorkflow, type WorkflowIssue, workflowDiff, workflowIssues, type WorkflowSpec } from './workflow-spec.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -22,13 +23,13 @@ const conflict = (current: number) =>
 
 export const WORKFLOW_LIMIT_KEY = 'max_workflows';
 /**
- * The mobile visit workflow runs in the sync push (Phase 7): transition permissions, guards, gps / comment evidence and
- * reasonRequired apply there. Side effects, approvals, rejectTo, state hooks and photo / signature / form evidence
- * need the field-execution work of Phase 9 and are refused on it with NOT_SUPPORTED_FOR_VISIT.
+ * The mobile visit workflow runs in the sync push: transition permissions, guards, gps / comment / photo / signature /
+ * form evidence, reasonRequired, onEnter / onExit and transition side effects (notify, createTask, startSla) apply there
+ * (Phase 9 audit P9-B4). Approvals on a visit transition (approvalRule / rejectTo) are not run by the push engine
+ * (the unplanned-visit approval is the visit's only approval) and stay refused with NOT_SUPPORTED_FOR_VISIT.
  */
 export const VISIT_WORKFLOW_KEY = 'visit';
-const ENGINE_ONLY_FIELDS = ['sideEffects', 'approvalRule', 'rejectTo'] as const;
-const VISIT_EVIDENCE_LATER = ['photo', 'signature', 'form'] as const;
+const ENGINE_ONLY_FIELDS = ['approvalRule', 'rejectTo'] as const;
 const lock = (tenantId: string, key: string) => `workflow:${tenantId}:${key}`;
 
 /** Extra publish-time reference checks registered by the approval engine (approval rule keys). */
@@ -141,10 +142,6 @@ export class WorkflowStudioService {
     for (const [i, st] of spec.states.entries()) {
       for (const on of ['onEnter', 'onExit'] as const) {
         if (st[on] === undefined) continue;
-        if (key === VISIT_WORKFLOW_KEY) {
-          issues.push({ path: `states.${i}.${on}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 9 } });
-          continue;
-        }
         for (const [j, e] of (st[on] ?? []).entries())
           if (e.type === 'webhook')
             issues.push({ path: `states.${i}.${on}.${j}`, code: 'WEBHOOK_NOT_AVAILABLE', params: { untilPhase: 12 } });
@@ -153,16 +150,7 @@ export class WorkflowStudioService {
     for (const [i, t] of spec.transitions.entries()) {
       if (key === VISIT_WORKFLOW_KEY) {
         for (const f of ENGINE_ONLY_FIELDS) {
-          if (t[f] !== undefined)
-            issues.push({ path: `transitions.${i}.${f}`, code: 'NOT_SUPPORTED_FOR_VISIT', params: { untilPhase: 9 } });
-        }
-        for (const f of VISIT_EVIDENCE_LATER) {
-          if (t.evidence?.[f])
-            issues.push({
-              path: `transitions.${i}.evidence.${f}`,
-              code: 'NOT_SUPPORTED_FOR_VISIT',
-              params: { untilPhase: 9 },
-            });
+          if (t[f] !== undefined) issues.push({ path: `transitions.${i}.${f}`, code: 'NOT_SUPPORTED_FOR_VISIT' });
         }
       }
       for (const [j, e] of (t.sideEffects ?? []).entries()) {
@@ -183,6 +171,18 @@ export class WorkflowStudioService {
       }
     }
     for (const c of this.extraChecks) issues.push(...(await c(tx, spec)));
+    if (CORE_WORKFLOWS[key]) {
+      // review M12 / M13: core workflows stay within the code's vocabulary; live states cannot be dropped
+      const current = (await this.state(tx, key)).current;
+      issues.push(
+        ...coreWorkflowIssues(
+          key,
+          spec,
+          current ? parseWorkflow(current.definition) : null,
+          await liveStatesOf(tx, key),
+        ),
+      );
+    }
     if (issues.length) {
       throw new AppError(
         'VALIDATION_FAILED',

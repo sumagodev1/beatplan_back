@@ -1,0 +1,99 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Req, Res } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
+import { Idempotent, Public } from '../common/decorators/route-flags.js';
+import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
+import { FileCompleteRequest, FilePresignUploadRequest } from '../contracts/files.js';
+import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { AuthenticatedOnly } from '../rbac/decorators.js';
+import { FilesService } from './files.service.js';
+
+/**
+ * PHASE9_CONTRACT §1 / §11.1 — files (WEB + MOBILE). No permission of their own: access follows the parent record
+ * (owner, or the parent visible with its view permission + scope).
+ */
+@ApiTags('files')
+@ApiBearerAuth()
+@Controller('files')
+@AuthenticatedOnly()
+export class FilesController {
+  constructor(private readonly files: FilesService) {}
+
+  @Get('purposes')
+  @ApiOperation({ summary: 'Upload purposes (allowed types, size limit, parent record types)' })
+  @ApiEnvelope('FilePurposeView')
+  purposes() {
+    return this.files.listPurposes();
+  }
+
+  @Post('presign-upload')
+  @HttpCode(200)
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, ' +
+      'sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS',
+  })
+  @ApiZodBody('FilePresignUploadRequest')
+  @ApiEnvelope('FileUploadTicket')
+  presign(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.files.presignUpload(auth, parseOrThrow(FilePresignUploadRequest, body));
+  }
+
+  @Post(':id/complete')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | ' +
+      'REJECTED. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED',
+  })
+  @ApiZodBody('FileCompleteRequest')
+  @ApiEnvelope('FileMeta')
+  complete(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.files.complete(auth, uuidParam(id), parseOrThrow(FileCompleteRequest, body).sha256);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'File metadata (owner, or parent record visible)' })
+  @ApiEnvelope('FileMeta')
+  get(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.files.get(auth, uuidParam(id));
+  }
+
+  @Post(':id/presign-download')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Download link valid 5 minutes (READY files; sensitive purposes are audited)' })
+  @ApiEnvelope('FileDownloadTicket')
+  download(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.files.presignDownload(auth, uuidParam(id));
+  }
+}
+
+/** Local-disk driver only: the signed link targets (no auth header — the HMAC token is the authorization). */
+@ApiTags('files')
+@Controller('files/blob')
+@Public()
+export class FileBlobController {
+  constructor(private readonly files: FilesService) {}
+
+  @Put(':token')
+  @ApiOperation({ summary: 'Upload target of a local presigned link (raw body, streamed; limit = the token purpose)' })
+  async put(@Param('token') token: string, @Req() req: Request, @Res() res: Response) {
+    const declared = Number(req.headers['content-length'] ?? NaN);
+    // SEC9-M3: token + pending row are checked before a byte of the body is read; the body streams to disk
+    await this.files.blobPut(token, req, Number.isFinite(declared) ? declared : null);
+    res.status(200).end();
+  }
+
+  @Get(':token')
+  @ApiOperation({ summary: 'Download target of a local presigned link' })
+  async get(@Param('token') token: string, @Res() res: Response) {
+    const f = await this.files.blobGet(token);
+    res.setHeader('Content-Type', f.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (f.fileName)
+      res.setHeader('Content-Disposition', `attachment; filename="${f.fileName.replace(/["\\\r\n]/g, '_')}"`);
+    res.status(200).send(f.body);
+  }
+}

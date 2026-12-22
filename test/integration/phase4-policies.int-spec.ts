@@ -1,3 +1,4 @@
+import { POLICY_FIELDS } from '../../prisma/seed-policy.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -43,7 +44,22 @@ describeDb('Phase 4 — policy engine: Organization → Role → Employee (§6)'
     expect(o.fields.map((f) => f.path)).toEqual(
       expect.arrayContaining(['attendance.offlineAllowed', 'visit.radiusM', 'device.maxDevicesPerUser', 'gps.mode']),
     );
-    expect(o.fields).toHaveLength(61); // + planning.commitmentOverTarget; + 5 planning.* operational windows (P8-S4); + 9 planning.* (Phase 8); 37 + tracking days / hours / accuracy + override-layer switches + customer.duplicateNameThreshold (2026-12-16) + customer.weakAccuracyM / maxContacts (2026-12-17)
+    // §11.13: announced-but-not-built flags are marked on the wire (not by their label)
+    expect(
+      (o.fields as unknown as { path: string; future: boolean }[])
+        .filter((f) => f.future)
+        .map((f) => f.path)
+        .sort(),
+    ).toEqual([
+      'attendance.faceMatch',
+      'notification.digest',
+      'tasks.autoEscalate',
+      'tasks.recurring',
+      'tasks.subTasks',
+      'tracking.routePlayback',
+      'visit.customerOtp',
+    ]);
+    expect(o.fields).toHaveLength(POLICY_FIELDS.length); // 61 before Phase 9 (each Phase 9 module adds its fields); + planning.commitmentOverTarget; + 5 planning.* operational windows (P8-S4); + 9 planning.* (Phase 8); 37 + tracking days / hours / accuracy + override-layer switches + customer.duplicateNameThreshold (2026-12-16) + customer.weakAccuracyM / maxContacts (2026-12-17)
     expect(o.policy.attendance).toEqual({ offlineAllowed: false });
     expect(o.sources['attendance.offlineAllowed']).toBe('ORG');
     expect(o.sources['gps.mode']).toBe('DEFAULT');
@@ -132,7 +148,11 @@ describeDb('Phase 4 — policy engine: Organization → Role → Employee (§6)'
       .set(s.headers)
       .send({ operations: [late] })
       .expect(200);
-    expect(r.body.data.results[0]).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN' } });
+    // §11.13 (simulator re-test): a permanent refusal — REJECTED + details.permanent, the phone stops retrying
+    expect(r.body.data.results[0]).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'FORBIDDEN', details: { reason: 'OFFLINE_NOT_ALLOWED', permanent: true } },
+    });
   });
 
   it('authorization and isolation: manager (no org.profile.view) → 403; other tenant ids → 404; out-of-scope user → 404', async () => {

@@ -75,6 +75,32 @@ export const VisitRecord = z
     checkOutAt: z.string().nullable().optional(),
     checkOutLat: z.number().nullable().optional(),
     checkOutLng: z.number().nullable().optional(),
+    // Phase 9 visit execution (PHASE9_CONTRACT §6.3) — optional so older builds keep parsing
+    purposeCode: z.string().nullable().optional(),
+    /** PLANNED | UNPLANNED */
+    source: z.string().optional(),
+    planItemId: z.uuid().nullable().optional(),
+    /** INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX */
+    radiusResult: z.string().nullable().optional(),
+    checkInDistanceM: z.number().nullable().optional(),
+    checkInAccuracyM: z.number().nullable().optional(),
+    durationMin: z.number().int().nullable().optional(),
+    productive: z.boolean().optional(),
+    outcomes: z
+      .array(z.object({ code: z.string(), value: z.number().nullable(), note: z.string().nullable() }))
+      .optional(),
+    formSubmissionId: z.uuid().nullable().optional(),
+    photoFileIds: z.array(z.uuid()).optional(),
+    signatureFileId: z.uuid().nullable().optional(),
+    documentFileIds: z.array(z.uuid()).optional(),
+    participants: z
+      .array(z.object({ userId: z.uuid(), name: z.string().nullable(), role: z.enum(['PRIMARY', 'JOINT']) }))
+      .optional(),
+    /** OUT_OF_RADIUS, MOCK_LOCATION, LOW_ACCURACY, SHORT_DURATION, OFFLINE, CLOCK_SKEW, EVIDENCE_PENDING_UPLOAD, … */
+    flags: z.array(z.string()).optional(),
+    customData: z.record(z.string(), z.unknown()).optional(),
+    /** my role on this visit: OWNER, or JOINT (read-only on the phone) */
+    role: z.enum(['OWNER', 'JOINT']).optional(),
     version: z.number().int(),
   })
   .meta({ id: 'VisitRecord' });
@@ -91,6 +117,33 @@ export const AttendanceRecord = z
     checkOutLat: z.number().nullable(),
     checkOutLng: z.number().nullable(),
     version: z.number().int(),
+    // ── Phase 9 (PHASE9_CONTRACT §3.3 / §11.3), all optional on the wire; computed by the server ──
+    statusCode: z.string().nullable().optional(),
+    statusCodes: z.array(z.string()).optional(),
+    statusLabels: z.record(z.string(), z.string()).nullable().optional(),
+    workTypeCode: z.string().nullable().optional(),
+    shiftCode: z.string().nullable().optional(),
+    expectedStart: z.string().nullable().optional(),
+    expectedEnd: z.string().nullable().optional(),
+    lateMinutes: z.number().int().nullable().optional(),
+    earlyExitMinutes: z.number().int().nullable().optional(),
+    workedMinutes: z.number().int().nullable().optional(),
+    breakMinutes: z.number().int().optional(),
+    onBreakSince: z.string().nullable().optional(),
+    checkInAccuracyM: z.number().nullable().optional(),
+    checkOutAccuracyM: z.number().nullable().optional(),
+    /** `{ result: INSIDE | OUTSIDE | NO_ANCHOR | NO_FIX | SKIPPED, anchor, geofenceId, customerId, distanceM, radiusM }` */
+    checkInGeofence: z.record(z.string(), z.unknown()).nullable().optional(),
+    checkOutGeofence: z.record(z.string(), z.unknown()).nullable().optional(),
+    selfieFileId: z.uuid().nullable().optional(),
+    /** OUTSIDE_GEOFENCE, MOCK_LOCATION, LOW_ACCURACY, CLOCK_SKEW, OFFLINE, AUTO_CHECKOUT, SELFIE_MISSING, EVIDENCE_PENDING_UPLOAD, CORRECTED */
+    flags: z.array(z.string()).optional(),
+    autoCheckedOut: z.boolean().optional(),
+    clientCheckInAt: z.string().nullable().optional(),
+    clientCheckOutAt: z.string().nullable().optional(),
+    /** SYNC | LEAVE | CALENDAR | JOB | CORRECTION */
+    source: z.string().optional(),
+    leaveTypeCode: z.string().nullable().optional(),
   })
   .meta({ id: 'AttendanceRecord' });
 export type AttendanceRecord = z.infer<typeof AttendanceRecord>;
@@ -189,7 +242,22 @@ export const VisitCreatePayload = z.object({
   status: z.string().max(64).optional(),
   sequence: z.number().int().min(0).max(10_000).optional(),
   notes: z.string().max(2000).nullish(),
+  /** Phase 9: master visit_purpose */
+  purposeCode: z.string().max(64).nullish(),
+  /** Phase 9: custom fields of target `visit` */
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
+/** Phase 9 follow-up asked at completion (§6.2). */
+export const VisitFollowUp = z
+  .object({
+    kind: z.enum(['VISIT', 'TASK']),
+    date: IsoDate,
+    note: z.string().max(1000).nullish(),
+    purposeCode: z.string().max(64).nullish(),
+    taskCategoryCode: z.string().max(64).nullish(),
+  })
+  .strict()
+  .meta({ id: 'VisitFollowUp' });
 /** Status cannot change through UPDATE — only through ACTION (workflow transition). */
 export const VisitUpdatePayload = z.object({
   notes: z.string().max(2000).nullish(),
@@ -213,15 +281,53 @@ export const VisitActionPayload = z.object({
   lng: Lng.nullish(),
   /** Phase 7: comment of the transition (evidence.comment / reasonRequired; notes also count) */
   comment: z.string().max(2000).nullish(),
+  // Phase 9 (§6.3)
+  accuracyM: z.number().min(0).max(100_000).nullish(),
+  isMock: z.boolean().nullish(),
+  outcomes: z
+    .array(
+      z
+        .object({ code: MasterCode, value: z.number().min(0).max(1e12).nullish(), note: z.string().max(500).nullish() })
+        .strict(),
+    )
+    .max(20)
+    .optional(),
+  form: z
+    .object({
+      formKey: z.string().min(1).max(64),
+      formVersion: z.number().int().min(1),
+      values: z.record(z.string(), z.unknown()),
+    })
+    .strict()
+    .optional(),
+  photoFileIds: z.array(z.uuid()).max(10).optional(),
+  signatureFileId: z.uuid().nullish(),
+  documentFileIds: z.array(z.uuid()).max(5).optional(),
+  followUp: VisitFollowUp.optional(),
+  customData: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** Phase 9 evidence of a phone position (all optional; older builds keep working). */
+const PositionEvidence = {
+  accuracyM: z.number().min(0).max(100_000).nullish(),
+  /** expo-location `mocked` */
+  isMock: z.boolean().nullish(),
+};
 export const AttendanceCreatePayload = z.object({
   date: IsoDate,
   checkInLat: Lat.nullish(),
   checkInLng: Lng.nullish(),
+  ...PositionEvidence,
+  workTypeCode: z.string().max(64).nullish(),
+  selfieFileId: z.uuid().nullish(),
+  note: z.string().max(1000).nullish(),
 });
 export const AttendanceUpdatePayload = z.object({
   checkOut: z.boolean().optional(),
   checkOutLat: Lat.nullish(),
   checkOutLng: Lng.nullish(),
+  ...PositionEvidence,
+  note: z.string().max(1000).nullish(),
 });
+/** ACTION break_start / break_end (policy attendance.trackBreaks) */
+export const AttendanceActionPayload = z.object({ lat: Lat.nullish(), lng: Lng.nullish(), ...PositionEvidence });

@@ -1,6 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
 import type { BootstrapResponse } from '../contracts/bootstrap.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -18,6 +21,10 @@ import { legacyView } from '../policy/policy-engine.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { todayIn } from '../common/dates.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { GATE } from '../rbac/permission-keys.js';
+import { TrackingService } from '../tracking/tracking.service.js';
+import { trackPolicyOf, policyHash } from '../tracking/tracking-policy.js';
 
 @Injectable()
 export class BootstrapService {
@@ -31,6 +38,9 @@ export class BootstrapService {
     private readonly disclosure: DisclosureService,
     private readonly hierarchy: HierarchyService,
     private readonly orgSetup: OrgSetupService,
+    private readonly tracking: TrackingService,
+    private readonly gates: GatesService,
+    @Optional() private readonly team?: TeamLiveService,
   ) {}
 
   async get(auth: AuthContext): Promise<BootstrapResponse> {
@@ -52,6 +62,8 @@ export class BootstrapService {
       const fields = await this.policy.fields();
       const visit = await loadPublishedWorkflow(tx, 'visit');
       if (!visit) throw new AppError('INTERNAL_ERROR', 'Visit workflow is not configured');
+      const task = modules.includes('tasks') ? await loadPublishedWorkflow(tx, 'task') : null;
+      const claim = modules.includes('expenses') ? await loadPublishedWorkflow(tx, 'expense_claim') : null;
       return {
         user: { id: user.id, name: user.name, mobile: user.mobile, employeeCode: user.employeeCode },
         tenant: {
@@ -79,12 +91,46 @@ export class BootstrapService {
         policy: effective as BootstrapResponse['policy'],
         // Flat Phase 1–3 keys derived from policy_fields.legacy_key (one mapping, review M11).
         policies: legacyView(fields, effective) as BootstrapResponse['policies'],
-        workflows: { visit: visit.definition },
+        // Phase 9: task + expense-claim workflows for offline status labels / actions (module on and published only)
+        workflows: {
+          visit: visit.definition,
+          ...(task ? { task: task.definition } : {}),
+          ...(claim ? { expense_claim: claim.definition } : {}),
+        },
+        visitRules: await this.visitRules(tx, effective),
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
         ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
+        ...(this.team ? { team: await this.team.teamOf(tx, user.id) } : {}),
+        tracking:
+          modules.includes('gps_tracking') &&
+          (await this.gates.anyOf(GATE.tracking)).some((k) => authz.permissions.has(k))
+            ? await this.tracking.configIn(tx, tenant.id, user.id)
+            : null,
       };
     });
+  }
+
+  /** Simulator H3: Complete requirements (policy + active visit purposes), same rules as visit execution. */
+  private async visitRules(
+    tx: Tx,
+    effective: Record<string, unknown>,
+  ): Promise<NonNullable<BootstrapResponse['visitRules']>> {
+    const pol = visitPolicyOf(effective);
+    const rows = await tx.$queryRaw<{ code: string; metadata: unknown }[]>`
+      SELECT mv.code, mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'visit_purpose' AND mv.active ORDER BY mv.sort_order, mv.code`;
+    return {
+      minDurationMin: pol.minDurationMin,
+      shortDurationAction: pol.shortDurationAction,
+      photoRequired: pol.photoRequired,
+      signatureRequired: pol.signatureRequired,
+      evidenceMissingAction: pol.evidenceMissingAction,
+      purposes: rows.map((r) => ({
+        code: r.code,
+        ...purposeRuleOf(r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {}),
+      })),
+    };
   }
 }
 
@@ -95,6 +141,7 @@ export class LocationDisclosureService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly disclosure: DisclosureService,
+    private readonly policy: PolicyService,
   ) {}
 
   async accept(auth: AuthContext, textVersion: string) {
@@ -111,6 +158,18 @@ export class LocationDisclosureService {
         return { acceptedAt: user.locationDisclosureAcceptedAt.toISOString(), textVersion };
       }
       const acceptedAt = new Date();
+      // Phase 9 §5.1: the alias writes the same consent log as POST /mobile/tracking/consent (current policy hash)
+      const { effective } = await this.policy.effectiveFor(tx, auth.tenantId, user.id);
+      await tx.locationDisclosureAcceptance.create({
+        data: {
+          tenantId: auth.tenantId,
+          userId: user.id,
+          disclosureVersion: textVersion,
+          policyHash: policyHash(trackPolicyOf(effective as Record<string, unknown>)),
+          acceptedAt,
+          deviceId: auth.devicePk ?? null,
+        },
+      });
       // The user row version is part of the authorization cache key: field actions are allowed from the next request.
       await tx.user.update({
         where: { id: user.id },

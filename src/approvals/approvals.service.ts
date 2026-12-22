@@ -2,7 +2,7 @@ import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { WorkflowDefinition } from '../contracts/bootstrap.js';
-import type { AuthContext } from '../common/decorators/auth-context.js';
+import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -82,7 +82,19 @@ type Totals = {
  * People who may not decide a request when the rule forbids self-approval: the requester and, for core planning
  * objects (plans, plan changes, targets, carry-forward), the person the record is about (SEC8-M1).
  */
-const CORE_SELF_KEYS = new Set(['plan', 'plan_change', 'target', 'carry_forward']);
+const CORE_SELF_KEYS = new Set([
+  'plan',
+  'plan_change',
+  'target',
+  'carry_forward',
+  // Phase 9 (§9): every core object — the person the record is about never decides it
+  'attendance_correction',
+  'leave_request',
+  'expense_claim',
+  'task',
+  'visit',
+  'customer_verification',
+]);
 const selfIds = (r: ApprovalRequest, def: { selfApproval?: string }): string[] =>
   def.selfApproval === 'FORBIDDEN'
     ? [r.requesterUserId, ...(CORE_SELF_KEYS.has(r.entityKey) && r.ownerUserId ? [r.ownerUserId] : [])]
@@ -127,6 +139,16 @@ export type CoreApprovalHandler = {
     actorUserId: string | null,
     comment: string | null,
   ): Promise<void>;
+  /**
+   * Phase 9 (§8): per-item adjustments sent with an APPROVE (expense claims). Runs before the decision is logged; throw
+   * an AppError to refuse. Returns what is stored with the approval action.
+   */
+  adjust?(
+    tx: Tx,
+    req: ApprovalRequest,
+    adjustments: { itemId: string; approvedAmount: number; comment?: string | null }[],
+    actorUserId: string,
+  ): Promise<Record<string, unknown>>;
   /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
   display?: {
     /** terminology keys (labels = the organization's terminology, else the platform default) */
@@ -134,6 +156,25 @@ export type CoreApprovalHandler = {
     actionTerms: Record<string, string>;
     stateTerms: Record<string, string>;
   };
+};
+
+/**
+ * A core record (task, claim, leave, correction, plan, …) handed to the approval engine (review L9): the fields the
+ * engine reads, with the record's own data for rule conditions.
+ */
+export type CoreApprovalRecord = {
+  id: string;
+  version: number;
+  title: string;
+  stateKey: string;
+  data: Record<string, unknown>;
+  ownerUserId: string | null;
+  nodeId: string | null;
+  entityVersion?: number;
+};
+export type CoreApprovalContext = Omit<ApprovalContext, 'auth' | 'record'> & {
+  auth: Pick<AuthContext, 'tenantId' | 'userId'>;
+  record: CoreApprovalRecord;
 };
 
 @Injectable()
@@ -173,8 +214,10 @@ export class ApprovalsService implements OnModuleInit {
    * otherwise (the caller applies its own fallback: manual approval by a permission holder). Refuses with 409
    * NO_APPROVER like entity records.
    */
-  requestCore(tx: Tx, ctx: ApprovalContext): Promise<{ requestId: string } | null> {
-    return this.createRequest(tx, ctx);
+  requestCore(tx: Tx, ctx: CoreApprovalContext): Promise<{ requestId: string } | null> {
+    // the engine reads only these fields of a record (review L9: one typed seam instead of casts in every module)
+    const record = { ...ctx.record, deletedAt: null } as unknown as ApprovalContext['record'];
+    return this.createRequest(tx, { ...ctx, auth: systemActor(ctx.auth.tenantId, ctx.auth.userId), record });
   }
 
   /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */
@@ -526,7 +569,12 @@ export class ApprovalsService implements OnModuleInit {
       where: { id: { in: rows.map((r) => r.id) } },
       data: { status, decidedAt: now },
     });
-    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, input.operationId, {}, onBehalf);
+    const handler = this.core.get(req.entityKey);
+    const adjusted =
+      input.action === 'APPROVE' && input.itemAdjustments?.length && handler?.adjust
+        ? await handler.adjust(tx, req, input.itemAdjustments, auth.userId)
+        : {};
+    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, input.operationId, adjusted, onBehalf);
     if (input.action !== 'APPROVE') {
       await tx.approvalStep.update({ where: { id: step.id }, data: { status, decidedAt: now } });
       return this.result(await this.finish(tx, req, status, auth.userId, input.comment ?? null), input.action);
@@ -741,7 +789,8 @@ export class ApprovalsService implements OnModuleInit {
       return parsed?.success ? parsed.data : null;
     };
     // core objects without an entity / workflow of their own name their parts by terminology keys (P8-S5)
-    const termKeys = new Set<string>();
+    // every request's entity key too: the fallback name of a record type without entity / workflow labels (a visit)
+    const termKeys = new Set<string>(entityKeys);
     for (const r of reqs) {
       const d = this.core.get(r.entityKey)?.display;
       if (!d) continue;
@@ -789,11 +838,14 @@ export class ApprovalsService implements OnModuleInit {
         null;
       out.set(r.id, {
         // core objects with a workflow of the same key (plan): the workflow's labels name the object
-        entityLabels:
-          entityOf.get(r.entityKey) ??
-          (r.workflowKey === r.entityKey
-            ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
-            : {}),
+        entityLabels: (() => {
+          const own =
+            entityOf.get(r.entityKey) ??
+            (r.workflowKey === r.entityKey
+              ? lab(wfs.find((w) => w.key === r.workflowKey && w.version === r.workflowVersion)?.labels)
+              : {});
+          return Object.keys(own).length ? own : term(r.entityKey);
+        })(),
         actionLabels: lab(tr?.labels),
         fromStateLabels: state(r.fromState),
         toStateLabels: state(r.toState),
@@ -812,7 +864,31 @@ export class ApprovalsService implements OnModuleInit {
     labels: ReqLabels = EMPTY_LABELS,
   ) {
     const ref = (id: string | null | undefined) => (id ? { id, name: names.get(id) ?? '' } : null);
+    const snap = (r.recordSnapshot ?? {}) as { data?: Record<string, unknown> };
+    const d = snap.data ?? {};
+    const str = (...k: string[]) => k.map((x) => d[x]).find((v): v is string => typeof v === 'string' && !!v) ?? null;
+    const start = str('periodStart', 'periodFrom', 'fromDate', 'date', 'fromDay');
+    const end = str('periodEnd', 'periodTo', 'toDate', 'date', 'toDay') ?? start;
+    const value = typeof d.totalAmount === 'number' ? d.totalAmount : null;
     return {
+      period: start
+        ? { start, end: end!, label: str('periodLabel') ?? (start === end ? start : `${start} – ${end}`) }
+        : null,
+      amount: value !== null && typeof d.currency === 'string' ? { value, currency: d.currency } : null,
+      subject: ref(r.ownerUserId ?? r.requesterUserId),
+      facts: {
+        leaveTypeCode: r.entityKey === 'leave_request' ? str('typeCode') : null,
+        from: str('fromDate', 'periodFrom', 'periodStart'),
+        to: str('toDate', 'periodTo', 'periodEnd'),
+        date: str('date'),
+        days: typeof d.days === 'number' ? d.days : null,
+        kindCode: r.entityKey === 'attendance_correction' ? str('kind') : null,
+        reasonCode: str('reasonCode'),
+        categoryCode: str('categoryCode'),
+        purposeCode: str('purposeCode'),
+        dueAt: str('dueAt'),
+        number: str('number'),
+      },
       id: r.id,
       title: r.title,
       entityKey: r.entityKey,
@@ -899,6 +975,7 @@ export class ApprovalsService implements OnModuleInit {
       ]);
       const names = await this.names(tx, [
         ...reqs.map((r) => r.requesterUserId),
+        ...reqs.map((r) => r.ownerUserId),
         ...mine.map((m) => m.delegatedFromUserId),
       ]);
       const now = new Date();
@@ -958,6 +1035,7 @@ export class ApprovalsService implements OnModuleInit {
           : await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: shownVersion } });
       const names = await this.names(tx, [
         r.requesterUserId,
+        r.ownerUserId,
         ...approvers.flatMap((a) => [a.userId, a.delegatedFromUserId]),
         ...actions.flatMap((a) => [a.actorUserId, a.onBehalfOfUserId]),
       ]);
@@ -977,6 +1055,8 @@ export class ApprovalsService implements OnModuleInit {
       const formVersion = shownVersion;
       return {
         ...this.item(r, cur, mineNow, names, now, (await this.labels(tx, [r])).get(r.id)),
+        // rule managers outside the request see metadata only (no amount from the record data)
+        ...(dataSource === 'HIDDEN' ? { amount: null } : {}),
         ruleVersion: r.ruleVersion,
         comment: r.comment,
         decidedAt: r.decidedAt?.toISOString() ?? null,

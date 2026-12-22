@@ -123,17 +123,19 @@ export class KpiEngine {
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
       vv AS (
-        SELECT v.id, v.user_id, v.customer_id, v.outcome,
+        SELECT v.id, v.user_id, v.customer_id, v.outcome, v.productive,
                EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) AS is_done,
                EXISTS (SELECT 1 FROM plan_items i WHERE i.visit_id = v.id AND i.deleted_at IS NULL) AS planned
           FROM visits v
          WHERE v.deleted_at IS NULL AND v.user_id IN (SELECT user_id FROM su)
+           -- Phase 9 (§6.2): a rejected unplanned visit is kept for history, never counted
+           AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
            AND v.planned_date BETWEEN ${from}::date AND ${to}::date)
       SELECT su.k,
              count(*) FILTER (WHERE is_done) AS completed_visits,
              count(*) FILTER (WHERE is_done AND planned) AS completed_planned_visits,
              count(*) FILTER (WHERE is_done AND NOT planned) AS unplanned_visits,
-             count(*) FILTER (WHERE is_done AND outcome = ANY(${productive}::text[])) AS productive_visits,
+             count(*) FILTER (WHERE is_done AND (productive OR outcome = ANY(${productive}::text[]))) AS productive_visits,
              count(DISTINCT customer_id) FILTER (WHERE is_done) AS customers_visited
         FROM su JOIN vv ON vv.user_id = su.user_id GROUP BY su.k`,
     );

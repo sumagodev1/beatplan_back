@@ -107,22 +107,49 @@ export function isValidTimeZone(tz: string): boolean {
 
 /** The instant local midnight starts `day` in `timeZone` (DST-safe to the minute). */
 export function startOfDayIn(day: IsoDay, timeZone: string): Date {
-  const utc = dayToDate(day).getTime();
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-  const offset = (at: number) => {
-    const p = fmt.formatToParts(new Date(at));
-    const g = (t: string) => Number(p.find((x) => x.type === t)?.value ?? 0);
-    return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - at;
-  };
-  const first = utc - offset(utc);
-  return new Date(utc - offset(first));
+  return localTimeIn(day, '00:00', timeZone);
+}
+
+const zoneFormats = new Map<string, Intl.DateTimeFormat>();
+function zoneFormat(timeZone: string): Intl.DateTimeFormat {
+  let f = zoneFormats.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    zoneFormats.set(timeZone, f);
+  }
+  return f;
+}
+
+/** Offset (ms, local − UTC) of `timeZone` at the instant `at`. */
+function zoneOffset(at: number, timeZone: string): number {
+  const p = zoneFormat(timeZone).formatToParts(new Date(at));
+  const g = (t: string) => Number(p.find((x) => x.type === t)?.value ?? 0);
+  return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - at;
+}
+
+/**
+ * The instant of the local wall-clock time `hhmm` on `day` in `timeZone`, using the zone offset at that instant (two
+ * passes, so DST days are right: 09:00 on a spring-forward day is 09:00 local, not 08:00 / 10:00). A time inside the
+ * spring-forward gap (does not exist locally) resolves to an instant one hour away from it.
+ */
+export function localTimeIn(day: IsoDay, hhmm: string, timeZone: string): Date {
+  const wall = dayToDate(day).getTime() + (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5))) * 60_000;
+  const first = wall - zoneOffset(wall, timeZone);
+  return new Date(wall - zoneOffset(first, timeZone));
+}
+
+/** Local calendar day and HH:MM of an instant in a time zone. */
+export function localPartsIn(at: Date, timeZone: string): { day: IsoDay; hhmm: string } {
+  const p = zoneFormat(timeZone).formatToParts(at);
+  const g = (k: string) => p.find((x) => x.type === k)?.value ?? '00';
+  return { day: `${g('year')}-${g('month')}-${g('day')}`, hhmm: `${g('hour')}:${g('minute')}` };
 }

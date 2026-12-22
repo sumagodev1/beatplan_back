@@ -10,7 +10,19 @@ type L3 = { en: string; hi: string; mr: string };
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
 
 /** Core (non dynamic-entity) objects the approval engine routes (approval_requests.record_id has no entity record). */
-export const CORE_APPROVAL_ENTITIES = ['plan', 'plan_change', 'target', 'carry_forward'] as const;
+export const CORE_APPROVAL_ENTITIES = [
+  'plan',
+  'plan_change',
+  'target',
+  'carry_forward',
+  // Phase 9
+  'attendance_correction',
+  'leave_request',
+  'visit',
+  'task',
+  'expense_claim',
+  'customer_verification',
+] as const;
 export type CoreApprovalEntity = (typeof CORE_APPROVAL_ENTITIES)[number];
 export const isCoreApprovalEntity = (k: string): k is CoreApprovalEntity =>
   (CORE_APPROVAL_ENTITIES as readonly string[]).includes(k);
@@ -36,6 +48,8 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
   labels: L3;
   entityKey: CoreApprovalEntity;
   definition: Record<string, unknown>;
+  /** default ACTIVE; INACTIVE = shipped for the organization to switch on */
+  status?: 'ACTIVE' | 'INACTIVE';
 }[] = [
   {
     key: 'plan_weekly_manager',
@@ -114,6 +128,170 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       selfApproval: 'FORBIDDEN',
     },
   },
+  // Phase 9 (§3.4)
+  {
+    key: 'attendance_correction_manager',
+    labels: L(
+      'Attendance correction — reporting manager approves',
+      'उपस्थिति सुधार — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'उपस्थिती दुरुस्ती — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'attendance_correction',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§4)
+  {
+    key: 'leave_manager',
+    labels: L(
+      'Leave — reporting manager approves',
+      'छुट्टी — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'रजा — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'leave_request',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§6.2): unplanned visits when the organization policy visit.unplannedNeedsApproval is on
+  {
+    key: 'visit_unplanned_manager',
+    labels: L(
+      'Unplanned visit — reporting manager approves',
+      'अनियोजित विज़िट — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'अनियोजित भेट — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'visit',
+    definition: {
+      triggerActions: ['unplanned'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  // Phase 9 (§8, P.2 step 9): expense claims — above 5000 two levels (manager, then the manager's manager)
+  {
+    key: 'expense_claim_over_5000',
+    labels: L(
+      'Expense claim above 5000 — two levels approve',
+      '5000 से अधिक व्यय दावा — दो स्तर स्वीकृत करें',
+      '5000 पेक्षा जास्त खर्च दावा — दोन स्तर मंजूर करतात',
+    ),
+    entityKey: 'expense_claim',
+    definition: {
+      triggerActions: ['submit'],
+      condition: { '>': [{ var: 'totalAmount' }, 5000] },
+      priority: 10,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+        {
+          route: { type: 'LEVELS_UP', levels: 2 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  {
+    key: 'expense_claim_manager',
+    labels: L(
+      'Expense claim — reporting manager approves',
+      'व्यय दावा — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'खर्च दावा — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'expense_claim',
+    definition: {
+      triggerActions: ['submit'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  {
+    // Phase 9 (§9): onboarding verification through the inbox — off by default (POST /admin/customers/:id/verify)
+    key: 'customer_verification_manager',
+    status: 'INACTIVE',
+    labels: L(
+      'New customer — reporting manager verifies',
+      'नया ग्राहक — रिपोर्टिंग मैनेजर सत्यापित करें',
+      'नवीन ग्राहक — रिपोर्टिंग व्यवस्थापक पडताळणी करतात',
+    ),
+    entityKey: 'customer_verification',
+    definition: {
+      triggerActions: ['request'],
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
 ];
 
 type Db = Pick<Prisma.TransactionClient, 'approvalRule' | 'approvalRuleVersion' | 'kpiDefinition' | 'kpiVersion'>;
@@ -130,7 +308,7 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
         key: r.key,
         labels: r.labels,
         entityKey: r.entityKey,
-        status: 'ACTIVE',
+        status: r.status ?? 'ACTIVE',
         publishedVersion: 1,
         draft: def,
         draftDirty: false,

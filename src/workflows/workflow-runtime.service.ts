@@ -1,5 +1,7 @@
+import { SlaTimersService } from './sla-timers.service.js';
+import { FilesService } from '../files/files.service.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -75,6 +77,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
     private readonly records: EntityRecordsService,
     private readonly forms: FormsService,
     private readonly catalogue: PermissionCatalogueService,
+    @Optional() private readonly files?: FilesService,
+    @Optional() private readonly sla?: SlaTimersService,
   ) {}
 
   onModuleInit(): void {
@@ -340,6 +344,29 @@ export class WorkflowRuntimeService implements OnModuleInit {
       if (missing.length) {
         throw new AppError('EVIDENCE_REQUIRED', 'Add the required evidence', { missing, form: ev.form ?? null });
       }
+      // Phase 9 (§1): evidence photos / signature are real file references — of this organization, owned by the actor
+      // (or already on this record), not rejected / quarantined; unknown ids become PENDING_UPLOAD references.
+      if (this.files) {
+        const parent = { type: 'entity_record' as const, id: r.id };
+        if (input.evidence?.photos?.length)
+          await this.files.reference(
+            tx,
+            auth.tenantId,
+            auth.userId,
+            input.evidence.photos,
+            'ENTITY_ATTACHMENT',
+            parent,
+          );
+        if (input.evidence?.signature)
+          await this.files.reference(
+            tx,
+            auth.tenantId,
+            auth.userId,
+            [input.evidence.signature],
+            'ENTITY_ATTACHMENT',
+            parent,
+          );
+      }
       let submissionId: string | null = null;
       if (ev.form && input.formValues) {
         const s = await this.forms.submitIn(
@@ -462,6 +489,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
         updatedAt: new Date(),
       },
     });
+    // §9: SLA timers of the state(s) the record left stop here
+    if (to !== r.stateKey) await this.sla?.stopFor(tx, r.id, to);
     await this.outbox.enqueue(tx, {
       tenantId,
       aggregateType: 'entity_record',

@@ -329,38 +329,113 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     key: 'attendance_status',
     labels: L('Attendance status', 'उपस्थिति स्थिति', 'उपस्थिती स्थिती'),
     values: [
-      v('PRESENT', 1, L('Present', 'उपस्थित', 'उपस्थित'), { color: '#16A34A' }),
-      v('ABSENT', 2, L('Absent', 'अनुपस्थित', 'अनुपस्थित'), { color: '#DC2626' }),
-      v('LATE', 3, L('Late', 'देर से', 'उशिरा'), { color: '#D97706' }),
-      v('EARLY_EXIT', 4, L('Early exit', 'जल्दी निकले', 'लवकर निघाले'), { color: '#D97706' }),
-      v('HALF_DAY', 5, L('Half-day', 'आधा दिन', 'अर्धा दिवस'), { color: '#CA8A04' }),
-      v('LEAVE', 6, L('Leave', 'छुट्टी', 'रजा'), { color: '#2563EB' }),
-      v('WEEKLY_OFF', 7, L('Weekly off', 'साप्ताहिक अवकाश', 'साप्ताहिक सुट्टी'), { color: '#64748B' }),
-      v('HOLIDAY', 8, L('Holiday', 'अवकाश', 'सुट्टी'), { color: '#64748B' }),
-      v('ON_DUTY', 9, L('On duty / field', 'ड्यूटी पर / फ़ील्ड', 'कामावर / फील्ड'), { color: '#0F766E' }),
+      // Phase 9 (§3.1): metadata.kind = the technical meaning the status computation reads (organizations rename,
+      // recolour or add codes; a code without a kind is never computed, only set by a correction)
+      v('PRESENT', 1, L('Present', 'उपस्थित', 'उपस्थित'), { color: '#16A34A', metadata: { kind: 'PRESENT' } }),
+      v('ABSENT', 2, L('Absent', 'अनुपस्थित', 'अनुपस्थित'), { color: '#DC2626', metadata: { kind: 'ABSENT' } }),
+      v('LATE', 3, L('Late', 'देर से', 'उशिरा'), { color: '#D97706', metadata: { kind: 'LATE' } }),
+      v('EARLY_EXIT', 4, L('Early exit', 'जल्दी निकले', 'लवकर निघाले'), {
+        color: '#D97706',
+        metadata: { kind: 'EARLY_EXIT' },
+      }),
+      v('HALF_DAY', 5, L('Half-day', 'आधा दिन', 'अर्धा दिवस'), { color: '#CA8A04', metadata: { kind: 'HALF_DAY' } }),
+      v('LEAVE', 6, L('Leave', 'छुट्टी', 'रजा'), { color: '#2563EB', metadata: { kind: 'LEAVE' } }),
+      v('WEEKLY_OFF', 7, L('Weekly off', 'साप्ताहिक अवकाश', 'साप्ताहिक सुट्टी'), {
+        color: '#64748B',
+        metadata: { kind: 'WEEKLY_OFF' },
+      }),
+      v('HOLIDAY', 8, L('Holiday', 'अवकाश', 'सुट्टी'), { color: '#64748B', metadata: { kind: 'HOLIDAY' } }),
+      v('ON_DUTY', 9, L('On duty / field', 'ड्यूटी पर / फ़ील्ड', 'कामावर / फील्ड'), {
+        color: '#0F766E',
+        metadata: { kind: 'ON_DUTY' },
+      }),
     ],
   },
   {
     key: 'leave_type',
     labels: L('Leave type', 'छुट्टी का प्रकार', 'रजेचा प्रकार'),
     values: [
-      v('CASUAL', 1, L('Casual', 'आकस्मिक', 'नैमित्तिक'), { metadata: { accrualPerMonth: 1, maxPerYear: 12 } }),
-      v('SICK', 2, L('Sick', 'बीमारी', 'आजारपण'), { metadata: { accrualPerMonth: 0.5, maxPerYear: 6 } }),
-      v('EARNED', 3, L('Earned', 'अर्जित', 'अर्जित'), {
-        metadata: { accrualPerMonth: 1.25, maxPerYear: 15, carryForward: true },
+      // Phase 9 §4: accrual / carry-forward / half-day / document / negative-balance rules are data
+      v('CASUAL', 1, L('Casual', 'आकस्मिक', 'नैमित्तिक'), {
+        metadata: { accrualPerMonth: 1, maxPerYear: 12, carryForward: false, paid: true, halfDayAllowed: true },
       }),
-      v('UNPAID', 4, L('Unpaid', 'अवैतनिक', 'बिनपगारी'), { metadata: { accrualPerMonth: 0, paid: false } }),
+      v('SICK', 2, L('Sick', 'बीमारी', 'आजारपण'), {
+        metadata: {
+          accrualPerMonth: 0.5,
+          maxPerYear: 6,
+          carryForward: false,
+          paid: true,
+          halfDayAllowed: true,
+          documentAfterDays: 2,
+        },
+      }),
+      v('EARNED', 3, L('Earned', 'अर्जित', 'अर्जित'), {
+        metadata: {
+          accrualPerMonth: 1.25,
+          maxPerYear: 15,
+          carryForward: true,
+          carryForwardMax: 30,
+          paid: true,
+          halfDayAllowed: false,
+        },
+      }),
+      v('UNPAID', 4, L('Unpaid', 'अवैतनिक', 'बिनपगारी'), {
+        metadata: { accrualPerMonth: 0, paid: false, halfDayAllowed: true, allowNegative: true },
+      }),
     ],
   },
   {
     key: 'expense_type',
     labels: L('Expense type', 'खर्च का प्रकार', 'खर्चाचा प्रकार'),
     values: [
-      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए')),
-      v('FUEL', 2, L('Fuel', 'ईंधन', 'इंधन')),
-      v('LODGING', 3, L('Lodging', 'ठहरना', 'निवास')),
-      v('CLIENT_MEALS', 4, L('Client meals', 'ग्राहक भोजन', 'ग्राहक भोजन')),
-      v('MISC', 5, L('Miscellaneous', 'विविध', 'इतर')),
+      // Phase 9 (§8): distanceBased → GPS distance suggestion; receiptRequired → NO_RECEIPT without a receipt
+      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए'), {
+        metadata: { distanceBased: true, receiptRequired: false },
+      }),
+      v('FUEL', 2, L('Fuel', 'ईंधन', 'इंधन'), { metadata: { distanceBased: true, receiptRequired: false } }),
+      v('LODGING', 3, L('Lodging', 'ठहरना', 'निवास'), { metadata: { distanceBased: false, receiptRequired: true } }),
+      v('CLIENT_MEALS', 4, L('Client meals', 'ग्राहक भोजन', 'ग्राहक भोजन'), {
+        metadata: { distanceBased: false, receiptRequired: true },
+      }),
+      v('MISC', 5, L('Miscellaneous', 'विविध', 'इतर'), { metadata: { distanceBased: false, receiptRequired: false } }),
+    ],
+  },
+  {
+    // Phase 9 (§8): expense export profiles — column lists of the export file (data, editable)
+    key: 'expense_export_profile',
+    labels: L('Expense export profile', 'खर्च निर्यात प्रोफ़ाइल', 'खर्च निर्यात प्रोफाइल'),
+    values: [
+      v('PAYROLL', 1, L('Payroll', 'पेरोल', 'पगार'), {
+        metadata: {
+          level: 'CLAIM',
+          columns: [
+            'employeeCode',
+            'employeeName',
+            'claimNumber',
+            'periodFrom',
+            'periodTo',
+            'approvedAmount',
+            'currency',
+          ],
+        },
+      }),
+      v('ACCOUNTING', 2, L('Accounting', 'लेखांकन', 'लेखा'), {
+        metadata: {
+          level: 'ITEM',
+          columns: [
+            'claimNumber',
+            'employeeCode',
+            'employeeName',
+            'date',
+            'typeCode',
+            'amount',
+            'approvedAmount',
+            'distanceKm',
+            'description',
+            'currency',
+          ],
+        },
+      }),
     ],
   },
   {
@@ -422,9 +497,50 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       }),
       v('MAINTENANCE', 27, L('Maintenance', 'रखरखाव', 'देखभाल'), { metadata: { mandatory: true } }),
       v('APPROVAL_DECIDED', 28, L('Approval decided', 'अनुमोदन निर्णय', 'मंजुरी निर्णय')),
+      // Phase 9 (§2): categories for the new producers
+      v('ISSUE_UPDATE', 29, L('Issue updates', 'समस्या अपडेट', 'अडचण अद्यतने')),
+      v('TASK_UPDATE', 30, L('Task updates', 'कार्य अपडेट', 'काम अद्यतने')),
+      v('ATTENDANCE_ALERT', 31, L('Attendance alerts', 'उपस्थिति अलर्ट', 'उपस्थिती इशारे')),
+      v('WORKFLOW_UPDATE', 32, L('Record updates', 'रिकॉर्ड अपडेट', 'नोंद अद्यतने')),
     ],
   },
   ...PHASE7_MASTERS,
+  // ── Phase 9 (§3.1 / §10.7): attendance ──
+  {
+    // statusKind = the attendance status kind of a normal day of this work type; geofenceAnchor overrides the policy
+    key: 'work_type',
+    labels: L('Work type', 'कार्य का प्रकार', 'कामाचा प्रकार'),
+    values: [
+      v('FIELD', 1, L('Field work', 'फ़ील्ड कार्य', 'फील्ड काम'), {
+        metadata: { statusKind: 'ON_DUTY', geofenceAnchor: 'FIRST_CUSTOMER' },
+      }),
+      v('OFFICE', 2, L('Office', 'ऑफ़िस', 'ऑफिस'), { metadata: { statusKind: 'PRESENT', geofenceAnchor: 'OFFICE' } }),
+    ],
+  },
+  {
+    key: 'attendance_correction_reason',
+    labels: L('Attendance correction reason', 'उपस्थिति सुधार का कारण', 'उपस्थिती दुरुस्तीचे कारण'),
+    values: [
+      v('FORGOT_CHECK_IN', 1, L('Forgot to check in', 'चेक-इन करना भूल गए', 'चेक-इन करायला विसरलो')),
+      v('FORGOT_CHECK_OUT', 2, L('Forgot to check out', 'चेक-आउट करना भूल गए', 'चेक-आउट करायला विसरलो')),
+      v('APP_PROBLEM', 3, L('App / device problem', 'ऐप / डिवाइस समस्या', 'ॲप / डिव्हाइस अडचण')),
+      v('NO_NETWORK', 4, L('No network', 'नेटवर्क नहीं', 'नेटवर्क नाही')),
+      v('WRONG_TIME', 5, L('Wrong time recorded', 'गलत समय दर्ज', 'चुकीची वेळ नोंदली')),
+      v('OFFICIAL_DUTY', 6, L('On official duty', 'आधिकारिक ड्यूटी पर', 'अधिकृत कामावर')),
+      v('OTHER', 7, L('Other', 'अन्य', 'इतर'), { metadata: { remarkRequired: true } }),
+    ],
+  },
+  {
+    // attendanceAnchor: geofences of this type are the OFFICE anchor of attendance (territory node or an ancestor)
+    key: 'geofence_type',
+    labels: L('Geofence type', 'जियोफ़ेंस प्रकार', 'जिओफेन्स प्रकार'),
+    values: [
+      v('OFFICE', 1, L('Office', 'ऑफ़िस', 'ऑफिस'), { metadata: { attendanceAnchor: true } }),
+      v('CUSTOMER', 2, L('Customer', 'ग्राहक', 'ग्राहक')),
+      v('TERRITORY', 3, L('Territory', 'क्षेत्र', 'क्षेत्र')),
+      v('OTHER', 4, L('Other', 'अन्य', 'इतर')),
+    ],
+  },
   {
     // Phase 8 review (M9): exception actions — code = technical action; labels, order, active and metadata (enabled,
     // kinds, reasonRequired, dateRequired, userRequired) are organization data.
@@ -492,4 +608,39 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'plan_change_approved', group: 'planning', labels: L('Approved', 'स्वीकृत', 'मंजूर') },
   { key: 'plan_change_rejected', group: 'planning', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
   { key: 'plan_change_cancelled', group: 'planning', labels: L('Cancelled', 'रद्द', 'रद्द') },
+  // simulator re-test: decision / status words in notifications when the record has no workflow of its own
+  // (approval requests, organization status); `status_<code>` (PHASE9_CONTRACT §11.14)
+  { key: 'status_pending', group: 'status', labels: L('Pending', 'लंबित', 'प्रलंबित') },
+  { key: 'status_approved', group: 'status', labels: L('Approved', 'स्वीकृत', 'मंजूर') },
+  { key: 'status_rejected', group: 'status', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
+  {
+    key: 'status_returned',
+    group: 'status',
+    labels: L('Returned for changes', 'बदलाव के लिए लौटाया', 'बदलासाठी परत पाठवले'),
+  },
+  { key: 'status_cancelled', group: 'status', labels: L('Cancelled', 'रद्द', 'रद्द') },
+  { key: 'status_paid', group: 'status', labels: L('Paid', 'भुगतान हुआ', 'पैसे दिले') },
+  { key: 'status_active', group: 'status', labels: L('Active', 'सक्रिय', 'सक्रिय') },
+  { key: 'status_suspended', group: 'status', labels: L('Suspended', 'निलंबित', 'निलंबित') },
 ];
+
+/**
+ * Phase 9 (PHASE9_CONTRACT §2): channel metadata of the notification events — `{ enabled, urgent, mandatory
+ * (platform floor), defaultChannels }`. Data: organizations change enabled / urgent / channels (admin API); a
+ * platform-mandatory event cannot be disabled or muted.
+ */
+const URGENT_EVENTS = new Set(['ESCALATION', 'SECURITY_ALERT', 'NEW_DEVICE_LOGIN', 'ORG_SUSPENDED', 'MAINTENANCE']);
+const EMAIL_EVENTS = new Set(['SECURITY_ALERT', 'NEW_DEVICE_LOGIN', 'ORG_SUSPENDED', 'SUBSCRIPTION_EXPIRING']);
+export function notificationEventMetadata(code: string, base: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    enabled: true,
+    urgent: URGENT_EVENTS.has(code),
+    mandatory: false,
+    defaultChannels: EMAIL_EVENTS.has(code) ? ['IN_APP', 'PUSH', 'EMAIL'] : ['IN_APP', 'PUSH'],
+    ...base,
+  };
+}
+for (const m of MASTER_DEFAULTS) {
+  if (m.key !== 'notification_event') continue;
+  m.values = m.values.map((x) => ({ ...x, metadata: notificationEventMetadata(x.code, x.metadata) }));
+}

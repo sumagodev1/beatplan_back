@@ -312,4 +312,47 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
       await client.end();
     }
   });
+
+  it('review M12 / M13: core workflows — required actions, frozen structure, labels still editable', async () => {
+    type Def = { states: { code: string; labels: Record<string, string> }[]; transitions: { action: string }[] };
+    const ec = (await req('get', '/admin/studio/workflows/expense_claim', admin).expect(200)).body.data as {
+      published: Def;
+      draft: Def | null;
+      version: number;
+    };
+    const ver = ec.draft ? ec.version : 0;
+    const noPaid = { ...ec.published, transitions: ec.published.transitions.filter((t) => t.action !== 'mark_paid') };
+    const r1 = await req('patch', '/admin/studio/workflows/expense_claim', admin, {
+      version: ver,
+      definition: noPaid,
+      reason: 'drop paid',
+    }).expect(400);
+    expect(JSON.stringify(r1.body.error.details)).toContain('REQUIRED_ACTION');
+    const lr = (await req('get', '/admin/studio/workflows/leave_request', admin).expect(200)).body.data as {
+      published: Def;
+      draft: Def | null;
+      version: number;
+    };
+    const lver = lr.draft ? lr.version : 0;
+    const extra = {
+      ...lr.published,
+      states: [...lr.published.states, { code: 'ON_HOLD', category: 'OPEN', labels: L('On hold') }],
+    };
+    const r2 = await req('patch', '/admin/studio/workflows/leave_request', admin, {
+      version: lver,
+      definition: extra,
+      reason: 'hold',
+    }).expect(400);
+    expect(JSON.stringify(r2.body.error.details)).toContain('STRUCTURE_LOCKED');
+    // labels may change
+    const relabel = {
+      ...lr.published,
+      states: lr.published.states.map((st, i) => (i === 0 ? { ...st, labels: { ...st.labels, en: 'Waiting' } } : st)),
+    };
+    await req('patch', '/admin/studio/workflows/leave_request', admin, {
+      version: lver,
+      definition: relabel,
+      reason: 'label',
+    }).expect(200);
+  });
 });

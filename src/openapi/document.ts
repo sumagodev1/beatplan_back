@@ -30,13 +30,10 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   }
   // The runtime envelope validates only operationId so each bad operation still gets its own REJECTED result;
   // the documented contract is the full operation shape.
-  schemas.SyncPushRequest = {
-    type: 'object',
-    required: ['operations'],
-    properties: {
-      operations: { type: 'array', minItems: 1, maxItems: 100, items: { $ref: '#/components/schemas/SyncOperation' } },
-    },
-  };
+  // Only `operations.items` is replaced; every other field (deviceTime, …) comes from the Zod schema so the two
+  // cannot drift.
+  const push = schemas.SyncPushRequest as { properties: Record<string, Record<string, unknown>> };
+  push.properties.operations = { ...push.properties.operations, items: { $ref: '#/components/schemas/SyncOperation' } };
   doc.components = { ...doc.components, schemas: { ...(doc.components?.schemas ?? {}), ...schemas } as never };
   return doc;
 }

@@ -1,0 +1,670 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { AuditService } from '../common/audit/audit.service.js';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { AppError } from '../common/errors/app-error.js';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
+import type { FileMeta, FileParentRef, FilePresignUploadRequest } from '../contracts/files.js';
+import type { FileMetadata, FilePurpose } from '../generated/prisma/client.js';
+import { distanceM } from '../geo/geo.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import { storedBytes } from '../saas/usage.js';
+import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
+import { FileParents } from './file-parents.js';
+import { FileStorageAdapter, LocalDiskStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
+import type { Readable } from 'node:stream';
+
+/** Upload link lifetime (seconds) and download link lifetime (contract: 5 min). */
+/** SEC9-M4: upload links live 5 minutes (a fresh one is one presign call away: resume) */
+export const UPLOAD_TTL_S = 5 * 60;
+export const DOWNLOAD_TTL_S = 5 * 60;
+/** EXIF checks only flag (never block): capture time / place further than this from what the record says. */
+export const EXIF_TIME_TOLERANCE_MS = 15 * 60_000;
+export const EXIF_DISTANCE_TOLERANCE_M = 500;
+/** Statuses a reference can never point to */
+const UNUSABLE = ['REJECTED', 'QUARANTINED', 'DELETED'];
+
+const notFound = () => new AppError('NOT_FOUND', 'File not found');
+const invalid = (path: string, code: string, params?: Record<string, unknown>) =>
+  new AppError('VALIDATION_FAILED', 'Request validation failed', [{ path, code, ...(params ? { params } : {}) }]);
+
+export const fileSecret = (c: Pick<AppConfig, 'FILES_SIGNING_SECRET' | 'JWT_ACCESS_SECRET'>) =>
+  c.FILES_SIGNING_SECRET ?? createHash('sha256').update(`files-blob:${c.JWT_ACCESS_SECRET}`).digest('hex');
+
+export function fileMeta(f: FileMetadata): FileMeta {
+  const exif = (f.exif ?? null) as ExifInfo | null;
+  return {
+    id: f.id,
+    purpose: f.purpose,
+    mime: f.mime ?? '',
+    sizeBytes: Number(f.sizeBytes ?? 0),
+    sha256: f.sha256 ?? '',
+    fileName: f.fileName,
+    status: f.status as FileMeta['status'],
+    ownerUserId: f.ownerUserId,
+    parent: f.parentType && f.parentId ? { type: f.parentType as FileParentRef['type'], id: f.parentId } : null,
+    capturedAt: f.capturedAt?.toISOString() ?? null,
+    exif: exif ? { takenAt: exif.takenAt, lat: exif.lat, lng: exif.lng } : null,
+    flags: f.flags,
+    createdAt: f.createdAt.toISOString(),
+    completedAt: f.completedAt?.toISOString() ?? null,
+  };
+}
+
+/** Result of referencing files from a record: `pending` = at least one is not READY yet (EVIDENCE_PENDING_UPLOAD). */
+export type FileRefResult = { ids: string[]; pending: boolean };
+
+/**
+ * Files service (PHASE9_CONTRACT §1 / §11.1). Objects never pass through the JSON API: the client gets a short-lived
+ * presigned PUT, then `complete` checks size, hash, content type, EXIF and the malware scan. Access to a file follows
+ * its parent record (FileParents); the owner (uploader) always sees their own files. A record may reference a file id
+ * before the upload (offline): the reference is a PENDING_UPLOAD row owned by the actor.
+ */
+@Injectable()
+export class FilesService {
+  private purposes: Map<string, FilePurpose> | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: FileStorageAdapter,
+    private readonly scanner: MalwareScanAdapter,
+    readonly parents: FileParents,
+    private readonly audit: AuditService,
+    private readonly entitlements: EntitlementService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  async purpose(key: string): Promise<FilePurpose | null> {
+    if (!this.purposes) {
+      const rows = await this.prisma.client.filePurpose.findMany();
+      this.purposes = new Map(rows.map((r) => [r.key, r]));
+    }
+    return this.purposes.get(key) ?? null;
+  }
+
+  async listPurposes() {
+    await this.purpose('');
+    return [...this.purposes!.values()].map((p) => ({
+      key: p.key,
+      allowedMime: p.allowedMime,
+      maxBytes: p.maxBytes,
+      parentTypes: p.parentTypes,
+      sensitive: p.sensitive,
+      systemOnly: p.systemOnly,
+    }));
+  }
+
+  static storageKey(tenantId: string, id: string, at = new Date()): string {
+    const y = at.getUTCFullYear();
+    const m = String(at.getUTCMonth() + 1).padStart(2, '0');
+    return `t/${tenantId}/${y}/${m}/${id}`;
+  }
+
+  private async assertQuota(tx: Tx, tenantId: string, adding: number): Promise<void> {
+    const r = await this.entitlements.checkEntitlement(tenantId, 'storage_gb');
+    if (r.kind !== 'LIMIT' || r.limit === null || r.limit === undefined) return;
+    const used = await storedBytes(tx);
+    const limitBytes = r.limit * 1024 ** 3;
+    if (used + adding > limitBytes)
+      throw new AppError('STORAGE_LIMIT_EXCEEDED', 'The storage of your plan is full', {
+        key: 'storage_gb',
+        usedMb: Math.round(used / 1024 ** 2),
+        limitMb: Math.round(limitBytes / 1024 ** 2),
+        upgradeHint: true,
+      });
+  }
+
+  private async parentAccess(tx: Tx, auth: AuthContext, p: FileParentRef, purpose: FilePurpose): Promise<void> {
+    if (!purpose.parentTypes.includes(p.type)) throw invalid('parent.type', 'NOT_ALLOWED');
+    const r = this.parents.get(p.type);
+    if (!r) throw invalid('parent.type', 'NOT_SUPPORTED');
+    await this.assertModule(auth.tenantId, r.module);
+    const ok = r.canAttach ? await r.canAttach(tx, auth, p.id) : (await r.visible(tx, auth, [p.id])).has(p.id);
+    if (!ok) throw new AppError('NOT_FOUND', 'Record not found', { path: 'parent.id' });
+  }
+
+  // ───────────────────────────── upload ─────────────────────────────
+
+  async presignUpload(auth: AuthContext, input: FilePresignUploadRequest) {
+    const purpose = await this.purpose(input.purpose);
+    if (!purpose || purpose.systemOnly) throw invalid('purpose', 'NOT_ALLOWED');
+    if (!purpose.allowedMime.includes(input.mime))
+      throw invalid('mime', 'NOT_ALLOWED', { allowed: purpose.allowedMime });
+    if (input.sizeBytes > purpose.maxBytes) throw invalid('sizeBytes', 'TOO_LARGE', { max: purpose.maxBytes });
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      if (input.parent) await this.parentAccess(tx, auth, input.parent, purpose);
+      const id = input.fileId ?? randomUUID();
+      let f = await tx.fileMetadata.findUnique({ where: { id } });
+      if (f) {
+        if (f.ownerUserId !== auth.userId)
+          throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED' });
+        if (f.status === 'READY' || f.status === 'QUARANTINED') {
+          if (f.sha256 !== input.sha256)
+            throw new AppError('CONFLICT', 'This file id is already used by another file', { reason: 'FILE_EXISTS' });
+          return this.ticket(auth.tenantId, f, purpose);
+        }
+        if (f.status !== 'PENDING_UPLOAD' && f.status !== 'MISSING')
+          throw new AppError('CONFLICT', 'This file can no longer be uploaded', {
+            reason: 'FILE_EXISTS',
+            status: f.status,
+          });
+        if (f.purpose !== purpose.key) throw invalid('purpose', 'MISMATCH', { expected: f.purpose });
+        if (input.parent && f.parentId && (f.parentType !== input.parent.type || f.parentId !== input.parent.id))
+          throw invalid('parent', 'MISMATCH');
+        await this.assertQuota(tx, auth.tenantId, Math.max(0, input.sizeBytes - Number(f.sizeBytes ?? 0)));
+        f = await tx.fileMetadata.update({
+          where: { id },
+          data: {
+            status: 'PENDING_UPLOAD',
+            mime: input.mime,
+            sizeBytes: BigInt(input.sizeBytes),
+            sha256: input.sha256,
+            fileName: input.fileName ?? f.fileName,
+            capturedAt: input.capturedAt ? new Date(input.capturedAt) : f.capturedAt,
+            captureLat: input.lat ?? f.captureLat,
+            captureLng: input.lng ?? f.captureLng,
+            ...(input.parent && !f.parentId ? { parentType: input.parent.type, parentId: input.parent.id } : {}),
+          },
+        });
+      } else {
+        await this.assertQuota(tx, auth.tenantId, input.sizeBytes);
+        // An id taken by another organization is invisible under RLS: the insert does nothing → FILE_NOT_OWNED.
+        const n = await tx.$executeRaw`
+          INSERT INTO file_metadata (id, tenant_id, purpose, owner_user_id, storage_key, status)
+          VALUES (${id}::uuid, ${auth.tenantId}::uuid, ${purpose.key}, ${auth.userId}::uuid,
+                  ${FilesService.storageKey(auth.tenantId, id)}, 'PENDING_UPLOAD')
+          ON CONFLICT DO NOTHING`;
+        if (!n) throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED' });
+        f = await tx.fileMetadata.update({
+          where: { id },
+          data: {
+            parentType: input.parent?.type ?? null,
+            parentId: input.parent?.id ?? null,
+            mime: input.mime,
+            sizeBytes: BigInt(input.sizeBytes),
+            sha256: input.sha256,
+            fileName: input.fileName ?? null,
+            capturedAt: input.capturedAt ? new Date(input.capturedAt) : null,
+            captureLat: input.lat ?? null,
+            captureLng: input.lng ?? null,
+            retainUntil: purpose.retentionDays ? new Date(Date.now() + purpose.retentionDays * 86_400_000) : null,
+          },
+        });
+      }
+      return this.ticket(auth.tenantId, f, purpose);
+    });
+  }
+
+  private async ticket(tenantId: string, f: FileMetadata, purpose: FilePurpose) {
+    const s = await this.storage.presignPut(
+      {
+        tenantId,
+        key: f.storageKey,
+        mime: f.mime ?? 'application/octet-stream',
+        maxBytes: purpose.maxBytes,
+        fileId: f.id,
+      },
+      UPLOAD_TTL_S,
+    );
+    return {
+      fileId: f.id,
+      method: 'PUT' as const,
+      url: s.url,
+      headers: s.headers,
+      expiresAt: s.expiresAt.toISOString(),
+      maxBytes: purpose.maxBytes,
+      status: f.status as FileMeta['status'],
+    };
+  }
+
+  /**
+   * Upload finished: size, hash, content type (magic bytes), EXIF (flags only), duplicate hash, malware scan →
+   * READY | QUARANTINED | REJECTED. Idempotent: a READY file with the same hash answers its meta again.
+   */
+  async complete(auth: AuthContext, id: string, sha256: string): Promise<FileMeta> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const [locked] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id::text FROM file_metadata WHERE id = ${id}::uuid FOR UPDATE`;
+      const f = locked ? await tx.fileMetadata.findUnique({ where: { id } }) : null;
+      if (!f || f.ownerUserId !== auth.userId || f.deletedAt) throw notFound();
+      if (f.status !== 'PENDING_UPLOAD') {
+        if (f.sha256 === sha256 && f.status !== 'MISSING') return fileMeta(f);
+        throw new AppError('CONFLICT', 'This file is not waiting for an upload', {
+          reason: 'NOT_PENDING',
+          status: f.status,
+        });
+      }
+      if (f.sha256 && f.sha256 !== sha256)
+        throw new AppError('CONFLICT', 'The hash differs from the one announced', { reason: 'HASH_MISMATCH' });
+      const purpose = (await this.purpose(f.purpose))!;
+      // SEC9-M4: size first (head), so an oversized object is never read into memory
+      const staging = this.storage.uploadKey(f.storageKey);
+      const head = await this.storage.head(staging);
+      if (!head) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
+      if (head.sizeBytes > purpose.maxBytes) {
+        await this.storage.delete(staging);
+        const rejected = await tx.fileMetadata.update({
+          where: { id },
+          data: { status: 'REJECTED', completedAt: new Date() },
+        });
+        await this.audit.record(tx, {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          action: 'file.rejected',
+          entity: 'file',
+          entityId: id,
+          after: { purpose: f.purpose, reason: 'TOO_LARGE', sizeBytes: head.sizeBytes, max: purpose.maxBytes },
+        });
+        return fileMeta(rejected);
+      }
+      const body = await this.storage.read(staging);
+      if (!body) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
+      const actual = createHash('sha256').update(body).digest('hex');
+      if (actual !== sha256 || (f.sizeBytes !== null && Number(f.sizeBytes) !== body.length))
+        throw new AppError('CONFLICT', 'The uploaded content does not match the announced file', {
+          reason: 'HASH_MISMATCH',
+        });
+      const mime = f.mime ?? '';
+      const detected = sniffMime(body);
+      const flags = new Set(f.flags);
+      let status = 'READY';
+      let exif: ExifInfo | null = null;
+      let scanStatus = 'PENDING';
+      if (!mimeMatches(mime, detected) || !purpose.allowedMime.includes(mime) || body.length > purpose.maxBytes) {
+        status = 'REJECTED';
+      } else {
+        if (detected === 'image/jpeg') exif = readJpegExif(body);
+        if (exif) await this.exifFlags(tx, f, exif, flags);
+        const dup = await tx.fileMetadata.findFirst({
+          where: {
+            sha256: actual,
+            id: { not: f.id },
+            status: 'READY',
+            NOT: f.parentId ? { parentId: f.parentId } : undefined,
+          },
+          select: { id: true },
+        });
+        if (dup) flags.add('DUPLICATE_HASH');
+        const scan = await this.scanner.scan(body, mime);
+        scanStatus = scan;
+        if (scan === 'INFECTED') status = 'QUARANTINED';
+        if (scan === 'ERROR') status = 'QUARANTINED';
+      }
+      if (staging !== f.storageKey) {
+        // SEC9-M4: only the checked bytes reach the final key; the staging object (and its upload link) is gone
+        if (status !== 'REJECTED') await this.storage.put(f.storageKey, body, mime || 'application/octet-stream');
+        await this.storage.delete(staging);
+      }
+      const saved = await tx.fileMetadata.update({
+        where: { id },
+        data: {
+          status,
+          scanStatus: status === 'REJECTED' ? 'PENDING' : scanStatus,
+          sha256: actual,
+          sizeBytes: BigInt(body.length),
+          exif: exif ? (exif as never) : undefined,
+          flags: [...flags],
+          completedAt: new Date(),
+        },
+      });
+      if (status === 'READY' && saved.parentType && saved.parentId)
+        await this.parents.get(saved.parentType)?.onReady?.(tx, saved.parentId);
+      if (status !== 'READY')
+        await this.audit.record(tx, {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          action: status === 'QUARANTINED' ? 'file.quarantined' : 'file.rejected',
+          entity: 'file',
+          entityId: id,
+          after: { purpose: f.purpose, declared: mime, detected, scan: scanStatus },
+        });
+      return fileMeta(saved);
+    });
+  }
+
+  private async exifFlags(tx: Tx, f: FileMetadata, exif: ExifInfo, flags: Set<string>): Promise<void> {
+    if (exif.takenAt && f.capturedAt) {
+      const t = await tx.tenant.findUnique({ where: { id: f.tenantId }, select: { timezone: true } });
+      const taken = exifLocalToEpoch(exif.takenAt, t?.timezone ?? 'UTC');
+      if (Math.abs(taken - f.capturedAt.getTime()) > EXIF_TIME_TOLERANCE_MS) flags.add('EXIF_TIME_MISMATCH');
+    }
+    if (exif.lat !== null && exif.lng !== null) {
+      let ref: { lat: number; lng: number } | null =
+        f.captureLat !== null && f.captureLng !== null ? { lat: f.captureLat, lng: f.captureLng } : null;
+      if (!ref && f.parentType && f.parentId)
+        ref = (await this.parents.get(f.parentType)?.position?.(tx, f.parentId)) ?? null;
+      if (ref && distanceM(exif.lat, exif.lng, ref.lat, ref.lng) > EXIF_DISTANCE_TOLERANCE_M)
+        flags.add('EXIF_LOCATION_MISMATCH');
+    }
+  }
+
+  // ───────────────────────────── read / download ─────────────────────────────
+
+  /** The file when the caller owns it or sees its parent record; NOT_FOUND otherwise (no existence leak). */
+  private async loadVisible(tx: Tx, auth: AuthContext, id: string): Promise<FileMetadata> {
+    const f = await tx.fileMetadata.findUnique({ where: { id } });
+    if (!f || f.deletedAt) throw notFound();
+    // the uploader keeps access to their own file even when its module is off (SEC9-L9, DECISIONS 2026-12-22)
+    if (f.ownerUserId === auth.userId) return f;
+    if (f.parentType && f.parentId) {
+      const r = this.parents.get(f.parentType);
+      if (r && (await r.visible(tx, auth, [f.parentId])).has(f.parentId)) {
+        await this.assertModule(auth.tenantId, r.module);
+        return f;
+      }
+    }
+    throw notFound();
+  }
+
+  /** SEC9-L9: the parent record's module must be on (403 MODULE_NOT_ENABLED). */
+  private async assertModule(tenantId: string, module: string | undefined): Promise<void> {
+    if (!module) return;
+    if (!(await this.entitlements.enabledModules(tenantId)).includes(module))
+      throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled for your organization', { module });
+  }
+
+  get(auth: AuthContext, id: string): Promise<FileMeta> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => fileMeta(await this.loadVisible(tx, auth, id)));
+  }
+
+  async presignDownload(auth: AuthContext, id: string) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const f = await this.loadVisible(tx, auth, id);
+      if (f.status !== 'READY')
+        throw new AppError('CONFLICT', 'The file is not available', { reason: 'NOT_READY', status: f.status });
+      const purpose = await this.purpose(f.purpose);
+      if (purpose?.sensitive)
+        await this.audit.record(tx, {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          action: 'file.download',
+          entity: 'file',
+          entityId: f.id,
+          metadata: { purpose: f.purpose, parent: f.parentType ? { type: f.parentType, id: f.parentId } : null },
+        });
+      const s = await this.storage.presignGet(
+        {
+          tenantId: auth.tenantId,
+          key: f.storageKey,
+          mime: f.mime ?? 'application/octet-stream',
+          fileName: f.fileName,
+        },
+        DOWNLOAD_TTL_S,
+      );
+      return { url: s.url, expiresAt: s.expiresAt.toISOString() };
+    });
+  }
+
+  /** Files of one parent the caller may see (detail screens: evidence, receipts, attachments). */
+  async ofParent(tx: Tx, type: string, parentId: string): Promise<FileMeta[]> {
+    const rows = await tx.fileMetadata.findMany({
+      where: { parentType: type, parentId, deletedAt: null, status: { not: 'DELETED' } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(fileMeta);
+  }
+
+  async ofParents(tx: Tx, type: string, parentIds: string[]): Promise<Map<string, FileMeta[]>> {
+    const out = new Map<string, FileMeta[]>();
+    if (!parentIds.length) return out;
+    const rows = await tx.fileMetadata.findMany({
+      where: { parentType: type, parentId: { in: parentIds }, deletedAt: null, status: { not: 'DELETED' } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    for (const r of rows) {
+      const list = out.get(r.parentId!) ?? [];
+      list.push(fileMeta(r));
+      out.set(r.parentId!, list);
+    }
+    return out;
+  }
+
+  // ───────────────────────────── references from records (offline) ─────────────────────────────
+
+  /**
+   * A record names file ids (evidence, receipts, selfie, attachments). Each id must be a file of this organization owned
+   * by the actor (or already on the same parent) and not rejected / quarantined / deleted; an unknown id becomes a
+   * PENDING_UPLOAD reference owned by the actor (the phone uploads after the data). `parent` null = attach later.
+   * Throws FORBIDDEN { reason: FILE_NOT_OWNED } / CONFLICT { reason: FILE_NOT_USABLE | FILE_ATTACHED_ELSEWHERE }.
+   */
+  async reference(
+    tx: Tx,
+    tenantId: string,
+    actorId: string,
+    ids: readonly string[],
+    purposeKey: string,
+    parent: FileParentRef | null,
+  ): Promise<FileRefResult> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return { ids: [], pending: false };
+    const purpose = await this.purpose(purposeKey);
+    if (!purpose) throw new AppError('INTERNAL_ERROR', 'Unknown file purpose', { purpose: purposeKey });
+    // review L4: the parent type is checked before anything is inserted (new references included)
+    if (parent && !purpose.parentTypes.includes(parent.type))
+      throw new AppError('VALIDATION_FAILED', 'This file cannot be attached here', [
+        { path: 'fileIds', code: 'NOT_ALLOWED', params: { parentType: parent.type } },
+      ]);
+    const rows = await tx.fileMetadata.findMany({ where: { id: { in: unique } } });
+    const by = new Map(rows.map((r) => [r.id, r]));
+    let pending = false;
+    for (const id of unique) {
+      const f = by.get(id);
+      if (!f) {
+        // Another organization's id is invisible under RLS: the insert hits its primary key and does nothing, so
+        // the row stays invisible → FILE_NOT_OWNED, revealing nothing.
+        await tx.$executeRaw`
+          INSERT INTO file_metadata (id, tenant_id, purpose, owner_user_id, parent_type, parent_id, storage_key, status)
+          VALUES (${id}::uuid, ${tenantId}::uuid, ${purpose.key}, ${actorId}::uuid, ${parent?.type ?? null},
+                  ${parent?.id ?? null}::uuid, ${FilesService.storageKey(tenantId, id)}, 'PENDING_UPLOAD')
+          ON CONFLICT DO NOTHING`;
+        const made = await tx.fileMetadata.findUnique({ where: { id }, select: { id: true } });
+        if (!made) throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED' });
+        pending = true;
+        continue;
+      }
+      const sameParent = !!parent && f.parentType === parent.type && f.parentId === parent.id;
+      if (f.ownerUserId !== actorId && !sameParent)
+        throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED', fileId: id });
+      if (UNUSABLE.includes(f.status) || f.deletedAt)
+        throw new AppError('CONFLICT', 'This file cannot be used', {
+          reason: 'FILE_NOT_USABLE',
+          fileId: id,
+          status: f.status,
+        });
+      if (parent && f.parentId && !sameParent)
+        throw new AppError('CONFLICT', 'This file belongs to another record', {
+          reason: 'FILE_ATTACHED_ELSEWHERE',
+          fileId: id,
+        });
+      if (parent && !f.parentId)
+        await tx.fileMetadata.update({ where: { id }, data: { parentType: parent.type, parentId: parent.id } });
+      if (f.status !== 'READY') pending = true;
+    }
+    return { ids: unique, pending };
+  }
+
+  /** Attaches already-checked references (parent null) to the record created after the check. */
+  async attach(tx: Tx, ids: readonly string[], parent: FileParentRef): Promise<void> {
+    if (!ids.length) return;
+    await tx.fileMetadata.updateMany({
+      where: { id: { in: [...ids] }, parentId: null },
+      data: { parentType: parent.type, parentId: parent.id },
+    });
+  }
+
+  /** Any referenced file of the parent still waiting for its upload? */
+  async parentPending(tx: Tx, type: string, parentId: string): Promise<boolean> {
+    const n = await tx.fileMetadata.count({
+      where: { parentType: type, parentId, status: 'PENDING_UPLOAD', deletedAt: null },
+    });
+    return n > 0;
+  }
+
+  /** Some file of the parent is still not uploaded (PENDING_UPLOAD) or was given up (MISSING). Review L2. */
+  async parentIncomplete(tx: Tx, type: string, parentId: string): Promise<boolean> {
+    const n = await tx.fileMetadata.count({
+      where: { parentType: type, parentId, status: { in: ['PENDING_UPLOAD', 'MISSING'] }, deletedAt: null },
+    });
+    return n > 0;
+  }
+
+  /** Server-produced file (exports): stored at once as READY, owned by the actor, parent = the export job. */
+  async storeSystemFile(
+    tx: Tx,
+    tenantId: string,
+    actorId: string,
+    o: { purpose: string; parent: FileParentRef; fileName: string; mime: string; body: Buffer },
+  ): Promise<FileMeta> {
+    const purpose = await this.purpose(o.purpose);
+    if (!purpose) throw new AppError('INTERNAL_ERROR', 'Unknown file purpose', { purpose: o.purpose });
+    const id = randomUUID();
+    const key = FilesService.storageKey(tenantId, id);
+    await this.storage.put(key, o.body, o.mime);
+    const f = await tx.fileMetadata.create({
+      data: {
+        id,
+        tenantId,
+        purpose: purpose.key,
+        ownerUserId: actorId,
+        parentType: o.parent.type,
+        parentId: o.parent.id,
+        storageKey: key,
+        mime: o.mime,
+        sizeBytes: BigInt(o.body.length),
+        sha256: createHash('sha256').update(o.body).digest('hex'),
+        fileName: o.fileName,
+        status: 'READY',
+        scanStatus: 'CLEAN',
+        completedAt: new Date(),
+        retainUntil: purpose.retentionDays ? new Date(Date.now() + purpose.retentionDays * 86_400_000) : null,
+      },
+    });
+    return fileMeta(f);
+  }
+
+  // ───────────────────────────── local blob route ─────────────────────────────
+
+  private get secret(): string {
+    return fileSecret(this.config);
+  }
+
+  /** PUT /files/blob/:token (local driver): writes the body when the token is valid and the file still waits. */
+  /**
+   * PUT /files/blob/:token (local driver). SEC9-M3: token and PENDING_UPLOAD row are checked BEFORE the body is read,
+   * `Content-Length` above the token's limit is refused at once, the body streams to a part file with a byte limit.
+   * SEC9-L8: the part file is renamed into place only while the row is locked and still PENDING_UPLOAD.
+   */
+  async blobPut(token: string, body: Readable, contentLength: number | null): Promise<void> {
+    if (!(this.storage instanceof LocalDiskStorageAdapter)) throw notFound();
+    const t = verifyBlobToken(this.secret, token, 'PUT');
+    const max = t.x ?? 0;
+    const tooLarge = () =>
+      new AppError('VALIDATION_FAILED', 'The file is too large', [
+        { path: 'body', code: 'TOO_LARGE', params: { max } },
+      ]);
+    if (contentLength !== null && contentLength > max) throw tooLarge();
+    const pending = () =>
+      this.prisma.withTenant(t.t, async (tx) => {
+        const [row] = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM file_metadata WHERE storage_key = ${t.k} FOR UPDATE`;
+        return row?.status === 'PENDING_UPLOAD';
+      });
+    const notPending = () =>
+      new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING' });
+    if (!(await pending())) throw notPending();
+    const local = this.storage;
+    const part = await local.putPart(t.k, body, max);
+    try {
+      await this.prisma.withTenant(t.t, async (tx) => {
+        const [row] = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM file_metadata WHERE storage_key = ${t.k} FOR UPDATE`;
+        if (row?.status !== 'PENDING_UPLOAD') throw notPending();
+        await local.commitPart(part, t.k);
+      });
+    } finally {
+      await local.discardPart(part);
+    }
+  }
+
+  /** GET /files/blob/:token (local driver). */
+  async blobGet(token: string): Promise<{ body: Buffer; mime: string; fileName: string | null }> {
+    const t = verifyBlobToken(this.secret, token, 'GET');
+    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
+    if (!f || f.status !== 'READY' || f.deletedAt) throw notFound();
+    const body = await this.storage.read(t.k);
+    if (!body) throw notFound();
+    return { body, mime: t.c ?? f.mime ?? 'application/octet-stream', fileName: t.n ?? f.fileName };
+  }
+
+  // ───────────────────────────── jobs ─────────────────────────────
+
+  /**
+   * filesPending (field.maintenance, hourly): references still PENDING_UPLOAD after `files.pendingUploadHours` become
+   * MISSING and their parent is flagged EVIDENCE_MISSING (kept, visible in monitoring; never deleted).
+   */
+  async markMissing(tx: Tx, hours: number, now = new Date()): Promise<number> {
+    const cut = new Date(now.getTime() - hours * 3_600_000);
+    const rows = await tx.fileMetadata.findMany({
+      where: { status: 'PENDING_UPLOAD', createdAt: { lt: cut }, deletedAt: null },
+      select: { id: true, parentType: true, parentId: true },
+      take: 5000,
+    });
+    if (!rows.length) return 0;
+    await tx.fileMetadata.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status: 'MISSING' } });
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (!r.parentType || !r.parentId || seen.has(`${r.parentType}:${r.parentId}`)) continue;
+      seen.add(`${r.parentType}:${r.parentId}`);
+      await this.parents.get(r.parentType)?.onMissing?.(tx, r.parentId);
+    }
+    return rows.length;
+  }
+
+  /**
+   * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
+   * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.
+   */
+  /**
+   * Review L3: files of purposes that belong to a record, still attached to none after `days` days, are soft-deleted
+   * (status DELETED; `purge` removes the object). System files (exports) and purposes without parent types are kept.
+   */
+  async removeOrphans(tx: Tx, days: number, now = new Date()): Promise<number> {
+    const cut = new Date(now.getTime() - days * 86_400_000);
+    return tx.$executeRaw`
+      UPDATE file_metadata f SET deleted_at = ${now}, status = 'DELETED'
+       WHERE f.id IN (
+         SELECT m.id FROM file_metadata m JOIN file_purposes p ON p.key = m.purpose
+          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL AND m.created_at < ${cut}
+            AND cardinality(p.parent_types) > 0 AND NOT p.system_only
+          LIMIT 5000)`;
+  }
+
+  async purge(tx: Tx, now = new Date()): Promise<number> {
+    const rows = await tx.fileMetadata.findMany({
+      where: {
+        purgedAt: null,
+        OR: [
+          { deletedAt: { not: null } },
+          { retainUntil: { lt: now } },
+          { status: 'REJECTED' },
+          { status: 'QUARANTINED', completedAt: { lt: new Date(now.getTime() - 30 * 86_400_000) } },
+        ],
+      },
+      select: { id: true, storageKey: true, status: true },
+      take: 2000,
+    });
+    for (const r of rows) await this.storage.delete(r.storageKey);
+    if (rows.length)
+      await tx.fileMetadata.updateMany({
+        where: { id: { in: rows.map((r) => r.id) } },
+        data: { purgedAt: now },
+      });
+    await tx.fileMetadata.updateMany({
+      where: { id: { in: rows.map((r) => r.id) }, status: { in: ['READY', 'PENDING_UPLOAD', 'MISSING'] } },
+      data: { status: 'DELETED' },
+    });
+    return rows.length;
+  }
+}

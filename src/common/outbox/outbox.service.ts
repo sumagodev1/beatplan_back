@@ -27,4 +27,18 @@ export class OutboxService {
       },
     });
   }
+
+  /** Many messages in one statement (set-based jobs). */
+  async enqueueMany(tx: Tx, list: readonly OutboxMessage[]): Promise<void> {
+    if (!list.length) return;
+    await tx.outboxEvent.createMany({
+      data: list.map((m) => ({
+        tenantId: m.tenantId,
+        aggregateType: m.aggregateType,
+        aggregateId: m.aggregateId,
+        eventType: m.eventType,
+        payload: m.payload as Prisma.InputJsonValue,
+      })),
+    });
+  }
 }

@@ -1,0 +1,197 @@
+import { z } from 'zod';
+import { IsoDate } from './common.js';
+import { FileMeta } from './files.js';
+import { ExceptionRow, PlanItemOrigin } from './planning.js';
+
+/** PHASE9_CONTRACT §6.4 — web reads of visit execution (writes stay on the phone sync push). Shapes in §11.6. */
+
+const Labels = z.record(z.string(), z.string());
+const bool = z
+  .enum(['true', 'false'])
+  .transform((v) => v === 'true')
+  .optional();
+
+export const VisitsQuery = z
+  .object({
+    date: IsoDate.optional(),
+    from: IsoDate.optional(),
+    to: IsoDate.optional(),
+    userId: z.uuid().optional(),
+    nodeId: z.uuid().optional(),
+    teamId: z.uuid().optional(),
+    customerId: z.uuid().optional(),
+    status: z.string().max(64).optional(),
+    /** workflow state category: OPEN | IN_PROGRESS | DONE | CANCELLED */
+    category: z.string().max(32).optional(),
+    source: z.enum(['PLANNED', 'UNPLANNED']).optional(),
+    flag: z.string().max(64).optional(),
+    productive: bool,
+    /** my own visits only (EW-03) */
+    mine: bool,
+    q: z.string().trim().max(100).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .meta({ id: 'VisitsQuery' });
+
+export const VisitRow = z
+  .object({
+    id: z.uuid(),
+    date: IsoDate,
+    sequence: z.number().int().nullable(),
+    userId: z.uuid(),
+    userName: z.string().nullable(),
+    customerId: z.uuid(),
+    customerCode: z.string().nullable(),
+    customerName: z.string().nullable(),
+    purposeCode: z.string().nullable(),
+    status: z.string(),
+    statusLabels: Labels,
+    statusCategory: z.string().nullable(),
+    source: z.enum(['PLANNED', 'UNPLANNED']),
+    checkInAt: z.string().nullable(),
+    checkOutAt: z.string().nullable(),
+    completedAt: z.string().nullable(),
+    durationMin: z.number().int().nullable(),
+    outcomeCodes: z.array(z.string()),
+    productive: z.boolean(),
+    radiusResult: z.string().nullable(),
+    checkInDistanceM: z.number().nullable(),
+    flags: z.array(z.string()),
+    participantCount: z.number().int(),
+    planItemId: z.uuid().nullable(),
+    carryForwardCount: z.number().int(),
+    exceptionId: z.uuid().nullable(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'VisitRow' });
+export type VisitRow = z.infer<typeof VisitRow>;
+
+/** Web ask (§11.12): states of the published visit workflow (filters / legends), workflow order. */
+export const VisitStateView = z
+  .object({
+    code: z.string(),
+    category: z.string(),
+    labels: z.record(z.string(), z.string()),
+    color: z.string().nullable(),
+    initial: z.boolean(),
+    terminal: z.boolean(),
+  })
+  .meta({ id: 'VisitStateView' });
+
+export const VisitSummaryQuery = z
+  .object({ date: IsoDate.optional(), nodeId: z.uuid().optional(), teamId: z.uuid().optional() })
+  .meta({ id: 'VisitSummaryQuery' });
+
+export const VisitSummary = z
+  .object({
+    date: IsoDate,
+    planned: z.number().int(),
+    completed: z.number().int(),
+    inProgress: z.number().int(),
+    missed: z.number().int(),
+    pending: z.number().int(),
+    unplanned: z.number().int(),
+    productive: z.number().int(),
+    outOfRadius: z.number().int(),
+    evidenceMissing: z.number().int(),
+    byStatus: z.array(
+      z.object({ status: z.string(), labels: Labels, category: z.string().nullable(), count: z.number().int() }),
+    ),
+    byUser: z.array(
+      z.object({
+        userId: z.uuid(),
+        userName: z.string().nullable(),
+        planned: z.number().int(),
+        completed: z.number().int(),
+        missed: z.number().int(),
+        productive: z.number().int(),
+      }),
+    ),
+  })
+  .meta({ id: 'VisitSummary' });
+
+export const VisitEventRow = z
+  .object({
+    id: z.uuid(),
+    kind: z.string(),
+    at: z.string(),
+    clientAt: z.string().nullable(),
+    lat: z.number().nullable(),
+    lng: z.number().nullable(),
+    accuracyM: z.number().nullable(),
+    fromState: z.string().nullable(),
+    toState: z.string().nullable(),
+    actorUserId: z.uuid().nullable(),
+    actorName: z.string().nullable(),
+    source: z.string(),
+    data: z.record(z.string(), z.unknown()),
+  })
+  .meta({ id: 'VisitEventRow' });
+
+export const VisitOutcomeRow = z
+  .object({ code: z.string(), labels: Labels, value: z.number().nullable(), note: z.string().nullable() })
+  .meta({ id: 'VisitOutcomeRow' });
+
+export const VisitParticipantRow = z
+  .object({
+    userId: z.uuid(),
+    name: z.string().nullable(),
+    role: z.enum(['PRIMARY', 'JOINT']),
+    joinedAt: z.string(),
+    leftAt: z.string().nullable(),
+  })
+  .meta({ id: 'VisitParticipantRow' });
+
+export const VisitDetail = VisitRow.extend({
+  notes: z.string().nullable(),
+  missedReason: z.string().nullable(),
+  checkInLat: z.number().nullable(),
+  checkInLng: z.number().nullable(),
+  checkInAccuracyM: z.number().nullable(),
+  checkOutLat: z.number().nullable(),
+  checkOutLng: z.number().nullable(),
+  clientCheckInAt: z.string().nullable(),
+  clientCheckOutAt: z.string().nullable(),
+  customer: z.object({
+    id: z.uuid(),
+    code: z.string().nullable(),
+    name: z.string(),
+    lat: z.number().nullable(),
+    lng: z.number().nullable(),
+    address: z.string().nullable(),
+  }),
+  events: z.array(VisitEventRow),
+  outcomes: z.array(VisitOutcomeRow),
+  form: z
+    .object({
+      formKey: z.string(),
+      formVersion: z.number().int(),
+      submissionId: z.uuid(),
+      values: z.record(z.string(), z.unknown()),
+      schema: z.unknown(),
+    })
+    .nullable(),
+  evidence: z.array(FileMeta),
+  participants: z.array(VisitParticipantRow),
+  followUps: z.array(
+    z.object({
+      kind: z.enum(['VISIT', 'TASK']),
+      id: z.uuid().nullable(),
+      date: IsoDate,
+      status: z.string().nullable(),
+    }),
+  ),
+  planItem: z
+    .object({
+      id: z.uuid(),
+      planId: z.uuid(),
+      source: z.string(),
+      state: z.string(),
+      origin: PlanItemOrigin.nullable(),
+    })
+    .nullable(),
+  exception: ExceptionRow.nullable(),
+  unplannedApproval: z.object({ status: z.string(), requestId: z.uuid() }).nullable(),
+  customData: z.record(z.string(), z.unknown()),
+}).meta({ id: 'VisitDetail' });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { applyLogic } from '../form-engine/index.js';
 import type { z } from 'zod';
-import type { AuthContext } from '../common/decorators/auth-context.js';
+import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import type {
@@ -1190,7 +1190,34 @@ export class PlansService implements OnModuleInit {
     }
     const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
     if (!pol.approvalRequired) return this.transitionIn(tx, c, null, plan, 'approve', 'AUTO_APPROVED');
+    // no approval rule but approval required: the plan waits for the owner's manager (I.8 PLAN_SUBMITTED) — with a
+    // rule the approval engine already tells the approvers (approval.requested)
+    await this.notifySubmitted(tx, c, plan);
     return plan;
+  }
+
+  /** `plan.submitted` → the owner's reporting manager (active, not the submitter). */
+  private async notifySubmitted(tx: Tx, c: PlanCtx, plan: PlanWithPeriod): Promise<void> {
+    if (!plan.ownerUserId) return;
+    const owner = await tx.user.findUnique({
+      where: { id: plan.ownerUserId },
+      select: { name: true, reportsToUserId: true },
+    });
+    const mgr = owner?.reportsToUserId
+      ? await tx.user.findFirst({ where: { id: owner.reportsToUserId, status: 'ACTIVE' }, select: { id: true } })
+      : null;
+    if (!mgr || mgr.id === c.actorId) return;
+    await this.store.outbox.enqueue(tx, {
+      tenantId: c.tenantId,
+      aggregateType: 'plan',
+      aggregateId: plan.id,
+      eventType: 'notification.requested',
+      payload: {
+        templateKey: 'plan.submitted',
+        recipients: [mgr.id],
+        data: { planId: plan.id, date: dateToDay(plan.period.startDate), ownerName: owner?.name ?? '' },
+      },
+    });
   }
 
   /** The plan as the approval engine sees a record (rule conditions read kind / counts / owner). */
@@ -1311,7 +1338,7 @@ export class PlansService implements OnModuleInit {
 
   /** Context for system work (approval outcomes, jobs): ORG visibility, actor = the deciding person or null. */
   async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
-    const auth = { tenantId, tenantCode: '', userId: actorId ?? '00000000-0000-0000-0000-000000000000', sessionId: '' };
+    const auth = systemActor(tenantId, actorId ?? '00000000-0000-0000-0000-000000000000');
     const c = await this.store.ctx(tx, auth, PERM.planView);
     return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
   }

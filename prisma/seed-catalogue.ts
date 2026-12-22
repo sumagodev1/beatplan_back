@@ -132,7 +132,7 @@ export const FEATURE_CATALOGUE: {
     category: 'CORE',
     en: 'Attendance',
     usageMetric: 'attendance',
-    policySections: ['attendance'],
+    policySections: ['attendance', 'leave'],
   },
   {
     key: 'customers',

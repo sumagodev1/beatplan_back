@@ -299,6 +299,7 @@ export class IssuesService implements OnModuleInit {
       {
         issueId: issue.id,
         title: issue.title,
+        userId: x.raisedBy,
       },
     );
     return issue;
@@ -324,7 +325,11 @@ export class IssuesService implements OnModuleInit {
         data: { commentCount: { increment: 1 }, version: { increment: 1 }, updatedAt: new Date() },
       });
       const others = [saved.raisedByUserId, saved.ownerUserId].filter((u): u is string => !!u && u !== c.actorId);
-      await this.exceptions.notify(tx, c.tenantId, 'issue.comment', others, { issueId: issue.id });
+      await this.exceptions.notify(tx, c.tenantId, 'issue.comment', others, {
+        issueId: issue.id,
+        title: saved.title,
+        actorUserId: c.actorId,
+      });
       await this.event(tx, saved, 'issue.commented');
       return this.detailOf(tx, saved, perms, c.actorId);
     });
@@ -385,7 +390,14 @@ export class IssuesService implements OnModuleInit {
         after: { status: t.to },
       });
       const others = [saved.raisedByUserId, saved.ownerUserId].filter((u): u is string => !!u && u !== c.actorId);
-      await this.exceptions.notify(tx, c.tenantId, `issue.${t.action}`, others, { issueId: issue.id });
+      // simulator re-test: the issue's title + the action's label (workflow `issue`), never the code
+      await this.exceptions.notify(tx, c.tenantId, `issue.${t.action}`, others, {
+        issueId: issue.id,
+        title: saved.title,
+        workflowKey: 'issue',
+        action: t.action,
+        actorUserId: c.actorId,
+      });
       await this.event(tx, saved, `issue.${t.action}`);
       return this.detailOf(tx, saved, perms, c.actorId);
     });
@@ -446,9 +458,7 @@ export class IssuesService implements OnModuleInit {
       tenantId,
       'issue.escalated',
       [next, issue.raisedByUserId].filter((u): u is string => !!u),
-      {
-        issueId: issue.id,
-      },
+      { issueId: issue.id, title: issue.title },
     );
     await this.event(tx, saved, 'issue.escalated');
     return saved;
@@ -543,9 +553,7 @@ export class IssuesService implements OnModuleInit {
           tenantId,
           'issue.sla_reminder',
           [issue.ownerUserId].filter((u): u is string => !!u),
-          {
-            issueId: issue.id,
-          },
+          { issueId: issue.id, title: issue.title },
         );
         reminded++;
       }

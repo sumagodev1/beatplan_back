@@ -30,6 +30,10 @@ jobs:
       OTP_DEV_FIXED_CODE: '123456'
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the OpenAPI breaking-change check reads docs/openapi.json at the previous phase tag
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -43,5 +47,7 @@ jobs:
       - run: npm run build
       - name: OpenAPI contract is up to date
         run: npm run openapi && git diff --exit-code docs/openapi.json
+      - name: OpenAPI has no breaking change vs the previous phase tag
+        run: npm run openapi:breaking
       - name: Dependency audit (high+)
         run: npm audit --omit=dev --audit-level=high

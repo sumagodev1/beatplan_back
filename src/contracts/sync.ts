@@ -1,7 +1,15 @@
 import { z } from 'zod';
 
 export const SYNC_MAX_OPERATIONS = 100;
-export const SYNC_ENTITIES = ['customer', 'visit', 'attendance'] as const;
+export const SYNC_ENTITIES = [
+  'customer',
+  'visit',
+  'attendance',
+  'attendance_correction',
+  'leave_request',
+  'task',
+  'expense_claim',
+] as const;
 export const SYNC_OPS = ['CREATE', 'UPDATE', 'DELETE', 'ACTION'] as const;
 export const SYNC_RESULT_STATUSES = [
   'ACCEPTED',
@@ -11,7 +19,18 @@ export const SYNC_RESULT_STATUSES = [
   'BLOCKED_BY_POLICY',
   'DUPLICATE_ALREADY_PROCESSED',
 ] as const;
-export const PULL_DATASETS = ['customers', 'visits', 'attendance', 'masters', 'terminology', 'beats', 'plans'] as const;
+export const PULL_DATASETS = [
+  'customers',
+  'visits',
+  'attendance',
+  'masters',
+  'terminology',
+  'beats',
+  'plans',
+  'leave',
+  'tasks',
+  'expenses',
+] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
 export type SyncEntity = z.infer<typeof SyncEntity>;
@@ -43,8 +62,42 @@ export const SyncPushRequest = z
       .array(z.looseObject({ operationId: z.uuid() }))
       .min(1)
       .max(SYNC_MAX_OPERATIONS),
+    /** Phase 9 (§3.2, optional): the phone's clock when it sent the batch — skew correction of late offline times */
+    deviceTime: z.iso.datetime({ offset: true }).optional(),
   })
   .meta({ id: 'SyncPushRequest', description: 'operations: SyncOperation[] (max 100)' });
+
+/**
+ * Simulator re-test: the documented `error.details.reason` values the phone maps to its own text. Policy refusals
+ * have code FORBIDDEN; the permanent ones (sync-outcome PERMANENT_REFUSAL_REASONS, e.g. ATTENDANCE_REQUIRED: a visit
+ * check-in before the attendance day is open, DAY_CHECKED_OUT: after the day's check-out) come back REJECTED with
+ * `permanent: true`; liftable blocks stay BLOCKED_BY_POLICY.
+ */
+export const SYNC_ERROR_REASONS = [
+  'ATTENDANCE_REQUIRED',
+  'DAY_CHECKED_OUT',
+  'NOT_OWN_VISIT',
+  'NOT_ASSIGNEE',
+  'NOT_DRAFT',
+  'MOCK_LOCATION',
+  'OUT_OF_RADIUS',
+  'OUTSIDE_GEOFENCE',
+  'OFFLINE_NOT_ALLOWED',
+  'UNPLANNED_NOT_ALLOWED',
+  'LOCATION_DISCLOSURE',
+  'OPEN_DAY_EXISTS',
+  'DAY_CLOSED',
+  'DATE_MISMATCH',
+  'APPROVAL_PENDING',
+  'CORRECTION_PENDING',
+  'ALREADY_DECIDED',
+  'SELF_APPROVAL_FORBIDDEN',
+  'NOT_JOINABLE',
+  'GUARD_FAILED',
+  'DUPLICATE',
+  'VERSION_CONFLICT',
+] as const;
+export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 
 export const SyncPushResult = z
   .object({
@@ -58,9 +111,15 @@ export const SyncPushResult = z
         message: z.string(),
         /** Phase 4: `{ permission }` (FORBIDDEN, missing permission) or `{ reason: 'LOCATION_DISCLOSURE' }` */
         details: z
-          .object({
+          .looseObject({
             permission: z.string().optional(),
-            reason: z.string().optional(),
+            /** Known reasons: SyncErrorReason (open list: a newer server may send others — show `message`) */
+            reason: z.union([SyncErrorReason, z.string()]).optional(),
+            /**
+             * Simulator re-test: true = sending this operation again can never succeed (status REJECTED; the phone
+             * stops retrying and shows the reason). Absent = BLOCKED_BY_POLICY blocks that can be lifted.
+             */
+            permanent: z.boolean().optional(),
             /**
              * Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[], outOfScope }).
              * Review fix H1 (§11.8): out-of-scope candidates have id / name / code / distanceM / score null.
@@ -75,6 +134,19 @@ export const SyncPushResult = z
             missing: z.array(z.string()).optional(),
             /** Phase 7: FORBIDDEN on a visit transition — any of these permissions */
             anyOf: z.array(z.string()).optional(),
+            /**
+             * Phase 9: OPEN_DAY_EXISTS { dayId, date }; OUTSIDE_GEOFENCE / OUT_OF_RADIUS { distanceM, radiusM };
+             * review §11.12: DAY_CLOSED { dayId, date, recordedAt }; DATE_MISMATCH { recordedDate, recordedAt, issues }
+             */
+            dayId: z.string().optional(),
+            /** the operation's day (YYYY-MM-DD) */
+            date: z.string().optional(),
+            /** DATE_MISMATCH: organization-local day of the recorded (server-corrected) time, YYYY-MM-DD */
+            recordedDate: z.string().optional(),
+            /** DATE_MISMATCH / DAY_CLOSED: the recorded (server-corrected) instant, ISO 8601 */
+            recordedAt: z.string().optional(),
+            distanceM: z.number().optional(),
+            radiusM: z.number().optional(),
           })
           .optional(),
       })

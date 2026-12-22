@@ -19,6 +19,8 @@ export type PolicyFieldSeed = {
   legacyKey?: string;
   /** Organization-level only: role / employee overrides cannot set it (validation) and are ignored for it */
   orgOnly?: boolean;
+  /** Announced, not built yet: clients show it off and not editable (PHASE9_CONTRACT §11.13) */
+  future?: boolean;
 };
 
 export const POLICY_SECTION_KEYS = [
@@ -31,6 +33,9 @@ export const POLICY_SECTION_KEYS = [
   'notification',
   'overrides',
   'planning',
+  'leave',
+  'expense',
+  'files',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -166,7 +171,13 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
   },
   { path: 'visit.photoRequired', kind: 'bool', default: true, label: 'Photo required' },
   { path: 'visit.signatureRequired', kind: 'bool', default: false, label: 'Customer signature required' },
-  { path: 'visit.customerOtp', kind: 'bool', default: false, label: 'Customer OTP confirmation (future)' },
+  {
+    path: 'visit.customerOtp',
+    kind: 'bool',
+    default: false,
+    label: 'Customer OTP confirmation (future)',
+    future: true,
+  },
   { path: 'beat.approvalRequired', kind: 'bool', default: true, label: 'Plans need approval' },
   { path: 'beat.lockTime', kind: 'time', default: '18:00', label: 'Lock time' },
   {
@@ -423,6 +434,256 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     options: ['WARN', 'BLOCK'],
     orgOnly: true,
   },
+  // ── Added 2026-12-21 (Phase 9, PHASE9_CONTRACT §10.6). Appended (sort order of existing rows unchanged). ──
+  {
+    path: 'files.pendingUploadHours',
+    kind: 'number',
+    default: 72,
+    label: 'Evidence not uploaded after this many hours is marked missing',
+    min: 1,
+    max: 720,
+    unit: 'h',
+    integer: true,
+    orgOnly: true,
+  },
+  // ── Added 2026-12-21 (Phase 9 §3.2 / §10.6): attendance rules ──
+  {
+    path: 'attendance.outsideGeofenceAction',
+    kind: 'select',
+    default: 'FLAG',
+    label: 'Check-in outside the geofence',
+    options: ['FLAG', 'BLOCK'],
+  },
+  { path: 'attendance.trackBreaks', kind: 'bool', default: false, label: 'Track breaks' },
+  {
+    path: 'attendance.clockSkewToleranceMin',
+    kind: 'number',
+    default: 10,
+    label: 'Phone clock difference tolerated',
+    min: 1,
+    max: 120,
+    unit: 'min',
+    integer: true,
+  },
+  {
+    // Phones without a camera module (until the Phase 10 build) cannot send a selfie: FLAG keeps them working
+    path: 'attendance.selfieMissingAction',
+    kind: 'select',
+    default: 'FLAG',
+    label: 'Check-in without the required selfie',
+    options: ['FLAG', 'BLOCK'],
+  },
+  // ── Phase 9 §4: leave + no-check-in trigger ──
+  {
+    path: 'attendance.noCheckInCutoff',
+    kind: 'time',
+    default: '11:00',
+    label: 'No check-in by this time starts absence replanning (empty = off)',
+    orgOnly: true,
+  },
+  { path: 'leave.allowNegative', kind: 'bool', default: false, label: 'Allow leave beyond the balance' },
+  {
+    path: 'leave.backdateDays',
+    kind: 'number',
+    default: 7,
+    label: 'Leave can be applied for past days up to',
+    min: 0,
+    max: 90,
+    unit: 'days',
+    integer: true,
+  },
+  {
+    path: 'leave.yearStartMonth',
+    kind: 'number',
+    default: 1,
+    label: 'Leave year starts in month',
+    min: 1,
+    max: 12,
+    integer: true,
+    orgOnly: true,
+  },
+  // Phase 9 module 5 (PHASE9_CONTRACT §5 / §10.6): live status, distance filter, retention
+  {
+    path: 'gps.offlineAlertMinutes',
+    kind: 'number',
+    default: 30,
+    label: 'Alert the manager when no location for',
+    min: 10,
+    max: 240,
+    unit: 'min',
+    integer: true,
+  },
+  {
+    path: 'gps.maxSpeedKmh',
+    kind: 'number',
+    default: 150,
+    label: 'Ignore jumps faster than',
+    min: 30,
+    max: 500,
+    unit: 'km/h',
+    integer: true,
+  },
+  {
+    path: 'gps.stopRadiusM',
+    kind: 'number',
+    default: 100,
+    label: 'Stop radius',
+    min: 20,
+    max: 500,
+    unit: 'm',
+    integer: true,
+  },
+  {
+    path: 'gps.stopMinMinutes',
+    kind: 'number',
+    default: 5,
+    label: 'Stop after staying at least',
+    min: 1,
+    max: 60,
+    unit: 'min',
+    integer: true,
+  },
+  {
+    path: 'gps.rawRetentionDays',
+    kind: 'number',
+    default: 90,
+    label: 'Keep raw location points for',
+    min: 7,
+    max: 365,
+    unit: 'days',
+    integer: true,
+    orgOnly: true,
+  },
+  {
+    path: 'gps.summaryRetentionMonths',
+    kind: 'number',
+    default: 13,
+    label: 'Keep daily distance summaries for',
+    min: 1,
+    max: 36,
+    unit: 'months',
+    integer: true,
+    orgOnly: true,
+  },
+  // Phase 9 module 6 (PHASE9_CONTRACT §6)
+  { path: 'visit.requireAttendance', kind: 'bool', default: true, label: 'Check in to attendance before a visit' },
+  {
+    path: 'visit.productiveRule',
+    kind: 'select',
+    default: 'OUTCOME',
+    label: 'A visit is productive when',
+    options: ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'],
+    orgOnly: true,
+  },
+  // Phase 9 module 8 (PHASE9_CONTRACT §8)
+  {
+    path: 'expense.submitWithinDays',
+    kind: 'number',
+    default: 30,
+    label: 'Submit expenses within (days after the expense)',
+    min: 1,
+    max: 365,
+    unit: 'days',
+    integer: true,
+  },
+  // Phase 9 review M4: a completion missing a photo / signature, or shorter than the minimum, is refused (BLOCK) or
+  // completed with the flag EVIDENCE_MISSING / SHORT_DURATION (FLAG)
+  {
+    path: 'visit.evidenceMissingAction',
+    kind: 'select',
+    default: 'BLOCK',
+    label: 'Missing photo / signature on completion',
+    options: ['BLOCK', 'FLAG'],
+  },
+  {
+    path: 'visit.shortDurationAction',
+    kind: 'select',
+    default: 'BLOCK',
+    label: 'Visit shorter than the minimum duration',
+    options: ['BLOCK', 'FLAG'],
+  },
+  // Phase 9 review (UI M5): an approver may set an item's approved amount above the claimed amount
+  {
+    path: 'expense.approveAboveClaimed',
+    kind: 'bool',
+    default: false,
+    label: 'Approver may approve more than the claimed amount',
+    orgOnly: true,
+  },
+  // Phase 9 review (L3): files attached to no record are removed after
+  {
+    path: 'files.orphanDays',
+    kind: 'number',
+    default: 7,
+    label: 'Files attached to no record are removed after',
+    min: 1,
+    max: 90,
+    unit: 'days',
+    integer: true,
+    orgOnly: true,
+  },
+  // Phase 9 review (web ask): default due time of a new task (web form default: this time on the next day)
+  {
+    path: 'task.defaultDueTime',
+    kind: 'time',
+    default: '18:00',
+    label: 'New tasks are due by default at (next day)',
+    orgOnly: true,
+  },
+  // A2.6 future flags (Phase 9 audit P9-B6): data only, off; nothing reads them yet (GAPS "Future flags")
+  {
+    path: 'attendance.faceMatch',
+    kind: 'bool',
+    default: false,
+    label: 'Selfie face match (future)',
+    orgOnly: true,
+    future: true,
+  },
+  {
+    path: 'tracking.routePlayback',
+    kind: 'bool',
+    default: false,
+    label: 'Route playback (future)',
+    orgOnly: true,
+    future: true,
+  },
+  {
+    path: 'tasks.autoEscalate',
+    kind: 'bool',
+    default: false,
+    label: 'Automatic task escalation (future)',
+    orgOnly: true,
+    future: true,
+  },
+  {
+    path: 'tasks.recurring',
+    kind: 'bool',
+    default: false,
+    label: 'Recurring tasks (future)',
+    orgOnly: true,
+    future: true,
+  },
+  { path: 'tasks.subTasks', kind: 'bool', default: false, label: 'Sub-tasks (future)', orgOnly: true, future: true },
+  {
+    path: 'notification.digest',
+    kind: 'bool',
+    default: false,
+    label: 'Notification digest (future)',
+    orgOnly: true,
+    future: true,
+  },
+  // Simulator H1 (2026-12-22): an outbox backlog drained late never floods phones — older events stay in-app only
+  {
+    path: 'notification.staleAfterHours',
+    kind: 'number',
+    default: 24,
+    label: 'Do not push notifications older than',
+    min: 1,
+    max: 168,
+    unit: 'h',
+    integer: true,
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {
@@ -438,6 +699,7 @@ export function policyFieldRow(f: PolicyFieldSeed, i: number) {
     labels: { en: f.label },
     legacyKey: f.legacyKey ?? null,
     orgOnly: f.orgOnly ?? false,
+    future: f.future ?? false,
     sortOrder: (i + 1) * 10,
     isActive: true,
   };

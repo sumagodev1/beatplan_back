@@ -511,7 +511,7 @@ export const PlanGenerateResult = z
   .object({ added: z.number().int(), skipped: z.array(GenerationSkip), plan: WorkPlanDetail })
   .meta({ id: 'PlanGenerateResult' });
 
-export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'NOT_WORKING_DAY'] as const;
+export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'LEAVE', 'NOT_WORKING_DAY'] as const;
 /** GET /admin/plans/:id/impact — read-only checks before submit / publish. */
 export const PlanImpact = z
   .object({
@@ -520,6 +520,18 @@ export const PlanImpact = z
     policy: PlanPolicyView,
     /** carried-forward / moved work of this owner waiting for a weekly plan up to this week's end (never lost) */
     waitingCarryForwards: z.number().int(),
+    /** Phase 9: leave requests of the owner still waiting for a decision in the plan's range (warning only) */
+    leavePending: z
+      .array(
+        z.object({
+          requestId: z.string(),
+          fromDate: z.string(),
+          toDate: z.string(),
+          typeCode: z.string(),
+          days: z.number(),
+        }),
+      )
+      .optional(),
     days: z.array(
       z.object({
         date: z.string(),
@@ -994,11 +1006,26 @@ export const ExceptionActionEntry = z
   })
   .meta({ id: 'ExceptionActionEntry' });
 
+/** Moves the exception engine runs after an approval (MoveAction): system operations, not organization data */
+export const PENDING_MOVE_ACTIONS = ['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD'] as const;
+/** The change a pending approval request asks for (exception rows, waiting carry-forward rows) */
+export const PendingAction = z
+  .object({
+    action: z.enum(PENDING_MOVE_ACTIONS),
+    userId: z.uuid(),
+    date: IsoDate.nullable(),
+    reason: z.string().nullable(),
+    remark: z.string().nullable(),
+  })
+  .meta({ id: 'PendingAction' });
+
 export const CarryForwardRecordRow = z
   .object({
     id: z.string(),
-    originItemId: z.string(),
-    fromItemId: z.string(),
+    /** null for a FOLLOW_UP asked on a visit without a plan item (Phase 9 §6.2) */
+    originItemId: z.string().nullable(),
+    fromItemId: z.string().nullable(),
+    fromVisitId: z.string().nullable().optional(),
     toItemId: z.string().nullable(),
     exceptionId: z.string().nullable(),
     decision: z.string(),
@@ -1016,6 +1043,12 @@ export const CarryForwardRecordRow = z
     remark: z.string().nullable(),
     chainCount: z.number().int(),
     actorUserId: z.string().nullable(),
+    /** approval request waiting on this record (reassign routed to the inbox); null = nothing pending (Phase 9 §11.11) */
+    pendingRequestId: z.uuid().nullable(),
+    /** the change the pending request asks for; null when nothing is pending */
+    pendingAction: PendingAction.nullable(),
+    /** review fix (§11.12): send it back on POST /carry-forwards/:id/reassign (CONFLICT on mismatch) */
+    version: z.number().int(),
     at: z.string(),
   })
   .meta({ id: 'CarryForwardRecordRow' });
@@ -1052,7 +1085,7 @@ export const ExceptionRow = z
     source: z.string(),
     replanningEventId: z.string().nullable(),
     carryForwardCount: z.number().int(),
-    pendingAction: z.record(z.string(), z.unknown()).nullable(),
+    pendingAction: PendingAction.nullable(),
     approvalRequestId: z.string().nullable(),
     lastAction: z.string().nullable(),
     version: z.number().int(),
@@ -1158,6 +1191,19 @@ export const ExceptionBulkActionResult = z
     }),
   )
   .meta({ id: 'ExceptionBulkActionResult' });
+/** Phase 9 (§9): reassign a carry-forward that still waits for a plan */
+export const CarryForwardReassignRequest = z
+  .object({
+    /** the row's `version` (review fix §11.12): a different current version → 409 CONFLICT { reason: VERSION_CONFLICT } */
+    version: z.number().int().min(0).optional(),
+    userId: z.uuid(),
+    date: IsoDate.optional(),
+    reason: z.string().trim().min(1).max(500),
+    remark: z.string().trim().max(1000).nullish(),
+  })
+  .strict()
+  .meta({ id: 'CarryForwardReassignRequest' });
+
 export const CarryForwardsQuery = z.object({
   userId: z.uuid().optional(),
   customerId: z.uuid().optional(),
@@ -1185,6 +1231,8 @@ export const ReplanningEventRow = z
     toDate: z.string(),
     /** MANUAL (manager); Phase 9: LEAVE, NO_CHECK_IN */
     trigger: z.string(),
+    /** Phase 9: the approved leave request that raised it (trigger LEAVE) */
+    leaveRequestId: z.string().nullable().optional(),
     reason: z.string().nullable(),
     remark: z.string().nullable(),
     status: z.enum(REPLANNING_STATUSES),

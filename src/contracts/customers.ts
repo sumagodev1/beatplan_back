@@ -155,6 +155,8 @@ export const CustomersQuery = z.object({
   active: Bool.optional(),
   /** Workflow state code, or NONE (verification not required) */
   verificationStatus: z.string().max(64).optional(),
+  /** Phase 9 (§9): every verification state of this workflow category (several waiting states at once) */
+  verificationCategory: z.enum(['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED']).optional(),
   type: z.string().max(64).optional(),
   category: z.string().max(64).optional(),
   customerClass: z.string().max(64).optional(),
@@ -378,6 +380,22 @@ export const Customer360 = z
         title: z.string(),
         actorName: z.string().nullable(),
         detail: z.string().nullable(),
+      }),
+    ),
+    /**
+     * The customer's tasks the caller may see (task.record.view scope, or assigned to / created by the caller), newest
+     * due first (20). Empty without a task permission (PHASE9_CONTRACT §7).
+     */
+    tasks: z.array(
+      z.object({
+        id: z.uuid(),
+        title: z.string(),
+        status: z.string(),
+        categoryCode: z.string(),
+        dueAt: z.string(),
+        overdue: z.boolean(),
+        assigneeId: z.uuid(),
+        assigneeName: z.string().nullable(),
       }),
     ),
     /** Orders / collections arrive with their module (Phase 13) */

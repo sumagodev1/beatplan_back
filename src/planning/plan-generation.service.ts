@@ -52,7 +52,13 @@ export type UnavailableManyProvider = (
   to: IsoDay,
 ) => Promise<Map<string, Set<IsoDay>>>;
 
-export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'NOT_WORKING_DAY' };
+export type NonWorking = {
+  date: IsoDay;
+  reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABSENCE' | 'LEAVE' | 'NOT_WORKING_DAY';
+};
+/** Pending (not yet decided) leave of an employee overlapping a range — PlanImpact warning (Phase 9 §4). */
+export type PendingLeave = { requestId: string; fromDate: IsoDay; toDate: IsoDay; typeCode: string; days: number };
+export type PendingLeaveProvider = (tx: Tx, userId: string, from: IsoDay, to: IsoDay) => Promise<PendingLeave[]>;
 
 /**
  * Plan generation + daily publish (PHASE8_CONTRACT §2 / §11.2):
@@ -68,7 +74,12 @@ export type NonWorking = { date: IsoDay; reason: 'WEEKLY_OFF' | 'HOLIDAY' | 'ABS
 @Injectable()
 export class PlanGenerationService implements OnModuleInit {
   private readonly inputs: WeekInputProvider[] = [];
-  private readonly unavailable: { one: UnavailableProvider; many: UnavailableManyProvider }[] = [];
+  private readonly unavailable: {
+    one: UnavailableProvider;
+    many: UnavailableManyProvider;
+    reason: 'ABSENCE' | 'LEAVE';
+  }[] = [];
+  private readonly pendingLeave: PendingLeaveProvider[] = [];
   private readonly afterGenerate: AfterGenerate[] = [];
 
   constructor(
@@ -105,8 +116,16 @@ export class PlanGenerationService implements OnModuleInit {
   registerInputs(p: WeekInputProvider): void {
     this.inputs.push(p);
   }
-  registerUnavailable(one: UnavailableProvider, many: UnavailableManyProvider): void {
-    this.unavailable.push({ one, many });
+  /** `reason` LEAVE wins over ABSENCE on the same day (approved leave also raises a replanning event). */
+  registerUnavailable(
+    one: UnavailableProvider,
+    many: UnavailableManyProvider,
+    reason: 'ABSENCE' | 'LEAVE' = 'ABSENCE',
+  ): void {
+    this.unavailable.push({ one, many, reason });
+  }
+  registerPendingLeave(p: PendingLeaveProvider): void {
+    this.pendingLeave.push(p);
   }
   /** Runs after a weekly generation inserted items (carry-forward records link to the generated items). */
   registerAfterGenerate(h: AfterGenerate): void {
@@ -132,12 +151,14 @@ export class PlanGenerationService implements OnModuleInit {
        LIMIT 1`;
     const hols = await this.orgSetup.holidaysFor(tx, cal?.calendar.id ?? null, from, to, node?.node_id ?? null);
     const holidayDays = new Set(hols.filter((h) => !h.optional).map((h) => dateToDay(h.date)));
-    const absent = new Set<IsoDay>();
-    for (const p of this.unavailable) for (const d of await p.one(tx, userId, from, to)) absent.add(d);
+    const absent = new Map<IsoDay, 'ABSENCE' | 'LEAVE'>();
+    for (const p of this.unavailable)
+      for (const d of await p.one(tx, userId, from, to)) if (absent.get(d) !== 'LEAVE') absent.set(d, p.reason);
     const working = new Set<IsoDay>();
     const nonWorking: NonWorking[] = [];
     for (const d of eachDay(from, to)) {
-      if (absent.has(d)) nonWorking.push({ date: d, reason: 'ABSENCE' });
+      const a = absent.get(d);
+      if (a) nonWorking.push({ date: d, reason: a });
       else if (holidayDays.has(d)) nonWorking.push({ date: d, reason: 'HOLIDAY' });
       else if (offs.length ? weeklyOffOn(offs, d) === 'FULL' : !settings.workingDays.includes(isoWeekday(d)))
         nonWorking.push({ date: d, reason: offs.length ? 'WEEKLY_OFF' : 'NOT_WORKING_DAY' });
@@ -497,7 +518,7 @@ export class PlanGenerationService implements OnModuleInit {
          AND (${this.categorySql('w', 'IN_PROGRESS')}
               OR (${this.categorySql('w', 'OPEN')} AND w.approval_request_id IS NULL))
          ${planIds ? Prisma.sql`AND w.id = ANY(${planIds}::uuid[])` : Prisma.empty}
-         AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.customer_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id IS NULL AND r.closed_at IS NULL AND r.customer_id IS NOT NULL
                        AND r.new_user_id = w.owner_user_id AND r.new_date <= pp.end_date)
        ORDER BY pp.start_date, w.id`;
     let added = 0;
@@ -617,12 +638,16 @@ export class PlanGenerationService implements OnModuleInit {
         const max = capacityOf(pol);
         const waiting = plan.ownerUserId
           ? await tx.carryForwardRecord.count({
-              where: { toItemId: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
+              where: { toItemId: null, closedAt: null, newUserId: plan.ownerUserId, newDate: { lte: dayToDate(to) } },
             })
           : 0;
         const overTarget = await this.plans.commitmentOverTarget(tx, plan);
+        const leavePending: PendingLeave[] = [];
+        if (plan.ownerUserId)
+          for (const p of this.pendingLeave) leavePending.push(...(await p(tx, plan.ownerUserId, from, to)));
         return {
           planId: plan.id,
+          leavePending,
           policy: policyView(pol),
           waitingCarryForwards: waiting,
           targetWarnings: overTarget.map((o) => ({ ...o, blocking: pol.commitmentOverTarget === 'BLOCK' })),
@@ -838,6 +863,15 @@ export class PlanGenerationService implements OnModuleInit {
              jsonb_build_object('planId', p.id, 'kind', p.kind, 'status', p.status, 'version', p.version,
                                 'ownerUserId', p.owner_user_id, 'periodId', p.period_id, 'date', ${day}::text)
         FROM plans p WHERE p.id = ANY(${ids}::uuid[])`;
+    // I.8 PLAN_NEW (P9-B2): each owner hears that their day plan is live (not when they published it themself)
+    await tx.$executeRaw`
+      INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+      SELECT gen_random_uuid(), p.tenant_id, 'plan', p.id::text, 'notification.requested',
+             jsonb_build_object('templateKey', 'plan.published', 'recipients', jsonb_build_array(p.owner_user_id),
+                                'data', jsonb_build_object('planId', p.id, 'date', ${day}::text))
+        FROM plans p
+       WHERE p.id = ANY(${ids}::uuid[]) AND p.owner_user_id IS NOT NULL
+         AND p.owner_user_id IS DISTINCT FROM ${actorId}::uuid`;
     await this.audit.record(tx, {
       tenantId,
       actorUserId: actorId,
@@ -859,25 +893,31 @@ export class PlanGenerationService implements OnModuleInit {
     const initial = (wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!).code;
     const open = wf.definition.states.filter((s) => s.category === 'OPEN').map((s) => s.code);
     await tx.$executeRaw`
-      UPDATE plan_items i SET visit_id = v.id, updated_at = now()
-        FROM visits v
-       WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
-         AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
-         AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
-         AND v.status = ANY(${open}::text[])
-         AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)`;
+      WITH linked AS (
+        UPDATE plan_items i SET visit_id = v.id, updated_at = now()
+          FROM visits v
+         WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
+           AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
+           AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
+           AND v.status = ANY(${open}::text[])
+           AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)
+        RETURNING i.id, i.visit_id, i.purpose)
+      -- Phase 9 (§6.1): the visit knows its plan item and purpose
+      UPDATE visits v SET plan_item_id = l.id, purpose_code = COALESCE(v.purpose_code, l.purpose),
+                          version = v.version + 1, updated_at = now()
+        FROM linked l WHERE v.id = l.visit_id`;
     const n = await tx.$executeRaw`
       WITH src AS (
-        SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence
+        SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence, i.purpose
           FROM plan_items i
          WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
            AND i.item_type = 'VISIT' AND i.state = 'PLANNED' AND i.customer_id IS NOT NULL AND i.date IS NOT NULL
            AND i.user_id IS NOT NULL),
       ins AS (
         INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, sequence, status, workflow_version,
-                            created_by, updated_by)
+                            created_by, updated_by, plan_item_id, purpose_code)
         SELECT vid, ${tenantId}::uuid, customer_id, user_id, date, sequence, ${initial}, ${wf.version},
-               ${actorId}::uuid, ${actorId}::uuid FROM src
+               ${actorId}::uuid, ${actorId}::uuid, item_id, purpose FROM src
         RETURNING id)
       UPDATE plan_items i SET visit_id = src.vid, updated_at = now()
         FROM src WHERE i.id = src.item_id AND src.vid IN (SELECT id FROM ins)`;

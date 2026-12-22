@@ -1,3 +1,4 @@
+import type { VisitRules } from './visit-hooks.js';
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -26,6 +27,12 @@ export type VisitTransitionListener = (tx: Tx, e: VisitTransitionEvent) => Promi
 @Injectable()
 export class VisitEventsHub {
   private readonly listeners: VisitTransitionListener[] = [];
+  /** Phase 9 visit execution rules (visits module); null = Phase 7 behaviour */
+  rules: VisitRules | null = null;
+
+  useRules(r: VisitRules): void {
+    this.rules = r;
+  }
 
   onTransition(l: VisitTransitionListener): void {
     this.listeners.push(l);

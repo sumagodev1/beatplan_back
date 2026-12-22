@@ -70,6 +70,7 @@ export function buildAuthzSeed() {
         default: r.defaultValue,
         legacyKey: r.legacyKey,
         orgOnly: r.orgOnly,
+        future: r.future,
         labels: r.labels,
       };
     }),

@@ -85,7 +85,8 @@ export function definitionIssues(d: EntityDefinition): DefinitionIssue[] {
   if (d.locationField) {
     const f = idx.get(d.locationField);
     if (!f) issues.push({ path: 'locationField', code: 'UNKNOWN_FIELD', params: { key: d.locationField } });
-    else if (f.type !== 'geo') issues.push({ path: 'locationField', code: 'NOT_GEO', params: { key: d.locationField } });
+    else if (f.type !== 'geo')
+      issues.push({ path: 'locationField', code: 'NOT_GEO', params: { key: d.locationField } });
   }
   return issues;
 }

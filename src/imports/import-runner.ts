@@ -8,7 +8,7 @@ import { todayIn } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
 import { isRetryableDbError } from '../common/prisma-errors.js';
 import { APP_CONFIG } from '../config/config.module.js';
-import type { AppConfig } from '../config/config.schema.js';
+import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { ImportJob } from '../generated/prisma/client.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -91,7 +91,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   onApplicationBootstrap(): void {
-    if (this.config.NODE_ENV === 'test' && !this.config.JOBS_ENABLED) return;
+    if (!jobsEnabled(this.config) && this.config.NODE_ENV === 'test') return;
     this.timer = setInterval(() => void this.recover(), RECOVERY_MS);
     this.timer.unref();
     void this.recover();

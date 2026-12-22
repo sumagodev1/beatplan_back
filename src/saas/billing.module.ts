@@ -1,6 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ApprovalsMaintenanceJob } from '../approvals/approvals-job.js';
 import { HierarchyMaintenanceJob } from '../hierarchy/hierarchy-jobs.js';
+import {
+  FieldMaintenanceJob,
+  FilesMaintenanceJob,
+  LeaveAccrualJob,
+  TrackingMaintenanceJob,
+} from '../jobs/field-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
 import { JobScheduler, SCHEDULED_JOBS, type ScheduledJob } from '../jobs/scheduled-job.js';
 import { PlanningMaintenanceJob } from '../planning/planning-job.js';
@@ -43,6 +49,10 @@ import { SubscriptionsService } from './subscriptions.service.js';
         HierarchyMaintenanceJob,
         ApprovalsMaintenanceJob,
         PlanningMaintenanceJob,
+        FieldMaintenanceJob,
+        FilesMaintenanceJob,
+        LeaveAccrualJob,
+        TrackingMaintenanceJob,
       ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },

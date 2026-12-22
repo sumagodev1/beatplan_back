@@ -817,6 +817,19 @@ export class BeatsService implements OnModuleInit {
         },
         body.reason,
       );
+      // I.8 ASSIGNMENT_NEW (P9-B2): the person gets the beat
+      if (a.userId && a.userId !== c.actorId)
+        await this.outbox.enqueue(tx, {
+          tenantId: c.tenantId,
+          aggregateType: 'beat',
+          aggregateId: id,
+          eventType: 'notification.requested',
+          payload: {
+            templateKey: 'assignment.new',
+            recipients: [a.userId],
+            data: { kind: 'BEAT', name: after.name, count: 1, from: body.effectiveFrom },
+          },
+        });
       return this.detailOf(tx, c, after);
     });
   }

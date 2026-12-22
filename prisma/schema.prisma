@@ -610,6 +610,10 @@ model User {
   /// Background-location disclosure accepted on the phone (F.6: MOBILE needs it) and the text version accepted
   locationDisclosureAcceptedAt DateTime?  @map("location_disclosure_accepted_at") @db.Timestamptz(3)
   locationDisclosureVersion    String?    @map("location_disclosure_version")
+  /// Phase 9: preferred language of notifications / UI (null = organization default)
+  language                     String?
+  /// Phase 9: optimistic version of the notification preferences
+  notificationPrefsVersion     Int        @default(1) @map("notification_prefs_version")
   /// Row version: +1 on every role / status / scope / override change (authorization cache key, optimistic locking)
   version                      Int        @default(1)
   /// DERIVED since Phase 5 (read-only): primary ORG_REPORTING assignee of the nearest ancestor node of the user's
@@ -1296,33 +1300,49 @@ model DuplicateCandidate {
 }
 
 model Visit {
-  id              String    @id @db.Uuid
-  tenantId        String    @map("tenant_id") @db.Uuid
-  customerId      String    @map("customer_id") @db.Uuid
-  userId          String    @map("user_id") @db.Uuid
-  plannedDate     DateTime  @map("planned_date") @db.Date
+  id                         String    @id @db.Uuid
+  tenantId                   String    @map("tenant_id") @db.Uuid
+  customerId                 String    @map("customer_id") @db.Uuid
+  userId                     String    @map("user_id") @db.Uuid
+  plannedDate                DateTime  @map("planned_date") @db.Date
   /// stop number on the planned route; NULL for an unplanned visit / one created without a position (2026-12-17)
-  sequence        Int?
+  sequence                   Int?
   /// workflow state code (workflow "visit")
-  status          String
-  workflowVersion Int       @default(1) @map("workflow_version")
-  outcome         String?
-  notes           String?
-  missedReason    String?   @map("missed_reason")
-  checkInAt       DateTime? @map("check_in_at") @db.Timestamptz(3)
-  checkInLat      Float?    @map("check_in_lat")
-  checkInLng      Float?    @map("check_in_lng")
-  completedAt     DateTime? @map("completed_at") @db.Timestamptz(3)
+  status                     String
+  workflowVersion            Int       @default(1) @map("workflow_version")
+  outcome                    String?
+  notes                      String?
+  missedReason               String?   @map("missed_reason")
+  checkInAt                  DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat                 Float?    @map("check_in_lat")
+  checkInLng                 Float?    @map("check_in_lng")
+  completedAt                DateTime? @map("completed_at") @db.Timestamptz(3)
   /// GPS evidence of the transition that left IN_PROGRESS / closed the visit (review M12)
-  checkOutAt      DateTime? @map("check_out_at") @db.Timestamptz(3)
-  checkOutLat     Float?    @map("check_out_lat")
-  checkOutLng     Float?    @map("check_out_lng")
-  version         Int       @default(1)
-  createdBy       String?   @map("created_by") @db.Uuid
-  updatedBy       String?   @map("updated_by") @db.Uuid
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+  checkOutAt                 DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat                Float?    @map("check_out_lat")
+  checkOutLng                Float?    @map("check_out_lng")
+  /// Phase 9 §6.1: purpose (master visit_purpose), PLANNED | UNPLANNED, linked plan item, check-in evidence
+  purposeCode                String?   @map("purpose_code")
+  source                     String    @default("PLANNED")
+  planItemId                 String?   @map("plan_item_id") @db.Uuid
+  checkInAccuracyM           Float?    @map("check_in_accuracy_m")
+  checkInDistanceM           Float?    @map("check_in_distance_m")
+  /// INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX
+  radiusResult               String?   @map("radius_result")
+  clientCheckInAt            DateTime? @map("client_check_in_at") @db.Timestamptz(3)
+  clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
+  durationMin                Int?      @map("duration_min")
+  productive                 Boolean   @default(false)
+  formSubmissionId           String?   @map("form_submission_id") @db.Uuid
+  customData                 Json      @default("{}") @map("custom_data")
+  flags                      String[]  @default([])
+  unplannedApprovalRequestId String?   @map("unplanned_approval_request_id") @db.Uuid
+  version                    Int       @default(1)
+  createdBy                  String?   @map("created_by") @db.Uuid
+  updatedBy                  String?   @map("updated_by") @db.Uuid
+  createdAt                  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt                  DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id])
 
@@ -1336,28 +1356,54 @@ model Visit {
 }
 
 model AttendanceDay {
-  id          String    @id @db.Uuid
-  tenantId    String    @map("tenant_id") @db.Uuid
-  userId      String    @map("user_id") @db.Uuid
-  date        DateTime  @db.Date
-  checkInAt   DateTime? @map("check_in_at") @db.Timestamptz(3)
-  checkInLat  Float?    @map("check_in_lat")
-  checkInLng  Float?    @map("check_in_lng")
-  checkOutAt  DateTime? @map("check_out_at") @db.Timestamptz(3)
-  checkOutLat Float?    @map("check_out_lat")
-  checkOutLng Float?    @map("check_out_lng")
-  version     Int       @default(1)
-  createdBy   String?   @map("created_by") @db.Uuid
-  updatedBy   String?   @map("updated_by") @db.Uuid
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id                String    @id @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  date              DateTime  @db.Date
+  checkInAt         DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat        Float?    @map("check_in_lat")
+  checkInLng        Float?    @map("check_in_lng")
+  checkOutAt        DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat       Float?    @map("check_out_lat")
+  checkOutLng       Float?    @map("check_out_lng")
+  /// Phase 9 (§3.1): computed by the server (master attendance_status code; kinds in metadata)
+  statusCode        String?   @map("status_code")
+  statusCodes       String[]  @default([]) @map("status_codes")
+  workTypeCode      String?   @map("work_type_code")
+  shiftId           String?   @map("shift_id") @db.Uuid
+  expectedStart     DateTime? @map("expected_start") @db.Timestamptz(3)
+  expectedEnd       DateTime? @map("expected_end") @db.Timestamptz(3)
+  lateMinutes       Int?      @map("late_minutes")
+  earlyExitMinutes  Int?      @map("early_exit_minutes")
+  workedMinutes     Int?      @map("worked_minutes")
+  breakMinutes      Int       @default(0) @map("break_minutes")
+  onBreakSince      DateTime? @map("on_break_since") @db.Timestamptz(3)
+  checkInAccuracyM  Float?    @map("check_in_accuracy_m")
+  checkOutAccuracyM Float?    @map("check_out_accuracy_m")
+  checkInGeofence   Json?     @map("check_in_geofence")
+  checkOutGeofence  Json?     @map("check_out_geofence")
+  selfieFileId      String?   @map("selfie_file_id") @db.Uuid
+  flags             String[]  @default([])
+  clientCheckInAt   DateTime? @map("client_check_in_at") @db.Timestamptz(3)
+  clientCheckOutAt  DateTime? @map("client_check_out_at") @db.Timestamptz(3)
+  /// SYNC | LEAVE | CALENDAR | JOB | CORRECTION
+  source            String    @default("SYNC")
+  autoCheckedOut    Boolean   @default(false) @map("auto_checked_out")
+  leaveTypeCode     String?   @map("leave_type_code")
+  note              String?
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
   syncXid BigInt @default(0) @map("sync_xid")
 
   @@unique([tenantId, id])
-  @@unique([tenantId, userId, date])
+  /// one live row per user + date: partial unique index attendance_days_live_user_date (WHERE deleted_at IS NULL)
+  @@index([tenantId, userId, date])
   @@index([tenantId, userId, updatedAt, id])
   @@map("attendance_days")
 }
@@ -1536,13 +1582,15 @@ model SupportAccessGrant {
 /// Notification templates per key and locale (C-L6: user-facing text is data, en / hi / mr). Placeholders {{name}}.
 model NotificationTemplate {
   key       String
+  /// Phase 9: IN_APP | PUSH | EMAIL | SMS | WHATSAPP (Phase 2–3 platform e-mails are EMAIL)
+  channel   String   @default("EMAIL")
   locale    String
   subject   String
   body      String
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  @@id([key, locale])
+  @@id([key, channel, locale])
   @@map("notification_templates")
 }
 
@@ -1634,6 +1682,8 @@ model PolicyField {
   legacyKey    String?  @map("legacy_key")
   /// Organization-level only: never set by a role / employee override (e.g. the override-layer switches, S04-184)
   orgOnly      Boolean  @default(false) @map("org_only")
+  /// Announced, not built yet (A2.6 + visit.customerOtp): clients show it off and "Coming later", not editable
+  future       Boolean  @default(false) @map("is_future")
   sortOrder    Int      @default(0) @map("sort_order")
   isActive     Boolean  @default(true) @map("is_active")
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2664,6 +2714,8 @@ model EmployeeProfile {
   joiningDate        DateTime? @map("joining_date") @db.Date
   /// { fields: string[], note, requestedAt, status: OPEN | RESOLVED, resolvedAt?, resolvedBy?, resolution? }
   correctionRequest  Json?     @map("correction_request")
+  /// Phase 9 (§3.2): the employee's office geofence (attendance anchor OFFICE)
+  officeGeofenceId   String?   @map("office_geofence_id") @db.Uuid
   version            Int       @default(1)
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
@@ -2815,6 +2867,8 @@ model Geofence {
   maxLng          Float     @map("max_lng")
   customerId      String?   @map("customer_id") @db.Uuid
   territoryNodeId String?   @map("territory_node_id") @db.Uuid
+  /// Phase 9: master geofence_type code (metadata attendanceAnchor marks office anchors)
+  typeCode        String?   @map("type_code")
   active          Boolean   @default(true)
   version         Int       @default(1)
   createdBy       String?   @map("created_by") @db.Uuid
@@ -3331,28 +3385,40 @@ model ExceptionAction {
 
 /// Append-only carry-forward history: one row per move of planned work (original → new day / employee).
 model CarryForwardRecord {
-  id               String   @id @default(uuid()) @db.Uuid
-  tenantId         String   @map("tenant_id") @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
   /// first item of the chain (the original planned visit)
-  originItemId     String   @map("origin_item_id") @db.Uuid
-  fromItemId       String   @map("from_item_id") @db.Uuid
+  originItemId     String?   @map("origin_item_id") @db.Uuid
+  fromItemId       String?   @map("from_item_id") @db.Uuid
   /// item the work moved to (null while it waits as input of a week without a plan)
-  toItemId         String?  @map("to_item_id") @db.Uuid
-  exceptionId      String?  @map("exception_id") @db.Uuid
+  toItemId         String?   @map("to_item_id") @db.Uuid
+  exceptionId      String?   @map("exception_id") @db.Uuid
   /// RESCHEDULE | REASSIGN | CARRY_FORWARD
+  /// Phase 9: the visit a FOLLOW_UP was asked on (unplanned visits have no plan item)
+  fromVisitId      String?   @map("from_visit_id") @db.Uuid
+  /// Phase 9: purpose of a FOLLOW_UP visit (master visit_purpose)
+  purposeCode      String?   @map("purpose_code")
   decision         String
-  customerId       String?  @map("customer_id") @db.Uuid
-  originalUserId   String   @map("original_user_id") @db.Uuid
-  originalDate     DateTime @map("original_date") @db.Date
-  originalPeriodId String?  @map("original_period_id") @db.Uuid
-  newUserId        String   @map("new_user_id") @db.Uuid
-  newDate          DateTime @map("new_date") @db.Date
-  newPeriodId      String?  @map("new_period_id") @db.Uuid
-  reasonCode       String?  @map("reason_code")
+  customerId       String?   @map("customer_id") @db.Uuid
+  originalUserId   String    @map("original_user_id") @db.Uuid
+  originalDate     DateTime  @map("original_date") @db.Date
+  originalPeriodId String?   @map("original_period_id") @db.Uuid
+  newUserId        String    @map("new_user_id") @db.Uuid
+  newDate          DateTime  @map("new_date") @db.Date
+  newPeriodId      String?   @map("new_period_id") @db.Uuid
+  reasonCode       String?   @map("reason_code")
   remark           String?
-  chainCount       Int      @map("chain_count")
-  actorUserId      String?  @map("actor_user_id") @db.Uuid
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  chainCount       Int       @map("chain_count")
+  actorUserId      String?   @map("actor_user_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Phase 9 (§9): a waiting record reassigned directly is closed and chained to its successor
+  closedAt         DateTime? @map("closed_at") @db.Timestamptz(3)
+  supersededById   String?   @map("superseded_by_id") @db.Uuid
+  /// approval request of a pending direct reassignment
+  pendingRequestId String?   @map("pending_request_id") @db.Uuid
+  pendingAction    Json?     @map("pending_action")
+  /// review fix (§11.12): optimistic concurrency of the web reassign; bumped by trigger on every UPDATE
+  version          Int       @default(1)
 
   @@index([tenantId, originItemId, createdAt])
   @@index([tenantId, newUserId, newDate])
@@ -3361,24 +3427,26 @@ model CarryForwardRecord {
 
 /// Absence replanning (PHASE8_CONTRACT §5.4): an employee unavailable for a date range → affected planned work.
 model ReplanningEvent {
-  id            String    @id @default(uuid()) @db.Uuid
-  tenantId      String    @map("tenant_id") @db.Uuid
-  userId        String    @map("user_id") @db.Uuid
-  fromDate      DateTime  @map("from_date") @db.Date
-  toDate        DateTime  @map("to_date") @db.Date
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  fromDate       DateTime  @map("from_date") @db.Date
+  toDate         DateTime  @map("to_date") @db.Date
   /// MANUAL (manager marks absent) | LEAVE (Phase 9) | NO_CHECK_IN (Phase 9)
-  trigger       String    @default("MANUAL")
-  reason        String?
-  remark        String?
+  trigger        String    @default("MANUAL")
+  reason         String?
+  remark         String?
   /// OPEN | DONE | CANCELLED
-  status        String    @default("OPEN")
-  ownerUserId   String?   @map("owner_user_id") @db.Uuid
-  affectedCount Int       @default(0) @map("affected_count")
-  version       Int       @default(1)
-  createdBy     String?   @map("created_by") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  closedAt      DateTime? @map("closed_at") @db.Timestamptz(3)
+  status         String    @default("OPEN")
+  ownerUserId    String?   @map("owner_user_id") @db.Uuid
+  affectedCount  Int       @default(0) @map("affected_count")
+  /// Phase 9: approved leave request that raised it (trigger LEAVE)
+  leaveRequestId String?   @map("leave_request_id") @db.Uuid
+  version        Int       @default(1)
+  createdBy      String?   @map("created_by") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  closedAt       DateTime? @map("closed_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@index([tenantId, userId, fromDate])
@@ -3491,4 +3559,802 @@ model WeekSummary {
   @@index([tenantId, closureId])
   @@index([tenantId, periodId, nodeId])
   @@map("week_summaries")
+}
+
+// ───────────────────────────── Phase 9: files (PHASE9_CONTRACT §1) ─────────────────────────────
+
+/// Platform catalogue of upload purposes (Sumago-maintained, seeded by migration 20270114100000): allowed MIME types,
+/// size limit, parent record types, sensitive (download audited), retention rule. Read-only for the API role.
+model FilePurpose {
+  key           String   @id
+  allowedMime   String[] @map("allowed_mime")
+  maxBytes      Int      @map("max_bytes")
+  parentTypes   String[] @map("parent_types")
+  sensitive     Boolean  @default(false)
+  /// Created by the server only (exports): clients cannot presign an upload for it
+  systemOnly    Boolean  @default(false) @map("system_only")
+  /// Days a READY file is kept after its creation (null = the organization's data retention)
+  retentionDays Int?     @map("retention_days")
+  labels        Json     @default("{}")
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("file_purposes")
+}
+
+/// One stored object (or a reference to one not uploaded yet). Access follows the parent record (FileParentResolver).
+model FileMetadata {
+  id          String    @id @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  purpose     String
+  ownerUserId String?   @map("owner_user_id") @db.Uuid
+  parentType  String?   @map("parent_type")
+  parentId    String?   @map("parent_id") @db.Uuid
+  /// random object key t/<tenant>/<yyyy>/<mm>/<uuid>
+  storageKey  String    @map("storage_key")
+  mime        String?
+  sizeBytes   BigInt?   @map("size_bytes")
+  sha256      String?
+  fileName    String?   @map("file_name")
+  /// PENDING_UPLOAD | READY | QUARANTINED | REJECTED | MISSING | DELETED
+  status      String    @default("PENDING_UPLOAD")
+  capturedAt  DateTime? @map("captured_at") @db.Timestamptz(3)
+  captureLat  Float?    @map("capture_lat")
+  captureLng  Float?    @map("capture_lng")
+  exif        Json?
+  flags       String[]  @default([])
+  /// PENDING | CLEAN | INFECTED | ERROR
+  scanStatus  String    @default("PENDING") @map("scan_status")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  retainUntil DateTime? @map("retain_until") @db.Timestamptz(3)
+  /// Object removed from storage by files.maintenance
+  purgedAt    DateTime? @map("purged_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, parentType, parentId])
+  @@index([tenantId, sha256])
+  @@index([tenantId, status, createdAt])
+  @@map("file_metadata")
+}
+
+// ───────────────────────────── Phase 9: notifications (PHASE9_CONTRACT §2) ─────────────────────────────
+
+/// Platform catalogue of notification templates (Sumago-maintained, seeded): technical key → event (master
+/// notification_event), variables, push-safe variables, deep link pattern. Read-only for the API role.
+model NotificationTemplateCatalogue {
+  templateKey    String   @id @map("template_key")
+  eventCode      String   @map("event_code")
+  variables      String[]
+  pushVariables  String[] @map("push_variables")
+  deepLink       Json?    @map("deep_link")
+  recipientsHint String   @default("") @map("recipients_hint")
+  mandatory      Boolean  @default(false)
+  urgent         Boolean  @default(false)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("notification_template_catalogue")
+}
+
+/// Organization override of a platform template text (per channel + locale). RLS.
+model TenantNotificationTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  templateKey String   @map("template_key")
+  channel     String
+  locale      String
+  subject     String   @default("")
+  body        String
+  version     Int      @default(1)
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, templateKey, channel, locale])
+  @@map("tenant_notification_templates")
+}
+
+/// In-app notification (one per recipient). RLS.
+model Notification {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  templateKey   String    @map("template_key")
+  eventCode     String    @map("event_code")
+  title         String
+  body          String
+  /// Simulator re-test: { en, hi, mr } title / body in every organization language (title / body = the recipient's)
+  titleLabels   Json      @default("{}") @map("title_labels")
+  bodyLabels    Json      @default("{}") @map("body_labels")
+  link          Json?
+  urgent        Boolean   @default(false)
+  mandatory     Boolean   @default(false)
+  data          Json      @default("{}")
+  /// outbox row it came from (idempotent processing)
+  sourceEventId String?   @map("source_event_id") @db.Uuid
+  readAt        DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+  @@map("notifications")
+}
+
+/// One row per channel attempt chain of a notification (QUEUED / DEFERRED / SENT / DELIVERED / FAILED / SUPPRESSED /
+/// DEAD). RLS.
+model NotificationDelivery {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  notificationId   String    @map("notification_id") @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  templateKey      String    @map("template_key")
+  eventCode        String    @map("event_code")
+  channel          String
+  provider         String?
+  recipientMasked  String?   @map("recipient_masked")
+  /// push_tokens.id for PUSH; null for e-mail / SMS / WhatsApp (address read from the user at send time)
+  targetRef        String?   @map("target_ref") @db.Uuid
+  status           String
+  suppressedReason String?   @map("suppressed_reason")
+  attempts         Int       @default(0)
+  lastError        String?   @map("last_error")
+  nextAttemptAt    DateTime? @map("next_attempt_at") @db.Timestamptz(3)
+  title            String    @default("")
+  body             String    @default("")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt           DateTime? @map("sent_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("notification_deliveries")
+}
+
+/// Dedupe window (tenant + template + recipient + dedupe key, 24 h). RLS.
+model NotificationDedupe {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  dedupeHash String   @map("dedupe_hash")
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([tenantId, dedupeHash])
+  @@map("notification_dedupe")
+}
+
+/// A user's channel choice per event (absent = the event's default channels). RLS.
+model NotificationPreference {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  eventCode String   @map("event_code")
+  channel   String
+  enabled   Boolean
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, eventCode, channel])
+  @@map("notification_preferences")
+}
+
+/// Organization channel switch (absent = IN_APP / PUSH / EMAIL on, SMS / WHATSAPP off). RLS.
+model TenantNotificationChannel {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  channel   String
+  enabled   Boolean
+  version   Int      @default(1)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, channel])
+  @@map("tenant_notification_channels")
+}
+
+/// Push token of a device (hash for lookup, AES-GCM encrypted value for sending). RLS.
+model PushToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  deviceId      String?   @map("device_id") @db.Uuid
+  provider      String
+  tokenHash     String    @map("token_hash")
+  tokenEnc      String    @map("token_enc")
+  lastSeenAt    DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  invalidatedAt DateTime? @map("invalidated_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, tokenHash])
+  @@index([tenantId, userId])
+  @@map("push_tokens")
+}
+
+/// Phase 9 (§3.1): append-only attendance event log (server time = authority, client time = evidence)
+model AttendanceEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  dayId       String    @map("day_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  date        DateTime  @db.Date
+  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
+  kind        String
+  at          DateTime  @db.Timestamptz(3)
+  serverAt    DateTime  @default(now()) @map("server_at") @db.Timestamptz(3)
+  clientAt    DateTime? @map("client_at") @db.Timestamptz(3)
+  lat         Float?
+  lng         Float?
+  accuracyM   Float?    @map("accuracy_m")
+  geofence    Json?
+  source      String
+  actorUserId String?   @map("actor_user_id") @db.Uuid
+  operationId String?   @map("operation_id") @db.Uuid
+  data        Json      @default("{}")
+
+  @@index([tenantId, userId, date])
+  @@index([tenantId, dayId])
+  @@map("attendance_events")
+}
+
+/// Phase 9 (§3.4): attendance correction requests (workflow attendance_correction; approval engine core object)
+model AttendanceCorrection {
+  id                    String    @id @db.Uuid
+  tenantId              String    @map("tenant_id") @db.Uuid
+  userId                String    @map("user_id") @db.Uuid
+  date                  DateTime  @db.Date
+  dayId                 String?   @map("day_id") @db.Uuid
+  /// MISSED_CHECK_IN | MISSED_CHECK_OUT | WRONG_TIME | MARK_PRESENT | WORK_TYPE
+  kind                  String
+  requestedCheckInAt    DateTime? @map("requested_check_in_at") @db.Timestamptz(3)
+  requestedCheckOutAt   DateTime? @map("requested_check_out_at") @db.Timestamptz(3)
+  requestedWorkTypeCode String?   @map("requested_work_type_code")
+  original              Json      @default("{}")
+  reasonCode            String    @map("reason_code")
+  remark                String?
+  evidenceFileIds       String[]  @default([]) @map("evidence_file_ids") @db.Uuid
+  status                String    @default("PENDING")
+  approvalRequestId     String?   @map("approval_request_id") @db.Uuid
+  decidedBy             String?   @map("decided_by") @db.Uuid
+  decidedAt             DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment       String?   @map("decision_comment")
+  version               Int       @default(1)
+  createdBy             String?   @map("created_by") @db.Uuid
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  syncXid               BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, date])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, userId, syncXid, id])
+  @@map("attendance_corrections")
+}
+
+/// Leave balance of one employee, leave type and leave year (PHASE9_CONTRACT §4). available = opening + accrued +
+/// adjusted − used − pending. Changes only through the ledger (leave_accruals).
+model LeaveBalance {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  typeCode  String   @map("type_code")
+  year      Int
+  opening   Decimal  @default(0) @db.Decimal(7, 2)
+  accrued   Decimal  @default(0) @db.Decimal(7, 2)
+  used      Decimal  @default(0) @db.Decimal(7, 2)
+  pending   Decimal  @default(0) @db.Decimal(7, 2)
+  adjusted  Decimal  @default(0) @db.Decimal(7, 2)
+  version   Int      @default(1)
+  /// Year end of this leave year done (review M16): later postings to the year re-balance its lapse / carry
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId, typeCode, year])
+  @@map("leave_balances")
+}
+
+/// Append-only leave ledger: ACCRUAL | USE | RESTORE | ADJUST | CARRY_FORWARD | LAPSE | PENDING_HOLD | PENDING_RELEASE.
+model LeaveAccrual {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  typeCode    String   @map("type_code")
+  year        Int
+  kind        String
+  amount      Decimal  @db.Decimal(7, 2)
+  /// idempotency of job postings (ACCRUAL per month: "2027-03"; CARRY_FORWARD / LAPSE: "YEAR_END")
+  periodKey   String?  @map("period_key")
+  reason      String?
+  requestId   String?  @map("request_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, typeCode, year, createdAt])
+  @@map("leave_accruals")
+}
+
+/// Leave request (workflow `leave_request`), routed by the approvals engine (entity leave_request).
+model LeaveRequest {
+  id                String    @id @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  typeCode          String    @map("type_code")
+  fromDate          DateTime  @map("from_date") @db.Date
+  toDate            DateTime  @map("to_date") @db.Date
+  /// FIRST | SECOND (half day on the first / last day)
+  fromHalf          String?   @map("from_half")
+  toHalf            String?   @map("to_half")
+  days              Decimal   @db.Decimal(6, 2)
+  /// working days of the request with the half flags: [{ date, amount }]
+  dayList           Json      @default("[]") @map("day_list")
+  status            String    @default("PENDING")
+  reason            String
+  documentFileId    String?   @map("document_file_id") @db.Uuid
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  decidedBy         String?   @map("decided_by") @db.Uuid
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  decisionComment   String?   @map("decision_comment")
+  version           Int       @default(1)
+  createdBy         String?   @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, fromDate])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, userId, syncXid, id])
+  @@map("leave_requests")
+}
+
+// ───────────────────────────── Phase 9 module 5: GPS tracking (PHASE9_CONTRACT §5) ─────────────────────────────
+
+/// Platform: background-location disclosure texts by version (the current version = platform setting
+/// location_disclosure.current_version).
+model LocationDisclosure {
+  version     String   @id
+  texts       Json     @default("{}")
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+
+  @@map("location_disclosures")
+}
+
+/// Append-only consent log: disclosure text version + hash of the employee's effective tracking policy.
+model LocationDisclosureAcceptance {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  disclosureVersion String   @map("disclosure_version")
+  policyHash        String   @map("policy_hash")
+  acceptedAt        DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  deviceId          String?  @map("device_id") @db.Uuid
+  appVersion        String?  @map("app_version")
+  ip                String?
+
+  @@index([tenantId, userId, acceptedAt])
+  @@map("location_disclosure_acceptances")
+}
+
+/// Raw GPS samples — partitioned by month on recorded_on (raw SQL); written / read with raw SQL only.
+model LocationSample {
+  id          String   @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  recordedAt  DateTime @map("recorded_at") @db.Timestamptz(3)
+  recordedOn  DateTime @map("recorded_on") @db.Date
+  lat         Float
+  lng         Float
+  accuracyM   Float?   @map("accuracy_m")
+  altitudeM   Float?   @map("altitude_m")
+  speedMps    Float?   @map("speed_mps")
+  headingDeg  Float?   @map("heading_deg")
+  batteryPct  Int?     @map("battery_pct")
+  isMock      Boolean  @default(false) @map("is_mock")
+  lowAccuracy Boolean  @default(false) @map("low_accuracy")
+  provider    String?
+  activity    String?
+  trigger     String?
+  batchId     String?  @map("batch_id")
+  deviceId    String?  @map("device_id") @db.Uuid
+  receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  /// the phone's own recordedAt (review M8: dedupe key, unique per user + day with recorded_on)
+  clientRecordedAt DateTime? @map("client_recorded_at") @db.Timestamptz(3)
+
+  @@id([recordedOn, id])
+  @@index([tenantId, userId, recordedAt])
+  @@map("location_samples")
+}
+
+/// Last accepted sample per user + geofence state.
+model LocationLatest {
+  userId        String    @id @map("user_id") @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  recordedAt    DateTime  @map("recorded_at") @db.Timestamptz(3)
+  lat           Float
+  lng           Float
+  accuracyM     Float?    @map("accuracy_m")
+  speedMps      Float?    @map("speed_mps")
+  batteryPct    Int?      @map("battery_pct")
+  isMock        Boolean   @default(false) @map("is_mock")
+  geofenceState Json      @default("[]") @map("geofence_state")
+  offlineSince  DateTime? @map("offline_since") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@index([tenantId])
+  @@map("location_latest")
+}
+
+model LocationDailySummary {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  date          DateTime  @db.Date
+  firstAt       DateTime? @map("first_at") @db.Timestamptz(3)
+  lastAt        DateTime? @map("last_at") @db.Timestamptz(3)
+  samples       Int       @default(0)
+  distanceKm    Decimal   @default(0) @map("distance_km") @db.Decimal(9, 3)
+  stops         Json      @default("[]")
+  movingMinutes Int       @default(0) @map("moving_minutes")
+  idleMinutes   Int       @default(0) @map("idle_minutes")
+  mockCount     Int       @default(0) @map("mock_count")
+  gaps          Json      @default("[]")
+  computedAt    DateTime  @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, date])
+  @@map("location_daily_summaries")
+}
+
+/// Review M9: (employee, day) whose samples arrived after that day — the next summaries run recomputes them
+model LocationSummaryDirty {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  date      DateTime @db.Date
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, date])
+  @@map("location_summary_dirty")
+}
+
+model GeofenceEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  geofenceId String?  @map("geofence_id") @db.Uuid
+  customerId String?  @map("customer_id") @db.Uuid
+  name       String
+  kind       String
+  at         DateTime @db.Timestamptz(3)
+  lat        Float
+  lng        Float
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, userId, at])
+  @@map("geofence_events")
+}
+
+/// Tracking alerts: MOCK_LOCATION | OFFLINE | GPS_OFF | OUTSIDE_TERRITORY (one open episode per user + kind).
+model TrackingAlert {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  kind       String
+  startedAt  DateTime  @map("started_at") @db.Timestamptz(3)
+  endedAt    DateTime? @map("ended_at") @db.Timestamptz(3)
+  lat        Float?
+  lng        Float?
+  details    Json      @default("{}")
+  notifiedAt DateTime? @map("notified_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, startedAt])
+  @@index([tenantId, userId, kind])
+  @@map("tracking_alerts")
+}
+
+/// Append-only: every read of location data.
+model LocationAccessAudit {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  actorUserId   String    @map("actor_user_id") @db.Uuid
+  subjectUserId String?   @map("subject_user_id") @db.Uuid
+  kind          String
+  rangeFrom     DateTime? @map("range_from") @db.Date
+  rangeTo       DateTime? @map("range_to") @db.Date
+  subjects      Int       @default(1)
+  ip            String?
+  channel       String?
+  at            DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, at])
+  @@index([tenantId, subjectUserId, at])
+  @@map("location_access_audit")
+}
+
+// ───────────────────────────── Phase 9 module 6: visit execution (PHASE9_CONTRACT §6) ─────────────────────────────
+
+/// Append-only visit trail.
+model VisitEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  visitId     String    @map("visit_id") @db.Uuid
+  kind        String
+  at          DateTime  @default(now()) @db.Timestamptz(3)
+  clientAt    DateTime? @map("client_at") @db.Timestamptz(3)
+  lat         Float?
+  lng         Float?
+  accuracyM   Float?    @map("accuracy_m")
+  fromState   String?   @map("from_state")
+  toState     String?   @map("to_state")
+  actorUserId String?   @map("actor_user_id") @db.Uuid
+  source      String    @default("SYNC")
+  operationId String?   @map("operation_id") @db.Uuid
+  data        Json      @default("{}")
+
+  @@index([tenantId, visitId, at])
+  @@map("visit_events")
+}
+
+model VisitOutcome {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  visitId   String   @map("visit_id") @db.Uuid
+  code      String
+  value     Decimal? @db.Decimal(14, 2)
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, visitId])
+  @@map("visit_outcomes")
+}
+
+model VisitParticipant {
+  id       String    @id @default(uuid()) @db.Uuid
+  tenantId String    @map("tenant_id") @db.Uuid
+  visitId  String    @map("visit_id") @db.Uuid
+  userId   String    @map("user_id") @db.Uuid
+  /// PRIMARY | JOINT
+  role     String
+  joinedAt DateTime  @default(now()) @map("joined_at") @db.Timestamptz(3)
+  leftAt   DateTime? @map("left_at") @db.Timestamptz(3)
+  lat      Float?
+  lng      Float?
+
+  @@index([tenantId, visitId])
+  @@index([tenantId, userId, joinedAt])
+  @@map("visit_participants")
+}
+
+// ───────────────────────────── Phase 9 module 7: tasks (PHASE9_CONTRACT §7) ─────────────────────────────
+
+/// One row per assignee; a batch (a team / several people) shares batch_id. Workflow "task" (data).
+model Task {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  batchId           String    @map("batch_id") @db.Uuid
+  title             String
+  description       String?
+  /// master task_category (metadata.evidence { photo, gps, comment?, minPhotos? })
+  categoryCode      String    @map("category_code")
+  /// master priority
+  priorityCode      String?   @map("priority_code")
+  dueAt             DateTime  @map("due_at") @db.Timestamptz(3)
+  assigneeUserId    String    @map("assignee_user_id") @db.Uuid
+  assignedByUserId  String?   @map("assigned_by_user_id") @db.Uuid
+  /// team lead the task was created for (members resolved at creation)
+  teamId            String?   @map("team_id") @db.Uuid
+  customerId        String?   @map("customer_id") @db.Uuid
+  visitId           String?   @map("visit_id") @db.Uuid
+  planItemId        String?   @map("plan_item_id") @db.Uuid
+  territoryNodeId   String?   @map("territory_node_id") @db.Uuid
+  /// Phase 9 (§9): record whose workflow side effect `createTask` created the task
+  sourceEntityKey   String?   @map("source_entity_key")
+  sourceRecordId    String?   @map("source_record_id") @db.Uuid
+  status            String
+  workflowVersion   Int       @default(1) @map("workflow_version")
+  customData        Json      @default("{}") @map("custom_data")
+  progressNote      String?   @map("progress_note")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  overdueAt         DateTime? @map("overdue_at") @db.Timestamptz(3)
+  overdueNotifiedAt DateTime? @map("overdue_notified_at") @db.Timestamptz(3)
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, assigneeUserId, status])
+  @@index([tenantId, assignedByUserId, createdAt])
+  @@index([tenantId, batchId])
+  @@index([tenantId, customerId])
+  @@map("tasks")
+}
+
+/// Append-only task trail.
+model TaskHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  taskId      String   @map("task_id") @db.Uuid
+  /// CREATED | TRANSITION | COMMENT | REASSIGNED | UPDATED | PROGRESS | OVERDUE
+  kind        String
+  action      String?
+  fromState   String?  @map("from_state")
+  toState     String?  @map("to_state")
+  comment     String?
+  evidence    Json     @default("{}")
+  data        Json     @default("{}")
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  /// WEB | SYNC | JOB | SYSTEM
+  source      String   @default("WEB")
+  operationId String?  @map("operation_id") @db.Uuid
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, taskId, at])
+  @@map("task_history")
+}
+
+// ───────────────────────────── Phase 9 module 8: expenses (PHASE9_CONTRACT §8) ─────────────────────────────
+
+/// Expense policy (caps / rates per expense type for roles / grades); versions append-only.
+model ExpensePolicy {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  code                 String
+  name                 String
+  /// master expense_type
+  typeCode             String    @map("type_code")
+  /// { roleIds?: uuid[], gradeCodes?: string[] } — empty = everyone
+  appliesTo            Json      @default("{}") @map("applies_to")
+  /// PER_ITEM | PER_DAY | PER_MONTH
+  period               String
+  capAmount            Decimal?  @map("cap_amount") @db.Decimal(14, 2)
+  ratePerKm            Decimal?  @map("rate_per_km") @db.Decimal(10, 2)
+  receiptRequiredAbove Decimal?  @map("receipt_required_above") @db.Decimal(14, 2)
+  distanceTolerancePct Int       @default(10) @map("distance_tolerance_pct")
+  effectiveFrom        DateTime  @map("effective_from") @db.Date
+  effectiveTo          DateTime? @map("effective_to") @db.Date
+  active               Boolean   @default(true)
+  version              Int       @default(1)
+  createdBy            String?   @map("created_by") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId, typeCode, active])
+  @@map("expense_policies")
+}
+
+model ExpensePolicyVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  policyId    String   @map("policy_id") @db.Uuid
+  version     Int
+  snapshot    Json
+  action      String
+  reason      String?
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, policyId, version])
+  @@map("expense_policy_versions")
+}
+
+/// Expense claim (workflow `expense_claim`); items in expense_items.
+model ExpenseClaim {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  number            String
+  userId            String    @map("user_id") @db.Uuid
+  periodFrom        DateTime  @map("period_from") @db.Date
+  periodTo          DateTime  @map("period_to") @db.Date
+  title             String?
+  status            String
+  workflowVersion   Int       @default(1) @map("workflow_version")
+  currency          String
+  totalAmount       Decimal   @default(0) @map("total_amount") @db.Decimal(14, 2)
+  approvedAmount    Decimal?  @map("approved_amount") @db.Decimal(14, 2)
+  violationCount    Int       @default(0) @map("violation_count")
+  approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  submittedAt       DateTime? @map("submitted_at") @db.Timestamptz(3)
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(3)
+  paidAt            DateTime? @map("paid_at") @db.Timestamptz(3)
+  exportedAt        DateTime? @map("exported_at") @db.Timestamptz(3)
+  customData        Json      @default("{}") @map("custom_data")
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+  syncXid           BigInt    @default(0) @map("sync_xid")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, number])
+  @@index([tenantId, userId, periodFrom])
+  @@index([tenantId, status])
+  @@map("expense_claims")
+}
+
+model ExpenseItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  claimId        String   @map("claim_id") @db.Uuid
+  /// master expense_type
+  typeCode       String   @map("type_code")
+  date           DateTime @db.Date
+  amount         Decimal  @db.Decimal(14, 2)
+  description    String?
+  distanceKm     Decimal? @map("distance_km") @db.Decimal(10, 2)
+  autoDistanceKm Decimal? @map("auto_distance_km") @db.Decimal(10, 2)
+  ratePerKm      Decimal? @map("rate_per_km") @db.Decimal(10, 2)
+  customerId     String?  @map("customer_id") @db.Uuid
+  visitId        String?  @map("visit_id") @db.Uuid
+  /// [{ code, policyId, params, message }]
+  violations     Json     @default("[]")
+  approvedAmount Decimal? @map("approved_amount") @db.Decimal(14, 2)
+  comment        String?
+  customData     Json     @default("{}") @map("custom_data")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, claimId])
+  @@map("expense_items")
+}
+
+/// Append-only claim trail.
+model ExpenseClaimHistory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  claimId     String   @map("claim_id") @db.Uuid
+  /// CREATED | SAVED | TRANSITION | ADJUSTED | EXPORTED
+  kind        String
+  action      String?
+  fromState   String?  @map("from_state")
+  toState     String?  @map("to_state")
+  comment     String?
+  data        Json     @default("{}")
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  source      String   @default("WEB")
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, claimId, at])
+  @@map("expense_claim_history")
+}
+
+model ExpenseExport {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  exportJobId  String   @map("export_job_id") @db.Uuid
+  claimIds     String[] @map("claim_ids") @db.Uuid
+  profile      String
+  format       String
+  markExported Boolean  @default(false) @map("mark_exported")
+  createdBy    String?  @map("created_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@map("expense_exports")
+}
+
+/// Phase 9 (§9): timers started by the workflow side effect `startSla` (one per record + state entry). Stopped when the
+/// record leaves the state; job step `slaTimers` reminds at half time and flags the breach.
+model SlaTimer {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  entityKey     String    @map("entity_key")
+  recordId      String    @map("record_id") @db.Uuid
+  stateKey      String    @map("state_key")
+  /// outbox row that started it (a retried row never doubles the timer)
+  sourceEventId String    @map("source_event_id") @db.Uuid
+  startedAt     DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  dueAt         DateTime  @map("due_at") @db.Timestamptz(3)
+  /// half-time reminder instant (review M15: start + half the duration)
+  remindAt      DateTime? @map("remind_at") @db.Timestamptz(3)
+  remindedAt    DateTime? @map("reminded_at") @db.Timestamptz(3)
+  breachedAt    DateTime? @map("breached_at") @db.Timestamptz(3)
+  stoppedAt     DateTime? @map("stopped_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, sourceEventId])
+  @@index([tenantId, recordId, stoppedAt])
+  @@index([tenantId, dueAt])
+  @@index([tenantId, stoppedAt, dueAt])
+  @@index([tenantId, stoppedAt, remindAt])
+  @@map("sla_timers")
 }

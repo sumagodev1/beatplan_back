@@ -71,6 +71,28 @@ export const BoundariesQuery = z.object({
    * `bbox` or `rootNodeId` narrows the query, `none` otherwise.
    */
   geometry: z.enum(['full', 'none']).optional(),
+  /**
+   * Phase 9 (§10.1): levels below `rootNodeId` (1 = children only; without a root: below the top nodes of the
+   * caller's scope, 0 = the top nodes themselves)
+   */
+  depth: z.coerce.number().int().min(0).max(15).optional(),
+  /** Phase 9 (§10.1): only these nodes (comma-separated ids, ≤ 200) */
+  nodeIds: z
+    .string()
+    .optional()
+    .transform((v) =>
+      v
+        ? [
+            ...new Set(
+              v
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean),
+            ),
+          ]
+        : undefined,
+    )
+    .pipe(z.array(z.uuid()).max(200).optional()),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(100),
 });

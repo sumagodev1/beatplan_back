@@ -1,4 +1,4 @@
-import { loadConfig } from './config.schema.js';
+import { filesPublicBase, loadConfig } from './config.schema.js';
 
 const base = {
   NODE_ENV: 'development',
@@ -110,5 +110,36 @@ describe('config validation', () => {
     expect(msg).not.toMatch(/DOMAIN_VERIFIER/);
     expect(loadConfig({ ...base, DOMAIN_VERIFIER: 'mock' }).DOMAIN_VERIFIER).toBe('mock');
     expect(() => loadConfig({ ...base, DOMAIN_VERIFIER: 'whois' })).toThrow(/DOMAIN_VERIFIER/);
+  });
+});
+
+describe('absolute file links (simulator H2)', () => {
+  it('boot validation: production + local storage needs API_PUBLIC_URL (or an absolute prefix); bad values refused', () => {
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/API_PUBLIC_URL/);
+    expect(() => loadConfig({ ...base, API_PUBLIC_URL: 'ftp://x' })).toThrow(/API_PUBLIC_URL/);
+    expect(() => loadConfig({ ...base, FILES_PUBLIC_BASE_URL: 'api/v1' })).toThrow(/FILES_PUBLIC_BASE_URL/);
+    expect(loadConfig({ ...base, API_PUBLIC_URL: 'http://192.168.1.20:3000/' }).API_PUBLIC_URL).toBe(
+      'http://192.168.1.20:3000',
+    );
+  });
+  const cfg = {
+    FILES_PUBLIC_BASE_URL: '/api/v1',
+    API_PUBLIC_URL: undefined,
+    NODE_ENV: 'development',
+    PORT: 3000,
+  } as const;
+  it('absolute FILES_PUBLIC_BASE_URL wins; API_PUBLIC_URL next; request origin in dev; localhost fallback', () => {
+    expect(filesPublicBase({ ...cfg, FILES_PUBLIC_BASE_URL: 'https://cdn.example.com/api/v1/' })).toBe(
+      'https://cdn.example.com/api/v1',
+    );
+    expect(filesPublicBase({ ...cfg, API_PUBLIC_URL: 'http://192.168.1.20:3000' }, 'http://evil.test')).toBe(
+      'http://192.168.1.20:3000/api/v1',
+    );
+    expect(filesPublicBase(cfg, 'http://10.0.2.2:3000')).toBe('http://10.0.2.2:3000/api/v1');
+    expect(filesPublicBase(cfg, 'http://bad host/x')).toBe('http://localhost:3000/api/v1');
+    expect(filesPublicBase(cfg)).toBe('http://localhost:3000/api/v1');
+    expect(filesPublicBase({ ...cfg, NODE_ENV: 'production' }, 'http://10.0.2.2:3000')).toBe(
+      'http://localhost:3000/api/v1',
+    );
   });
 });

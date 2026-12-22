@@ -3,7 +3,7 @@ import { dateToDay, dayToDate, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { logger } from '../common/logging/logger.js';
 import { APP_CONFIG } from '../config/config.module.js';
-import type { AppConfig } from '../config/config.schema.js';
+import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { PlatformJobRun, Prisma } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -92,7 +92,7 @@ export class InProcessJobScheduler extends JobScheduler implements OnApplication
   }
 
   private get enabled(): boolean {
-    return this.config.JOBS_ENABLED ?? this.config.NODE_ENV !== 'test';
+    return jobsEnabled(this.config);
   }
 
   onApplicationBootstrap(): void {

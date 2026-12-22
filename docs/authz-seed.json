@@ -806,6 +806,18 @@
       }
     },
     {
+      "key": "task.record.escalate",
+      "groupKey": "task",
+      "moduleKey": "tasks",
+      "channel": "BOTH",
+      "sensitive": false,
+      "labels": {
+        "en": "Escalate tasks",
+        "hi": "कार्य आगे भेजें",
+        "mr": "कामे वरिष्ठांकडे पाठवणे"
+      }
+    },
+    {
       "key": "exp.claim.view",
       "groupKey": "exp",
       "moduleKey": "expenses",
@@ -1536,6 +1548,18 @@
         "hi": "योजना सप्ताह बंद करें",
         "mr": "नियोजन आठवडा बंद करणे"
       }
+    },
+    {
+      "key": "leave.balance.manage",
+      "groupKey": "att",
+      "moduleKey": "attendance",
+      "channel": "WEB",
+      "sensitive": false,
+      "labels": {
+        "en": "Manage leave balances (opening, adjustments)",
+        "hi": "छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)",
+        "mr": "रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)"
+      }
     }
   ],
   "groups": [
@@ -1804,6 +1828,31 @@
       "plan.change.request",
       "visit.record.create"
     ],
+    "mobile.attendance.correction": [
+      "att.correction.request",
+      "att.record.mark"
+    ],
+    "mobile.leave": [
+      "leave.request.create",
+      "att.record.mark"
+    ],
+    "mobile.tracking": [
+      "att.record.mark"
+    ],
+    "mobile.tasks": [
+      "task.record.view",
+      "task.record.execute"
+    ],
+    "mobile.expenses": [
+      "exp.claim.view",
+      "exp.claim.submit"
+    ],
+    "mobile.expense.submit": [
+      "exp.claim.submit"
+    ],
+    "mobile.task.execute": [
+      "task.record.execute"
+    ],
     "hierarchy.tree.TERRITORY.view": [
       "hierarchy.node.view",
       "territory.node.view"
@@ -1825,14 +1874,33 @@
     "attendance/CREATE": "mobile.attendance.mark",
     "attendance/UPDATE": "mobile.attendance.mark",
     "attendance/DELETE": "mobile.attendance.mark",
-    "attendance/ACTION": "mobile.attendance.mark"
+    "attendance/ACTION": "mobile.attendance.mark",
+    "attendance_correction/CREATE": "mobile.attendance.correction",
+    "attendance_correction/UPDATE": "mobile.attendance.correction",
+    "attendance_correction/DELETE": "mobile.attendance.correction",
+    "attendance_correction/ACTION": "mobile.attendance.correction",
+    "leave_request/CREATE": "mobile.leave",
+    "leave_request/UPDATE": "mobile.leave",
+    "leave_request/DELETE": "mobile.leave",
+    "leave_request/ACTION": "mobile.leave",
+    "task/CREATE": "mobile.task.execute",
+    "task/UPDATE": "mobile.task.execute",
+    "task/DELETE": "mobile.task.execute",
+    "task/ACTION": "mobile.task.execute",
+    "expense_claim/CREATE": "mobile.expense.submit",
+    "expense_claim/UPDATE": "mobile.expense.submit",
+    "expense_claim/DELETE": "mobile.expense.submit",
+    "expense_claim/ACTION": "mobile.expense.submit"
   },
   "syncPullGates": {
     "customers": "mobile.customers",
     "visits": "mobile.visits",
     "attendance": "mobile.attendance",
     "beats": "mobile.beats",
-    "plans": "mobile.plans"
+    "plans": "mobile.plans",
+    "leave": "mobile.leave",
+    "tasks": "mobile.tasks",
+    "expenses": "mobile.expenses"
   },
   "surfaces": [
     {
@@ -1957,6 +2025,25 @@
       "order": 40,
       "permissionKeys": [
         "notify.center.view",
+        "notify.template.manage",
+        "notify.channel.manage"
+      ],
+      "gateKey": null,
+      "moduleKey": "notifications"
+    },
+    {
+      "key": "org-notification-templates",
+      "surface": "WEB_ORG",
+      "parentKey": "org.overview",
+      "labels": {
+        "en": "Notification settings",
+        "hi": "सूचना सेटिंग",
+        "mr": "सूचना सेटिंग्ज"
+      },
+      "icon": "BellRing",
+      "route": "/org/notifications/settings",
+      "order": 50,
+      "permissionKeys": [
         "notify.template.manage",
         "notify.channel.manage"
       ],
@@ -2111,6 +2198,25 @@
       "moduleKey": "gps_tracking"
     },
     {
+      "key": "org-tracking-compliance",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Tracking compliance",
+        "hi": "ट्रैकिंग अनुपालन",
+        "mr": "ट्रॅकिंग अनुपालन"
+      },
+      "icon": "ShieldCheck",
+      "route": "/org/tracking/compliance",
+      "order": 80,
+      "permissionKeys": [
+        "gps.live.view",
+        "gps.alert.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "gps_tracking"
+    },
+    {
       "key": "org-attendance",
       "surface": "WEB_ORG",
       "parentKey": "org.field",
@@ -2121,9 +2227,28 @@
       },
       "icon": "CalendarCheck",
       "route": "/org/attendance",
-      "order": 80,
+      "order": 90,
       "permissionKeys": [
         "att.record.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
+      "key": "org-leave",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Leave",
+        "hi": "छुट्टी",
+        "mr": "रजा"
+      },
+      "icon": "CalendarOff",
+      "route": "/org/leave",
+      "order": 100,
+      "permissionKeys": [
+        "leave.request.approve",
+        "leave.balance.manage"
       ],
       "gateKey": null,
       "moduleKey": "attendance"
@@ -2139,7 +2264,7 @@
       },
       "icon": "ClipboardCheck",
       "route": "/org/visits",
-      "order": 90,
+      "order": 110,
       "permissionKeys": [
         "visit.record.view"
       ],
@@ -2157,7 +2282,7 @@
       },
       "icon": "ListTodo",
       "route": "/org/tasks",
-      "order": 100,
+      "order": 120,
       "permissionKeys": [
         "task.record.view"
       ],
@@ -2175,9 +2300,27 @@
       },
       "icon": "Receipt",
       "route": "/org/expenses",
-      "order": 110,
+      "order": 130,
       "permissionKeys": [
         "exp.claim.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
+    },
+    {
+      "key": "org-expense-policies",
+      "surface": "WEB_ORG",
+      "parentKey": "org.field",
+      "labels": {
+        "en": "Expense policies",
+        "hi": "खर्च नीतियाँ",
+        "mr": "खर्च धोरणे"
+      },
+      "icon": "FileCog",
+      "route": "/org/expenses/policies",
+      "order": 140,
+      "permissionKeys": [
+        "exp.policy.manage"
       ],
       "gateKey": null,
       "moduleKey": "expenses"
@@ -2996,6 +3139,24 @@
       "moduleKey": "attendance"
     },
     {
+      "key": "mgr-leave",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.team",
+      "labels": {
+        "en": "Leave",
+        "hi": "छुट्टी",
+        "mr": "रजा"
+      },
+      "icon": "CalendarOff",
+      "route": "/mgr/leave",
+      "order": 50,
+      "permissionKeys": [
+        "leave.request.approve"
+      ],
+      "gateKey": null,
+      "moduleKey": "attendance"
+    },
+    {
       "key": "mgr.work",
       "surface": "WEB_MANAGER",
       "parentKey": null,
@@ -3200,6 +3361,25 @@
       "moduleKey": "tasks"
     },
     {
+      "key": "mgr-expenses",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Team expenses",
+        "hi": "टीम खर्च",
+        "mr": "टीम खर्च"
+      },
+      "icon": "Receipt",
+      "route": "/mgr/expenses",
+      "order": 110,
+      "permissionKeys": [
+        "exp.claim.view",
+        "exp.claim.approve"
+      ],
+      "gateKey": null,
+      "moduleKey": "expenses"
+    },
+    {
       "key": "mgr.performance",
       "surface": "WEB_MANAGER",
       "parentKey": null,
@@ -3385,7 +3565,9 @@
       "route": "/me/attendance",
       "order": 10,
       "permissionKeys": [
-        "att.record.view"
+        "att.record.view",
+        "att.record.mark",
+        "att.correction.request"
       ],
       "gateKey": null,
       "moduleKey": "attendance"
@@ -3523,6 +3705,22 @@
       "moduleKey": null
     },
     {
+      "key": "notifications",
+      "surface": "MOBILE_DRAWER",
+      "parentKey": null,
+      "labels": {
+        "en": "Notifications",
+        "hi": "सूचनाएँ",
+        "mr": "सूचना"
+      },
+      "icon": "notifications",
+      "route": "notifications",
+      "order": 20,
+      "permissionKeys": [],
+      "gateKey": null,
+      "moduleKey": null
+    },
+    {
       "key": "attendance",
       "surface": "MOBILE_DRAWER",
       "parentKey": null,
@@ -3533,7 +3731,7 @@
       },
       "icon": "calendar",
       "route": "attendance",
-      "order": 20,
+      "order": 30,
       "permissionKeys": [],
       "gateKey": "mobile.attendance",
       "moduleKey": "attendance"
@@ -3549,7 +3747,7 @@
       },
       "icon": "checkmark-done",
       "route": "approvals",
-      "order": 30,
+      "order": 40,
       "permissionKeys": [
         "approval.inbox.view"
       ],
@@ -3567,7 +3765,7 @@
       },
       "icon": "map",
       "route": "beats",
-      "order": 40,
+      "order": 50,
       "permissionKeys": [],
       "gateKey": "mobile.beats",
       "moduleKey": "beat_planning"
@@ -3583,7 +3781,7 @@
       },
       "icon": "calendar-outline",
       "route": "plans",
-      "order": 50,
+      "order": 60,
       "permissionKeys": [],
       "gateKey": "mobile.plans",
       "moduleKey": "beat_planning"
@@ -3599,7 +3797,7 @@
       },
       "icon": "trophy",
       "route": "targets",
-      "order": 60,
+      "order": 70,
       "permissionKeys": [],
       "gateKey": "mobile.targets",
       "moduleKey": "targets"
@@ -3615,7 +3813,7 @@
       },
       "icon": "chatbubbles",
       "route": "issues",
-      "order": 70,
+      "order": 80,
       "permissionKeys": [],
       "gateKey": "mobile.issues",
       "moduleKey": "beat_planning"
@@ -3631,7 +3829,7 @@
       },
       "icon": "language",
       "route": "language",
-      "order": 80,
+      "order": 90,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3647,7 +3845,7 @@
       },
       "icon": "shield",
       "route": "security",
-      "order": 90,
+      "order": 100,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3663,7 +3861,7 @@
       },
       "icon": "download",
       "route": "updates",
-      "order": 100,
+      "order": 110,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3679,7 +3877,7 @@
       },
       "icon": "info",
       "route": "about",
-      "order": 110,
+      "order": 120,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3695,7 +3893,7 @@
       },
       "icon": "logout",
       "route": "logout",
-      "order": 120,
+      "order": 130,
       "permissionKeys": [],
       "gateKey": null,
       "moduleKey": null
@@ -3720,6 +3918,7 @@
       "default": "PERIODIC",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking mode"
       }
@@ -3736,6 +3935,7 @@
       "default": 15,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Periodic interval"
       }
@@ -3752,6 +3952,7 @@
       "default": 60,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Live interval"
       }
@@ -3768,6 +3969,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Track only inside work window"
       }
@@ -3787,6 +3989,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Mock location detected"
       }
@@ -3803,6 +4006,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Selfie at check-in"
       }
@@ -3819,6 +4023,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence check"
       }
@@ -3838,6 +4043,7 @@
       "default": "FIRST_CUSTOMER",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence anchor"
       }
@@ -3854,6 +4060,7 @@
       "default": 300,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Geofence radius"
       }
@@ -3870,6 +4077,7 @@
       "default": false,
       "legacyKey": "allowOfflineAttendance",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Offline attendance"
       }
@@ -3886,6 +4094,7 @@
       "default": "22:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Auto check-out at"
       }
@@ -3902,6 +4111,7 @@
       "default": 15,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Late grace"
       }
@@ -3918,6 +4128,7 @@
       "default": 4,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Half-day below"
       }
@@ -3934,6 +4145,7 @@
       "default": 8,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Full day from"
       }
@@ -3950,6 +4162,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Correction window"
       }
@@ -3966,6 +4179,7 @@
       "default": 200,
       "legacyKey": "visitRadiusMeters",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Check-in radius"
       }
@@ -3985,6 +4199,7 @@
       "default": "FLAG",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Out of radius"
       }
@@ -4001,6 +4216,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow unplanned visits"
       }
@@ -4017,6 +4233,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Unplanned visits need approval"
       }
@@ -4033,6 +4250,7 @@
       "default": 5,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Minimum duration"
       }
@@ -4049,6 +4267,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Photo required"
       }
@@ -4065,6 +4284,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Customer signature required"
       }
@@ -4081,6 +4301,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": true,
       "labels": {
         "en": "Customer OTP confirmation (future)"
       }
@@ -4097,6 +4318,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Plans need approval"
       }
@@ -4113,6 +4335,7 @@
       "default": "18:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Lock time"
       }
@@ -4129,6 +4352,7 @@
       "default": 1,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Lock days before start"
       }
@@ -4145,6 +4369,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow ad-hoc stops"
       }
@@ -4161,6 +4386,7 @@
       "default": 12,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Max stops per day"
       }
@@ -4177,6 +4403,7 @@
       "default": 1,
       "legacyKey": "device.maxPerUser",
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Devices per user"
       }
@@ -4193,6 +4420,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Device binding"
       }
@@ -4209,6 +4437,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Biometric unlock"
       }
@@ -4225,6 +4454,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Mobile onboarding needs verification"
       }
@@ -4241,6 +4471,7 @@
       "default": 200,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Duplicate check radius"
       }
@@ -4257,6 +4488,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Fuzzy name matching"
       }
@@ -4273,6 +4505,7 @@
       "default": "21:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Quiet hours from"
       }
@@ -4289,6 +4522,7 @@
       "default": "07:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Quiet hours to"
       }
@@ -4305,6 +4539,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Daily digest email"
       }
@@ -4326,6 +4561,7 @@
       "default": "WORK_DAYS",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking days"
       }
@@ -4342,6 +4578,7 @@
       "default": "09:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking from"
       }
@@ -4358,6 +4595,7 @@
       "default": "19:00",
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Tracking to"
       }
@@ -4374,6 +4612,7 @@
       "default": 50,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Accuracy threshold (points less accurate are flagged)"
       }
@@ -4390,6 +4629,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Allow role policy overrides"
       }
@@ -4406,6 +4646,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Allow employee policy overrides"
       }
@@ -4422,6 +4663,7 @@
       "default": 0.8,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Duplicate name similarity"
       }
@@ -4438,6 +4680,7 @@
       "default": 100,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Weak GPS accuracy warning above"
       }
@@ -4454,6 +4697,7 @@
       "default": 5,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Contacts per customer"
       }
@@ -4470,6 +4714,7 @@
       "default": 20,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Planned visits per day (capacity)"
       }
@@ -4486,6 +4731,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Allow two visits to one customer a day"
       }
@@ -4502,6 +4748,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Re-approval after an approved plan changes"
       }
@@ -4518,6 +4765,7 @@
       "default": false,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Employees may create their own weekly plan"
       }
@@ -4534,6 +4782,7 @@
       "default": true,
       "legacyKey": null,
       "orgOnly": false,
+      "future": false,
       "labels": {
         "en": "Field users may propose plan changes"
       }
@@ -4550,6 +4799,7 @@
       "default": 3,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Escalate after this many carry-forwards"
       }
@@ -4566,6 +4816,7 @@
       "default": "14:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Present but no visit — check at"
       }
@@ -4582,6 +4833,7 @@
       "default": "23:00",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Close the week at (last day)"
       }
@@ -4598,6 +4850,7 @@
       "default": 24,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Issue reply due within"
       }
@@ -4614,6 +4867,7 @@
       "default": 35,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Phone keeps plans that ended up to this many days ago"
       }
@@ -4630,6 +4884,7 @@
       "default": 7,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Flag still-planned visits as pending for this many past days"
       }
@@ -4646,6 +4901,7 @@
       "default": 35,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Close ended weeks up to this many days late"
       }
@@ -4662,6 +4918,7 @@
       "default": 31,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Longest absence that can be marked at once"
       }
@@ -4678,6 +4935,7 @@
       "default": 3,
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Teammates suggested per affected visit"
       }
@@ -4697,8 +4955,535 @@
       "default": "WARN",
       "legacyKey": null,
       "orgOnly": true,
+      "future": false,
       "labels": {
         "en": "Monthly commitments above the target"
+      }
+    },
+    {
+      "path": "files.pendingUploadHours",
+      "section": "files",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 720,
+      "integer": true,
+      "unit": "h",
+      "default": 72,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Evidence not uploaded after this many hours is marked missing"
+      }
+    },
+    {
+      "path": "attendance.outsideGeofenceAction",
+      "section": "attendance",
+      "type": "select",
+      "options": [
+        "FLAG",
+        "BLOCK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Check-in outside the geofence"
+      }
+    },
+    {
+      "path": "attendance.trackBreaks",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Track breaks"
+      }
+    },
+    {
+      "path": "attendance.clockSkewToleranceMin",
+      "section": "attendance",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 120,
+      "integer": true,
+      "unit": "min",
+      "default": 10,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Phone clock difference tolerated"
+      }
+    },
+    {
+      "path": "attendance.selfieMissingAction",
+      "section": "attendance",
+      "type": "select",
+      "options": [
+        "FLAG",
+        "BLOCK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Check-in without the required selfie"
+      }
+    },
+    {
+      "path": "attendance.noCheckInCutoff",
+      "section": "attendance",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "11:00",
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "No check-in by this time starts absence replanning (empty = off)"
+      }
+    },
+    {
+      "path": "leave.allowNegative",
+      "section": "leave",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Allow leave beyond the balance"
+      }
+    },
+    {
+      "path": "leave.backdateDays",
+      "section": "leave",
+      "type": "number",
+      "options": [],
+      "min": 0,
+      "max": 90,
+      "integer": true,
+      "unit": "days",
+      "default": 7,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Leave can be applied for past days up to"
+      }
+    },
+    {
+      "path": "leave.yearStartMonth",
+      "section": "leave",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 12,
+      "integer": true,
+      "unit": null,
+      "default": 1,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Leave year starts in month"
+      }
+    },
+    {
+      "path": "gps.offlineAlertMinutes",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 10,
+      "max": 240,
+      "integer": true,
+      "unit": "min",
+      "default": 30,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Alert the manager when no location for"
+      }
+    },
+    {
+      "path": "gps.maxSpeedKmh",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 30,
+      "max": 500,
+      "integer": true,
+      "unit": "km/h",
+      "default": 150,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Ignore jumps faster than"
+      }
+    },
+    {
+      "path": "gps.stopRadiusM",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 20,
+      "max": 500,
+      "integer": true,
+      "unit": "m",
+      "default": 100,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Stop radius"
+      }
+    },
+    {
+      "path": "gps.stopMinMinutes",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 60,
+      "integer": true,
+      "unit": "min",
+      "default": 5,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Stop after staying at least"
+      }
+    },
+    {
+      "path": "gps.rawRetentionDays",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 7,
+      "max": 365,
+      "integer": true,
+      "unit": "days",
+      "default": 90,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Keep raw location points for"
+      }
+    },
+    {
+      "path": "gps.summaryRetentionMonths",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 36,
+      "integer": true,
+      "unit": "months",
+      "default": 13,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Keep daily distance summaries for"
+      }
+    },
+    {
+      "path": "visit.requireAttendance",
+      "section": "visit",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": true,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Check in to attendance before a visit"
+      }
+    },
+    {
+      "path": "visit.productiveRule",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "OUTCOME",
+        "OUTCOME_OR_FORM",
+        "OUTCOME_OR_TASK"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "OUTCOME",
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "A visit is productive when"
+      }
+    },
+    {
+      "path": "expense.submitWithinDays",
+      "section": "expense",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 365,
+      "integer": true,
+      "unit": "days",
+      "default": 30,
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Submit expenses within (days after the expense)"
+      }
+    },
+    {
+      "path": "visit.evidenceMissingAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "BLOCK",
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Missing photo / signature on completion"
+      }
+    },
+    {
+      "path": "visit.shortDurationAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "BLOCK",
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Visit shorter than the minimum duration"
+      }
+    },
+    {
+      "path": "expense.approveAboveClaimed",
+      "section": "expense",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Approver may approve more than the claimed amount"
+      }
+    },
+    {
+      "path": "files.orphanDays",
+      "section": "files",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 90,
+      "integer": true,
+      "unit": "days",
+      "default": 7,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Files attached to no record are removed after"
+      }
+    },
+    {
+      "path": "task.defaultDueTime",
+      "section": "task",
+      "type": "time",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "18:00",
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "New tasks are due by default at (next day)"
+      }
+    },
+    {
+      "path": "attendance.faceMatch",
+      "section": "attendance",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Selfie face match (future)"
+      }
+    },
+    {
+      "path": "tracking.routePlayback",
+      "section": "tracking",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Route playback (future)"
+      }
+    },
+    {
+      "path": "tasks.autoEscalate",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Automatic task escalation (future)"
+      }
+    },
+    {
+      "path": "tasks.recurring",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Recurring tasks (future)"
+      }
+    },
+    {
+      "path": "tasks.subTasks",
+      "section": "tasks",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Sub-tasks (future)"
+      }
+    },
+    {
+      "path": "notification.digest",
+      "section": "notification",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": true,
+      "labels": {
+        "en": "Notification digest (future)"
+      }
+    },
+    {
+      "path": "notification.staleAfterHours",
+      "section": "notification",
+      "type": "number",
+      "options": [],
+      "min": 1,
+      "max": 168,
+      "integer": true,
+      "unit": "h",
+      "default": 24,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Do not push notifications older than"
       }
     }
   ],
@@ -4827,6 +5612,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "exp.claim.export",
@@ -4877,7 +5663,8 @@
         "issue.record.view",
         "issue.record.create",
         "issue.record.respond",
-        "period.record.close"
+        "period.record.close",
+        "leave.balance.manage"
       ],
       "calculatedChannel": "BOTH",
       "platformOnly": false,
@@ -4916,6 +5703,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "approval.inbox.view",
@@ -4991,6 +5779,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "approval.inbox.view",
@@ -5059,6 +5848,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "approval.inbox.view",
@@ -5127,6 +5917,8 @@
         "visit.record.view",
         "att.record.view",
         "task.record.create",
+        "task.record.close",
+        "task.record.escalate",
         "plan.record.view",
         "plan.record.publish",
         "exception.record.view",
@@ -5294,6 +6086,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "approval.inbox.view",
@@ -5393,6 +6186,7 @@
         "task.record.view",
         "task.record.create",
         "task.record.close",
+        "task.record.escalate",
         "exp.claim.view",
         "exp.claim.approve",
         "exp.claim.export",
@@ -5443,7 +6237,8 @@
         "issue.record.view",
         "issue.record.create",
         "issue.record.respond",
-        "period.record.close"
+        "period.record.close",
+        "leave.balance.manage"
       ]
     }
   ],
@@ -5606,6 +6401,7 @@
         "att.record.view",
         "att.correction.approve",
         "leave.request.approve",
+        "leave.balance.manage",
         "approval.inbox.view",
         "approval.request.act",
         "notify.center.view"

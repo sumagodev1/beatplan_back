@@ -17,6 +17,7 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
     {
       requestId,
       ip: req.ip,
+      origin: req.get('host') ? `${req.protocol}://${req.get('host')}` : undefined,
       userAgent: req.header('user-agent')?.slice(0, 512),
       deviceKey: req.header('x-device-id')?.trim().slice(0, 128) || undefined,
       channel,

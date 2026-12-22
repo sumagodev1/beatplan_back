@@ -1,5 +1,6 @@
 import { correctionView, requestProfileCorrection } from '../people/employee-profile.js';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { AppVersionService } from '../app-config/app-version.service.js';
 import type { DeviceHeartbeatRequest, DeviceRegisterRequest } from '../contracts/auth.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -48,6 +49,7 @@ export class DevicesService {
     private readonly outbox: OutboxService,
     private readonly entitlements: EntitlementService,
     private readonly policy: PolicyService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   /**
@@ -107,6 +109,9 @@ export class DevicesService {
           });
       await tx.session.update({ where: { id: auth.sessionId }, data: { deviceId: device.id, lastSeenAt: now } });
       RequestContext.set({ devicePk: device.id });
+      // Phase 9: the legacy device push token feeds push_tokens (Expo push by default; POST /me/push-tokens names it)
+      if (input.pushToken && this.notifications)
+        await this.notifications.upsertPushToken(tx, auth.tenantId, auth.userId, device.id, 'EXPO', input.pushToken);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
@@ -139,6 +144,12 @@ export class DevicesService {
   async heartbeat(auth: AuthContext, input: DeviceHeartbeatRequest) {
     if (!auth.devicePk) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered');
     const devicePk = auth.devicePk;
+    if (input.pushToken && this.notifications) {
+      const token = input.pushToken;
+      await this.prisma.withTenant(auth.tenantId, (tx) =>
+        this.notifications!.upsertPushToken(tx, auth.tenantId, auth.userId, devicePk, 'EXPO', token),
+      );
+    }
     const [device, tenant] = await this.prisma.withTenant(auth.tenantId, (tx) =>
       Promise.all([
         tx.device.update({

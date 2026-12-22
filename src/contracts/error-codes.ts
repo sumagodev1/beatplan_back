@@ -47,6 +47,10 @@ export const ERROR_CODES = [
    *   parentValue, allocated (= planned visits of the month incl. this plan), remaining (negative when over) }
    */
   'EXCEEDS_PARENT',
+  /** Phase 9 (403): location consent missing / outdated — details { disclosureVersion, policyHash } */
+  'CONSENT_REQUIRED',
+  /** Phase 9 (409): leave balance too low — details { available, requested } */
+  'INSUFFICIENT_BALANCE',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -87,4 +91,6 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   DUPLICATE_SUSPECTED: { status: 409, retryable: false },
   IMPACT_CONFIRMATION_REQUIRED: { status: 409, retryable: false },
   EXCEEDS_PARENT: { status: 409, retryable: false },
+  CONSENT_REQUIRED: { status: 403, retryable: false },
+  INSUFFICIENT_BALANCE: { status: 409, retryable: false },
 };

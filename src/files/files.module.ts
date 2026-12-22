@@ -1,0 +1,145 @@
+import { Global, Module, type OnModuleInit } from '@nestjs/common';
+import path from 'node:path';
+import { APP_CONFIG } from '../config/config.module.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { type AppConfig, filesPublicBase } from '../config/config.schema.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { FieldMaintenanceJob, FilesMaintenanceJob } from '../jobs/field-jobs.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { ScopeService } from '../rbac/scope.service.js';
+import { FileParents } from './file-parents.js';
+import { FileBlobController, FilesController } from './files.controller.js';
+import { fileSecret, FilesService } from './files.service.js';
+import {
+  FileStorageAdapter,
+  LocalDiskStorageAdapter,
+  MalwareScanAdapter,
+  MockScanAdapter,
+  S3StorageAdapter,
+} from './storage.adapter.js';
+
+/** Organization-only policy `files.pendingUploadHours` (fallback = the seeded default). */
+export async function pendingUploadHours(tx: Tx, tenantId: string): Promise<number> {
+  const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
+  const n = Number(((t?.policyDefaults ?? {}) as Record<string, Record<string, unknown>>).files?.pendingUploadHours);
+  return Number.isInteger(n) && n > 0 ? n : 72;
+}
+
+/** Organization-only policy `files.orphanDays` (review L3; fallback = the seeded default). */
+export async function orphanDays(tx: Tx, tenantId: string): Promise<number> {
+  const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
+  const n = Number(((t?.policyDefaults ?? {}) as Record<string, Record<string, unknown>>).files?.orphanDays);
+  return Number.isInteger(n) && n > 0 ? n : 7;
+}
+
+/** PHASE9_CONTRACT §1 — files service, storage + scan adapters, parent resolvers, maintenance steps. */
+@Global()
+@Module({
+  controllers: [FilesController, FileBlobController],
+  providers: [
+    FileParents,
+    FilesService,
+    {
+      provide: FileStorageAdapter,
+      inject: [APP_CONFIG],
+      useFactory: (c: AppConfig) =>
+        c.STORAGE_DRIVER === 's3'
+          ? new S3StorageAdapter({
+              endpoint: c.S3_ENDPOINT!,
+              region: c.S3_REGION,
+              bucket: c.S3_BUCKET!,
+              accessKey: c.S3_ACCESS_KEY!,
+              secretKey: c.S3_SECRET_KEY!,
+            })
+          : new LocalDiskStorageAdapter(path.resolve(c.STORAGE_LOCAL_DIR), fileSecret(c), () =>
+              filesPublicBase(c, RequestContext.get()?.origin),
+            ),
+    },
+    // Mock scanner only (CLAUDE.md rule 5): a real scanner is a GAPS row (Phase 14).
+    { provide: MalwareScanAdapter, useClass: MockScanAdapter },
+  ],
+  exports: [FileParents, FilesService, FileStorageAdapter, MalwareScanAdapter],
+})
+export class FilesModule implements OnModuleInit {
+  constructor(
+    private readonly files: FilesService,
+    private readonly parents: FileParents,
+    private readonly scope: ScopeService,
+    private readonly field: FieldMaintenanceJob,
+    private readonly maintenance: FilesMaintenanceJob,
+  ) {}
+
+  onModuleInit(): void {
+    const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
+    // Customers: owner (assigned) or inside the caller's customer scope (customer.record.view).
+    this.parents.register({
+      type: 'customer',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT c.id::text FROM customers c WHERE c.id = ANY(${list}::uuid[]) AND c.deleted_at IS NULL
+               AND (c.assigned_user_id = ${auth.userId}::uuid
+                 OR ${this.scope.customerSql(this.scope.visible(auth, [PERM.customerView, PERM.customerEdit], 'any'), 'c')})`,
+        ),
+      position: async (tx, id) => {
+        const c = await tx.customer.findUnique({ where: { id }, select: { lat: true, lng: true } });
+        return c?.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
+      },
+    });
+    // Form submissions: the submitter, or form.submission.view in scope of the submitter.
+    this.parents.register({
+      type: 'form_submission',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT s.id::text FROM form_submissions s WHERE s.id = ANY(${list}::uuid[])
+               AND (s.submitted_by = ${auth.userId}::uuid
+                 OR ${this.scope.sql(this.scope.visible(auth, PERM.formSubmissionView), Prisma.sql`s.submitted_by`)})`,
+        ),
+    });
+    // Dynamic entity records: owner / creator (other readers go through the record's own screens).
+    this.parents.register({
+      type: 'entity_record',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT r.id::text FROM entity_records r WHERE r.id = ANY(${list}::uuid[]) AND r.deleted_at IS NULL
+               AND (r.owner_user_id = ${auth.userId}::uuid OR r.created_by = ${auth.userId}::uuid)`,
+        ),
+    });
+    // Exports: the person who asked for them.
+    this.parents.register({
+      type: 'export_job',
+      visible: async (tx, auth, list) =>
+        ids(
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT e.id::text FROM export_jobs e WHERE e.id = ANY(${list}::uuid[]) AND e.created_by = ${auth.userId}::uuid`,
+        ),
+      canAttach: () => Promise.resolve(false),
+    });
+
+    this.field.addStep({
+      key: 'filesPending',
+      order: 90,
+      everyMinutes: 60,
+      run: async (tx, tenantId, _d, _h, now) => ({
+        filesMissing: await this.files.markMissing(tx, await pendingUploadHours(tx, tenantId), now),
+      }),
+    });
+    this.maintenance.addStep({
+      key: 'purge',
+      order: 10,
+      run: async (tx, _t, _d, _h, now) => ({ filesPurged: await this.files.purge(tx, now) }),
+    });
+    // review L3: files attached to no record (detached receipts, uploads never referenced) are removed after
+    // `files.orphanDays`; the purge step deletes their objects on its next run
+    this.maintenance.addStep({
+      key: 'orphans',
+      order: 5,
+      run: async (tx, tenantId, _d, _h, now) => ({
+        filesOrphaned: await this.files.removeOrphans(tx, await orphanDays(tx, tenantId), now),
+      }),
+    });
+  }
+}

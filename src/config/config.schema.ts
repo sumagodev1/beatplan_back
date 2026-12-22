@@ -153,6 +153,35 @@ export const ConfigSchema = z
      * simulate future period ends. Default off (asOf > today → 400); refused in production.
      */
     JOBS_ALLOW_FUTURE_AS_OF: bool,
+    /**
+     * Phase 9 files (PHASE9_CONTRACT §1): `local` (default) keeps objects under STORAGE_LOCAL_DIR and serves short-lived
+     * HMAC links at /api/v1/files/blob/:token; `s3` uses S3 / MinIO presigned URLs (S3_* below).
+     */
+    STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+    STORAGE_LOCAL_DIR: z.string().default('.local/files'),
+    /** Signing key of local blob links; unset = derived from JWT_ACCESS_SECRET (separate HMAC domain). */
+    FILES_SIGNING_SECRET: secret.optional(),
+    /**
+     * Prefix of local blob links. Links handed to clients are ALWAYS absolute (simulator H2: a phone cannot resolve a
+     * relative upload URL): an absolute value is used as is; a path (default `/api/v1`) is joined to API_PUBLIC_URL,
+     * else — outside production — to the origin of the request (scheme + Host), else http://localhost:PORT.
+     */
+    FILES_PUBLIC_BASE_URL: z
+      .string()
+      .default('/api/v1')
+      .refine((v) => v.startsWith('/') || /^https?:\/\/[^\s/]+(\/.*)?$/.test(v), 'an absolute http(s) URL or a path'),
+    /** Public origin of this API as clients reach it (e.g. https://api.example.com, http://192.168.1.20:3000). */
+    API_PUBLIC_URL: z
+      .url({ protocol: /^https?$/ })
+      .optional()
+      .transform((v) => v?.replace(/\/+$/, '')),
+    S3_ENDPOINT: z.string().optional(),
+    S3_REGION: z.string().default('us-east-1'),
+    S3_BUCKET: z.string().optional(),
+    S3_ACCESS_KEY: z.string().optional(),
+    S3_SECRET_KEY: z.string().optional(),
+    /** Phase 9 outbox dispatcher (in-process worker): poll interval; runs when jobsEnabled() (unset = on, test = off). */
+    OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
   })
   .superRefine((c, ctx) => {
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
@@ -161,6 +190,11 @@ export const ConfigSchema = z
         path: ['PLATFORM_JWT_ACCESS_SECRET'],
         message: 'must differ from JWT_ACCESS_SECRET (separate platform boundary)',
       });
+    }
+    if (c.STORAGE_DRIVER === 's3') {
+      for (const key of ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'] as const) {
+        if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required when STORAGE_DRIVER=s3' });
+      }
     }
     if (c.NODE_ENV === 'production') {
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {
@@ -182,6 +216,14 @@ export const ConfigSchema = z
       }
       if (c.SMS_PROVIDER === 'console') {
         ctx.addIssue({ code: 'custom', path: ['SMS_PROVIDER'], message: 'console SMS adapter is dev-only' });
+      }
+      if (c.STORAGE_DRIVER === 'local' && c.FILES_PUBLIC_BASE_URL.startsWith('/') && !c.API_PUBLIC_URL) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['API_PUBLIC_URL'],
+          message:
+            'required in production with STORAGE_DRIVER=local (absolute file links), or set an absolute FILES_PUBLIC_BASE_URL',
+        });
       }
       if (c.CORS_ORIGINS.includes('*')) {
         ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'wildcard CORS forbidden in production' });
@@ -208,6 +250,34 @@ export const ConfigSchema = z
   });
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
+
+const SAFE_ORIGIN = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$|^https?:\/\/\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/;
+
+/**
+ * Absolute prefix of local blob links (simulator H2). `requestOrigin` (scheme + Host of the current request) is used
+ * only outside production and only when neither FILES_PUBLIC_BASE_URL nor API_PUBLIC_URL is absolute.
+ */
+export function filesPublicBase(
+  c: Pick<AppConfig, 'FILES_PUBLIC_BASE_URL' | 'API_PUBLIC_URL' | 'NODE_ENV' | 'PORT'>,
+  requestOrigin?: string,
+): string {
+  const base = c.FILES_PUBLIC_BASE_URL.replace(/\/+$/, '');
+  if (/^https?:\/\//.test(base)) return base;
+  const origin =
+    c.API_PUBLIC_URL ??
+    (c.NODE_ENV !== 'production' && requestOrigin && SAFE_ORIGIN.test(requestOrigin) ? requestOrigin : undefined) ??
+    `http://localhost:${c.PORT}`;
+  return `${origin}${base}`;
+}
+
+/**
+ * Background workers (job scheduler, outbox dispatcher, import runner) on this instance: JOBS_ENABLED when set,
+ * otherwise on — except NODE_ENV=test (tests drive jobs directly). One helper for every worker (simulator H1: the
+ * dispatcher used to stay off with JOBS_ENABLED unset while the scheduler ran).
+ */
+export function jobsEnabled(c: Pick<AppConfig, 'JOBS_ENABLED' | 'NODE_ENV'>): boolean {
+  return c.JOBS_ENABLED ?? c.NODE_ENV !== 'test';
+}
 
 /** Validates process.env once at boot; throws with every invalid key listed (values never printed). */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {

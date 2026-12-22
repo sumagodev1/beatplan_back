@@ -45,6 +45,8 @@ export class GeoController {
   @ApiQuery({ name: 'rootNodeId', required: false })
   @ApiQuery({ name: 'bbox', required: false, description: 'minLng,minLat,maxLng,maxLat' })
   @ApiQuery({ name: 'geometry', required: false, enum: ['full', 'none'] })
+  @ApiQuery({ name: 'depth', required: false, description: 'levels below rootNodeId (1 = children only)' })
+  @ApiQuery({ name: 'nodeIds', required: false, description: 'comma-separated node ids (≤ 200)' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
   @ApiEnvelope('TerritoryBoundaryList', { paginated: true })
