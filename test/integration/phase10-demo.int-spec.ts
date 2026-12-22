@@ -69,21 +69,21 @@ describeDb('Phase 10 DEMO seed', () => {
     const mgrWeb = await webLogin(h, DEMO.orgCode, DEMO.managerMobile);
     await h.http().get(`${api}/entities/asset/records`).set(mgrWeb.headers).expect(200);
 
-    // the manager's team: Sneha + Amit placed under the manager, in Rahul's team
+    // the manager's team: Priya + Amit placed under the manager, in Rahul's team
     const mates = await h.owner.user.findMany({
       where: { tenantId: t.id, mobile: { in: ['9876543213', '9876543214'] } },
       orderBy: { mobile: 'asc' },
     });
     const manager = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.id, mobile: DEMO.managerMobile } });
     expect(mates.map((u) => [u.name, u.reportsToUserId])).toEqual([
-      ['Sneha Kulkarni', manager.id],
+      ['Priya Deshmukh', manager.id],
       ['Amit Shinde', manager.id],
     ]);
     const mgrPhone = await login(h, DEMO.orgCode, DEMO.managerMobile);
-    const sneha = (
+    const priya = (
       await h.http().get(`${api}/mobile/team/members/${mates[0]!.id}/day`).set(mgrPhone.headers).expect(200)
     ).body.data as { visits: { statusCode: string }[] | null; attendance: { state: string } | null };
-    expect(sneha.visits!.length).toBe(2);
+    expect(priya.visits!.length).toBe(2);
     const amit = (
       await h.http().get(`${api}/mobile/team/members/${mates[1]!.id}/day`).set(mgrPhone.headers).expect(200)
     ).body.data as { attendance: { state: string } | null; visits: unknown[] | null };
@@ -102,6 +102,14 @@ describeDb('Phase 10 DEMO seed', () => {
     const before = await count();
     await seedDemo(h.owner);
     expect(await count()).toEqual(before);
+    // an earlier run's name (it clashed with the DEMO manager) is renamed; a name the organization changed is kept
+    await h.owner.user.update({ where: { id: mates[0]!.id }, data: { name: 'Sneha Kulkarni' } });
+    await seedDemo(h.owner);
+    expect((await h.owner.user.findUniqueOrThrow({ where: { id: mates[0]!.id } })).name).toBe('Priya Deshmukh');
+    await h.owner.user.update({ where: { id: mates[0]!.id }, data: { name: 'Priya D. (edited)' } });
+    await seedDemo(h.owner);
+    expect((await h.owner.user.findUniqueOrThrow({ where: { id: mates[0]!.id } })).name).toBe('Priya D. (edited)');
+    expect(manager.name).toBe('Sneha Kulkarni');
     const fieldRole = await h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'FIELD_EMPLOYEE' } });
     expect(fieldRole.permissionKeys).toEqual(expect.arrayContaining(['entity.shelf_check.create']));
   });

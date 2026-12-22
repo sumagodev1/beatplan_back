@@ -7,7 +7,7 @@
  *    - `shelf_check`: a phone-first record marked `mobileOffline` (synced to the phone, created offline).
  *    Create-only: an entity the organization already has (any version, edited or not) is never touched.
  *    The DEMO Field Employee / Manager roles get view / create / update of `shelf_check`, the Manager also of `asset`.
- * 2. The manager's team in a field day: two more field employees in Rahul's team and reporting node — Sneha checked in
+ * 2. The manager's team in a field day: two more field employees in Rahul's team and reporting node — Priya checked in
  *    today with a completed and a planned visit and a latest position, Amit not checked in with a planned visit — so the
  *    manager's phone (team live, member day) has a team to look at.
  */
@@ -189,7 +189,15 @@ export async function seedDemoEntities(prisma: PrismaClient, d: DemoCtx, k: (s: 
 }
 
 const TEAM = [
-  { slot: 'field2', code: 'EMP-0002', name: 'Sneha Kulkarni', mobile: '9876543213', checkedIn: true },
+  // formerName: the name an earlier seed run gave (it clashed with the DEMO manager); renamed only while unchanged
+  {
+    slot: 'field2',
+    code: 'EMP-0002',
+    name: 'Priya Deshmukh',
+    formerName: 'Sneha Kulkarni',
+    mobile: '9876543213',
+    checkedIn: true,
+  },
   { slot: 'field3', code: 'EMP-0003', name: 'Amit Shinde', mobile: '9876543214', checkedIn: false },
 ] as const;
 
@@ -236,6 +244,8 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     };
     // a person the organization changed since (status, name …) keeps those changes: create-only after the first run
     await prisma.user.upsert({ where: { id }, create: { id, ...data }, update: {} });
+    if ('formerName' in p)
+      await prisma.user.updateMany({ where: { id, tenantId: d.tenantId, name: p.formerName }, data: { name: p.name } });
     await prisma.userCredential.upsert({
       where: { tenantId_userId: { tenantId: d.tenantId, userId: id } },
       create: { tenantId: d.tenantId, userId: id, passwordHash },
