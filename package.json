@@ -28,6 +28,7 @@
     "prisma:migrate:dev": "prisma migrate dev && node scripts/db-roles.mjs",
     "prisma:seed": "tsx prisma/seed.ts",
     "db:embedded": "node scripts/dev-db.mjs",
+    "openapi:breaking": "node scripts/openapi-breaking.mjs phase-08",
     "openapi": "node scripts/sync-form-engine.mjs && nest build && node dist/openapi/generate.js && tsx scripts/gen-authz-seed.ts",
     "gen:engine": "node scripts/sync-form-engine.mjs"
   },
