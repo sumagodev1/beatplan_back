@@ -65458,6 +65458,12 @@
                   "date": {
                     "type": "string"
                   },
+                  "recordedDate": {
+                    "type": "string"
+                  },
+                  "recordedAt": {
+                    "type": "string"
+                  },
                   "distanceM": {
                     "type": "number"
                   },

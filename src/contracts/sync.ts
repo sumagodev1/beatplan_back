@@ -96,9 +96,17 @@ export const SyncPushResult = z
             missing: z.array(z.string()).optional(),
             /** Phase 7: FORBIDDEN on a visit transition — any of these permissions */
             anyOf: z.array(z.string()).optional(),
-            /** Phase 9: OPEN_DAY_EXISTS { dayId, date }; OUTSIDE_GEOFENCE / OUT_OF_RADIUS { distanceM, radiusM } */
+            /**
+             * Phase 9: OPEN_DAY_EXISTS { dayId, date }; OUTSIDE_GEOFENCE / OUT_OF_RADIUS { distanceM, radiusM };
+             * review §11.12: DAY_CLOSED { dayId, date, recordedAt }; DATE_MISMATCH { recordedDate, recordedAt, issues }
+             */
             dayId: z.string().optional(),
+            /** the operation's day (YYYY-MM-DD) */
             date: z.string().optional(),
+            /** DATE_MISMATCH: organization-local day of the recorded (server-corrected) time, YYYY-MM-DD */
+            recordedDate: z.string().optional(),
+            /** DATE_MISMATCH / DAY_CLOSED: the recorded (server-corrected) instant, ISO 8601 */
+            recordedAt: z.string().optional(),
             distanceM: z.number().optional(),
             radiusM: z.number().optional(),
           })
