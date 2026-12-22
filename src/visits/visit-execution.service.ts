@@ -1,3 +1,4 @@
+import { WorkflowSideEffect } from '../contracts/bootstrap.js';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -372,6 +373,34 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       patch.clientCheckOutAt = new Date(c.op.clientTime);
     }
 
+    // P9-B4: photo / signature / form evidence declared on the workflow transition (any transition; on a completion
+    // it adds to the purpose / policy rules below). Photo / signature misses follow visit.evidenceMissingAction.
+    const ev = t.evidence ?? {};
+    if ((ev.photo || ev.signature || ev.form) && category !== 'DONE') {
+      const pendingUpload = await this.referenceEvidence(c, before, p);
+      const counts = await this.evidenceCounts(tx, before.id);
+      let formSubmissionId: string | null = before.formSubmissionId ?? null;
+      if (p.form)
+        formSubmissionId = await this.submitForm(
+          c,
+          before,
+          { ...purposeRuleOf(null), formKey: ev.form ?? null },
+          p.form,
+        );
+      const soft = [
+        ...(ev.photo && counts.photos < 1 ? ['photo'] : []),
+        ...(ev.signature && counts.signatures < 1 ? ['signature'] : []),
+      ];
+      const missing = [
+        ...(ev.form && !formSubmissionId ? ['form'] : []),
+        ...(pol.evidenceMissingAction === 'BLOCK' ? soft : []),
+      ];
+      if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
+      if (soft.length) flags.add('EVIDENCE_MISSING');
+      if (pendingUpload) flags.add('EVIDENCE_PENDING_UPLOAD');
+      if (formSubmissionId !== (before.formSubmissionId ?? null)) patch.formSubmissionId = formSubmissionId;
+    }
+
     if (category === 'DONE') {
       const purpose = purposeRuleOf(
         before.purposeCode ? await this.masterMeta(tx, 'visit_purpose', before.purposeCode) : null,
@@ -383,16 +412,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
             issues: [{ path: 'payload.outcomes', code: 'OPTION', params: { list: 'visit_outcome', code: o.code } }],
           });
       // evidence files (references; unknown ids become PENDING_UPLOAD)
-      const parent = { type: 'visit' as const, id: before.id };
-      let pending = false;
-      for (const [ids, purposeKey] of [
-        [p.photoFileIds ?? [], VISIT_EVIDENCE_PURPOSES.photo],
-        [p.signatureFileId ? [p.signatureFileId] : [], VISIT_EVIDENCE_PURPOSES.signature],
-        [p.documentFileIds ?? [], VISIT_EVIDENCE_PURPOSES.document],
-      ] as const) {
-        const r = await this.files.reference(tx, tenantId, c.actor.userId, ids, purposeKey, parent);
-        pending ||= r.pending;
-      }
+      const pending = await this.referenceEvidence(c, before, p);
       const counts = await this.evidenceCounts(tx, before.id);
       // dynamic visit form
       let formSubmissionId: string | null = before.formSubmissionId ?? null;
@@ -403,6 +423,10 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         form: !!formSubmissionId,
         outcomes: outcomes.length + (p.outcome || before.outcome ? 1 : 0),
       });
+      // P9-B4: the completing transition's own evidence on top of the purpose / policy
+      if (ev.photo && counts.photos < 1 && !miss.soft.includes('photo')) miss.soft.push('photo');
+      if (ev.signature && counts.signatures < 1 && !miss.soft.includes('signature')) miss.soft.push('signature');
+      if (ev.form && !formSubmissionId && !miss.hard.includes('form')) miss.hard.push('form');
       // review M4: form / outcome misses are always refused; photo / signature misses follow
       // visit.evidenceMissingAction (BLOCK → refused, FLAG → completed with EVIDENCE_MISSING)
       const missing = [...miss.hard, ...(pol.evidenceMissingAction === 'BLOCK' ? miss.soft : [])];
@@ -496,6 +520,20 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       if (fileIds.length) await this.event(tx, c, after.id, 'EVIDENCE_ADDED', { data: { fileIds } });
       if (p.followUp) await this.followUp(c, after, p.followUp);
     }
+    // P9-B4: workflow evidence on a non-completing transition is part of the trail too
+    if (category !== 'DONE' && (t.evidence?.photo || t.evidence?.signature || t.evidence?.form)) {
+      const fileIds = [...(p.photoFileIds ?? []), ...(p.signatureFileId ? [p.signatureFileId] : [])];
+      if (fileIds.length) await this.event(tx, c, after.id, 'EVIDENCE_ADDED', { data: { fileIds } });
+      if (after.formSubmissionId && after.formSubmissionId !== before.formSubmissionId)
+        await this.event(tx, c, after.id, 'FORM_SUBMITTED', { data: { submissionId: after.formSubmissionId } });
+    }
+    // P9-B4: SLA timers of the state the visit left stop; then the workflow's side effects
+    if (after.status !== before.status)
+      await tx.slaTimer.updateMany({
+        where: { recordId: after.id, stoppedAt: null, stateKey: { not: after.status } },
+        data: { stoppedAt: c.now },
+      });
+    await this.sideEffects(c, before, after, t);
     const added = (after.flags ?? []).filter((f) => !(before.flags ?? []).includes(f));
     if (added.length) await this.event(tx, c, after.id, 'FLAGGED', { data: { flags: added } });
     return this.one(tx, after.id, c.actor.userId);
@@ -665,6 +703,51 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       );
     }
     return false;
+  }
+
+  /** References the evidence files of an action to the visit (unknown ids → PENDING_UPLOAD); true when any pends. */
+  private async referenceEvidence(c: VisitHookCtx, v: VisitRow, p: ActionPayload): Promise<boolean> {
+    const parent = { type: 'visit' as const, id: v.id };
+    let pending = false;
+    for (const [ids, purposeKey] of [
+      [p.photoFileIds ?? [], VISIT_EVIDENCE_PURPOSES.photo],
+      [p.signatureFileId ? [p.signatureFileId] : [], VISIT_EVIDENCE_PURPOSES.signature],
+      [p.documentFileIds ?? [], VISIT_EVIDENCE_PURPOSES.document],
+    ] as const) {
+      const r = await this.files.reference(c.tx, c.tenantId, c.actor.userId, ids, purposeKey, parent);
+      pending ||= r.pending;
+    }
+    return pending;
+  }
+
+  /**
+   * P9-B4: onExit → transition side effects → onEnter of the visit workflow, as for entity records: queued to the
+   * outbox as `workflow.<type>` (consumers: notifications, tasks, SLA timers); re-validated at the point of use,
+   * webhooks skipped until Phase 12.
+   */
+  private async sideEffects(c: VisitHookCtx, before: VisitRow, after: VisitRow, t: VisitTransitionRef) {
+    for (const fx of t.effects ?? []) {
+      const e = WorkflowSideEffect.safeParse(fx.raw);
+      if (!e.success || e.data.type === 'webhook') continue;
+      await this.outbox.enqueue(c.tx, {
+        tenantId: c.tenantId,
+        aggregateType: 'visit',
+        aggregateId: after.id,
+        eventType: `workflow.${e.data.type}`,
+        payload: {
+          entityKey: 'visit',
+          recordId: after.id,
+          action: t.action,
+          from: before.status,
+          to: after.status,
+          trigger: fx.trigger,
+          state: fx.state,
+          actorUserId: c.actor.userId,
+          ownerUserId: after.userId,
+          config: e.data.config,
+        },
+      });
+    }
   }
 
   private async evidenceCounts(tx: Tx, visitId: string) {

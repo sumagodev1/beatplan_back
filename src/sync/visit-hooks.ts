@@ -11,7 +11,15 @@ export type VisitHookCtx = {
   now: Date;
   skewMs: number | null;
 };
-export type VisitTransitionRef = { from: string; to: string; action: string };
+export type VisitTransitionRef = {
+  from: string;
+  to: string;
+  action: string;
+  /** P9-B4: the transition's photo / signature / form evidence (gps / comment are checked by the push engine) */
+  evidence?: { photo?: boolean; signature?: boolean; form?: string };
+  /** P9-B4: onExit → transition side effects → onEnter of this move (workflow-spec orderedEffects), unvalidated */
+  effects?: { trigger: 'EXIT' | 'TRANSITION' | 'ENTER'; state: string | null; raw: unknown }[];
+};
 
 /**
  * Phase 9 visit execution rules (PHASE9_CONTRACT §6.2), plugged into the generic visit path of the push engine by the

@@ -262,9 +262,13 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             (await tx.user.findUnique({ where: { id: scalar(p.ownerUserId) }, select: { reportsToUserId: true } }))
               ?.reportsToUserId ?? null;
         if (!to) return [];
-        const rec = p.recordId
-          ? await tx.entityRecord.findUnique({ where: { id: scalar(p.recordId) }, select: { title: true } })
-          : null;
+        const rec = !p.recordId
+          ? null
+          : p.entityKey === 'visit'
+            ? await tx.visit
+                .findUnique({ where: { id: scalar(p.recordId) }, select: { customer: { select: { name: true } } } })
+                .then((v) => (v?.customer ? { title: v.customer.name } : null))
+            : await tx.entityRecord.findUnique({ where: { id: scalar(p.recordId) }, select: { title: true } });
         const key = cfg.template && resolveTemplateKey(cfg.template) ? cfg.template : 'workflow.notify';
         return [
           {

@@ -21,6 +21,7 @@ import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
+import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
@@ -660,7 +661,14 @@ export class SyncPushService {
         Object.assign(patch, { checkOutAt: now.toISOString(), checkOutLat: lat, checkOutLng: lng });
       }
       if (category === 'DONE') patch.completedAt = now.toISOString();
-      const ref = { from: t.from, to: t.to, action: t.action };
+      const ref = {
+        from: t.from,
+        to: t.to,
+        action: t.action,
+        evidence: t.evidence,
+        // P9-B4: state hooks + transition side effects of the visit workflow (run by the visit rules)
+        effects: orderedEffects(wf.definition, before.status, t.to, t, true),
+      };
       if (bound && hc) Object.assign(patch, await bound.rules.beforeTransition(hc, before, ref, category, raw));
       let after =
         (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??

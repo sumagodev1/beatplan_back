@@ -32,7 +32,12 @@ export class SlaTimersService implements OnModuleInit {
     const hours = Number(p.config?.hours ?? 0);
     if (!p.recordId || !p.to || !(hours > 0)) return;
     // the record may have moved on before the worker ran: no timer for a state it already left
-    const rec = await tx.entityRecord.findUnique({ where: { id: p.recordId }, select: { stateKey: true } });
+    const rec =
+      p.entityKey === 'visit'
+        ? await tx.visit
+            .findUnique({ where: { id: p.recordId }, select: { status: true } })
+            .then((v) => (v ? { stateKey: v.status } : null))
+        : await tx.entityRecord.findUnique({ where: { id: p.recordId }, select: { stateKey: true } });
     if (rec?.stateKey !== p.to) return;
     const startedAt = new Date();
     await tx.slaTimer.upsert({
@@ -74,14 +79,23 @@ export class SlaTimersService implements OnModuleInit {
       take: 1000,
     });
     if (!running.length) return { slaReminded: 0, slaBreached: 0 };
-    const recs = new Map(
+    const ids = [...new Set(running.map((t) => t.recordId))];
+    const recs = new Map<string, { id: string; title: string; stateKey: string | null; ownerUserId: string | null }>(
       (
         await tx.entityRecord.findMany({
-          where: { id: { in: [...new Set(running.map((t) => t.recordId))] } },
+          where: { id: { in: ids } },
           select: { id: true, title: true, stateKey: true, ownerUserId: true },
         })
       ).map((r) => [r.id, r]),
     );
+    // P9-B4: visit timers (visit workflow startSla) — title = customer name, owner = the visit's field user
+    const visitIds = running.filter((t) => t.entityKey === 'visit').map((t) => t.recordId);
+    if (visitIds.length)
+      for (const v of await tx.visit.findMany({
+        where: { id: { in: visitIds } },
+        select: { id: true, status: true, userId: true, customer: { select: { name: true } } },
+      }))
+        recs.set(v.id, { id: v.id, title: v.customer?.name ?? 'Visit', stateKey: v.status, ownerUserId: v.userId });
     const owners = [...new Set([...recs.values()].map((r) => r.ownerUserId).filter((x): x is string => !!x))];
     const managers = new Map(
       (await tx.user.findMany({ where: { id: { in: owners } }, select: { id: true, reportsToUserId: true } })).map(
