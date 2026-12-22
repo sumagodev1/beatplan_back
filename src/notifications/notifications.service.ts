@@ -27,6 +27,8 @@ import type {
 } from '../contracts/notifications.js';
 import { NOTIFY_CHANNELS } from '../contracts/notifications.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { ScopeService } from '../rbac/scope.service.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { CATALOGUE_BY_KEY, NOTIFICATION_CATALOGUE, renderText, textVariables } from './catalogue.js';
@@ -62,6 +64,7 @@ export class NotificationsService {
     private readonly gateway: NotificationsGateway,
     private readonly policy: PolicyService,
     @Inject(APP_CONFIG) config: AppConfig,
+    private readonly scope: ScopeService,
   ) {
     this.box = pushBox(config);
   }
@@ -467,6 +470,12 @@ export class NotificationsService {
   }
 
   async patchChannel(auth: AuthContext, channel: string, input: In<typeof NotificationChannelUpdate>) {
+    // SEC9-L1: a channel switch acts on the whole organization → ORG scope of notify.channel.manage
+    if (this.scope.grantOf(PERM.notifyChannelManage).scope !== 'ORG')
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+        permission: PERM.notifyChannelManage,
+        reason: 'ORG_SCOPE_REQUIRED',
+      });
     if (!(NOTIFY_CHANNELS as readonly string[]).includes(channel)) throw notFound('Channel');
     if (channel === 'IN_APP' && !input.enabled)
       throw new AppError('CONFLICT', 'In-app notifications cannot be switched off', { reason: 'MANDATORY_CHANNEL' });
@@ -495,7 +504,17 @@ export class NotificationsService {
 
   async deliveries(auth: AuthContext, q: In<typeof DeliveryQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // SEC9-L1: below ORG scope only the deliveries to people in my notify.channel.manage scope
+      const v = this.scope.visible(auth, PERM.notifyChannelManage);
+      const inScope =
+        v.scope === 'ORG'
+          ? null
+          : (
+              await tx.$queryRaw<{ id: string }[]>`
+                SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
+            ).map((r) => r.id);
       const where: Prisma.NotificationDeliveryWhereInput = {
+        ...(inScope ? { AND: [{ userId: { in: inScope } }] } : {}),
         ...(q.status ? { status: q.status } : {}),
         ...(q.channel ? { channel: q.channel } : {}),
         ...(q.eventCode ? { eventCode: q.eventCode } : {}),

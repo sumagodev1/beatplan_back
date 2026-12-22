@@ -24,7 +24,14 @@ export type BoundSyncHandler = {
   apply(ctx: SyncHandlerContext): Promise<SyncHandlerRow>;
 };
 
-export type ProcessedOp = { operationId: string; entity: SyncEntity; entityId: string; serverVersion: number | null };
+export type ProcessedOp = {
+  operationId: string;
+  entity: SyncEntity;
+  entityId: string;
+  serverVersion: number | null;
+  /** who sent it (SEC9-L7: someone else's operation id is answered without the record); absent in old fakes */
+  userId?: string;
+};
 
 export type TenantSyncSettings = { policies: TenantPolicies; timezone: string };
 

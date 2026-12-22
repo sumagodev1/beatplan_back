@@ -100,6 +100,7 @@ export class TasksService implements OnModuleInit {
     const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
     this.files.parents.register({
       type: 'task',
+      module: TASK_MODULE,
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`

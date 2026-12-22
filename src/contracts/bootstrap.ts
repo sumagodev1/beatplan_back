@@ -106,6 +106,11 @@ export const WorkflowTransition = z
     approvalRule: z.string().max(64).optional(),
     /** Where the record goes when the approval is rejected (default: stays in `from`) */
     rejectTo: WfCode.optional(),
+    /**
+     * Review fix (§11.12): the action may carry per-item approved amounts (expense claims). Omitted = true only for the
+     * action `approve` (the seeded default), false otherwise.
+     */
+    allowsItemAdjustments: z.boolean().optional(),
   })
   .meta({ id: 'WorkflowTransition' });
 export const WorkflowDefinition = z

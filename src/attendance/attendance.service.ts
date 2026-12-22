@@ -78,6 +78,7 @@ export class AttendanceService implements OnModuleInit {
     const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
     this.files?.parents.register({
       type: 'attendance_day',
+      module: ATTENDANCE_MODULE,
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`
@@ -125,6 +126,7 @@ export class AttendanceService implements OnModuleInit {
     });
     this.files?.parents.register({
       type: 'attendance_correction',
+      module: ATTENDANCE_MODULE,
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`

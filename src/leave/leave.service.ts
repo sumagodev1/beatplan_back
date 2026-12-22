@@ -136,6 +136,7 @@ export class LeaveService implements OnModuleInit {
     // Files: a leave document follows its request (owner, or leave approvers / attendance viewers in scope).
     this.files?.parents.register({
       type: 'leave_request',
+      module: LEAVE_MODULE,
       visible: async (tx, auth, list) =>
         new Set(
           (
@@ -732,7 +733,11 @@ export class LeaveService implements OnModuleInit {
 
   // ───────────────────────────── views ─────────────────────────────
 
-  async views(tx: Tx, rows: LeaveRequest[]): Promise<LeaveRequestRow[]> {
+  /**
+   * Request rows (review M17: balances and planned-visit counts in bulk). `caller` (web lists): the decisions the
+   * caller can make (review UI M15); null = no actions (phone / sync records).
+   */
+  async views(tx: Tx, rows: LeaveRequest[], caller: AuthContext | null = null): Promise<LeaveRequestRow[]> {
     if (!rows.length) return [];
     const users = await tx.user.findMany({
       where: { id: { in: [...new Set(rows.flatMap((r) => [r.userId, r.decidedBy].filter((x): x is string => !!x)))] } },
@@ -751,14 +756,60 @@ export class LeaveService implements OnModuleInit {
     });
     const tz = await this.att.tz(tx, tenantId);
     const today = todayIn(tz);
+    const yearOf = (r: LeaveRequest) => leaveYearOf(dateToDay(r.fromDate), startMonth);
+    const bal = new Map(
+      (
+        await tx.leaveBalance.findMany({
+          where: {
+            OR: rows.map((r) => ({ userId: r.userId, typeCode: r.typeCode, year: yearOf(r) })),
+          },
+        })
+      ).map((b) => [`${b.userId}|${b.typeCode}|${b.year}`, b]),
+    );
+    const pendingNoEvent = rows.filter((r) => r.status === 'PENDING' && !evs.some((e) => e.leaveRequestId === r.id));
+    const planned = new Map<string, number>();
+    if (pendingNoEvent.length) {
+      const counts = await tx.$queryRaw<{ id: string; n: bigint }[]>`
+        SELECT r.id::text, count(i.id) AS n
+          FROM unnest(${pendingNoEvent.map((r) => r.id)}::uuid[], ${pendingNoEvent.map((r) => r.userId)}::uuid[],
+                      ${pendingNoEvent.map((r) => (dateToDay(r.fromDate) < today ? today : dateToDay(r.fromDate)))}::date[],
+                      ${pendingNoEvent.map((r) => dateToDay(r.toDate))}::date[]) AS r(id, user_id, f, t)
+          LEFT JOIN plan_items i ON i.user_id = r.user_id AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+                                AND i.state = 'PLANNED' AND i.date BETWEEN r.f AND r.t
+                                AND EXISTS (SELECT 1 FROM plans p WHERE p.id = i.plan_id AND p.kind = 'WEEK' AND p.deleted_at IS NULL)
+         GROUP BY r.id`;
+      for (const c of counts) planned.set(c.id, Number(c.n));
+    }
+    // decisions of the caller (review UI M15)
+    const direct = new Set<string>();
+    const inbox = new Set<string>();
+    if (caller) {
+      const pend = rows.filter((r) => r.status === 'PENDING' && r.userId !== caller.userId);
+      const noReq = pend.filter((r) => !r.approvalRequestId);
+      if (noReq.length) {
+        const v = this.scope.visible(caller, PERM.leaveRequestApprove);
+        const ok = await tx.$queryRaw<{ id: string }[]>`
+          SELECT u.id::text FROM users u WHERE u.id = ANY(${[...new Set(noReq.map((r) => r.userId))]}::uuid[])
+             AND ${this.scope.sql(v, Prisma.sql`u.id`)}`;
+        const okIds = new Set(ok.map((o) => o.id));
+        for (const r of noReq) if (okIds.has(r.userId)) direct.add(r.id);
+      }
+      const withReq = pend.filter((r) => r.approvalRequestId).map((r) => r.approvalRequestId!);
+      if (withReq.length) {
+        const mine = await tx.$queryRaw<{ id: string }[]>`
+          SELECT DISTINCT a.request_id::text AS id FROM approval_step_approvers a
+            JOIN approval_steps s ON s.id = a.step_id AND s.status = 'PENDING'
+            JOIN approval_requests q ON q.id = a.request_id AND q.status = 'PENDING'
+           WHERE a.request_id = ANY(${withReq}::uuid[]) AND a.user_id = ${caller.userId}::uuid AND a.status = 'PENDING'`;
+        for (const m of mine) inbox.add(m.id);
+      }
+    }
     const out: LeaveRequestRow[] = [];
     for (const r of rows) {
-      const y = leaveYearOf(dateToDay(r.fromDate), startMonth);
-      const b = await tx.leaveBalance.findUnique({
-        where: { tenantId_userId_typeCode_year: { tenantId, userId: r.userId, typeCode: r.typeCode, year: y } },
-      });
+      const b = bal.get(`${r.userId}|${r.typeCode}|${yearOf(r)}`) ?? null;
       const available = availableOfRow(b);
       const mine = evs.filter((e) => e.leaveRequestId === r.id);
+      const via = direct.has(r.id) ? 'DIRECT' : r.approvalRequestId && inbox.has(r.approvalRequestId) ? 'INBOX' : null;
       out.push({
         id: r.id,
         userId: r.userId,
@@ -785,10 +836,16 @@ export class LeaveService implements OnModuleInit {
           plannedVisits: mine.length
             ? mine.reduce((a, e) => a + e.affectedCount, 0)
             : r.status === 'PENDING'
-              ? await this.plannedVisits(tx, r.userId, dateToDay(r.fromDate), dateToDay(r.toDate), today)
+              ? (planned.get(r.id) ?? 0)
               : 0,
           replanningEventId: mine[0]?.id ?? null,
         },
+        actions: via
+          ? [
+              { action: 'APPROVE' as const, via, reasonRequired: false },
+              { action: 'REJECT' as const, via, reasonRequired: true },
+            ]
+          : [],
         version: r.version,
         createdAt: r.createdAt.toISOString(),
       });

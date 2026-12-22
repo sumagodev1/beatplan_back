@@ -5220,6 +5220,22 @@
       "labels": {
         "en": "Visit shorter than the minimum duration"
       }
+    },
+    {
+      "path": "expense.approveAboveClaimed",
+      "section": "expense",
+      "type": "bool",
+      "options": [],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": false,
+      "legacyKey": null,
+      "orgOnly": true,
+      "labels": {
+        "en": "Approver may approve more than the claimed amount"
+      }
     }
   ],
   "roleTemplates": [

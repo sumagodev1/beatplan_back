@@ -211,6 +211,7 @@ export class SyncPushService {
         // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
         //    earlier is a duplicate even if its module has been switched off since (review L12).
         const seen = await store.findProcessed(op.operationId);
+        if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
         if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
         // 2. Subscription / module (nothing written, nothing recorded).
         const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
@@ -219,6 +220,7 @@ export class SyncPushService {
         //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
         await store.lockOperation(op.operationId);
         const prior = await store.findProcessed(op.operationId);
+        if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
         if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
         // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
         await store.savepoint?.();
@@ -257,6 +259,7 @@ export class SyncPushService {
         try {
           const dup = await this.uow.run(actor.tenantId, actor.userId, async (store) => {
             const prior = await store.findProcessed(op.operationId);
+            if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
             return prior
               ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion)
               : null;
@@ -746,3 +749,11 @@ function categoryOf(def: WorkflowDefinition, code: string) {
 function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
+
+/** SEC9-L7: an operation id someone else already used — rejected, nothing of their record revealed. */
+const foreign = (p: { userId?: string }, userId: string) => !!p.userId && p.userId !== userId;
+const foreignDuplicate = (operationId: string): SyncPushResult => ({
+  operationId,
+  status: 'REJECTED',
+  error: { code: 'DUPLICATE', message: 'Record already exists' },
+});

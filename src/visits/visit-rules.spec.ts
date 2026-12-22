@@ -12,7 +12,10 @@ describe('visit rules (§6.2)', () => {
       flags: ['CLOCK_SKEW'],
     });
     expect(recordedTime('2026-12-21T09:58:00Z', now, null, 10, null, 300_000)).toMatchObject({ at: now, flags: [] });
-    expect(recordedTime('2026-12-21T09:00:00Z', now, null, 10, null, 300_000).flags).toEqual(['OFFLINE']);
+    expect(recordedTime('2026-12-21T09:00:00Z', now, null, 10, null, 300_000).flags).toEqual([
+      'OFFLINE',
+      'NO_DEVICE_TIME',
+    ]);
     expect(recordedTime('2026-12-21T11:00:00Z', now, 0, 10, null, 300_000).at).toEqual(now);
     const floor = new Date('2026-12-21T09:30:00Z');
     expect(recordedTime('2026-12-21T09:00:00Z', now, null, 10, floor, 300_000).at).toEqual(floor);
@@ -40,7 +43,10 @@ describe('visit rules (§6.2)', () => {
     expect(radiusResult(null, true, false, 200)).toBe('NO_FIX');
   });
   it('the offline threshold comes from configuration, OFFLINE also with a skew-corrected old time (review L5)', () => {
-    expect(recordedTime('2026-12-21T09:58:00Z', now, null, 10, null, 60_000).flags).toEqual(['OFFLINE']);
+    expect(recordedTime('2026-12-21T09:58:00Z', now, null, 10, null, 60_000).flags).toEqual([
+      'OFFLINE',
+      'NO_DEVICE_TIME',
+    ]);
     expect(recordedTime('2026-12-21T09:58:00Z', now, null, 10, null, 300_000).flags).toEqual([]);
     expect(recordedTime('2026-12-21T09:00:00Z', now, 0, 10, null, 300_000)).toMatchObject({
       at: new Date('2026-12-21T09:00:00Z'),

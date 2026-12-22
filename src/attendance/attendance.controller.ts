@@ -5,6 +5,7 @@ import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
+  AttendanceCorrectionAdminCreate,
   AttendanceCorrectionCreate,
   AttendanceExportRequest,
   AttendanceHistoryQuery,
@@ -14,9 +15,10 @@ import {
   CorrectionDecisionRequest,
   CorrectionListQuery,
   DaySummaryQuery,
+  MyAttendanceQuery,
 } from '../contracts/attendance.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
-import { assertAnyHeld } from '../rbac/assert-permission.js';
+import { assertAnyHeld, assertHeld } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
@@ -169,12 +171,20 @@ export class AttendanceAdminController {
   @Post('corrections')
   @HttpCode(200)
   @Idempotent()
-  @RequirePermissions(PERM.attCorrectionRequest)
-  @ApiOperation({ summary: 'Request a correction of my own attendance (web)' })
-  @ApiZodBody('AttendanceCorrectionCreate')
+  @RequireAnyPermission(PERM.attCorrectionRequest, PERM.attCorrectionApprove)
+  @ApiOperation({
+    summary:
+      'Request a correction of my own attendance (att.correction.request), or on behalf of a person in my att.correction.approve scope (`userId`)',
+  })
+  @ApiZodBody('AttendanceCorrectionAdminCreate')
   @ApiEnvelope('AttendanceCorrectionRow')
-  request(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.corrections.create(auth, parseOrThrow(AttendanceCorrectionCreate, body));
+  request(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
+    const input = parseOrThrow(AttendanceCorrectionAdminCreate, body);
+    assertHeld(
+      req,
+      !input.userId || input.userId === auth.userId ? PERM.attCorrectionRequest : PERM.attCorrectionApprove,
+    );
+    return this.corrections.create(auth, input);
   }
 
   @Post('corrections/:id/decision')
@@ -200,5 +210,35 @@ export class AttendanceAdminController {
   @ApiEnvelope('AttendanceCorrectionRow')
   cancel(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.corrections.cancel(auth, uuidParam(id), parseOrThrow(CorrectionCancelRequest, body));
+  }
+}
+
+/**
+ * Review M7 (§11.12): an employee's own attendance on the web (no `att.record.view` needed) — the days of a range with
+ * shift / expected window (correction dialog defaults) and the detail of one own day.
+ */
+@ApiTags('attendance')
+@ApiBearerAuth()
+@Controller('me/attendance')
+@SkipDevice()
+@RequireChannel('WEB')
+@RequiresModule(ATTENDANCE_MODULE)
+@RequireAnyPermission(PERM.attendanceMark, PERM.attCorrectionRequest, PERM.attendanceView)
+export class MyAttendanceController {
+  constructor(private readonly s: AttendanceAdminService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'My attendance days (≤ 31 days) with shift and expected window' })
+  @ApiZodQuery(MyAttendanceQuery)
+  @ApiEnvelope('MyAttendance')
+  mine(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.s.myDays(auth, parseOrThrow(MyAttendanceQuery, q));
+  }
+
+  @Get('days/:id')
+  @ApiOperation({ summary: 'One of my attendance days with events, corrections and selfie (read is audited)' })
+  @ApiEnvelope('AttendanceDayDetail')
+  day(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.s.dayDetail(auth, uuidParam(id), true);
   }
 }

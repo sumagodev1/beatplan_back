@@ -13,10 +13,12 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { storedBytes } from '../saas/usage.js';
 import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
 import { FileParents } from './file-parents.js';
-import { FileStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
+import { FileStorageAdapter, LocalDiskStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
+import type { Readable } from 'node:stream';
 
 /** Upload link lifetime (seconds) and download link lifetime (contract: 5 min). */
-export const UPLOAD_TTL_S = 15 * 60;
+/** SEC9-M4: upload links live 5 minutes (a fresh one is one presign call away: resume) */
+export const UPLOAD_TTL_S = 5 * 60;
 export const DOWNLOAD_TTL_S = 5 * 60;
 /** EXIF checks only flag (never block): capture time / place further than this from what the record says. */
 export const EXIF_TIME_TOLERANCE_MS = 15 * 60_000;
@@ -118,6 +120,7 @@ export class FilesService {
     if (!purpose.parentTypes.includes(p.type)) throw invalid('parent.type', 'NOT_ALLOWED');
     const r = this.parents.get(p.type);
     if (!r) throw invalid('parent.type', 'NOT_SUPPORTED');
+    await this.assertModule(auth.tenantId, r.module);
     const ok = r.canAttach ? await r.canAttach(tx, auth, p.id) : (await r.visible(tx, auth, [p.id])).has(p.id);
     if (!ok) throw new AppError('NOT_FOUND', 'Record not found', { path: 'parent.id' });
   }
@@ -235,14 +238,34 @@ export class FilesService {
       }
       if (f.sha256 && f.sha256 !== sha256)
         throw new AppError('CONFLICT', 'The hash differs from the one announced', { reason: 'HASH_MISMATCH' });
-      const body = await this.storage.read(f.storageKey);
+      const purpose = (await this.purpose(f.purpose))!;
+      // SEC9-M4: size first (head), so an oversized object is never read into memory
+      const staging = this.storage.uploadKey(f.storageKey);
+      const head = await this.storage.head(staging);
+      if (!head) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
+      if (head.sizeBytes > purpose.maxBytes) {
+        await this.storage.delete(staging);
+        const rejected = await tx.fileMetadata.update({
+          where: { id },
+          data: { status: 'REJECTED', completedAt: new Date() },
+        });
+        await this.audit.record(tx, {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          action: 'file.rejected',
+          entity: 'file',
+          entityId: id,
+          after: { purpose: f.purpose, reason: 'TOO_LARGE', sizeBytes: head.sizeBytes, max: purpose.maxBytes },
+        });
+        return fileMeta(rejected);
+      }
+      const body = await this.storage.read(staging);
       if (!body) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
       const actual = createHash('sha256').update(body).digest('hex');
       if (actual !== sha256 || (f.sizeBytes !== null && Number(f.sizeBytes) !== body.length))
         throw new AppError('CONFLICT', 'The uploaded content does not match the announced file', {
           reason: 'HASH_MISMATCH',
         });
-      const purpose = (await this.purpose(f.purpose))!;
       const mime = f.mime ?? '';
       const detected = sniffMime(body);
       const flags = new Set(f.flags);
@@ -268,6 +291,11 @@ export class FilesService {
         scanStatus = scan;
         if (scan === 'INFECTED') status = 'QUARANTINED';
         if (scan === 'ERROR') status = 'QUARANTINED';
+      }
+      if (staging !== f.storageKey) {
+        // SEC9-M4: only the checked bytes reach the final key; the staging object (and its upload link) is gone
+        if (status !== 'REJECTED') await this.storage.put(f.storageKey, body, mime || 'application/octet-stream');
+        await this.storage.delete(staging);
       }
       const saved = await tx.fileMetadata.update({
         where: { id },
@@ -318,12 +346,23 @@ export class FilesService {
   private async loadVisible(tx: Tx, auth: AuthContext, id: string): Promise<FileMetadata> {
     const f = await tx.fileMetadata.findUnique({ where: { id } });
     if (!f || f.deletedAt) throw notFound();
+    // the uploader keeps access to their own file even when its module is off (SEC9-L9, DECISIONS 2026-12-22)
     if (f.ownerUserId === auth.userId) return f;
     if (f.parentType && f.parentId) {
       const r = this.parents.get(f.parentType);
-      if (r && (await r.visible(tx, auth, [f.parentId])).has(f.parentId)) return f;
+      if (r && (await r.visible(tx, auth, [f.parentId])).has(f.parentId)) {
+        await this.assertModule(auth.tenantId, r.module);
+        return f;
+      }
     }
     throw notFound();
+  }
+
+  /** SEC9-L9: the parent record's module must be on (403 MODULE_NOT_ENABLED). */
+  private async assertModule(tenantId: string, module: string | undefined): Promise<void> {
+    if (!module) return;
+    if (!(await this.entitlements.enabledModules(tenantId)).includes(module))
+      throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled for your organization', { module });
   }
 
   get(auth: AuthContext, id: string): Promise<FileMeta> {
@@ -511,16 +550,41 @@ export class FilesService {
   }
 
   /** PUT /files/blob/:token (local driver): writes the body when the token is valid and the file still waits. */
-  async blobPut(token: string, body: Buffer): Promise<void> {
+  /**
+   * PUT /files/blob/:token (local driver). SEC9-M3: token and PENDING_UPLOAD row are checked BEFORE the body is read,
+   * `Content-Length` above the token's limit is refused at once, the body streams to a part file with a byte limit.
+   * SEC9-L8: the part file is renamed into place only while the row is locked and still PENDING_UPLOAD.
+   */
+  async blobPut(token: string, body: Readable, contentLength: number | null): Promise<void> {
+    if (!(this.storage instanceof LocalDiskStorageAdapter)) throw notFound();
     const t = verifyBlobToken(this.secret, token, 'PUT');
-    if (t.x !== undefined && body.length > t.x)
-      throw new AppError('VALIDATION_FAILED', 'The file is too large', [
-        { path: 'body', code: 'TOO_LARGE', params: { max: t.x } },
+    const max = t.x ?? 0;
+    const tooLarge = () =>
+      new AppError('VALIDATION_FAILED', 'The file is too large', [
+        { path: 'body', code: 'TOO_LARGE', params: { max } },
       ]);
-    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
-    if (!f || f.status !== 'PENDING_UPLOAD')
-      throw new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING' });
-    await this.storage.put(t.k, body, f.mime ?? 'application/octet-stream');
+    if (contentLength !== null && contentLength > max) throw tooLarge();
+    const pending = () =>
+      this.prisma.withTenant(t.t, async (tx) => {
+        const [row] = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM file_metadata WHERE storage_key = ${t.k} FOR UPDATE`;
+        return row?.status === 'PENDING_UPLOAD';
+      });
+    const notPending = () =>
+      new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING' });
+    if (!(await pending())) throw notPending();
+    const local = this.storage;
+    const part = await local.putPart(t.k, body, max);
+    try {
+      await this.prisma.withTenant(t.t, async (tx) => {
+        const [row] = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM file_metadata WHERE storage_key = ${t.k} FOR UPDATE`;
+        if (row?.status !== 'PENDING_UPLOAD') throw notPending();
+        await local.commitPart(part, t.k);
+      });
+    } finally {
+      await local.discardPart(part);
+    }
   }
 
   /** GET /files/blob/:token (local driver). */

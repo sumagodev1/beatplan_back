@@ -9,6 +9,7 @@ import type { z } from 'zod';
 import {
   AttendanceExportRequest,
   AttendanceRegisterQuery,
+  MyAttendanceQuery,
   AttendanceTeamTodayQuery,
   TEAM_DAY_STATES,
 } from '../contracts/attendance.js';
@@ -27,6 +28,10 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 type TeamState = (typeof TEAM_DAY_STATES)[number];
 
 /** Web reads of attendance (PHASE9_CONTRACT §3.5): register, team today, day detail, export. Scope = the employee. */
+/** SEC9-L5: largest attendance export (day rows) and people per read */
+export const EXPORT_MAX_ROWS = 200_000;
+const EXPORT_CHUNK = 1000;
+
 @Injectable()
 export class AttendanceAdminService {
   constructor(
@@ -223,12 +228,73 @@ export class AttendanceAdminService {
     });
   }
 
-  async dayDetail(auth: AuthContext, id: string) {
+  /**
+   * Own days on the web (review M7, §11.12): every date of the range (≤ 31 days) with the register day fields, the
+   * calendar class and the resolved shift / expected window — no `att.record.view` needed, own data only.
+   */
+  async myDays(auth: AuthContext, q: In<typeof MyAttendanceQuery>) {
+    if (q.to < q.from || daysBetween(q.from, q.to) > 30)
+      throw invalid('Invalid range', [{ path: 'to', code: 'RANGE', params: { maxDays: 31 } }]);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, PERM.attendanceView);
+      const [tz, policy, masters, rows, pend] = await Promise.all([
+        this.ctx.tz(tx, auth.tenantId),
+        this.ctx.policyOf(tx, auth.tenantId, auth.userId),
+        this.ctx.masters(tx),
+        tx.attendanceDay.findMany({
+          where: { userId: auth.userId, deletedAt: null, date: { gte: dayToDate(q.from), lte: dayToDate(q.to) } },
+        }),
+        tx.attendanceCorrection.findMany({
+          where: { userId: auth.userId, status: 'PENDING', date: { gte: dayToDate(q.from), lte: dayToDate(q.to) } },
+          select: { date: true },
+        }),
+      ]);
+      const by = new Map(rows.map((r) => [dateToDay(r.date), r]));
+      const pending = new Set(pend.map((p) => dateToDay(p.date)));
+      const days = [];
+      for (let date = q.from; date <= q.to; date = addDays(date, 1)) {
+        const cls = (await this.ctx.classify(tx, date, [auth.userId])).get(auth.userId);
+        const win = this.ctx.window(date, cls, tz, policy);
+        const d = by.get(date);
+        days.push({
+          date,
+          dayId: d?.id ?? null,
+          statusCode: d?.statusCode ?? null,
+          statusCodes: d?.statusCodes ?? [],
+          checkInAt: iso(d?.checkInAt),
+          checkOutAt: iso(d?.checkOutAt),
+          workedMinutes: d?.workedMinutes ?? null,
+          lateMinutes: d?.lateMinutes ?? null,
+          flags: d?.flags ?? [],
+          correctionPending: pending.has(date),
+          leaveTypeCode: d?.leaveTypeCode ?? null,
+          nonWorking: cls?.nonWorking ?? null,
+          shift: cls?.shift
+            ? {
+                code: cls.shift.code,
+                start: cls.shift.start,
+                end: cls.shift.end,
+                graceMinutes: cls.shift.graceMinutes,
+              }
+            : null,
+          expectedStart: win.start.toISOString(),
+          expectedEnd: win.end.toISOString(),
+        });
+      }
+      return { userId: auth.userId, from: q.from, to: q.to, days, totals: this.totals(rows, masters) };
+    });
+  }
+
+  /** One attendance day (web): in my `att.record.view` scope, or (`own`) my own day only. */
+  async dayDetail(auth: AuthContext, id: string, own = false) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const d = await tx.attendanceDay.findUnique({ where: { id } });
-      if (!d || d.deletedAt || !(await this.scope.isVisible(tx, v, d.userId)))
-        throw new AppError('NOT_FOUND', 'Attendance day not found');
+      const ok =
+        !!d &&
+        !d.deletedAt &&
+        (own
+          ? d.userId === auth.userId
+          : await this.scope.isVisible(tx, this.scope.visible(auth, PERM.attendanceView), d.userId));
+      if (!d || !ok) throw new AppError('NOT_FOUND', 'Attendance day not found');
       const masters = await this.ctx.masters(tx);
       const day = dateToDay(d.date);
       const [events, corrections, user, visits] = await Promise.all([
@@ -297,18 +363,35 @@ export class AttendanceAdminService {
         const v = this.scope.visible(auth, PERM.attendanceView);
         const { rows } = await this.people(tx, v, { nodeId: input.nodeId }, input.to, 1, 100_000);
         const ids = rows.map((r) => r.id);
-        const days = ids.length
-          ? await tx.attendanceDay.findMany({
-              where: {
-                userId: { in: ids },
-                deletedAt: null,
-                date: { gte: dayToDate(input.from), lte: dayToDate(input.to) },
-              },
-              orderBy: [{ date: 'asc' }],
-            })
-          : [];
+        const range = { gte: dayToDate(input.from), lte: dayToDate(input.to) };
+        // SEC9-L5: bounded — above EXPORT_MAX_ROWS day rows the caller narrows the range / node (an async export job
+        // with streamed output is a GAPS row); the days are read per chunk of people, not in one query
+        const total = ids.length
+          ? Number(
+              (
+                await tx.$queryRaw<{ n: bigint }[]>`
+                  SELECT count(*) AS n FROM attendance_days
+                   WHERE user_id = ANY(${ids}::uuid[]) AND deleted_at IS NULL
+                     AND date BETWEEN ${input.from}::date AND ${input.to}::date`
+              )[0]!.n,
+            )
+          : 0;
+        if (total > EXPORT_MAX_ROWS)
+          throw invalid('Too many rows: narrow the dates or choose a team', [
+            { path: 'nodeId', code: 'TOO_MANY_ROWS', params: { max: EXPORT_MAX_ROWS, rows: total } },
+          ]);
         const by = new Map<string, AttendanceDay[]>();
-        for (const d of days) by.set(d.userId, [...(by.get(d.userId) ?? []), d]);
+        for (let i = 0; i < ids.length; i += EXPORT_CHUNK) {
+          const days = await tx.attendanceDay.findMany({
+            where: { userId: { in: ids.slice(i, i + EXPORT_CHUNK) }, deletedAt: null, date: range },
+            orderBy: [{ date: 'asc' }],
+          });
+          for (const d of days) {
+            const list = by.get(d.userId);
+            if (list) list.push(d);
+            else by.set(d.userId, [d]);
+          }
+        }
         const esc = csvCell;
         const lines = [
           [

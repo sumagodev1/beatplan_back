@@ -103,12 +103,16 @@ export class AttendanceCorrectionsService implements OnModuleInit {
 
   // ───────────────────────────── create ─────────────────────────────
 
-  async create(auth: AuthContext, input: In<typeof AttendanceCorrectionCreate>) {
+  async create(auth: AuthContext, input: In<typeof AttendanceCorrectionCreate> & { userId?: string }) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       if (input.id && (await tx.attendanceCorrection.findUnique({ where: { id: input.id } })))
         throw new AppError('CONFLICT', 'This correction already exists', { reason: 'DUPLICATE' });
+      const subject = input.userId && input.userId !== auth.userId ? input.userId : undefined;
+      // on behalf (review UI H5): the person must be in my att.correction.approve scope
+      if (subject && !(await this.scope.isVisible(tx, this.scope.visible(auth, PERM.attCorrectionApprove), subject)))
+        throw new AppError('NOT_FOUND', 'Employee not found');
       try {
-        return await this.createIn(tx, auth, input, new Date());
+        return await this.createIn(tx, auth, input, new Date(), subject);
       } catch (e) {
         if (isUniqueViolation(e))
           throw new AppError('CONFLICT', 'A correction for this day is already waiting', {
@@ -124,9 +128,12 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     actor: Actor,
     input: In<typeof AttendanceCorrectionCreate>,
     now: Date,
+    onBehalfOf?: string,
   ): Promise<AttendanceCorrectionRow> {
+    // the person whose attendance is corrected (the actor, or the employee a manager files for)
+    const subjectId = onBehalfOf ?? actor.userId;
     const tz = await this.ctx.tz(tx, actor.tenantId);
-    const policy = await this.ctx.policyOf(tx, actor.tenantId, actor.userId);
+    const policy = await this.ctx.policyOf(tx, actor.tenantId, subjectId);
     const today = todayIn(tz, now);
     if (input.date > today) throw invalid('This day has not come yet', [{ path: 'date', code: 'FUTURE_DAY' }]);
     if (input.date < addDays(today, -policy.correctionWindowDays))
@@ -164,13 +171,13 @@ export class AttendanceCorrectionsService implements OnModuleInit {
       if (t && (t.getTime() < lo || t.getTime() >= hi || t > now))
         throw invalid('The time is outside this day', [{ path, code: 'OUTSIDE_DAY' }]);
     const day = await tx.attendanceDay.findFirst({
-      where: { userId: actor.userId, date: dayToDate(input.date), deletedAt: null },
+      where: { userId: subjectId, date: dayToDate(input.date), deletedAt: null },
     });
     const effIn = inAt ?? day?.checkInAt ?? null;
     if (outAt && effIn && outAt <= effIn)
       throw invalid('Check-out must be after check-in', [{ path: 'requestedCheckOutAt', code: 'BEFORE_CHECK_IN' }]);
     const pending = await tx.attendanceCorrection.findFirst({
-      where: { userId: actor.userId, date: dayToDate(input.date), status: 'PENDING' },
+      where: { userId: subjectId, date: dayToDate(input.date), status: 'PENDING' },
       select: { id: true },
     });
     if (pending)
@@ -191,7 +198,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
       data: {
         id,
         tenantId: actor.tenantId,
-        userId: actor.userId,
+        userId: subjectId,
         date: dayToDate(input.date),
         dayId: day?.id ?? null,
         kind: input.kind,
@@ -214,7 +221,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
       },
     });
     const wf = await loadPublishedWorkflow(tx, 'attendance_correction');
-    const me = await tx.user.findUnique({ where: { id: actor.userId }, select: { name: true, reportsToUserId: true } });
+    const me = await tx.user.findUnique({ where: { id: subjectId }, select: { name: true, reportsToUserId: true } });
     const req = await this.approvals.requestCore(tx, {
       auth: actor as AuthContext,
       entityKey: 'attendance_correction',
@@ -224,8 +231,9 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         title: `${me?.name ?? ''} · ${input.date}`,
         stateKey: 'PENDING',
         data: {
-          userId: actor.userId,
+          userId: subjectId,
           userName: me?.name ?? null,
+          ...(onBehalfOf ? { requestedBy: actor.userId } : {}),
           date: input.date,
           periodStart: input.date,
           periodEnd: input.date,
@@ -238,7 +246,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
           original: row.original,
           remark: input.remark ?? null,
         },
-        ownerUserId: actor.userId,
+        ownerUserId: subjectId,
         nodeId: null,
         entityVersion: 0,
       } as never,
@@ -258,7 +266,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         payload: {
           templateKey: 'attendance.correction_requested',
           recipients: [me.reportsToUserId],
-          data: { userId: actor.userId, date: input.date },
+          data: { userId: subjectId, date: input.date },
           link: { route: 'attendance', params: { id } },
         },
       });
@@ -274,6 +282,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         reasonCode: input.reasonCode,
         approvalRequestId: row.approvalRequestId,
       },
+      ...(onBehalfOf ? { metadata: { onBehalfOf } } : {}),
     });
     return (await this.views(tx, [row]))[0]!;
   }
@@ -295,7 +304,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
           reason: 'APPROVAL_PENDING',
           approvalRequestId: row.approvalRequestId,
         });
-      if (row.userId === auth.userId)
+      if (row.userId === auth.userId || row.createdBy === auth.userId)
         throw new AppError('FORBIDDEN', 'You cannot decide your own request', { reason: 'SELF_APPROVAL_FORBIDDEN' });
       if (input.decision === 'REJECT' && !input.comment?.trim())
         throw invalid('Add a reason', [{ path: 'comment', code: 'REQUIRED' }]);

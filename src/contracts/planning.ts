@@ -1047,6 +1047,8 @@ export const CarryForwardRecordRow = z
     pendingRequestId: z.uuid().nullable(),
     /** the change the pending request asks for; null when nothing is pending */
     pendingAction: PendingAction.nullable(),
+    /** review fix (§11.12): send it back on POST /carry-forwards/:id/reassign (CONFLICT on mismatch) */
+    version: z.number().int(),
     at: z.string(),
   })
   .meta({ id: 'CarryForwardRecordRow' });
@@ -1192,7 +1194,7 @@ export const ExceptionBulkActionResult = z
 /** Phase 9 (§9): reassign a carry-forward that still waits for a plan */
 export const CarryForwardReassignRequest = z
   .object({
-    /** accepted for symmetry; records are append-only (the server checks the record still waits) */
+    /** the row's `version` (review fix §11.12): a different current version → 409 CONFLICT { reason: VERSION_CONFLICT } */
     version: z.number().int().min(0).optional(),
     userId: z.uuid(),
     date: IsoDate.optional(),

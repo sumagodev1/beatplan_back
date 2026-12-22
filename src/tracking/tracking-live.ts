@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import type { Socket } from 'socket.io';
 import { NotificationsGateway, type SocketAuth } from '../notifications/notifications.gateway.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { dayToDate, todayIn } from '../common/dates.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthzService } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -19,8 +20,10 @@ export type LivePush = {
   isMock: boolean;
   speedKmh: number | null;
 };
-type Sub = { socket: Socket; auth: SocketAuth; nodeId: string | null; ids: Set<string> };
+type Sub = { socket: Socket; auth: SocketAuth; nodeId: string | null; ids: Set<string>; auditedAt: number };
 const REFRESH_MS = 60_000;
+/** a long live subscription leaves one more LIVE_VIEW row every 15 minutes (how long someone watched; SEC9-M1) */
+const AUDIT_HEARTBEAT_MS = 15 * 60_000;
 
 /**
  * WebSocket live positions (§5.3): `tracking.subscribe { nodeId? }` → `tracking.subscribed { count }` or
@@ -88,7 +91,9 @@ export class TrackingLive implements OnModuleInit, OnModuleDestroy {
       socket.emit('tracking.error', { code: 'FORBIDDEN' });
       return;
     }
-    this.subs.set(socket.id, { socket, auth, nodeId, ids });
+    // SEC9-M1: watching positions live is a read of location data — one LIVE_VIEW row per subscription
+    await this.audit(socket, auth, ids.size).catch((err: unknown) => this.log.warn({ err }, 'live audit failed'));
+    this.subs.set(socket.id, { socket, auth, nodeId, ids, auditedAt: Date.now() });
     socket.emit('tracking.subscribed', { count: ids.size });
     if (!this.timer) {
       this.timer = setInterval(() => void this.refresh(), REFRESH_MS);
@@ -106,12 +111,43 @@ export class TrackingLive implements OnModuleInit, OnModuleDestroy {
       if (!ids) {
         this.subs.delete(id);
         s.socket.emit('tracking.error', { code: 'FORBIDDEN' });
-      } else s.ids = ids;
+        continue;
+      }
+      // a widened set (new people in scope) and long watches are audited again (SEC9-M1)
+      const widened = [...ids].some((x) => !s.ids.has(x));
+      s.ids = ids;
+      if (widened || Date.now() - s.auditedAt >= AUDIT_HEARTBEAT_MS) {
+        await this.audit(s.socket, s.auth, ids.size).catch((err: unknown) =>
+          this.log.warn({ err }, 'live audit failed'),
+        );
+        s.auditedAt = Date.now();
+      }
     }
     if (!this.subs.size && this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
+  }
+
+  /** One `location_access_audit` LIVE_VIEW row for a socket subscription (no request context in socket handlers). */
+  private async audit(socket: Socket, auth: SocketAuth, subjects: number): Promise<void> {
+    await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const day = dayToDate(todayIn(t.timezone));
+      await tx.locationAccessAudit.create({
+        data: {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          subjectUserId: null,
+          kind: 'LIVE_VIEW',
+          rangeFrom: day,
+          rangeTo: day,
+          subjects,
+          ip: socket.handshake.address ?? null,
+          channel: 'WEB',
+        },
+      });
+    });
   }
 
   publish(tenantId: string, p: LivePush): void {

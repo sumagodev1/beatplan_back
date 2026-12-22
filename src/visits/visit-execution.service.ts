@@ -80,6 +80,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
     this.files.parents.register({
       type: 'visit',
+      module: 'visits',
       // the owner, a participant, or visit.record.view in scope of the owner
       visible: async (tx, auth, list) =>
         ids(

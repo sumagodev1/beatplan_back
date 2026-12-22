@@ -28862,7 +28862,7 @@
             "description": ""
           }
         },
-        "summary": "Upload target of a local presigned link (raw body)",
+        "summary": "Upload target of a local presigned link (raw body, streamed; limit = the token purpose)",
         "tags": [
           "files"
         ]
@@ -31245,7 +31245,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AttendanceCorrectionCreate"
+                "$ref": "#/components/schemas/AttendanceCorrectionAdminCreate"
               }
             }
           }
@@ -31296,7 +31296,7 @@
             "bearer": []
           }
         ],
-        "summary": "Request a correction of my own attendance (web)",
+        "summary": "Request a correction of my own attendance (att.correction.request), or on behalf of a person in my att.correction.approve scope (`userId`)",
         "tags": [
           "attendance"
         ]
@@ -31447,6 +31447,146 @@
           }
         ],
         "summary": "Withdraw my own pending correction (web)",
+        "tags": [
+          "attendance"
+        ]
+      }
+    },
+    "/api/v1/me/attendance": {
+      "get": {
+        "operationId": "MyAttendanceController_mine",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MyAttendance"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My attendance days (≤ 31 days) with shift and expected window",
+        "tags": [
+          "attendance"
+        ]
+      }
+    },
+    "/api/v1/me/attendance/days/{id}": {
+      "get": {
+        "operationId": "MyAttendanceController_day",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AttendanceDayDetail"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One of my attendance days with events, corrections and selfie (read is audited)",
         "tags": [
           "attendance"
         ]
@@ -48893,6 +49033,9 @@
           "rejectTo": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+          },
+          "allowsItemAdjustments": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -63837,6 +63980,76 @@
           "reasonCode"
         ]
       },
+      "AttendanceCorrectionAdminCreate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "MISSED_CHECK_IN",
+              "MISSED_CHECK_OUT",
+              "WRONG_TIME",
+              "MARK_PRESENT",
+              "WORK_TYPE"
+            ]
+          },
+          "requestedCheckInAt": {
+            "nullable": true,
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "requestedCheckOutAt": {
+            "nullable": true,
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "workTypeCode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 64
+          },
+          "reasonCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remark": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "evidenceFileIds": {
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "date",
+          "kind",
+          "reasonCode"
+        ]
+      },
       "AttendanceCorrectionRow": {
         "type": "object",
         "properties": {
@@ -64220,6 +64433,231 @@
           "userName",
           "employeeCode",
           "nodeName",
+          "days",
+          "totals"
+        ]
+      },
+      "MyAttendanceDay": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "dayId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "statusCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "statusCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "checkInAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "checkOutAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "workedMinutes": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "lateMinutes": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "correctionPending": {
+            "type": "boolean"
+          },
+          "leaveTypeCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "nonWorking": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "HOLIDAY",
+                  "WEEKLY_OFF"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "label"
+            ]
+          },
+          "shift": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "graceMinutes": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "code",
+              "start",
+              "end",
+              "graceMinutes"
+            ]
+          },
+          "expectedStart": {
+            "type": "string"
+          },
+          "expectedEnd": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "dayId",
+          "statusCode",
+          "statusCodes",
+          "checkInAt",
+          "checkOutAt",
+          "workedMinutes",
+          "lateMinutes",
+          "flags",
+          "correctionPending",
+          "leaveTypeCode",
+          "nonWorking",
+          "shift",
+          "expectedStart",
+          "expectedEnd"
+        ]
+      },
+      "MyAttendance": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyAttendanceDay"
+            }
+          },
+          "totals": {
+            "type": "object",
+            "properties": {
+              "present": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "absent": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "late": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "earlyExit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "halfDay": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "leave": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "weeklyOff": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "holiday": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "onDuty": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "workedMinutes": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "present",
+              "absent",
+              "late",
+              "earlyExit",
+              "halfDay",
+              "leave",
+              "weeklyOff",
+              "holiday",
+              "onDuty",
+              "workedMinutes"
+            ]
+          }
+        },
+        "required": [
+          "userId",
+          "from",
+          "to",
           "days",
           "totals"
         ]
@@ -73353,6 +73791,11 @@
               }
             ]
           },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "at": {
             "type": "string"
           }
@@ -73380,6 +73823,7 @@
           "actorUserId",
           "pendingRequestId",
           "pendingAction",
+          "version",
           "at"
         ]
       },
@@ -75581,6 +76025,36 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "APPROVE",
+                    "REJECT"
+                  ]
+                },
+                "via": {
+                  "type": "string",
+                  "enum": [
+                    "DIRECT",
+                    "INBOX"
+                  ]
+                },
+                "reasonRequired": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "action",
+                "via",
+                "reasonRequired"
+              ]
+            }
           }
         },
         "required": [
@@ -75606,7 +76080,8 @@
           "balance",
           "impact",
           "version",
-          "createdAt"
+          "createdAt",
+          "actions"
         ]
       },
       "LeaveDecisionRequest": {
@@ -78582,13 +79057,17 @@
                 },
                 "reasonRequired": {
                   "type": "boolean"
+                },
+                "allowsItemAdjustments": {
+                  "type": "boolean"
                 }
               },
               "required": [
                 "action",
                 "to",
                 "labels",
-                "reasonRequired"
+                "reasonRequired",
+                "allowsItemAdjustments"
               ]
             }
           },
@@ -78749,13 +79228,17 @@
                 },
                 "reasonRequired": {
                   "type": "boolean"
+                },
+                "allowsItemAdjustments": {
+                  "type": "boolean"
                 }
               },
               "required": [
                 "action",
                 "to",
                 "labels",
-                "reasonRequired"
+                "reasonRequired",
+                "allowsItemAdjustments"
               ]
             }
           },

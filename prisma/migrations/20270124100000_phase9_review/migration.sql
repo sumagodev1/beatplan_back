@@ -52,9 +52,25 @@ CREATE INDEX "sla_timers_tenant_id_stopped_at_remind_at_idx" ON "sla_timers"("te
 CREATE INDEX "task_history_reassigned_from_idx" ON "task_history"("tenant_id", ((data ->> 'fromUserId')))
   WHERE "kind" = 'REASSIGNED';
 
+-- ───────────── web L5: carry-forward record version (optimistic concurrency of the reassign) ─────────────
+ALTER TABLE "carry_forward_records" ADD COLUMN "version" INTEGER NOT NULL DEFAULT 1;
+CREATE FUNCTION carry_forward_records_bump_version() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.version := OLD.version + 1;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER carry_forward_records_version BEFORE UPDATE ON "carry_forward_records"
+  FOR EACH ROW EXECUTE FUNCTION carry_forward_records_bump_version();
+
 -- ───────────── M4: visit evidence / duration actions (policy data) ─────────────
 -- generated: npx tsx scripts/gen-phase9-sql.ts --part policy --paths visit.evidenceMissingAction,visit.shortDurationAction
 INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "org_only", "sort_order", "is_active", "updated_at") VALUES
   ('visit.evidenceMissingAction', 'visit', 'select', ARRAY['BLOCK', 'FLAG']::TEXT[], NULL, NULL, false, NULL, '"BLOCK"'::jsonb, '{"en":"Missing photo / signature on completion"}'::jsonb, NULL, false, 800, true, CURRENT_TIMESTAMP),
   ('visit.shortDurationAction', 'visit', 'select', ARRAY['BLOCK', 'FLAG']::TEXT[], NULL, NULL, false, NULL, '"BLOCK"'::jsonb, '{"en":"Visit shorter than the minimum duration"}'::jsonb, NULL, false, 810, true, CURRENT_TIMESTAMP)
+ON CONFLICT ("path") DO NOTHING;
+
+-- ───────────── UI M5: approving above the claimed amount (policy data) ─────────────
+-- generated: npx tsx scripts/gen-phase9-sql.ts --part policy --paths expense.approveAboveClaimed
+INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "org_only", "sort_order", "is_active", "updated_at") VALUES
+  ('expense.approveAboveClaimed', 'expense', 'bool', ARRAY[]::TEXT[], NULL, NULL, false, NULL, 'false'::jsonb, '{"en":"Approver may approve more than the claimed amount"}'::jsonb, NULL, true, 820, true, CURRENT_TIMESTAMP)
 ON CONFLICT ("path") DO NOTHING;

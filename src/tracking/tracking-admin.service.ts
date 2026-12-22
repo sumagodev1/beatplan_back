@@ -702,7 +702,17 @@ export class TrackingAdminService implements OnModuleInit {
   async accessAudit(auth: AuthContext, q: In<typeof LocationAccessAuditQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const tz = await this.att.tz(tx, auth.tenantId);
+      // SEC9-L2: below ORG scope of audit.log.view only rows whose actor or subject is in my scope
+      const v = this.scope.visible(auth, PERM.auditView);
+      const inScope =
+        v.scope === 'ORG'
+          ? null
+          : (
+              await tx.$queryRaw<{ id: string }[]>`
+                SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
+            ).map((r) => r.id);
       const where: Prisma.LocationAccessAuditWhereInput = {
+        ...(inScope ? { AND: [{ OR: [{ actorUserId: { in: inScope } }, { subjectUserId: { in: inScope } }] }] } : {}),
         ...(q.subjectUserId ? { subjectUserId: q.subjectUserId } : {}),
         ...(q.actorUserId ? { actorUserId: q.actorUserId } : {}),
         ...(q.kind ? { kind: q.kind } : {}),

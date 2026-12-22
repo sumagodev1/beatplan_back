@@ -46,6 +46,10 @@ export const RECEIPT_PURPOSE = 'EXPENSE_RECEIPT';
 /** Claim number: counter `__claim__` per organization and year (configurable pattern: GAPS). */
 const CLAIM_NUMBER = { enabled: true, pattern: '{PREFIX}-{YYYY}-{SEQ:5}', prefix: 'CLM', reset: 'YEARLY' as const };
 const MAX_PERIOD_DAYS = 62;
+/** Transition metadata (§11.12): per-item approved amounts allowed — omitted = the seeded `approve` only. */
+export const allowsItemAdjustments = (t: { action: string; allowsItemAdjustments?: boolean }) =>
+  t.allowsItemAdjustments ?? t.action === 'approve';
+
 const OWNER_ACTIONS = new Set(['submit', 'withdraw']);
 const PULL_DAYS = 90;
 
@@ -89,6 +93,7 @@ export class ExpensesService implements OnModuleInit {
     });
     this.files.parents.register({
       type: 'expense_item',
+      module: EXPENSES_MODULE,
       visible: async (tx, auth, list) =>
         new Set(
           (
@@ -646,7 +651,11 @@ export class ExpensesService implements OnModuleInit {
     if (input.action === 'withdraw' && pending)
       await this.approvals.cancelCore(tx, pending.id, actor.userId, 'withdrawn');
     if (this.catOf(wf, tr.to) === 'CANCELLED' || input.action === 'approve') data.decidedAt = now;
-    if (input.action === 'approve')
+    if (input.itemAdjustments?.length && !allowsItemAdjustments(tr))
+      throw invalid('This action does not take item adjustments', [
+        { path: 'itemAdjustments', code: 'NOT_ALLOWED', params: { action: input.action } },
+      ]);
+    if (allowsItemAdjustments(tr))
       data.approvedAmount = await this.applyAdjustments(tx, c.id, input.itemAdjustments ?? []);
     if (input.action === 'mark_paid') data.paidAt = now;
     const saved = await tx.expenseClaim.update({ where: { id: c.id }, data });
@@ -724,10 +733,27 @@ export class ExpensesService implements OnModuleInit {
   ): Promise<number> {
     const items = await tx.expenseItem.findMany({ where: { claimId } });
     const by = new Map(list.map((a) => [a.itemId, a]));
+    // review UI M5: an approved amount above the claimed one only when policy expense.approveAboveClaimed allows it
+    let above = false;
+    if (list.length) {
+      const claim = await tx.expenseClaim.findUniqueOrThrow({
+        where: { id: claimId },
+        select: { tenantId: true, userId: true },
+      });
+      const eff = (await this.policy.effectiveFor(tx, claim.tenantId, claim.userId)).effective as Record<
+        string,
+        Record<string, unknown>
+      >;
+      above = eff.expense?.approveAboveClaimed === true;
+    }
     for (const [i, a] of list.entries()) {
       const it = items.find((x) => x.id === a.itemId);
       if (!it) throw invalid('Item not found', [{ path: `itemAdjustments.${i}.itemId`, code: 'NOT_FOUND' }]);
-      if (a.approvedAmount > Number(it.amount))
+      if (a.approvedAmount < 0)
+        throw invalid('Approved amount cannot be negative', [
+          { path: `itemAdjustments.${i}.approvedAmount`, code: 'MIN', params: { min: 0 } },
+        ]);
+      if (!above && a.approvedAmount > Number(it.amount))
         throw invalid('Approved amount is more than the claimed amount', [
           { path: `itemAdjustments.${i}.approvedAmount`, code: 'MAX', params: { max: Number(it.amount) } },
         ]);
@@ -1153,6 +1179,7 @@ export class ExpensesService implements OnModuleInit {
           to: t.to,
           labels: t.labels ?? {},
           reasonRequired: !!t.reasonRequired,
+          allowsItemAdjustments: allowsItemAdjustments(t),
         }));
       return {
         ...rows[i]!,

@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  type OnGatewayInit,
   type OnGatewayConnection,
   type OnGatewayDisconnect,
   WebSocketGateway,
@@ -24,7 +25,7 @@ const room = (tenantId: string, userId: string) => `u:${tenantId}:${userId}`;
  * (`tracking.subscribe`, …) through `onConnect`. In-process adapter (Redis adapter = GAPS, Phase 14).
  */
 @WebSocketGateway({ path: '/ws', cors: { origin: true, credentials: true }, transports: ['websocket', 'polling'] })
-export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class NotificationsGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   private readonly log = new Logger('NotificationsGateway');
   @WebSocketServer() server?: Server;
   private readonly subscribers: Subscriber[] = [];
@@ -67,19 +68,38 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     });
   }
 
+  /**
+   * SEC9-L6: the handshake is validated in Socket.IO middleware, so `connect` fires only for a valid session and the
+   * module handlers are attached synchronously in `handleConnection` — a `tracking.subscribe` sent right after
+   * `connect` is never lost. A refused handshake = `connect_error` with message UNAUTHENTICATED.
+   */
+  afterInit(server: Server): void {
+    server.use((socket, next) => {
+      const hs = socket.handshake as { auth?: Record<string, unknown>; headers: Record<string, unknown> };
+      const header =
+        typeof hs.headers.authorization === 'string' ? hs.headers.authorization.replace(/^Bearer\s+/i, '') : null;
+      void this.authenticate(hs.auth?.token ?? header).then(
+        (auth) => {
+          if (!auth) return next(new Error('UNAUTHENTICATED'));
+          (socket.data as { auth?: SocketAuth }).auth = auth;
+          next();
+        },
+        () => next(new Error('UNAUTHENTICATED')),
+      );
+    });
+  }
+
   async handleConnection(socket: Socket): Promise<void> {
-    const hs = socket.handshake as { auth?: Record<string, unknown>; headers: Record<string, unknown> };
-    const header =
-      typeof hs.headers.authorization === 'string' ? hs.headers.authorization.replace(/^Bearer\s+/i, '') : null;
-    const auth = await this.authenticate(hs.auth?.token ?? header);
+    const auth = (socket.data as { auth?: SocketAuth }).auth;
     if (!auth) {
       socket.emit('error', { code: 'UNAUTHENTICATED' });
       socket.disconnect(true);
       return;
     }
-    (socket.data as { auth?: SocketAuth }).auth = auth;
+    // handlers first (synchronously, before any await)
+    const pending = this.subscribers.map((s) => s(socket, auth));
     await socket.join(room(auth.tenantId, auth.userId));
-    for (const s of this.subscribers) await s(socket, auth);
+    await Promise.all(pending.map((p) => Promise.resolve(p)));
     socket.emit('notification.count', { unread: await this.unread(auth.tenantId, auth.userId) });
     if (!this.recheck) {
       this.recheck = setInterval(() => void this.recheckAll(), RECHECK_MS);

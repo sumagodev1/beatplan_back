@@ -302,7 +302,13 @@ export class PrismaSyncStore implements SyncStore {
       where: { tenantId_operationId: { tenantId: this.tenantId, operationId } },
     });
     return p
-      ? { operationId, entity: p.entity as SyncEntity, entityId: p.entityId, serverVersion: p.serverVersion }
+      ? {
+          operationId,
+          entity: p.entity as SyncEntity,
+          entityId: p.entityId,
+          serverVersion: p.serverVersion,
+          userId: p.userId,
+        }
       : null;
   }
 

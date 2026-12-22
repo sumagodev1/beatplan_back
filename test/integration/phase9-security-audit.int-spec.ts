@@ -18,8 +18,8 @@ const api = '/api/v1';
 
 /**
  * Phase 9 end-of-phase security audit (docs/generated/PHASE9_SECURITY_AUDIT.md). Attack cases not covered by
- * phase9-attack / the module suites. `it.fails` = an OPEN finding (the test states the secure behaviour and fails
- * today); flip it to `it` when the product fix lands.
+ * phase9-attack / the module suites. Every finding is fixed (2026-12-22 review pass): the former `it.fails` cases
+ * are plain `it` regression tests.
  */
 describeDb('Phase 9 security audit — extra attacks', () => {
   let h: Harness;
@@ -81,10 +81,10 @@ describeDb('Phase 9 security audit — extra attacks', () => {
   };
   const connect = async (token: string): Promise<Socket> => {
     const s = io(url, { path: '/ws', auth: { token }, transports: ['websocket'], reconnection: false });
-    // the server attaches module handlers (tracking.subscribe) after its async handshake check, then emits the
-    // first notification.count — wait for it so the subscribe is not lost
+    // SEC9-L6: the handshake is validated in middleware and the module handlers are attached at `connect`, so a
+    // tracking.subscribe sent right after `connect` is answered (no need to wait for notification.count)
     await new Promise<void>((res, rej) => {
-      s.once('notification.count', () => res());
+      s.once('connect', () => res());
       s.on('connect_error', rej);
     });
     return s;
@@ -147,7 +147,7 @@ describeDb('Phase 9 security audit — extra attacks', () => {
     await get(`/admin/tracking/timeline?userId=${outsiderId}&date=${A.today}`, mgr).expect(404);
   });
 
-  it.fails(
+  it(
     'SEC9-H1: team live shows tracking / attendance blocks only for people inside THAT block permission scope',
     async () => {
       // the manager also holds an ORG-wide visit viewer role (e.g. MIS) — gps.live.view stays at the subtree
@@ -204,7 +204,7 @@ describeDb('Phase 9 security audit — extra attacks', () => {
     }
   });
 
-  it.fails('SEC9-M1: tracking.subscribe (live location access) is written to location_access_audit', async () => {
+  it('SEC9-M1: tracking.subscribe (live location access) is written to location_access_audit', async () => {
     const before = await h.owner.locationAccessAudit.count({
       where: { tenantId: A.tenantId, actorUserId: A.managerId, kind: 'LIVE_VIEW' },
     });
@@ -219,7 +219,7 @@ describeDb('Phase 9 security audit — extra attacks', () => {
 
   // ───────────────────────────── exports: CSV formula injection (SEC9-M2) ─────────────────────────────
 
-  it.fails('SEC9-M2: expense export neutralises spreadsheet formulas in employee-typed text', async () => {
+  it('SEC9-M2: expense export neutralises spreadsheet formulas in employee-typed text', async () => {
     const month0 = `${A.today.slice(0, 8)}01`;
     await send(
       '/mobile/expense-claims',
@@ -259,7 +259,7 @@ describeDb('Phase 9 security audit — extra attacks', () => {
 
   // ───────────────────────────── notification deliveries scope (SEC9-L) ─────────────────────────────
 
-  it.fails('SEC9-L1: delivery log needs ORG scope — an OWN-scope holder sees only their own rows', async () => {
+  it('SEC9-L1: delivery log needs ORG scope — an OWN-scope holder sees only their own rows', async () => {
     const ev = (await get('/admin/notifications/events', admin).expect(200)).body.data as { eventCode: string }[];
     await send('/admin/notifications/test', { eventCode: ev[0]!.eventCode, channel: 'EMAIL' }, admin);
     expect(

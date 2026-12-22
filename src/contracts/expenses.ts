@@ -153,7 +153,16 @@ export const ExpenseClaimHistoryEntry = z
 export const ExpenseClaim = ExpenseClaimRow.extend({
   items: z.array(ExpenseItem),
   /** workflow actions the caller may run now */
-  actions: z.array(z.object({ action: z.string(), to: z.string(), labels: Labels, reasonRequired: z.boolean() })),
+  actions: z.array(
+    z.object({
+      action: z.string(),
+      to: z.string(),
+      labels: Labels,
+      reasonRequired: z.boolean(),
+      /** review fix (§11.12): this action accepts `itemAdjustments` (transition metadata; seeded approve = true) */
+      allowsItemAdjustments: z.boolean(),
+    }),
+  ),
   customData: z.record(z.string(), z.unknown()),
 }).meta({ id: 'ExpenseClaim' });
 

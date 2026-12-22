@@ -3415,6 +3415,8 @@ model CarryForwardRecord {
   /// approval request of a pending direct reassignment
   pendingRequestId String?   @map("pending_request_id") @db.Uuid
   pendingAction    Json?     @map("pending_action")
+  /// review fix (§11.12): optimistic concurrency of the web reassign; bumped by trigger on every UPDATE
+  version          Int       @default(1)
 
   @@index([tenantId, originItemId, createdAt])
   @@index([tenantId, newUserId, newDate])

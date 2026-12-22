@@ -407,13 +407,16 @@ export class ExpenseAdminService {
 
   async exports(auth: AuthContext, q: In<typeof ExpenseExportsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // SEC9-L2: below ORG scope of exp.claim.export only my own exports
+      const where = this.scope.grantOf(PERM.expClaimExport).scope === 'ORG' ? {} : { createdBy: auth.userId };
       const [rows, total] = await Promise.all([
         tx.expenseExport.findMany({
+          where,
           orderBy: { createdAt: 'desc' },
           skip: (q.page - 1) * q.pageSize,
           take: q.pageSize,
         }),
-        tx.expenseExport.count(),
+        tx.expenseExport.count({ where }),
       ]);
       const jobs = new Map(
         (await tx.exportJob.findMany({ where: { id: { in: rows.map((r) => r.exportJobId) } } })).map((j) => [j.id, j]),

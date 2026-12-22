@@ -3,15 +3,11 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, Public } from '../common/decorators/route-flags.js';
-import { AppError } from '../common/errors/app-error.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { FileCompleteRequest, FilePresignUploadRequest } from '../contracts/files.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { AuthenticatedOnly } from '../rbac/decorators.js';
 import { FilesService } from './files.service.js';
-
-/** Largest body the local blob route ever buffers (the token carries the purpose's own, smaller limit). */
-const BLOB_HARD_MAX = 200 * 1024 * 1024;
 
 /**
  * PHASE9_CONTRACT §1 / §11.1 — files (WEB + MOBILE). No permission of their own: access follows the parent record
@@ -82,20 +78,11 @@ export class FileBlobController {
   constructor(private readonly files: FilesService) {}
 
   @Put(':token')
-  @ApiOperation({ summary: 'Upload target of a local presigned link (raw body)' })
+  @ApiOperation({ summary: 'Upload target of a local presigned link (raw body, streamed; limit = the token purpose)' })
   async put(@Param('token') token: string, @Req() req: Request, @Res() res: Response) {
     const declared = Number(req.headers['content-length'] ?? NaN);
-    if (Number.isFinite(declared) && declared > BLOB_HARD_MAX)
-      throw new AppError('VALIDATION_FAILED', 'The file is too large', [{ path: 'body', code: 'TOO_LARGE' }]);
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const c of req as AsyncIterable<Buffer>) {
-      n += c.length;
-      if (n > BLOB_HARD_MAX)
-        throw new AppError('VALIDATION_FAILED', 'The file is too large', [{ path: 'body', code: 'TOO_LARGE' }]);
-      chunks.push(c);
-    }
-    await this.files.blobPut(token, Buffer.concat(chunks));
+    // SEC9-M3: token + pending row are checked before a byte of the body is read; the body streams to disk
+    await this.files.blobPut(token, req, Number.isFinite(declared) ? declared : null);
     res.status(200).end();
   }
 

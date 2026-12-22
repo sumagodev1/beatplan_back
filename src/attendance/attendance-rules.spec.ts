@@ -110,10 +110,10 @@ describe('recordedTime (clock skew, §3.2)', () => {
   it('online without deviceTime → server time', () => {
     expect(recordedTime({ ...o, clientTime: new Date('2027-01-12T11:59:00Z'), skewMs: null }).at).toEqual(now);
   });
-  it('offline without deviceTime → client time, OFFLINE', () => {
+  it('offline without deviceTime → client time, OFFLINE + NO_DEVICE_TIME (SEC9-L3)', () => {
     const r = recordedTime({ ...o, clientTime: new Date('2027-01-12T09:00:00Z'), skewMs: null });
     expect(r.at.toISOString()).toBe('2027-01-12T09:00:00.000Z');
-    expect(r.flags).toEqual(['OFFLINE']);
+    expect(r.flags).toEqual(['OFFLINE', 'NO_DEVICE_TIME']);
   });
   it('skew within tolerance corrects the client time', () => {
     const r = recordedTime({ ...o, clientTime: new Date('2027-01-12T09:05:00Z'), skewMs: 300_000 });

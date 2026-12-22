@@ -106,7 +106,8 @@ export function recordedTime(o: {
     return { at, flags };
   }
   if (o.now.getTime() - o.clientTime.getTime() <= o.offlineThresholdMs) return { at: o.now, flags };
-  return { at: clamp(o.clientTime.getTime()), flags: ['OFFLINE'] };
+  // SEC9-L3: no deviceTime → the backdated time cannot be checked against the phone clock: reviewable flag
+  return { at: clamp(o.clientTime.getTime()), flags: ['OFFLINE', 'NO_DEVICE_TIME'] };
 }
 
 export type GeofenceAnchor = {

@@ -1,5 +1,7 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import type { Readable } from 'node:stream';
 import path from 'node:path';
 import { AppError } from '../common/errors/app-error.js';
 
@@ -25,6 +27,15 @@ export abstract class FileStorageAdapter {
   abstract delete(key: string): Promise<void>;
   /** Server-side write (exports): the server produces the object itself. */
   abstract put(key: string, body: Buffer, mime: string): Promise<void>;
+  /**
+   * Where the client's presigned PUT writes (SEC9-M4). S3: a staging key `<key>.upload`; `complete` checks its size,
+   * hashes and scans it, then copies it to the final key (the only key `presignGet` signs) and deletes the staging
+   * object, so a re-used upload link can never replace a checked file. Local: the key itself (the blob route refuses a
+   * PUT once the file is no longer PENDING_UPLOAD, atomically — SEC9-L8).
+   */
+  uploadKey(key: string): string {
+    return key;
+  }
 }
 
 // ───────────────────────────── local disk (dev / tests) ─────────────────────────────
@@ -130,6 +141,53 @@ export class LocalDiskStorageAdapter extends FileStorageAdapter {
     await writeFile(f, body);
   }
 
+  /**
+   * SEC9-M3: stream a request body to `<key>.<rnd>.part`, counting bytes and aborting past `maxBytes` (nothing is
+   * buffered in memory). Returns the part path; `commitPart` renames it into place, `discardPart` removes it.
+   */
+  async putPart(key: string, body: Readable, maxBytes: number): Promise<string> {
+    const f = this.file(key);
+    await mkdir(path.dirname(f), { recursive: true });
+    const part = `${f}.${randomBytes(6).toString('hex')}.part`;
+    const out = createWriteStream(part, { flags: 'wx' });
+    let n = 0;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const fail = (e: unknown) => {
+          body.unpipe(out);
+          body.resume();
+          out.destroy();
+          reject(e instanceof Error ? e : new Error(String(e)));
+        };
+        body.on('data', (c: Buffer) => {
+          n += c.length;
+          if (n > maxBytes)
+            fail(
+              new AppError('VALIDATION_FAILED', 'The file is too large', [
+                { path: 'body', code: 'TOO_LARGE', params: { max: maxBytes } },
+              ]),
+            );
+        });
+        body.on('error', fail);
+        out.on('error', fail);
+        out.on('finish', () => resolve());
+        body.pipe(out);
+      });
+    } catch (e) {
+      await rm(part, { force: true });
+      throw e;
+    }
+    return part;
+  }
+
+  async commitPart(part: string, key: string): Promise<void> {
+    await rename(part, this.file(key));
+  }
+
+  async discardPart(part: string): Promise<void> {
+    await rm(part, { force: true });
+  }
+
   async delete(key: string) {
     await rm(this.file(key), { force: true });
   }
@@ -182,9 +240,13 @@ export class S3StorageAdapter extends FileStorageAdapter {
     super();
   }
 
+  override uploadKey(key: string): string {
+    return `${key}.upload`;
+  }
+
   presignPut(o: { key: string; mime: string }, ttl: number) {
     return Promise.resolve({
-      url: presignS3(this.c, 'PUT', o.key, ttl),
+      url: presignS3(this.c, 'PUT', this.uploadKey(o.key), ttl),
       headers: { 'Content-Type': o.mime },
       expiresAt: new Date(Date.now() + ttl * 1000),
     });

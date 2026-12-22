@@ -9,6 +9,11 @@ import type { Tx } from '../prisma/prisma.service.js';
  */
 export type FileParentResolver = {
   type: FileParentType;
+  /**
+   * Module the record belongs to (SEC9-L9): while it is switched off, the files of these records can be neither
+   * attached nor read by anyone but their uploader (MODULE_NOT_ENABLED). Absent = core record (customers, forms, …).
+   */
+  module?: string;
   /** Parent ids among `ids` the caller may see (its view permission + data scope). */
   visible(tx: Tx, auth: AuthContext, ids: string[]): Promise<Set<string>>;
   /** May the caller attach evidence to the record (owner / assignee)? Default: the record is visible. */

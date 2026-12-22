@@ -49,6 +49,18 @@ export const LeaveRequestRow = z
     impact: z.object({ plannedVisits: z.number().int(), replanningEventId: z.uuid().nullable() }),
     version: z.number().int(),
     createdAt: z.string(),
+    /**
+     * Review UI M15 (§11.12): decisions the CALLER can make on this row — `DIRECT` = POST /admin/leave/requests/:id/decision
+     * (no approval request; in my leave.request.approve scope, not my own), `INBOX` = through the approvals inbox
+     * (`approvalRequestId`; I am a pending approver of its current step). Empty in phone / sync records.
+     */
+    actions: z.array(
+      z.object({
+        action: z.enum(['APPROVE', 'REJECT']),
+        via: z.enum(['DIRECT', 'INBOX']),
+        reasonRequired: z.boolean(),
+      }),
+    ),
   })
   .meta({ id: 'LeaveRequestRow' });
 export type LeaveRequestRow = z.infer<typeof LeaveRequestRow>;

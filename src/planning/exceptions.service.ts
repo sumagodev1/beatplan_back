@@ -859,13 +859,19 @@ export class ExceptionsService implements OnModuleInit {
   async reassignWaiting(
     auth: AuthContext,
     id: string,
-    input: { userId: string; date?: IsoDay; reason: string; remark?: string | null },
+    input: { userId: string; date?: IsoDay; reason: string; remark?: string | null; version?: number },
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.exceptionAction]);
+      await tx.$queryRaw`SELECT id FROM carry_forward_records WHERE id = ${id}::uuid FOR UPDATE`;
       const r = await tx.carryForwardRecord.findUnique({ where: { id } });
       if (!r) throw new AppError('NOT_FOUND', 'Carry-forward not found');
       await this.store.scope.assertVisible(tx, c.visible, r.newUserId, 'Carry-forward');
+      if (input.version !== undefined && input.version !== r.version)
+        throw new AppError('CONFLICT', 'This work was changed by someone else. Reload and try again.', {
+          reason: 'VERSION_CONFLICT',
+          currentVersion: r.version,
+        });
       if (r.toItemId || r.closedAt)
         throw new AppError('CONFLICT', 'This work is not waiting any more', { reason: 'NOT_WAITING' });
       if (r.pendingRequestId)
@@ -1009,6 +1015,7 @@ export class ExceptionsService implements OnModuleInit {
       actorUserId: r.actorUserId,
       pendingRequestId: r.pendingRequestId,
       pendingAction: pendingOf(r.pendingAction),
+      version: r.version,
       at: r.createdAt.toISOString(),
     }));
   }

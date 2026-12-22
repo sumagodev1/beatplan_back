@@ -82,6 +82,13 @@ export const AttendanceCorrectionCreate = z
     evidenceFileIds: z.array(z.uuid()).max(5).optional(),
   })
   .meta({ id: 'AttendanceCorrectionCreate' });
+/**
+ * Web request (review UI H5, §11.12): `userId` = file the correction ON BEHALF of a person in my
+ * `att.correction.approve` scope (it goes through the same workflow; I can never decide it myself). Omitted = my own.
+ */
+export const AttendanceCorrectionAdminCreate = AttendanceCorrectionCreate.extend({ userId: z.uuid().optional() }).meta({
+  id: 'AttendanceCorrectionAdminCreate',
+});
 
 export const AttendanceCorrectionRow = z
   .object({
@@ -188,6 +195,45 @@ export const AttendanceRegisterRow = z
     }),
   })
   .meta({ id: 'AttendanceRegisterRow' });
+
+// ───────────────────────────── own days on the web (review M7 / §11.12) ─────────────────────────────
+
+export const MyAttendanceQuery = z.object({ from: IsoDate, to: IsoDate });
+export const MyAttendanceDay = z
+  .object({
+    date: IsoDate,
+    /** null = no attendance row for the date (yet) */
+    dayId: z.uuid().nullable(),
+    statusCode: z.string().nullable(),
+    statusCodes: z.array(z.string()),
+    checkInAt: z.string().nullable(),
+    checkOutAt: z.string().nullable(),
+    workedMinutes: z.number().int().nullable(),
+    lateMinutes: z.number().int().nullable(),
+    flags: z.array(z.string()),
+    correctionPending: z.boolean(),
+    leaveTypeCode: z.string().nullable(),
+    /** calendar of the date: HOLIDAY / WEEKLY_OFF (label = holiday name or code), null = working day */
+    nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF']), label: z.string() }).nullable(),
+    /** the employee's resolved shift of the date (correction dialog defaults), null = none configured */
+    shift: z
+      .object({ code: z.string(), start: z.string(), end: z.string(), graceMinutes: z.number().int() })
+      .nullable(),
+    /** expected window of the date (shift, else the policy working hours), ISO instants */
+    expectedStart: z.string(),
+    expectedEnd: z.string(),
+  })
+  .meta({ id: 'MyAttendanceDay' });
+export const MyAttendance = z
+  .object({
+    userId: z.uuid(),
+    from: IsoDate,
+    to: IsoDate,
+    /** every date of the range, oldest first */
+    days: z.array(MyAttendanceDay),
+    totals: AttendanceRegisterRow.shape.totals,
+  })
+  .meta({ id: 'MyAttendance' });
 
 export const TEAM_DAY_STATES = [
   'NOT_STARTED',

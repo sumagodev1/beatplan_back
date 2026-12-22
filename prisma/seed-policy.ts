@@ -594,6 +594,14 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     label: 'Visit shorter than the minimum duration',
     options: ['BLOCK', 'FLAG'],
   },
+  // Phase 9 review (UI M5): an approver may set an item's approved amount above the claimed amount
+  {
+    path: 'expense.approveAboveClaimed',
+    kind: 'bool',
+    default: false,
+    label: 'Approver may approve more than the claimed amount',
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

@@ -94,15 +94,37 @@ export class TeamLiveService {
          ORDER BY p.depth, u.full_name, p.id
          LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
       const ids = rows.map((r) => r.id);
+      // SEC9-H1: the list uses the union scope, but each block only covers the people in the scope of ITS permission
+      const within = async (perm: string): Promise<string[]> => {
+        if (!ids.length) return [];
+        const ok = await tx.$queryRaw<{ id: string }[]>`
+          SELECT x.id::text FROM unnest(${ids}::uuid[]) AS x(id)
+           WHERE ${this.scope.sql(this.scope.visible(auth, perm), Prisma.sql`x.id`)}`;
+        return ok.map((o) => o.id);
+      };
+      const [idsAtt, idsTrk, idsVis, idsTsk, idsExc] = await Promise.all([
+        show.attendance ? within(PERM.attendanceView) : [],
+        show.tracking ? within(PERM.gpsLiveView) : [],
+        show.visits ? within(PERM.visitView) : [],
+        show.tasks ? within(PERM.taskView) : [],
+        show.exceptions ? within(PERM.exceptionView) : [],
+      ]);
+      const inBlock = {
+        attendance: new Set(idsAtt),
+        tracking: new Set(idsTrk),
+        visits: new Set(idsVis),
+        tasks: new Set(idsTsk),
+        exceptions: new Set(idsExc),
+      };
       const [att, trk, vis, tsk, exc] = await Promise.all([
-        show.attendance ? this.attendance(tx, ids, today) : null,
-        show.tracking ? this.tracking.statusOf(tx, auth.tenantId, ids, now) : null,
-        show.visits ? this.visits(tx, ids, today) : null,
+        show.attendance ? this.attendance(tx, idsAtt, today) : null,
+        show.tracking ? this.tracking.statusOf(tx, auth.tenantId, idsTrk, now) : null,
+        show.visits ? this.visits(tx, idsVis, today) : null,
         show.tasks
           ? this.counts(
               tx,
               Prisma.sql`SELECT assignee_user_id AS uid, count(*)::int AS n FROM tasks
-              WHERE assignee_user_id = ANY(${ids}::uuid[]) AND deleted_at IS NULL AND closed_at IS NULL AND due_at < ${now}
+              WHERE assignee_user_id = ANY(${idsTsk}::uuid[]) AND deleted_at IS NULL AND closed_at IS NULL AND due_at < ${now}
               GROUP BY assignee_user_id`,
             )
           : null,
@@ -110,32 +132,34 @@ export class TeamLiveService {
           ? this.counts(
               tx,
               Prisma.sql`SELECT user_id AS uid, count(*)::int AS n FROM exception_events
-              WHERE user_id = ANY(${ids}::uuid[]) AND status = 'OPEN' GROUP BY user_id`,
+              WHERE user_id = ANY(${idsExc}::uuid[]) AND status = 'OPEN' GROUP BY user_id`,
             )
           : null,
       ]);
-      if (trk && ids.length)
+      // LIVE_VIEW only for the people whose tracking block was actually returned
+      if (trk && idsTrk.length)
         await this.tracking.access(
           tx,
           auth,
           'LIVE_VIEW',
-          ids.length === 1 ? ids[0]! : null,
+          idsTrk.length === 1 ? idsTrk[0]! : null,
           { from: today, to: today },
-          ids.length,
+          idsTrk.length,
         );
       const people = rows.map((r): Person => {
-        const a = att
-          ? (att.get(r.id) ?? { state: 'NOT_CHECKED_IN' as const, checkInAt: null, lateMinutes: null })
-          : null;
-        const g = trk?.get(r.id) ?? null;
+        const a =
+          att && inBlock.attendance.has(r.id)
+            ? (att.get(r.id) ?? { state: 'NOT_CHECKED_IN' as const, checkInAt: null, lateMinutes: null })
+            : null;
+        const g = inBlock.tracking.has(r.id) ? (trk?.get(r.id) ?? null) : null;
         const flags: Flag[] = [];
         if (a?.state === 'NOT_CHECKED_IN') flags.push('NOT_CHECKED_IN');
         if (a?.lateMinutes) flags.push('LATE');
         if (g?.status === 'OFFLINE') flags.push('OFFLINE');
         if (g?.status === 'GPS_OFF') flags.push('GPS_OFF');
         if (g?.isMock) flags.push('MOCK_LOCATION');
-        const overdue = tsk ? (tsk.get(r.id) ?? 0) : null;
-        const open = exc ? (exc.get(r.id) ?? 0) : null;
+        const overdue = tsk && inBlock.tasks.has(r.id) ? (tsk.get(r.id) ?? 0) : null;
+        const open = exc && inBlock.exceptions.has(r.id) ? (exc.get(r.id) ?? 0) : null;
         if (overdue) flags.push('TASKS_OVERDUE');
         if (open) flags.push('EXCEPTIONS_OPEN');
         return {
@@ -148,7 +172,10 @@ export class TeamLiveService {
           directReports: r.reports,
           attendance: a,
           tracking: g ? { status: g.status, lastSeenAt: g.lastSeenAt, batteryPct: g.batteryPct } : null,
-          visits: vis ? (vis.get(r.id) ?? { planned: 0, done: 0, missed: 0, inProgress: 0 }) : null,
+          visits:
+            vis && inBlock.visits.has(r.id)
+              ? (vis.get(r.id) ?? { planned: 0, done: 0, missed: 0, inProgress: 0 })
+              : null,
           tasks: overdue === null ? null : { overdue },
           exceptions: open === null ? null : { open },
           flags,
@@ -213,12 +240,16 @@ export class TeamLiveService {
     const wf = await loadPublishedWorkflow(tx, 'visit');
     const by = (cat: string) => (wf?.definition.states ?? []).filter((s) => s.category === cat).map((s) => s.code);
     const arr = (a: string[]) => (a.length ? a : ['']);
+    // review UI M16: the same definitions as visit monitoring (GET /admin/visits/summary) — counted on the day's VISITS
+    // (published plans become visits); plan items were counted twice (week + day plan items of the same visit)
     const rows = await tx.$queryRaw<{ uid: string; planned: number; done: number; missed: number; active: number }[]>`
       SELECT u.id::text AS uid,
-             (SELECT count(*)::int FROM plan_items i WHERE i.user_id = u.id AND i.date = ${today}::date
-                AND i.item_type = 'VISIT' AND i.deleted_at IS NULL) AS planned,
-             (SELECT count(*)::int FROM plan_items i WHERE i.user_id = u.id AND i.date = ${today}::date
-                AND i.item_type = 'VISIT' AND i.deleted_at IS NULL AND i.state = 'MISSED') AS missed,
+             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
+             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('CANCELLED'))}::text[])
+                AND (vv.missed_reason IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM plan_items pi WHERE pi.id = vv.plan_item_id AND pi.state = 'MISSED'))) AS missed,
              (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                 AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])) AS done,
              (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL

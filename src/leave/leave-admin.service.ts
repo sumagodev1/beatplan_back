@@ -128,7 +128,7 @@ export class LeaveAdminService implements OnModuleInit {
         where: { id: { in: ids.map((i) => i.id) } },
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       });
-      return paged(await this.leave.views(tx, rows), q.page, q.pageSize, Number(n));
+      return paged(await this.leave.views(tx, rows, auth), q.page, q.pageSize, Number(n));
     });
   }
 
@@ -331,6 +331,19 @@ export class LeaveAdminService implements OnModuleInit {
           reason: 'VERSION_CONFLICT',
           currentVersion: before.version,
         });
+      // review UI M3: an adjustment never leaves a negative balance unless the type / policy allows negative leave
+      const result = r2(availableOfRow(before) + input.delta);
+      if (input.delta < 0 && result < 0) {
+        const pol = await this.leave.policyOf(tx, auth.tenantId, input.userId);
+        if (!(t.allowNegative ?? pol.allowNegative))
+          throw new AppError('INSUFFICIENT_BALANCE', 'The adjustment would make the balance negative', {
+            available: availableOfRow(before),
+            delta: input.delta,
+            result,
+            year: input.year,
+            typeCode: input.typeCode,
+          });
+      }
       const after = await this.ledger.post(tx, {
         tenantId: auth.tenantId,
         userId: input.userId,
