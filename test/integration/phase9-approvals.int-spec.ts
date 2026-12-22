@@ -268,7 +268,7 @@ describeDb('Phase 9 module 9 — approvals completion, side effects, carried gap
         200,
       )
     ).body.data as { id: string; newUserId: string; chainCount: number; decision: string };
-    expect(row).toMatchObject({ newUserId: mgrId, chainCount: 2, decision: 'REASSIGN' });
+    expect(row).toMatchObject({ newUserId: mgrId, chainCount: 2, decision: 'REASSIGN', pendingRequestId: null });
     const old = await h.owner.carryForwardRecord.findUniqueOrThrow({ where: { id: w.id } });
     expect(old.closedAt).not.toBeNull();
     expect(old.supersededById).toBe(row.id);
@@ -308,10 +308,21 @@ describeDb('Phase 9 module 9 — approvals completion, side effects, carried gap
     const w2 = await mk();
     const pend = (
       await send(`/admin/carry-forwards/${w2.id}/reassign`, { userId: mgrId, reason: 'Covers' }, mgr).expect(200)
-    ).body.data as { id: string; newUserId: string };
-    expect(pend).toMatchObject({ id: w2.id, newUserId: A.userId });
+    ).body.data as {
+      id: string;
+      newUserId: string;
+      pendingRequestId: string | null;
+      pendingAction: Record<string, unknown> | null;
+    };
     const p = await h.owner.carryForwardRecord.findUniqueOrThrow({ where: { id: w2.id } });
     expect(p.pendingRequestId).not.toBeNull();
+    // the answer says it was routed (no inference from newUserId)
+    expect(pend).toMatchObject({
+      id: w2.id,
+      newUserId: A.userId,
+      pendingRequestId: p.pendingRequestId,
+      pendingAction: { action: 'REASSIGN', userId: mgrId, reason: 'Covers' },
+    });
     await send(`/admin/carry-forwards/${w2.id}/reassign`, { userId: mgrId, reason: 'again' }, mgr).expect(409);
     const it = (await inbox(admin)).find((i) => i.id === p.pendingRequestId)!;
     await act(h, admin, it.id, 'APPROVE', it.version).expect(201);

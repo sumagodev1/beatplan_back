@@ -66,10 +66,12 @@ export class TeamLiveService {
            WHERE u.status = 'ACTIVE' AND t.depth < ${q.depth} AND u.id <> ${rootId}::uuid
         ), people AS (
           SELECT id, min(depth) AS depth, (array_agg(manager ORDER BY depth))[1] AS manager FROM team GROUP BY id
+        ), vis AS MATERIALIZED (
+          -- scope applied once (hash semi-join); joining users before it made the planner nest-loop the whole
+          -- subtree per person (10 000 × 10 000 in the perf run)
+          SELECT p.id, p.depth, p.manager FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}
         )`;
-      const visible = this.scope.sql(v, Prisma.sql`p.id`);
-      const [count] = await tx.$queryRaw<{ n: number }[]>`
-        ${tree} SELECT count(*)::int AS n FROM people p WHERE ${visible}`;
+      const [count] = await tx.$queryRaw<{ n: number }[]>`${tree} SELECT count(*)::int AS n FROM vis`;
       const rows = await tx.$queryRaw<
         {
           id: string;
@@ -88,8 +90,7 @@ export class TeamLiveService {
                   JOIN hierarchy_nodes hn ON hn.id = a.node_id JOIN hierarchy_levels hl ON hl.id = hn.level_id
                  WHERE a.user_id = p.id AND a.is_primary AND a.tree_key = 'ORG_REPORTING' AND a.effective_to IS NULL
                  LIMIT 1) AS level
-          FROM people p JOIN users u ON u.id = p.id
-         WHERE ${visible}
+          FROM vis p JOIN users u ON u.id = p.id
          ORDER BY p.depth, u.full_name, p.id
          LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
       const ids = rows.map((r) => r.id);

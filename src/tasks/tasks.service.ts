@@ -649,8 +649,9 @@ export class TasksService implements OnModuleInit {
   }
 
   /** Phone record (pull `tasks`, push serverRecord). */
-  async records(tx: Tx, list: Task[]) {
+  async records(tx: Tx, list: Task[], wf?: Wf) {
     if (!list.length) return [];
+    const st = new Map((wf ?? (await this.wf(tx))).definition.states.map((x) => [x.code, x]));
     const ids = list.map((t) => t.id);
     const batches = uniq(list.map((t) => t.batchId));
     const firsts = await tx.$queryRaw<{ batch_id: string; id: string }[]>`
@@ -691,6 +692,8 @@ export class TasksService implements OnModuleInit {
         dueAt: t.dueAt.toISOString(),
         overdue: !t.closedAt && t.dueAt.getTime() < now,
         status: t.status,
+        statusLabels: st.get(t.status)?.labels ?? {},
+        statusCategory: st.get(t.status)?.category ?? null,
         assignedByUserId: t.assignedByUserId,
         assignedByName: t.assignedByUserId ? (un.get(t.assignedByUserId) ?? null) : null,
         customerId: t.customerId,

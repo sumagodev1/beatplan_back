@@ -132,6 +132,10 @@ describeDb('Phase 9 module 10 — monitoring + mobile plumbing (§10.1)', () => 
     expect((m.team!.directCount as number) >= 1).toBe(true);
     const f = (await get('/mobile/bootstrap', field).expect(200)).body.data as { team?: Record<string, unknown> };
     expect(f.team).toEqual({ hasTeam: false, directCount: 0, subtreeCount: 0 });
+    // offline workflows: task + expense claim next to visit (modules on)
+    const wf = (f as unknown as { workflows: Record<string, { states: { code: string }[] }> }).workflows;
+    expect(Object.keys(wf).sort()).toEqual(['expense_claim', 'task', 'visit']);
+    expect(wf.task!.states.map((x) => x.code)).toContain('SUBMITTED');
   });
 
   it('boundaries: depth below a root, node list, validation', async () => {

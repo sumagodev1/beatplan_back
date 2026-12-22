@@ -32,3 +32,4 @@ export * from './tracking.js';
 export * from './visits.js';
 export * from './tasks.js';
 export * from './monitoring.js';
+export * from './sync-payloads.js';

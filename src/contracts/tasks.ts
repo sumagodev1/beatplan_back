@@ -173,6 +173,9 @@ export const TaskRecord = z
     dueAt: z.string(),
     overdue: z.boolean(),
     status: z.string(),
+    /** labels + category of the status in the published task workflow (offline display, like ExpenseClaimRecord) */
+    statusLabels: Labels,
+    statusCategory: z.string().nullable(),
     assignedByUserId: z.uuid().nullable(),
     assignedByName: z.string().nullable(),
     customerId: z.uuid().nullable(),

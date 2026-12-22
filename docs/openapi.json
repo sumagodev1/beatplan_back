@@ -49135,6 +49135,20 @@
             "properties": {
               "visit": {
                 "$ref": "#/components/schemas/WorkflowDefinition"
+              },
+              "task": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkflowDefinition"
+                  }
+                ]
+              },
+              "expense_claim": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkflowDefinition"
+                  }
+                ]
               }
             },
             "required": [
@@ -73286,6 +73300,17 @@
             "nullable": true,
             "type": "string"
           },
+          "pendingRequestId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "pendingAction": {
+            "nullable": true,
+            "type": "object",
+            "additionalProperties": {}
+          },
           "at": {
             "type": "string"
           }
@@ -73311,6 +73336,8 @@
           "remark",
           "chainCount",
           "actorUserId",
+          "pendingRequestId",
+          "pendingAction",
           "at"
         ]
       },
@@ -76808,6 +76835,16 @@
           "status": {
             "type": "string"
           },
+          "statusLabels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "statusCategory": {
+            "nullable": true,
+            "type": "string"
+          },
           "assignedByUserId": {
             "nullable": true,
             "type": "string",
@@ -76873,6 +76910,8 @@
           "dueAt",
           "overdue",
           "status",
+          "statusLabels",
+          "statusCategory",
           "assignedByUserId",
           "assignedByName",
           "customerId",
@@ -79446,6 +79485,840 @@
           "status",
           "checks"
         ]
+      },
+      "SyncCommentPayload": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "CustomerCreatePayload": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 20
+          },
+          "category": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "address": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 500
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "customerClass": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "visitFrequency": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "visitEveryDays": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "taxId": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 30
+          },
+          "email": {
+            "anyOf": [
+              {
+                "nullable": true,
+                "type": "string",
+                "maxLength": 254,
+                "format": "email",
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  ""
+                ]
+              }
+            ]
+          },
+          "addressLine2": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 200
+          },
+          "city": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "district": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "state": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "pinCode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 12
+          },
+          "pincode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 12
+          },
+          "locationAccuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "locationCapturedAt": {
+            "nullable": true,
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "contacts": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "designation": {
+                  "nullable": true,
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "phone": {
+                  "nullable": true,
+                  "type": "string",
+                  "maxLength": 20
+                },
+                "email": {
+                  "anyOf": [
+                    {
+                      "nullable": true,
+                      "type": "string",
+                      "maxLength": 254,
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        ""
+                      ]
+                    }
+                  ]
+                },
+                "isPrimary": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "duplicateOverride": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "remark": {
+                "nullable": true,
+                "type": "string",
+                "maxLength": 500
+              },
+              "candidateIds": {
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "CustomerUpdatePayload": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 20
+          },
+          "category": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "address": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 500
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "customerClass": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "visitFrequency": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "visitEveryDays": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "taxId": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 30
+          },
+          "email": {
+            "anyOf": [
+              {
+                "nullable": true,
+                "type": "string",
+                "maxLength": 254,
+                "format": "email",
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  ""
+                ]
+              }
+            ]
+          },
+          "addressLine2": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 200
+          },
+          "city": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "district": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "state": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 100
+          },
+          "pinCode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 12
+          },
+          "pincode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 12
+          },
+          "locationAccuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "locationCapturedAt": {
+            "nullable": true,
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "contacts": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "designation": {
+                  "nullable": true,
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "phone": {
+                  "nullable": true,
+                  "type": "string",
+                  "maxLength": 20
+                },
+                "email": {
+                  "anyOf": [
+                    {
+                      "nullable": true,
+                      "type": "string",
+                      "maxLength": 254,
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        ""
+                      ]
+                    }
+                  ]
+                },
+                "isPrimary": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "duplicateOverride": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "remark": {
+                "nullable": true,
+                "type": "string",
+                "maxLength": 500
+              },
+              "candidateIds": {
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      },
+      "VisitCreatePayload": {
+        "type": "object",
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "plannedDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "notes": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "purposeCode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 64
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "customerId",
+          "plannedDate"
+        ]
+      },
+      "VisitUpdatePayload": {
+        "type": "object",
+        "properties": {
+          "notes": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "outcome": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "VisitActionPayload": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "outcome": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "notes": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "missedReason": {
+            "nullable": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "checkInLat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "checkInLng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "comment": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "isMock": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "outcomes": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "nullable": true,
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000000000000
+                },
+                "note": {
+                  "nullable": true,
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "required": [
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "form": {
+            "type": "object",
+            "properties": {
+              "formKey": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "formVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "formKey",
+              "formVersion",
+              "values"
+            ],
+            "additionalProperties": false
+          },
+          "photoFileIds": {
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "signatureFileId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "documentFileIds": {
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "followUp": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VisitFollowUp"
+              }
+            ]
+          },
+          "customData": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        }
+      },
+      "AttendanceCreatePayload": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "checkInLat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "checkInLng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "isMock": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "workTypeCode": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 64
+          },
+          "selfieFileId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "date"
+        ]
+      },
+      "AttendanceUpdatePayload": {
+        "type": "object",
+        "properties": {
+          "checkOut": {
+            "type": "boolean"
+          },
+          "checkOutLat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "checkOutLng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "isMock": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
+      "AttendanceActionPayload": {
+        "type": "object",
+        "properties": {
+          "lat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "isMock": {
+            "nullable": true,
+            "type": "boolean"
+          }
+        }
+      },
+      "TaskActionPayload": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          },
+          "evidenceFileIds": {
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "lat": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "nullable": true,
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "accuracyM": {
+            "nullable": true,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000
+          }
+        }
+      },
+      "TaskUpdatePayload": {
+        "type": "object",
+        "properties": {
+          "progressNote": {
+            "nullable": true,
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
       }
     }
   }

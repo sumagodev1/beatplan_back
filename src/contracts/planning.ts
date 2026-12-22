@@ -1030,6 +1030,11 @@ export const CarryForwardRecordRow = z
     remark: z.string().nullable(),
     chainCount: z.number().int(),
     actorUserId: z.string().nullable(),
+    /** approval request waiting on this record (reassign routed to the inbox); null = nothing pending (Phase 9 §11.11) */
+    pendingRequestId: z.uuid().nullable(),
+    /** the change the pending request asks for (`{ action: 'REASSIGN', userId, date, reason, remark }`), as on
+     * ExceptionRow.pendingAction; null when nothing is pending */
+    pendingAction: z.record(z.string(), z.unknown()).nullable(),
     at: z.string(),
   })
   .meta({ id: 'CarryForwardRecordRow' });

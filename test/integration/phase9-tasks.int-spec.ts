@@ -122,6 +122,8 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
     const rec = (pull.changes as { id: string; record?: Record<string, unknown> }[]).find((c) => c.id === taskId)!;
     expect(rec.record).toMatchObject({
       status: 'OPEN',
+      statusLabels: { en: expect.any(String) as string },
+      statusCategory: 'OPEN',
       categoryCode: 'COLLECTION_FOLLOW_UP',
       evidenceRule: { photo: false, gps: true },
       customerId: A.customerIds[0],

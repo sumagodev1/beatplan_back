@@ -161,7 +161,12 @@ export const BootstrapResponse = z
     policy: z.record(z.string(), z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))),
     /** Phase 1–3 flat policies derived from `policy` (kept for older app builds) */
     policies: TenantPolicies,
-    workflows: z.object({ visit: WorkflowDefinition }),
+    /** published workflows the phone needs offline; task / expense_claim only when the module is on (Phase 9) */
+    workflows: z.object({
+      visit: WorkflowDefinition,
+      task: WorkflowDefinition.optional(),
+      expense_claim: WorkflowDefinition.optional(),
+    }),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
     /** Phase 7 §1: organization settings needed offline */

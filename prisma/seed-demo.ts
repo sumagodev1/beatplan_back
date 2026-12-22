@@ -22,6 +22,7 @@ import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
+import { seedDemoField } from './seed-demo-field.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
@@ -1043,5 +1044,7 @@ export async function seedDemo(prisma: PrismaClient) {
   });
   // Phase 8: month targets down the tree, Rahul's weekly + daily plans, a carry-forward chain, open exceptions
   const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning };
+  // Phase 9: Rahul's field day — attendance + GPS trail, visits with evidence, tasks, a claim two levels up, leave
+  const field = await seedDemoField(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field };
 }

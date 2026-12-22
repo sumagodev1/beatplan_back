@@ -546,6 +546,45 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     expect(moved.every((i) => i.date === absDay && i.origin?.moves.some((m) => m.action === 'REASSIGN'))).toBe(true);
   });
 
+  it('6 (leave variant). Executive D applies for leave on the phone; Team Leader approves → absence replanning', async () => {
+    // Phase 9 (§3): the absence comes from an approved leave instead of the manager's replanning event
+    const leaveDay = shift(today, 3); // D's generated visits of the week's 4th day
+    const execD = await login(h, T.code, '9822400008');
+    const lr = (
+      await h
+        .http()
+        .post(`${api}/mobile/leave/requests`)
+        .set({ ...execD.headers, 'Idempotency-Key': randomUUID() })
+        .send({ typeCode: 'UNPAID', fromDate: leaveDay, toDate: leaveDay, reason: 'Family function' })
+        .expect(200)
+    ).body.data as { id: string; status: string; approvalRequestId: string; impact: { plannedVisits: number } };
+    expect(lr.status).toBe('PENDING');
+    expect(lr.impact.plannedVisits).toBe(10);
+    // routed one level up: the Team Leader's inbox (period + subject on the row)
+    const item = (
+      (await get('/approvals/inbox', tl1).expect(200)).body.data as {
+        id: string;
+        version: number;
+        recordId: string;
+        period: { start: string } | null;
+        subject: { id: string } | null;
+      }[]
+    ).find((i) => i.recordId === lr.id)!;
+    expect(item).toMatchObject({ period: { start: leaveDay }, subject: { id: ids.D } });
+    await h
+      .http()
+      .post(`${api}/approvals/requests/${item.id}/actions`)
+      .set(tl1.headers)
+      .send({ action: 'APPROVE', version: item.version, operationId: randomUUID() })
+      .expect(201);
+    expect((await h.owner.leaveRequest.findUniqueOrThrow({ where: { id: lr.id } })).status).toBe('APPROVED');
+    const ev = await h.owner.replanningEvent.findFirstOrThrow({ where: { leaveRequestId: lr.id } });
+    expect(ev).toMatchObject({ trigger: 'LEAVE', status: 'OPEN', affectedCount: 10 });
+    expect(
+      await h.owner.exceptionEvent.count({ where: { replanningEventId: ev.id, kind: 'ABSENCE', status: 'OPEN' } }),
+    ).toBe(10);
+  });
+
   it('9. expense claim ₹6,200 by Executive A routes two levels up (rule > ₹5,000)', async () => {
     // Phase 9 (§8): the expenses module with the seed rule expense_claim_over_5000 (two levels up)
     const weekStart = shift(weekEnd, -6);

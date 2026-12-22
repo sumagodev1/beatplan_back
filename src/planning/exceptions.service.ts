@@ -998,6 +998,8 @@ export class ExceptionsService implements OnModuleInit {
       remark: r.remark,
       chainCount: r.chainCount,
       actorUserId: r.actorUserId,
+      pendingRequestId: r.pendingRequestId,
+      pendingAction: (r.pendingAction ?? null) as Record<string, unknown> | null,
       at: r.createdAt.toISOString(),
     }));
   }

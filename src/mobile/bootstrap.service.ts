@@ -60,6 +60,8 @@ export class BootstrapService {
       const fields = await this.policy.fields();
       const visit = await loadPublishedWorkflow(tx, 'visit');
       if (!visit) throw new AppError('INTERNAL_ERROR', 'Visit workflow is not configured');
+      const task = modules.includes('tasks') ? await loadPublishedWorkflow(tx, 'task') : null;
+      const claim = modules.includes('expenses') ? await loadPublishedWorkflow(tx, 'expense_claim') : null;
       return {
         user: { id: user.id, name: user.name, mobile: user.mobile, employeeCode: user.employeeCode },
         tenant: {
@@ -87,7 +89,12 @@ export class BootstrapService {
         policy: effective as BootstrapResponse['policy'],
         // Flat Phase 1–3 keys derived from policy_fields.legacy_key (one mapping, review M11).
         policies: legacyView(fields, effective) as BootstrapResponse['policies'],
-        workflows: { visit: visit.definition },
+        // Phase 9: task + expense-claim workflows for offline status labels / actions (module on and published only)
+        workflows: {
+          visit: visit.definition,
+          ...(task ? { task: task.definition } : {}),
+          ...(claim ? { expense_claim: claim.definition } : {}),
+        },
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),
         ...(await this.orgSetup.bootstrapFor(tx, tenant.id, user.id, todayIn(tenant.timezone))),
