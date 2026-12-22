@@ -22,6 +22,7 @@
     "test:int": "vitest run --config ./vitest.config.int.ts",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "test:perf": "vitest run --config ./vitest.config.perf.ts",
+    "test:upgrade": "node scripts/upgrade-check.mjs phase-08 default && node scripts/upgrade-check.mjs phase-08 customized",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy && node scripts/db-roles.mjs",
     "prisma:migrate:dev": "prisma migrate dev && node scripts/db-roles.mjs",

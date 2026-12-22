@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+/**
+ * Upgrade regression (`npm run test:upgrade`): the current migrations must apply on top of a database that already
+ * holds data of an earlier release, and the current seed must run on it (twice, idempotent).
+ *
+ *   1. drops / creates the database `<TEST db>_upgrade` on the TEST_DATABASE_URL server (owner connection);
+ *   2. checks the base release (git tag, default `phase-08`) out into a temporary worktree, migrates and seeds it with
+ *      that release's own code (its DEMO data, NODE_ENV=development);
+ *   3. applies this tree's migrations (`prisma migrate deploy`), the API role, and the current seed twice;
+ *   4. asserts: one published version per (organization, workflow), every default-only organization on the current
+ *      default task / expense_claim workflow, the DEMO tenant intact, the second seed adds no rows.
+ *
+ * Needs git, PostgreSQL reachable at TEST_DATABASE_URL and DATABASE_URL (API login template, as for test:int).
+ * Never touches the TEST database itself or the dev database.
+ * Usage: node scripts/upgrade-check.mjs [baseTag] [default|customized]
+ */
+import 'dotenv/config';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import pg from 'pg';
+
+const base = process.argv[2] ?? 'phase-08';
+// scenario `customized`: before the upgrade the organization published its own task workflow (published_by set) — the
+// upgrade must keep it as the published version
+const customized = process.argv[3] === 'customized';
+const root = path.resolve(import.meta.dirname, '..');
+const ownerTest = process.env.TEST_DATABASE_URL;
+const appTemplate = process.env.DATABASE_URL;
+if (!ownerTest || !appTemplate) {
+  console.error('[upgrade] TEST_DATABASE_URL and DATABASE_URL are required');
+  process.exit(2);
+}
+const owner = new URL(ownerTest);
+const dbName = `${owner.pathname.slice(1)}_upgrade`;
+const ownerUrl = new URL(ownerTest);
+ownerUrl.pathname = `/${dbName}`;
+const appUrl = new URL(appTemplate);
+appUrl.host = owner.host;
+appUrl.pathname = `/${dbName}`;
+
+const log = (m) => process.stdout.write(`[upgrade] ${m}\n`);
+const env = {
+  ...process.env,
+  NODE_ENV: 'development',
+  MIGRATION_DATABASE_URL: ownerUrl.toString(),
+  DATABASE_URL: appUrl.toString(),
+};
+const run = (cwd, cmd, args) => execFileSync(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] }).toString();
+
+async function admin(sql) {
+  const c = new pg.Client({ connectionString: ownerTest });
+  await c.connect();
+  try {
+    await c.query(sql);
+  } finally {
+    await c.end();
+  }
+}
+
+async function query(sql, params = []) {
+  const c = new pg.Client({ connectionString: ownerUrl.toString() });
+  await c.connect();
+  try {
+    return (await c.query(sql, params)).rows;
+  } finally {
+    await c.end();
+  }
+}
+
+const counts = () =>
+  query(`SELECT (SELECT count(*) FROM tenants)::int AS tenants, (SELECT count(*) FROM users)::int AS users,
+                (SELECT count(*) FROM visits)::int AS visits, (SELECT count(*) FROM tasks)::int AS tasks,
+                (SELECT count(*) FROM expense_claims)::int AS claims, (SELECT count(*) FROM leave_requests)::int AS leave,
+                (SELECT count(*) FROM approval_requests)::int AS approvals,
+                (SELECT count(*) FROM workflow_definitions)::int AS workflows,
+                (SELECT count(*) FROM master_values)::int AS masters,
+                (SELECT count(*) FROM approval_rules)::int AS rules`);
+
+const work = mkdtempSync(path.join(tmpdir(), 'beatplan-upgrade-'));
+const tree = path.join(work, 'base');
+let failed = false;
+try {
+  log(`database ${dbName} (recreated)`);
+  await admin(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+  await admin(`CREATE DATABASE "${dbName}"`);
+
+  log(`base release ${base} → ${tree}`);
+  run(root, 'git', ['worktree', 'add', '--detach', tree, base]);
+  symlinkSync(path.join(root, 'node_modules'), path.join(tree, 'node_modules'), 'dir');
+  run(tree, 'npx', ['prisma', 'generate']);
+  run(tree, 'npx', ['prisma', 'migrate', 'deploy']);
+  run(tree, 'node', ['scripts/db-roles.mjs']);
+  run(tree, 'npx', ['tsx', 'prisma/seed.ts']);
+  const [before] = await query(`SELECT count(*)::int AS n FROM visits`);
+  log(`base seeded (${before.n} visits)`);
+  let own = null;
+  if (customized) {
+    [own] =
+      await query(`UPDATE workflow_definitions d SET published_by = (SELECT u.id FROM users u WHERE u.tenant_id = d.tenant_id
+                           ORDER BY u.created_at LIMIT 1)
+                          WHERE d.key = 'task' AND d.is_published RETURNING d.id::text, d.version`);
+    log(`scenario customized: task workflow v${own.version} published by a person`);
+  }
+
+  log('current migrations');
+  process.stdout.write(run(root, 'npx', ['prisma', 'migrate', 'deploy']));
+  run(root, 'node', ['scripts/db-roles.mjs']);
+  log('current seed (1)');
+  run(root, 'npx', ['tsx', 'prisma/seed.ts']);
+  const first = (await counts())[0];
+  log('current seed (2)');
+  run(root, 'npx', ['tsx', 'prisma/seed.ts']);
+  const second = (await counts())[0];
+  log(`rows after seed 1 / 2: ${JSON.stringify(first)} / ${JSON.stringify(second)}`);
+
+  const problems = [];
+  for (const k of Object.keys(first)) if (first[k] !== second[k]) problems.push(`second seed changed ${k}`);
+  const dup = await query(`SELECT tenant_id, key, count(*) FROM workflow_definitions WHERE is_published
+                            GROUP BY 1, 2 HAVING count(*) > 1`);
+  if (dup.length) problems.push(`more than one published version: ${JSON.stringify(dup)}`);
+  // default-only organizations (never published their own version) run the current defaults
+  const stale = await query(`
+    SELECT t.id, w.key FROM tenants t CROSS JOIN (VALUES ('task', 'SUBMITTED'), ('expense_claim', 'PAID')) w(key, state)
+     WHERE NOT EXISTS (SELECT 1 FROM workflow_definitions d WHERE d.tenant_id = t.id AND d.key = w.key AND d.published_by IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM workflow_definitions d, jsonb_array_elements(d.definition -> 'states') s
+                        WHERE d.tenant_id = t.id AND d.key = w.key AND d.is_published AND s ->> 'code' = w.state)`);
+  if (own) {
+    const [now] = await query(`SELECT id::text, version FROM workflow_definitions WHERE key = 'task' AND is_published`);
+    if (now?.id !== own.id) problems.push(`customized task workflow replaced: ${JSON.stringify(now)}`);
+  }
+  if (stale.length) problems.push(`organizations without the current default workflow: ${JSON.stringify(stale)}`);
+  const missing =
+    await query(`SELECT t.id, w.key FROM tenants t CROSS JOIN (VALUES ('visit'), ('task'), ('expense_claim'),
+       ('leave_request'), ('attendance_correction')) w(key)
+     WHERE NOT EXISTS (SELECT 1 FROM workflow_definitions d WHERE d.tenant_id = t.id AND d.key = w.key AND d.is_published)`);
+  if (missing.length) problems.push(`organizations without a published workflow: ${JSON.stringify(missing)}`);
+  const [demo] = await query(
+    `SELECT count(*)::int AS n FROM visits v JOIN tenants t ON t.id = v.tenant_id WHERE t.tenant_code = 'DEMO'`,
+  );
+  if (!demo || demo.n < before.n) problems.push('DEMO visits lost in the upgrade');
+  if (problems.length) {
+    failed = true;
+    for (const p of problems) log(`FAIL ${p}`);
+  } else log(`OK (${customized ? 'customized' : 'default'}): ${base} + DEMO data → current migrations + seed ×2`);
+} catch (e) {
+  failed = true;
+  log(`FAIL ${e instanceof Error ? e.message : String(e)}`);
+} finally {
+  try {
+    run(root, 'git', ['worktree', 'remove', '--force', tree]);
+  } catch {
+    /* already gone */
+  }
+  rmSync(work, { recursive: true, force: true });
+  await admin(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => undefined);
+}
+process.exit(failed ? 1 : 0);

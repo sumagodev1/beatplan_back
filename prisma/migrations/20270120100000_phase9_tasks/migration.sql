@@ -92,6 +92,15 @@ INSERT INTO "_p9_workflows" VALUES
 ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
 -- organizations without a task workflow get v1; those that never published their own version (published_by NULL on
 -- every version = the Sumago default) get the v2 default as their next published version. Customized ones keep theirs.
+-- an organization that already runs the Sumago default (no version published by a person) gets the new default as its
+-- next version: the current default version is unpublished first (one published version per organization + key);
+-- customized workflows are untouched
+UPDATE "workflow_definitions" d
+   SET "is_published" = false
+ WHERE d."is_published"
+   AND d."key" IN (SELECT w."key" FROM "_p9_workflows" w)
+   AND NOT EXISTS (SELECT 1 FROM "workflow_definitions" o
+                    WHERE o."tenant_id" = d."tenant_id" AND o."key" = d."key" AND o."published_by" IS NOT NULL);
 INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
 SELECT gen_random_uuid(), t."id", w."key",
        COALESCE((SELECT max(d."version") FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key"), 0) + 1,

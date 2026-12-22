@@ -172,6 +172,15 @@ CREATE TEMP TABLE "_p9_workflows" ("key" TEXT PRIMARY KEY, "labels" JSONB, "defi
 INSERT INTO "_p9_workflows" VALUES
   ('expense_claim', '{"en":"Expense claim","hi":"व्यय दावा","mr":"खर्च दावा"}'::jsonb, '{"states":[{"code":"DRAFT","category":"OPEN","labels":{"en":"Draft","hi":"ड्राफ़्ट","mr":"मसुदा"},"color":"#64748B","initial":true},{"code":"SUBMITTED","category":"IN_PROGRESS","labels":{"en":"Submitted","hi":"जमा किया","mr":"सादर केले"},"color":"#2563EB"},{"code":"APPROVED","category":"IN_PROGRESS","labels":{"en":"Approved","hi":"स्वीकृत","mr":"मंजूर"},"color":"#2563EB"},{"code":"PAID","category":"DONE","labels":{"en":"Paid","hi":"भुगतान हुआ","mr":"दिले"},"color":"#16A34A","terminal":true},{"code":"REJECTED","category":"CANCELLED","labels":{"en":"Rejected","hi":"अस्वीकृत","mr":"नाकारले"},"color":"#DC2626","terminal":true},{"code":"CANCELLED","category":"CANCELLED","labels":{"en":"Cancelled","hi":"रद्द","mr":"रद्द"},"color":"#DC2626","terminal":true}],"transitions":[{"from":"DRAFT","to":"SUBMITTED","action":"submit","labels":{"en":"Submit","hi":"जमा करें","mr":"सादर करा"},"permissions":["exp.claim.submit"]},{"from":"DRAFT","to":"CANCELLED","action":"withdraw","labels":{"en":"Discard","hi":"हटाएँ","mr":"रद्द करा"},"permissions":["exp.claim.submit"]},{"from":"SUBMITTED","to":"DRAFT","action":"withdraw","labels":{"en":"Withdraw","hi":"वापस लें","mr":"मागे घ्या"},"permissions":["exp.claim.submit"]},{"from":"SUBMITTED","to":"APPROVED","action":"approve","labels":{"en":"Approve","hi":"स्वीकृत करें","mr":"मंजूर करा"},"permissions":["exp.claim.approve"]},{"from":"SUBMITTED","to":"REJECTED","action":"reject","labels":{"en":"Reject","hi":"अस्वीकार करें","mr":"नाकारा"},"permissions":["exp.claim.approve"],"reasonRequired":true},{"from":"SUBMITTED","to":"DRAFT","action":"return","labels":{"en":"Return","hi":"लौटाएँ","mr":"परत करा"},"permissions":["exp.claim.approve"],"reasonRequired":true},{"from":"APPROVED","to":"PAID","action":"mark_paid","labels":{"en":"Mark paid","hi":"भुगतान दर्ज करें","mr":"दिले म्हणून नोंदवा"},"permissions":["exp.claim.export"]}]}'::jsonb);
 ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
+-- an organization that already runs the Sumago default (no version published by a person) gets the new default as its
+-- next version: the current default version is unpublished first (one published version per organization + key);
+-- customized workflows are untouched
+UPDATE "workflow_definitions" d
+   SET "is_published" = false
+ WHERE d."is_published"
+   AND d."key" IN (SELECT w."key" FROM "_p9_workflows" w)
+   AND NOT EXISTS (SELECT 1 FROM "workflow_definitions" o
+                    WHERE o."tenant_id" = d."tenant_id" AND o."key" = d."key" AND o."published_by" IS NOT NULL);
 INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
 SELECT gen_random_uuid(), t."id", w."key",
        COALESCE((SELECT max(d."version") FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key"), 0) + 1,

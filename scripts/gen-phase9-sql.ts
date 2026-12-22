@@ -3,7 +3,7 @@
  *   npx tsx scripts/gen-phase9-sql.ts --part masters --lists notification_event,work_type
  *   npx tsx scripts/gen-phase9-sql.ts --part policy --paths attendance.trackBreaks,gps.maxSpeedKmh
  *   npx tsx scripts/gen-phase9-sql.ts --part notifications
- *   npx tsx scripts/gen-phase9-sql.ts --part workflows --keys attendance_correction
+ *   npx tsx scripts/gen-phase9-sql.ts --part workflows --keys attendance_correction [--next-version]
  *   npx tsx scripts/gen-phase9-sql.ts --part rules --keys attendance_correction_manager
  *   npx tsx scripts/gen-phase9-sql.ts --part authz --keys leave.balance.manage --roles ORG_ADMIN --parents org.field,mgr.work
  *     (permission rows + system roles of those templates gain the keys + role templates re-synced + permission gates +
@@ -101,11 +101,30 @@ if (part === 'workflows') {
   out.push(
     `INSERT INTO "_p9_workflows" VALUES\n${rows.map((w) => `  (${q(w.key)}, ${j(w.labels)}, ${j(w.definition)})`).join(',\n')};`,
   );
-  out.push(`ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
+  // --next-version: a new default replaces the Sumago default of organizations that never published their own version
+  // (published_by NULL on every version). The current default is unpublished first: one published version per
+  // organization + key (workflow_definitions_current_uq) — the step a database with earlier data needs.
+  // Without it: v1 only for organizations that have no version of the key.
+  const insert = process.argv.includes('--next-version')
+    ? `UPDATE "workflow_definitions" d
+   SET "is_published" = false
+ WHERE d."is_published"
+   AND d."key" IN (SELECT w."key" FROM "_p9_workflows" w)
+   AND NOT EXISTS (SELECT 1 FROM "workflow_definitions" o
+                    WHERE o."tenant_id" = d."tenant_id" AND o."key" = d."key" AND o."published_by" IS NOT NULL);
 INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
+SELECT gen_random_uuid(), t."id", w."key",
+       COALESCE((SELECT max(d."version") FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key"), 0) + 1,
+       true, w."definition", w."labels", 'Phase 9 default workflow (new version)'
+  FROM "tenants" t CROSS JOIN "_p9_workflows" w
+ WHERE NOT EXISTS (SELECT 1 FROM "workflow_definitions" d
+                    WHERE d."tenant_id" = t."id" AND d."key" = w."key" AND d."published_by" IS NOT NULL);`
+    : `INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
 SELECT gen_random_uuid(), t."id", w."key", 1, true, w."definition", w."labels", 'Phase 9 default workflow'
   FROM "tenants" t CROSS JOIN "_p9_workflows" w
- WHERE NOT EXISTS (SELECT 1 FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key");
+ WHERE NOT EXISTS (SELECT 1 FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key");`;
+  out.push(`ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
+${insert}
 ALTER TABLE "workflow_definitions" FORCE ROW LEVEL SECURITY;
 UPDATE "tenant_templates" tt
    SET "bundle" = jsonb_set(tt."bundle", '{workflows}',
