@@ -6,7 +6,8 @@ export type CsvCell = string | number | boolean | null | undefined;
 /** Cells that a spreadsheet would run as a formula are prefixed with a quote (CSV injection, OWASP). */
 const FORMULA_START = /^[=+\-@\t\r]/;
 
-function cell(v: CsvCell): string {
+/** One CSV cell (shared by every export, review M2 / SEC9-M2): formula-start strings quoted with `'`, RFC 4180 escaping. */
+export function csvCell(v: CsvCell): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   const s = FORMULA_START.test(v) ? `'${v}` : v;
@@ -15,9 +16,12 @@ function cell(v: CsvCell): string {
 
 /** RFC 4180 CSV, CRLF line ends, UTF-8 with BOM (so Excel opens Hindi / Marathi text correctly). */
 export function toCsv(headers: string[], rows: CsvCell[][]): string {
-  const lines = [headers.map(cell).join(','), ...rows.map((r) => r.map(cell).join(','))];
+  const lines = [headers.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))];
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
+
+/** One CSV line of cells. */
+export const csvLine = (cells: readonly CsvCell[]): string => cells.map(csvCell).join(',');
 
 /** 400 VALIDATION_FAILED details.reason TOO_MANY_ROWS when an export would exceed the row cap (close-out E8). */
 export function assertExportSize(total: number, max: number): void {

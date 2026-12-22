@@ -1,10 +1,12 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dateToDay, startOfDayIn, todayIn } from '../common/dates.js';
+import { addDays, dateToDay, localPartsIn, startOfDayIn, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { VisitActionPayload } from '../contracts/records.js';
@@ -67,6 +69,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
     private readonly tasks: TasksService,
+    @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
   ) {}
 
   onModuleInit(): void {
@@ -95,11 +98,21 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       },
       onReady: async (tx, id) => {
         const v = await tx.visit.findUnique({ where: { id } });
-        if (v?.flags.includes('EVIDENCE_PENDING_UPLOAD') && !(await this.files.parentPending(tx, 'visit', id)))
+        if (!v) return;
+        // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
+        const drop = [
+          ...(v.flags.includes('EVIDENCE_PENDING_UPLOAD') && !(await this.files.parentPending(tx, 'visit', id))
+            ? ['EVIDENCE_PENDING_UPLOAD']
+            : []),
+          ...(v.flags.includes('EVIDENCE_MISSING') && !(await this.files.parentIncomplete(tx, 'visit', id))
+            ? ['EVIDENCE_MISSING']
+            : []),
+        ];
+        if (drop.length)
           await this.setFlags(
             tx,
             v,
-            v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'),
+            v.flags.filter((f) => !drop.includes(f)),
           );
       },
       onMissing: async (tx, id) => {
@@ -296,7 +309,14 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     const lng = p.lng ?? p.checkInLng ?? null;
     const hasFix = lat != null && lng != null;
     const floor = category !== 'IN_PROGRESS' && before.checkInAt ? new Date(before.checkInAt) : null;
-    const rt = recordedTime(c.op.clientTime, c.now, c.skewMs, pol.clockSkewToleranceMin, floor);
+    const rt = recordedTime(
+      c.op.clientTime,
+      c.now,
+      c.skewMs,
+      pol.clockSkewToleranceMin,
+      floor,
+      this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000,
+    );
     const patch: VisitPatch & Record<string, unknown> = {};
     if (p.customData)
       patch.customData = await this.customFields.prepare(tx, tenantId, 'visit', p.customData, before.customData ?? {});
@@ -309,12 +329,18 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     for (const f of rt.flags) flags.add(f);
 
     if (category === 'IN_PROGRESS') {
-      // attendance first (C.2 #21)
-      const open = await tx.attendanceDay.findFirst({
-        where: { userId: before.userId, deletedAt: null, checkInAt: { not: null }, checkOutAt: null },
+      // attendance first (C.2 #21; review H3): an attendance day covers the visit's RECORDED check-in time (a visit
+      // synced after the check-out / auto check-out of that day still counts; a stale open day of another day not)
+      const covered = await tx.attendanceDay.findFirst({
+        where: {
+          userId: before.userId,
+          deletedAt: null,
+          checkInAt: { lte: rt.at },
+          OR: [{ checkOutAt: null }, { checkOutAt: { gte: rt.at } }],
+        },
         select: { id: true },
       });
-      if (!open) {
+      if (!covered) {
         if (pol.requireAttendance)
           throw blocked('Check in to attendance before starting a visit', { reason: 'ATTENDANCE_REQUIRED' });
         flags.add('NO_ATTENDANCE');
@@ -376,19 +402,25 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         form: !!formSubmissionId,
         outcomes: outcomes.length + (p.outcome || before.outcome ? 1 : 0),
       });
-      const missing = [...miss.hard, ...miss.soft];
+      // review M4: form / outcome misses are always refused; photo / signature misses follow
+      // visit.evidenceMissingAction (BLOCK → refused, FLAG → completed with EVIDENCE_MISSING)
+      const missing = [...miss.hard, ...(pol.evidenceMissingAction === 'BLOCK' ? miss.soft : [])];
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      // duration (server-corrected times)
+      if (miss.soft.length) flags.add('EVIDENCE_MISSING');
+      // duration (server-corrected times); visit.shortDurationAction BLOCK → refused, FLAG → SHORT_DURATION
       const minDur = purpose.minDurationMin ?? pol.minDurationMin;
       const durationMin = before.checkInAt
         ? Math.max(0, Math.floor((rt.at.getTime() - Date.parse(before.checkInAt)) / 60_000))
         : null;
-      if (durationMin !== null && durationMin < minDur)
-        throw reject('VALIDATION_FAILED', `A visit lasts at least ${minDur} minutes`, {
-          issues: [{ path: 'payload', code: 'MIN_DURATION', params: { minutes: durationMin, required: minDur } }],
-        });
+      if (durationMin !== null && durationMin < minDur) {
+        if (pol.shortDurationAction === 'BLOCK')
+          throw reject('VALIDATION_FAILED', `A visit lasts at least ${minDur} minutes`, {
+            issues: [{ path: 'payload', code: 'MIN_DURATION', params: { minutes: durationMin, required: minDur } }],
+          });
+        flags.add('SHORT_DURATION');
+      }
       const codes = uniq([...(p.outcome ? [p.outcome] : []), ...outcomes.map((o) => o.code)]);
-      const productive = await this.productive(tx, pol, codes, !!formSubmissionId);
+      const productive = await this.productive(tx, pol, codes, !!formSubmissionId, before.id);
       if (pending) flags.add('EVIDENCE_PENDING_UPLOAD');
       Object.assign(patch, {
         completedAt: rt.at.toISOString(),
@@ -463,14 +495,19 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
 
   private async followUp(c: VisitHookCtx, v: VisitRow, f: NonNullable<ActionPayload['followUp']>): Promise<void> {
     const { tx } = c;
-    const today = todayIn(await this.ctx.tz(tx, c.tenantId), c.now);
-    if (f.date < today)
-      throw reject('VALIDATION_FAILED', 'The follow-up date is in the past', {
-        issues: [{ path: 'payload.followUp.date', code: 'MIN', params: { min: today } }],
+    const tz = await this.ctx.tz(tx, c.tenantId);
+    // review M6: the follow-up date is checked against the organization-local day of the RECORDED completion (an
+    // offline completion synced the next day keeps its "follow-up today"); an earlier date is moved to that day and
+    // flagged — the completion is never refused for it.
+    const minDay = localPartsIn(v.completedAt ? new Date(v.completedAt) : c.now, tz).day;
+    if (f.date < minDay) {
+      await this.event(tx, c, v.id, 'FLAGGED', {
+        data: { flags: ['FOLLOW_UP_DATE_ADJUSTED'], requestedDate: f.date, date: minDay },
       });
+      f = { ...f, date: minDay };
+    }
     if (f.kind === 'TASK') {
       // a task for the visit owner, due at the end of that day in the organization's time zone
-      const tz = await this.ctx.tz(tx, c.tenantId);
       const dueAt = new Date(startOfDayIn(addDays(f.date, 1), tz).getTime() - 60_000);
       const t = await this.tasks.createFollowUp(tx, c.tenantId, c.actor.userId, {
         userId: v.userId,
@@ -598,9 +635,28 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     return (p.outcomes ?? []).map((o) => ({ code: o.code, value: o.value ?? null, note: o.note ?? null }));
   }
 
-  private async productive(tx: Tx, pol: VisitPolicy, codes: string[], form: boolean): Promise<boolean> {
+  private async productive(
+    tx: Tx,
+    pol: VisitPolicy,
+    codes: string[],
+    form: boolean,
+    visitId: string,
+  ): Promise<boolean> {
     for (const code of codes) if ((await this.masterMeta(tx, 'visit_outcome', code))?.productive === true) return true;
-    return pol.productiveRule === 'OUTCOME_OR_FORM' && form;
+    if (pol.productiveRule === 'OUTCOME_OR_FORM') return form;
+    if (pol.productiveRule === 'OUTCOME_OR_TASK') {
+      // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
+      const wf = await loadPublishedWorkflow(tx, 'task');
+      const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
+      return (
+        done.length > 0 &&
+        !!(await tx.task.findFirst({
+          where: { visitId, deletedAt: null, status: { in: done } },
+          select: { id: true },
+        }))
+      );
+    }
+    return false;
   }
 
   private async evidenceCounts(tx: Tx, visitId: string) {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
-import { addDays, dateToDay, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, localPartsIn, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -11,6 +11,7 @@ import { FilesService } from '../files/files.service.js';
 import type { AttendanceDay } from '../generated/prisma/client.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { FieldMaintenanceJob } from '../jobs/field-jobs.js';
+import { STEP_CHUNK, type StepTx } from '../jobs/tenant-steps.job.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -24,12 +25,15 @@ import type { AreaGeometry } from '../geo/geo.js';
 import {
   AttendanceContext,
   ATTENDANCE_MODULE,
+  attendanceEmployeeSql,
+  attPolicy,
   type AttMasters,
   type AttPolicy,
   type DayClass,
 } from './attendance-context.js';
 import {
   geofenceCheck,
+  isOvernight,
   localInstant,
   recordedTime,
   type GeofenceAnchor,
@@ -85,14 +89,22 @@ export class AttendanceService implements OnModuleInit {
         !!(await tx.attendanceDay.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
       onReady: async (tx, id) => {
         const d = await tx.attendanceDay.findUnique({ where: { id } });
-        if (
-          d?.flags.includes('EVIDENCE_PENDING_UPLOAD') &&
+        if (!d) return;
+        // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
+        const drop = [
+          ...(d.flags.includes('EVIDENCE_PENDING_UPLOAD') &&
           !(await this.files!.parentPending(tx, 'attendance_day', id))
-        )
+            ? ['EVIDENCE_PENDING_UPLOAD']
+            : []),
+          ...(d.flags.includes('EVIDENCE_MISSING') && !(await this.files!.parentIncomplete(tx, 'attendance_day', id))
+            ? ['EVIDENCE_MISSING']
+            : []),
+        ];
+        if (drop.length)
           await tx.attendanceDay.update({
             where: { id },
             data: {
-              flags: d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'),
+              flags: d.flags.filter((f) => !drop.includes(f)),
               version: { increment: 1 },
               updatedAt: new Date(),
             },
@@ -138,14 +150,18 @@ export class AttendanceService implements OnModuleInit {
       order: 10,
       modules: [ATTENDANCE_MODULE],
       everyMinutes: 15,
-      run: async (tx, tenantId, _day, _hhmm, now) => ({ autoCheckedOut: await this.autoCheckout(tx, tenantId, now) }),
+      runChunked: async (inTx, tenantId, _day, _hhmm, now) => ({
+        autoCheckedOut: await this.autoCheckoutChunks(inTx, tenantId, now),
+      }),
     });
     this.field.addStep({
       key: 'dayClose',
       order: 20,
       modules: [ATTENDANCE_MODULE],
       everyMinutes: 60,
-      run: async (tx, tenantId, day, hhmm, now) => ({ daysClosed: await this.dayClose(tx, tenantId, day, hhmm, now) }),
+      runChunked: async (inTx, tenantId, day, hhmm, now) => ({
+        daysClosed: await this.dayCloseChunks(inTx, tenantId, day, hhmm, now),
+      }),
     });
   }
 
@@ -165,8 +181,10 @@ export class AttendanceService implements OnModuleInit {
     const tz = await this.ctx.tz(tx, actor.tenantId);
     const policy = await this.ctx.policyOf(tx, actor.tenantId, actor.userId);
     const masters = await this.ctx.masters(tx);
+    // Review H2: with the batch's deviceTime the phone clock is skew-corrected (same correction as recordedTime), so a
+    // phone running a few minutes slow is not "offline".
     const clientTime = new Date(op.clientTime);
-    const offlineMs = now.getTime() - clientTime.getTime();
+    const offlineMs = now.getTime() - (clientTime.getTime() - (c.skewMs ?? 0));
     const threshold = this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000;
     if (!policy.offlineAllowed && offlineMs > threshold)
       throw blocked('Offline attendance is not allowed by your organization policy', { reason: 'OFFLINE_NOT_ALLOWED' });
@@ -252,6 +270,26 @@ export class AttendanceService implements OnModuleInit {
     });
     flags.push(...t.flags);
     const cls = (await this.ctx.classify(tx, p.date, [actor.userId])).get(actor.userId);
+    // Review H1: the day is the organization-local day of the recorded check-in (an overnight shift may check in after
+    // midnight, on the next calendar day). A mismatch is refused — never a different day's row.
+    const recordedDay = localPartsIn(t.at, b.tz).day;
+    const overnight = !!cls?.shift && isOvernight(cls.shift.start, cls.shift.end);
+    if (recordedDay !== p.date && !(overnight && recordedDay === addDays(p.date, 1)))
+      throw reject('VALIDATION_FAILED', 'payload.date: does not match the recorded check-in time', {
+        reason: 'DATE_MISMATCH',
+        issues: [{ path: 'date', code: 'DATE_MISMATCH', params: { recordedDate: recordedDay } }],
+        recordedDate: recordedDay,
+        recordedAt: t.at.toISOString(),
+      });
+    // A day already closed by the server (day close ABSENT / WEEKLY_OFF / HOLIDAY, approved leave) is never replaced
+    // for a past day: past days change only through an attendance correction.
+    if (existing && p.date < todayIn(b.tz, now) && ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source))
+      throw reject('INVALID_TRANSITION', 'This day is already closed. Request an attendance correction instead.', {
+        reason: 'DAY_CLOSED',
+        dayId: existing.id,
+        date: p.date,
+        recordedAt: t.at.toISOString(),
+      });
     const lat = p.checkInLat ?? null;
     const lng = p.checkInLng ?? null;
     let geo: GeofenceResult = {
@@ -609,160 +647,335 @@ export class AttendanceService implements OnModuleInit {
   // ───────────────────────────── jobs ─────────────────────────────
 
   /**
-   * Closes open days at `attendance.autoCheckoutTime` (organization clock; an overnight shift: the next day's clock
-   * time after the shift end). The check-out time is the policy time; flag AUTO_CHECKOUT; employee + manager notified.
+   * Earliest `attendance.autoCheckoutTime` of the organization, its roles and employee overrides (review M14: today's
+   * open rows are only read once some employee can be due).
    */
-  async autoCheckout(tx: Tx, tenantId: string, now: Date): Promise<number> {
-    const tz = await this.ctx.tz(tx, tenantId);
-    const open = await tx.attendanceDay.findMany({
-      where: { checkInAt: { not: null }, checkOutAt: null, deletedAt: null },
-      take: 20_000,
-    });
-    if (!open.length) return 0;
-    const masters = await this.ctx.masters(tx);
-    const pol = new Map<string, AttPolicy>();
+  private async earliestAutoCheckout(tx: Tx, tenantId: string): Promise<string> {
+    const [r] = await tx.$queryRaw<{ t: string | null }[]>`
+      SELECT min(t) AS t FROM (
+        SELECT policy_settings->'attendance'->>'autoCheckoutTime' AS t FROM tenants WHERE id = ${tenantId}::uuid
+        UNION ALL SELECT o.policy->'attendance'->>'autoCheckoutTime' FROM role_policy_overrides o
+        UNION ALL SELECT o.policy->'attendance'->>'autoCheckoutTime' FROM user_policy_overrides o) x
+       WHERE t ~ '^[0-9]{2}:[0-9]{2}$'`;
+    const def = attPolicy({}).autoCheckoutTime;
+    return r?.t && r.t < def ? r.t : def;
+  }
+
+  /**
+   * Instant of the automatic check-out of an open day (review L11): the policy clock time on the day; a shift that ends
+   * after it closes at its end + grace; a check-in after the clock time closes after a full day (policy hours).
+   * `capped` = not the plain policy time (flag AUTO_CHECKOUT_CAPPED).
+   */
+  autoCheckoutAt(
+    row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>,
+    policy: AttPolicy,
+    tz: string,
+  ): { at: Date; capped: boolean } {
+    const at = localInstant(dateToDay(row.date), policy.autoCheckoutTime, tz);
+    if (row.expectedEnd && row.expectedEnd > at && row.expectedEnd > row.checkInAt!)
+      return { at: new Date(row.expectedEnd.getTime() + policy.lateGraceMin * 60_000), capped: true };
+    if (at <= row.checkInAt!)
+      return {
+        at: new Date(row.checkInAt!.getTime() + Math.max(1, policy.fullDayMinHours) * 3_600_000),
+        capped: true,
+      };
+    return { at, capped: false };
+  }
+
+  /**
+   * Closes open days at `attendance.autoCheckoutTime` (organization clock; see {@link autoCheckoutAt}); flag
+   * AUTO_CHECKOUT; employee + manager notified. Set-based (review M14): chunks of {@link STEP_CHUNK} rows, each in
+   * its own transaction — policies and calendars read in bulk, one UPDATE … FROM (VALUES) per chunk, events / audit /
+   * outbox inserted in bulk.
+   */
+  async autoCheckoutChunks(inTx: StepTx, tenantId: string, now: Date): Promise<number> {
+    let after = '00000000-0000-0000-0000-000000000000';
     let n = 0;
+    const plan = await inTx(async (tx) => {
+      const tz = await this.ctx.tz(tx, tenantId);
+      return { tz, today: todayIn(tz, now), earliest: await this.earliestAutoCheckout(tx, tenantId) };
+    });
+    const todayOpen = localPartsIn(now, plan.tz).hhmm >= plan.earliest;
+    for (;;) {
+      const r = await inTx((tx) => this.autoCheckoutChunk(tx, tenantId, now, plan.tz, plan.today, todayOpen, after));
+      n += r.closed;
+      if (!r.last) return n;
+      after = r.last;
+    }
+  }
+
+  /** One transaction: the whole step (tests / small organizations). */
+  async autoCheckout(tx: Tx, tenantId: string, now: Date): Promise<number> {
+    return this.autoCheckoutChunks((fn) => fn(tx), tenantId, now);
+  }
+
+  private async autoCheckoutChunk(
+    tx: Tx,
+    tenantId: string,
+    now: Date,
+    tz: string,
+    today: IsoDay,
+    todayOpen: boolean,
+    after: string,
+  ): Promise<{ closed: number; last: string | null }> {
+    const open = await tx.$queryRaw<AttendanceDay[]>`
+      SELECT a.id, a.user_id AS "userId", a.date, a.check_in_at AS "checkInAt", a.expected_end AS "expectedEnd",
+             a.on_break_since AS "onBreakSince", a.break_minutes AS "breakMinutes", a.flags, a.version,
+             a.source, a.check_out_at AS "checkOutAt", a.work_type_code AS "workTypeCode", a.status_code AS "statusCode"
+        FROM attendance_days a
+       WHERE a.check_in_at IS NOT NULL AND a.check_out_at IS NULL AND a.deleted_at IS NULL AND a.id > ${after}::uuid
+         AND (a.date < ${today}::date ${todayOpen ? Prisma.sql`OR a.date = ${today}::date` : Prisma.empty})
+       ORDER BY a.id LIMIT ${STEP_CHUNK}`;
+    if (!open.length) return { closed: 0, last: null };
+    const last = open.length === STEP_CHUNK ? open[open.length - 1]!.id : null;
+    const users = [...new Set(open.map((r) => r.userId))];
+    const policies = await this.ctx.policiesOf(tx, tenantId, users);
+    const due: { row: AttendanceDay; at: Date; capped: boolean; policy: AttPolicy }[] = [];
     for (const row of open) {
-      const policy = pol.get(row.userId) ?? (await this.ctx.policyOf(tx, tenantId, row.userId));
-      pol.set(row.userId, policy);
-      const day = dateToDay(row.date);
-      let at = localInstant(day, policy.autoCheckoutTime, tz);
-      if (row.expectedEnd && row.expectedEnd > at) at = localInstant(addDays(day, 1), policy.autoCheckoutTime, tz);
-      if (at <= row.checkInAt!) at = localInstant(addDays(day, 1), policy.autoCheckoutTime, tz);
-      if (now < at) continue;
+      const policy = policies.get(row.userId)!;
+      const { at, capped } = this.autoCheckoutAt(row, policy, tz);
+      if (now >= at) due.push({ row, at, capped, policy });
+    }
+    if (!due.length) return { closed: 0, last };
+    const masters = await this.ctx.masters(tx);
+    const byDay = new Map<IsoDay, string[]>();
+    for (const d of due) {
+      const k = dateToDay(d.row.date);
+      byDay.set(k, [...(byDay.get(k) ?? []), d.row.userId]);
+    }
+    const cls = new Map<string, DayClass | undefined>();
+    for (const [day, ids] of byDay)
+      for (const [u, c] of await this.ctx.classify(tx, day, ids)) cls.set(`${day}|${u}`, c);
+    const values = due.map(({ row, at, capped, policy }) => {
       const breakAdd = row.onBreakSince
         ? Math.max(0, Math.floor((at.getTime() - row.onBreakSince.getTime()) / 60_000))
         : 0;
-      const upd = await tx.attendanceDay.updateMany({
-        where: { id: row.id, version: row.version, checkOutAt: null },
-        data: {
-          checkOutAt: at,
-          autoCheckedOut: true,
-          onBreakSince: null,
-          breakMinutes: row.breakMinutes + breakAdd,
-          flags: [...new Set([...row.flags, 'AUTO_CHECKOUT'])],
-          version: { increment: 1 },
-          updatedAt: now,
-        },
+      const next = {
+        ...row,
+        checkOutAt: at,
+        breakMinutes: row.breakMinutes + breakAdd,
+        flags: [...new Set([...row.flags, 'AUTO_CHECKOUT', ...(capped ? ['AUTO_CHECKOUT_CAPPED'] : [])])],
+      };
+      const st = this.ctx.statusFields(next, {
+        tz,
+        policy,
+        masters,
+        cls: cls.get(`${dateToDay(row.date)}|${row.userId}`),
+        closed: true,
       });
-      if (upd.count !== 1) continue;
-      const cls = (await this.ctx.classify(tx, day, [row.userId])).get(row.userId);
-      const fresh = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
-      const done = await this.ctx.recompute(tx, fresh, { tz, policy, masters, cls, closed: true, now });
-      await this.ctx.event(tx, { tenantId, day: done, kind: 'AUTO_CHECKOUT', at, source: 'JOB', actorUserId: null });
-      await this.audit.record(tx, {
+      return { row, at, next, st };
+    });
+    const updated = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE attendance_days a SET
+        check_out_at = v.at, auto_checked_out = true, on_break_since = NULL, break_minutes = v.brk,
+        flags = v.flags, status_code = COALESCE(v.st, a.status_code),
+        status_codes = CASE WHEN v.keep THEN a.status_codes ELSE v.sts END,
+        late_minutes = CASE WHEN v.keep THEN a.late_minutes ELSE v.late END,
+        early_exit_minutes = CASE WHEN v.keep THEN a.early_exit_minutes ELSE v.early END,
+        worked_minutes = CASE WHEN v.keep THEN a.worked_minutes ELSE v.worked END,
+        expected_start = COALESCE(v.es, a.expected_start), expected_end = COALESCE(v.ee, a.expected_end),
+        shift_id = CASE WHEN v.keep THEN a.shift_id ELSE v.shift END,
+        version = a.version + 1, updated_at = ${now}
+        FROM (VALUES ${Prisma.join(
+          values.map(
+            ({ row, at, next, st }) =>
+              Prisma.sql`(${row.id}::uuid, ${row.version}::int, ${at}::timestamptz, ${next.breakMinutes}::int,
+                ${st?.flags ?? next.flags}::text[], ${st?.statusCode ?? null}::text, ${st?.statusCodes ?? []}::text[],
+                ${st?.lateMinutes ?? null}::int, ${st?.earlyExitMinutes ?? null}::int, ${st?.workedMinutes ?? null}::int,
+                ${st?.expectedStart ?? null}::timestamptz, ${st?.expectedEnd ?? null}::timestamptz,
+                ${st?.shiftId ?? null}::uuid, ${!st}::boolean)`,
+          ),
+        )}) AS v(id, ver, at, brk, flags, st, sts, late, early, worked, es, ee, shift, keep)
+       WHERE a.id = v.id AND a.version = v.ver AND a.check_out_at IS NULL
+       RETURNING a.id::text`;
+    const ok = new Set(updated.map((u) => u.id));
+    const done = values.filter((v) => ok.has(v.row.id));
+    if (!done.length) return { closed: 0, last };
+    const managers = new Map(
+      (
+        await tx.user.findMany({
+          where: { id: { in: [...new Set(done.map((d) => d.row.userId))] } },
+          select: { id: true, reportsToUserId: true },
+        })
+      ).map((u) => [u.id, u.reportsToUserId]),
+    );
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    await this.ctx.events(
+      tx,
+      done.map(({ row, at }) => ({ tenantId, day: row, kind: 'AUTO_CHECKOUT', at, source: 'JOB' })),
+    );
+    await this.audit.recordMany(
+      tx,
+      done.map(({ row, at, st }) => ({
         tenantId,
         actorUserId: null,
         action: 'attendance.auto_checkout',
         entity: 'attendance',
         entityId: row.id,
-        after: { checkOutAt: at.toISOString(), statusCode: done.statusCode },
-      });
-      const u = await tx.user.findUnique({ where: { id: row.userId }, select: { reportsToUserId: true } });
-      const time = new Intl.DateTimeFormat('en-GB', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).format(at);
-      await this.outbox.enqueue(tx, {
-        tenantId,
-        aggregateType: 'attendance',
-        aggregateId: row.id,
-        eventType: 'notification.requested',
-        payload: {
-          templateKey: 'attendance.auto_checkout',
-          recipients: [row.userId, ...(u?.reportsToUserId ? [u.reportsToUserId] : [])],
-          data: { userId: row.userId, date: day, time },
-          dedupeKey: `auto_checkout:${row.id}`,
-          link: { route: 'attendance', params: { id: row.id, date: day } },
-        },
-      });
-      await this.outbox.enqueue(tx, {
-        tenantId,
-        aggregateType: 'attendance',
-        aggregateId: row.id,
-        eventType: 'attendance.auto_checkout',
-        payload: { userId: row.userId, date: day, version: done.version },
-      });
-      n++;
+        after: { checkOutAt: at.toISOString(), statusCode: st?.statusCode ?? row.statusCode },
+      })),
+    );
+    await this.outbox.enqueueMany(
+      tx,
+      done.flatMap(({ row, at }) => {
+        const day = dateToDay(row.date);
+        const mgr = managers.get(row.userId);
+        return [
+          {
+            tenantId,
+            aggregateType: 'attendance',
+            aggregateId: row.id,
+            eventType: 'notification.requested',
+            payload: {
+              templateKey: 'attendance.auto_checkout',
+              recipients: [row.userId, ...(mgr ? [mgr] : [])],
+              data: { userId: row.userId, date: day, time: fmt.format(at) },
+              dedupeKey: `auto_checkout:${row.id}`,
+              link: { route: 'attendance', params: { id: row.id, date: day } },
+            },
+          },
+          {
+            tenantId,
+            aggregateType: 'attendance',
+            aggregateId: row.id,
+            eventType: 'attendance.auto_checkout',
+            payload: { userId: row.userId, date: day, version: row.version + 1 },
+          },
+        ];
+      }),
+    );
+    return { closed: done.length, last };
+  }
+
+  /**
+   * Day close: rows for every active employee with the attendance permission and no row on the closed days —
+   * HOLIDAY / WEEKLY_OFF (source CALENDAR) or ABSENT (source JOB). Rows that already exist are not touched (their
+   * status was computed when they were written). Closes the previous 3 days, and today once the organization's auto
+   * check-out time has passed. Idempotent. Set-based (review M3 / M14): chunks of {@link STEP_CHUNK} employees per
+   * day, each in its own transaction, with every employee's own effective policy.
+   */
+  async dayCloseChunks(inTx: StepTx, tenantId: string, today: IsoDay, hhmm: string, now: Date): Promise<number> {
+    const plan = await inTx(async (tx) => {
+      const org = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
+      return { tz: await this.ctx.tz(tx, tenantId), orgAuto: attPolicy(org.policyDefaults).autoCheckoutTime };
+    });
+    const days = [addDays(today, -3), addDays(today, -2), addDays(today, -1), ...(hhmm >= plan.orgAuto ? [today] : [])];
+    let n = 0;
+    for (const day of days) {
+      let after = '00000000-0000-0000-0000-000000000000';
+      for (;;) {
+        const r = await inTx((tx) => this.dayCloseChunk(tx, tenantId, plan.tz, day, now, after));
+        n += r.created;
+        if (!r.last) break;
+        after = r.last;
+      }
     }
     return n;
   }
 
-  /**
-   * Day close: rows for every active employee with an attendance role and no row on the closed days — HOLIDAY /
-   * WEEKLY_OFF (source CALENDAR) or ABSENT (source JOB); existing days get their final status. Closes the previous
-   * 3 days, and today once the organization's auto check-out time has passed. Idempotent.
-   */
+  /** One transaction: the whole step (tests / small organizations). */
   async dayClose(tx: Tx, tenantId: string, today: IsoDay, hhmm: string, now: Date): Promise<number> {
-    const tz = await this.ctx.tz(tx, tenantId);
-    const org = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
-    const orgAuto = (obj(obj(org.policyDefaults).attendance).autoCheckoutTime as string | undefined) ?? '22:00';
-    const days = [addDays(today, -3), addDays(today, -2), addDays(today, -1), ...(hhmm >= orgAuto ? [today] : [])];
-    const masters = await this.ctx.masters(tx);
-    let n = 0;
-    for (const day of days) {
-      const people = await tx.$queryRaw<{ id: string }[]>`
-        SELECT u.id::text FROM users u
-         WHERE u.status = 'ACTIVE' AND u.created_at < ${dayToDate(addDays(day, 1))}
-           AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-                        WHERE ur.user_id = u.id AND r.deleted_at IS NULL AND 'att.record.mark' = ANY(r.permission_keys))
-           AND NOT EXISTS (SELECT 1 FROM attendance_days a
-                            WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL)`;
-      if (!people.length) continue;
-      const cls = await this.ctx.classify(
-        tx,
-        day,
-        people.map((p) => p.id),
-      );
-      const policyCache = new Map<string, AttPolicy>();
-      for (const p of people) {
-        const c = cls.get(p.id);
-        const policy = policyCache.get('org') ?? (await this.ctx.policyOf(tx, tenantId, p.id));
-        policyCache.set('org', policy);
-        // a removed row of the day (cancelled leave) comes back with its id, so phones get an update, not a twin
-        const gone = await tx.attendanceDay.findFirst({ where: { userId: p.id, date: dayToDate(day) } });
-        const created = gone
-          ? await tx.attendanceDay.update({
-              where: { id: gone.id },
-              data: {
-                deletedAt: null,
-                source: c?.nonWorking ? 'CALENDAR' : 'JOB',
-                statusCode: null,
-                statusCodes: [],
-                leaveTypeCode: null,
-                note: null,
-                version: { increment: 1 },
-                updatedAt: now,
-              },
-            })
-          : await tx.attendanceDay.create({
-              data: {
-                id: randomUUID(),
-                tenantId,
-                userId: p.id,
-                date: dayToDate(day),
-                source: c?.nonWorking ? 'CALENDAR' : 'JOB',
-                version: 1,
-                createdAt: now,
-                updatedAt: now,
-              },
-            });
-        const done = await this.ctx.recompute(tx, created, { tz, policy, masters, cls: c, closed: true, now });
-        await this.ctx.event(tx, {
+    return this.dayCloseChunks((fn) => fn(tx), tenantId, today, hhmm, now);
+  }
+
+  private async dayCloseChunk(
+    tx: Tx,
+    tenantId: string,
+    tz: string,
+    day: IsoDay,
+    now: Date,
+    after: string,
+  ): Promise<{ created: number; last: string | null }> {
+    // candidates in id order (cursor), then those without a live row of the day
+    const people = await tx.$queryRaw<{ id: string; missing: boolean }[]>`
+      SELECT u.id::text,
+             NOT EXISTS (SELECT 1 FROM attendance_days a
+                          WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL) AS missing
+        FROM users u
+       WHERE u.status = 'ACTIVE' AND u.created_at < ${dayToDate(addDays(day, 1))} AND u.id > ${after}::uuid
+         AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}
+       ORDER BY u.id LIMIT ${STEP_CHUNK}`;
+    const last = people.length === STEP_CHUNK ? people[people.length - 1]!.id : null;
+    const ids = people.filter((p) => p.missing).map((p) => p.id);
+    if (!ids.length) return { created: 0, last };
+    const [cls, policies, masters, gone] = await Promise.all([
+      this.ctx.classify(tx, day, ids),
+      this.ctx.policiesOf(tx, tenantId, ids),
+      this.ctx.masters(tx),
+      // a removed row of the day (cancelled leave) comes back with its id, so phones get an update, not a twin
+      tx.attendanceDay.findMany({
+        where: { userId: { in: ids }, date: dayToDate(day), deletedAt: { not: null }, checkInAt: null },
+        orderBy: { updatedAt: 'desc' },
+      }),
+    ]);
+    const goneOf = new Map<string, AttendanceDay>();
+    for (const g of gone) if (!goneOf.has(g.userId)) goneOf.set(g.userId, g);
+    const rows = ids.map((userId) => {
+      const c = cls.get(userId);
+      const prev = goneOf.get(userId);
+      const base = {
+        id: prev?.id ?? randomUUID(),
+        userId,
+        date: dayToDate(day),
+        source: c?.nonWorking ? 'CALENDAR' : 'JOB',
+        checkInAt: null,
+        checkOutAt: null,
+        breakMinutes: 0,
+        workTypeCode: null,
+        flags: [] as string[],
+        statusCode: null,
+      };
+      const st = this.ctx.statusFields(base, { tz, policy: policies.get(userId)!, masters, cls: c, closed: true })!;
+      return { base, st, prev };
+    });
+    const fresh = rows.filter((r) => !r.prev);
+    if (fresh.length)
+      await tx.attendanceDay.createMany({
+        data: fresh.map(({ base, st }) => ({
+          id: base.id,
           tenantId,
-          day: done,
-          kind: 'DAY_CLOSED',
-          at: now,
-          source: 'JOB',
-          actorUserId: null,
-          data: { statusCode: done.statusCode },
-        });
-        n++;
-      }
-    }
-    return n;
+          userId: base.userId,
+          date: base.date,
+          source: base.source,
+          ...st,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        })),
+        skipDuplicates: true,
+      });
+    for (const { base, st, prev } of rows.filter((r) => r.prev))
+      await tx.attendanceDay.update({
+        where: { id: prev!.id },
+        data: {
+          deletedAt: null,
+          source: base.source,
+          checkInAt: null,
+          checkOutAt: null,
+          leaveTypeCode: null,
+          note: null,
+          ...st,
+          version: { increment: 1 },
+          updatedAt: now,
+        },
+      });
+    await this.ctx.events(
+      tx,
+      rows.map(({ base, st }) => ({
+        tenantId,
+        day: base,
+        kind: 'DAY_CLOSED',
+        at: now,
+        source: 'JOB',
+        data: { statusCode: st.statusCode },
+      })),
+    );
+    return { created: rows.length, last };
   }
 
   // ───────────────────────────── phone reads ─────────────────────────────
@@ -790,7 +1003,7 @@ export class AttendanceService implements OnModuleInit {
               code: cls.shift.code,
               start: cls.shift.start,
               end: cls.shift.end,
-              graceMinutes: cls.shift.graceMinutes || policy.lateGraceMin,
+              graceMinutes: cls.shift.graceMinutes ?? policy.lateGraceMin,
             }
           : null,
         policy: {

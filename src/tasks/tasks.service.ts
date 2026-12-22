@@ -125,16 +125,25 @@ export class TasksService implements OnModuleInit {
         ? Prisma.sql`AND (t.sync_xid > ${pos.x}::bigint OR (t.sync_xid = ${pos.x}::bigint AND t.id > ${pos.id}::uuid))`
         : Prisma.empty;
       // mine: open states + closed / cancelled in the last 30 days; reassigned away → tombstone
+      // review M18: two index-friendly branches (assignee via (tenant, assignee, sync_xid, id); tasks reassigned away
+      // via the partial expression index on task_history.data->>'fromUserId') instead of one OR over the table
+      const filt = Prisma.sql`(t.closed_at IS NULL OR t.closed_at >= now() - interval '30 days')
+           AND t.sync_xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint ${after}`;
       const rows = await tx.$queryRaw<{ id: string; x: string; mine: boolean }[]>`
-        SELECT t.id::text, t.sync_xid::text AS x,
-               (t.assignee_user_id = ${auth.userId}::uuid AND t.deleted_at IS NULL) AS mine
-          FROM tasks t
-         WHERE (t.assignee_user_id = ${auth.userId}::uuid
-                OR EXISTS (SELECT 1 FROM task_history h WHERE h.task_id = t.id AND h.kind = 'REASSIGNED'
-                             AND h.data ->> 'fromUserId' = ${auth.userId}))
-           AND (t.closed_at IS NULL OR t.closed_at >= now() - interval '30 days')
-           AND t.sync_xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint ${after}
-         ORDER BY t.sync_xid, t.id LIMIT ${take}`;
+        SELECT id::text, x::text, mine FROM (
+          (SELECT t.id, t.sync_xid AS x, (t.deleted_at IS NULL) AS mine
+             FROM tasks t
+            WHERE t.tenant_id = ${auth.tenantId}::uuid AND t.assignee_user_id = ${auth.userId}::uuid AND ${filt}
+            ORDER BY t.sync_xid, t.id LIMIT ${take})
+          UNION
+          (SELECT t.id, t.sync_xid AS x, false AS mine
+             FROM tasks t
+            WHERE t.id IN (SELECT h.task_id FROM task_history h
+                            WHERE h.tenant_id = ${auth.tenantId}::uuid AND h.kind = 'REASSIGNED'
+                              AND h.data ->> 'fromUserId' = ${auth.userId})
+              AND t.assignee_user_id <> ${auth.userId}::uuid AND ${filt}
+            ORDER BY t.sync_xid, t.id LIMIT ${take})
+        ) u ORDER BY x, id LIMIT ${take}`;
       const list = rows.length ? await tx.task.findMany({ where: { id: { in: rows.map((r) => r.id) } } }) : [];
       const recs = new Map((await this.records(tx, list)).map((r) => [r.id, r]));
       const ver = new Map(list.map((l) => [l.id, l.version]));

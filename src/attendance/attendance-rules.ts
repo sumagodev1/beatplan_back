@@ -2,7 +2,7 @@
  * Attendance rules (PHASE9_CONTRACT §3.2) as pure functions: status computation, clock-skew correction, geofence
  * check, local shift times. Every number comes from policy / calendar data passed in by the service.
  */
-import { addDays, startOfDayIn, type IsoDay } from '../common/dates.js';
+import { addDays, localTimeIn, type IsoDay } from '../common/dates.js';
 import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
 
 export const STATUS_KINDS = [
@@ -156,15 +156,19 @@ export function geofenceCheck(
 
 const hm = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 
-/** Expected start / end instants of a shift on `day` in the organization's time zone (overnight end → next day). */
+/**
+ * Expected start / end instants of a shift on `day` in the organization's time zone (overnight end → next day). Each
+ * wall-clock time is converted with the zone offset at that instant (DST-correct).
+ */
 export function shiftWindow(day: IsoDay, start: string, end: string, tz: string): { start: Date; end: Date } {
-  const s = startOfDayIn(day, tz).getTime() + hm(start) * 60_000;
   const endDay = hm(end) <= hm(start) ? addDays(day, 1) : day;
-  const e = startOfDayIn(endDay, tz).getTime() + hm(end) * 60_000;
-  return { start: new Date(s), end: new Date(e) };
+  return { start: localTimeIn(day, start, tz), end: localTimeIn(endDay, end, tz) };
 }
 
-/** The instant of a local clock time on `day` (organization time zone). */
+/** Whether a shift ends on the next calendar day (end ≤ start). */
+export const isOvernight = (start: string, end: string) => hm(end) <= hm(start);
+
+/** The instant of a local clock time on `day` (organization time zone, DST-correct). */
 export function localInstant(day: IsoDay, hhmm: string, tz: string): Date {
-  return new Date(startOfDayIn(day, tz).getTime() + hm(hhmm) * 60_000);
+  return localTimeIn(day, hhmm, tz);
 }

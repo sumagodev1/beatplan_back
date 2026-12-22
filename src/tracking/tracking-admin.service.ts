@@ -20,6 +20,7 @@ import type {
 } from '../contracts/tracking.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { distanceM } from '../geo/geo.js';
+import { STEP_CHUNK, type StepTx } from '../jobs/tenant-steps.job.js';
 import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../jobs/field-jobs.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -84,6 +85,9 @@ export class TrackingAdminService implements OnModuleInit {
     private readonly maintenance: TrackingMaintenanceJob,
   ) {}
 
+  /** Day the platform-wide partition drop last ran in this process (review L12). */
+  private partitionsDroppedOn: IsoDay | null = null;
+
   onModuleInit(): void {
     this.field.addStep({
       key: 'offlineAlerts',
@@ -102,13 +106,33 @@ export class TrackingAdminService implements OnModuleInit {
       key: 'summaries',
       order: 20,
       modules: [TRACKING_MODULE],
-      run: async (tx, tenantId, day) => ({ summaries: await this.summarize(tx, tenantId, addDays(day, -1)) }),
+      runChunked: async (inTx, tenantId, day) => ({
+        summaries: await this.summarizeChunks(inTx, tenantId, addDays(day, -1)),
+      }),
     });
     this.maintenance.addStep({
       key: 'retention',
       order: 30,
       modules: [TRACKING_MODULE],
-      run: async (tx, tenantId, day) => this.retention(tx, tenantId, day),
+      runChunked: async (inTx, tenantId, day) => {
+        const r = await inTx((tx) => this.retention(tx, tenantId, day));
+        // review L12: partitions are platform-wide — dropped once a day per process, in a short transaction of their
+        // own that gives up after 5 s instead of queueing every organization's ingest behind an exclusive lock
+        if (this.partitionsDroppedOn !== day) {
+          this.partitionsDroppedOn = day;
+          try {
+            r.droppedPartitions = await inTx(async (tx) => {
+              await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+              const [d] = await tx.$queryRaw<{ n: number }[]>`
+                SELECT drop_location_partitions_before(${addDays(day, -400)}::date) AS n`;
+              return d?.n ?? 0;
+            });
+          } catch {
+            this.partitionsDroppedOn = null;
+          }
+        }
+        return r;
+      },
     });
   }
 
@@ -765,8 +789,22 @@ export class TrackingAdminService implements OnModuleInit {
       where: { kind: { in: ['OFFLINE', 'GPS_OFF'] }, endedAt: null, userId: { notIn: [...live] } },
       data: { endedAt: now },
     });
+    // review M14: policies and open episodes are read in bulk (no per-employee queries for the common case)
+    const policies = await this.tracking.policiesOf(
+      tx,
+      tenantId,
+      people.map((x) => x.id),
+    );
+    const openKeys = new Set(
+      (
+        await tx.trackingAlert.findMany({
+          where: { kind: { in: ['OFFLINE', 'GPS_OFF'] }, endedAt: null, userId: { in: [...live] } },
+          select: { userId: true, kind: true },
+        })
+      ).map((a) => `${a.userId}|${a.kind}`),
+    );
     for (const x of people) {
-      const { p } = await this.tracking.policyOf(tx, tenantId, x.id);
+      const p = policies.get(x.id)!;
       if (p.mode === 'DISABLED' || (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd))) continue;
       const kind = permissionOff(x.permission)
         ? 'GPS_OFF'
@@ -774,8 +812,7 @@ export class TrackingAdminService implements OnModuleInit {
           ? 'OFFLINE'
           : null;
       if (!kind) continue;
-      const open = await tx.trackingAlert.findFirst({ where: { userId: x.id, kind, endedAt: null } });
-      if (open) continue;
+      if (openKeys.has(`${x.id}|${kind}`)) continue;
       const since = x.last_at && x.last_at > x.check_in ? x.last_at : x.check_in;
       const minutes = Math.round((now.getTime() - since.getTime()) / 60_000);
       const alert = await tx.trackingAlert.create({
@@ -819,36 +856,79 @@ export class TrackingAdminService implements OnModuleInit {
     return r?.n ?? 0;
   }
 
-  /** Daily summaries of `day` for every employee with samples that day (re-computed when run again). */
+  /**
+   * Daily summaries (review M9 / M14): `day` (yesterday) for every employee with samples that day, plus every
+   * (employee, day) marked dirty by a late upload. Chunks of {@link STEP_CHUNK} employees, each in its own transaction;
+   * policies and samples read in bulk. Re-computed when run again.
+   */
+  async summarizeChunks(inTx: StepTx, tenantId: string, day: IsoDay): Promise<number> {
+    const work = await inTx(async (tx) => {
+      const tz = await this.att.tz(tx, tenantId);
+      const from = startOfDayIn(day, tz);
+      const to = startOfDayIn(addDays(day, 1), tz);
+      const users = await tx.$queryRaw<{ user_id: string }[]>`
+        SELECT DISTINCT user_id::text FROM location_samples
+         WHERE recorded_on BETWEEN ${addDays(day, -1)}::date AND ${addDays(day, 1)}::date
+           AND recorded_at >= ${from} AND recorded_at < ${to}`;
+      const dirty = await tx.$queryRaw<{ user_id: string; date: Date }[]>`
+        SELECT user_id::text, date FROM location_summary_dirty ORDER BY date, user_id`;
+      const byDay = new Map<IsoDay, Set<string>>([[day, new Set(users.map((u) => u.user_id))]]);
+      for (const d of dirty) {
+        const k = dateToDay(d.date);
+        if (!byDay.has(k)) byDay.set(k, new Set());
+        byDay.get(k)!.add(d.user_id);
+      }
+      return { tz, byDay };
+    });
+    let n = 0;
+    for (const [d, set] of work.byDay) {
+      const ids = [...set];
+      for (let i = 0; i < ids.length; i += STEP_CHUNK)
+        n += await inTx((tx) => this.summarizeIn(tx, tenantId, work.tz, d, ids.slice(i, i + STEP_CHUNK)));
+      if (!ids.length) await inTx((tx) => tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${d}::date`);
+    }
+    return n;
+  }
+
+  /** One transaction: summaries of `day` (tests). */
   async summarize(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
-    const tz = await this.att.tz(tx, tenantId);
+    return this.summarizeChunks((fn) => fn(tx), tenantId, day);
+  }
+
+  private async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]): Promise<number> {
     const from = startOfDayIn(day, tz);
     const to = startOfDayIn(addDays(day, 1), tz);
-    const users = await tx.$queryRaw<{ user_id: string }[]>`
-      SELECT DISTINCT user_id::text FROM location_samples
-       WHERE recorded_on BETWEEN ${addDays(day, -1)}::date AND ${addDays(day, 1)}::date AND recorded_at >= ${from} AND recorded_at < ${to}`;
-    for (const { user_id } of users) {
-      const { p } = await this.tracking.policyOf(tx, tenantId, user_id);
-      const raw = await this.samples(tx, user_id, from, to);
-      const f = filterTrack(this.points(raw), p);
-      const data = {
-        firstAt: raw[0]?.t ?? null,
-        lastAt: raw[raw.length - 1]?.t ?? null,
-        samples: raw.length,
-        distanceKm: f.distanceKm,
-        stops: f.stops.map((s) => ({ ...s, from: new Date(s.from).toISOString(), to: new Date(s.to).toISOString() })),
-        movingMinutes: f.movingMinutes,
-        idleMinutes: f.idleMinutes,
-        mockCount: raw.filter((r) => r.mock).length,
-        computedAt: new Date(),
-      };
-      await tx.locationDailySummary.upsert({
-        where: { tenantId_userId_date: { tenantId, userId: user_id, date: dayToDate(day) } },
-        create: { tenantId, userId: user_id, date: dayToDate(day), ...data },
-        update: data,
-      });
-    }
-    return users.length;
+    const policies = await this.tracking.policiesOf(tx, tenantId, ids);
+    const rows = await tx.$queryRaw<(SampleRow & { user_id: string })[]>`
+      SELECT user_id::text, recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low
+        FROM location_samples
+       WHERE user_id = ANY(${ids}::uuid[])
+         AND recorded_on BETWEEN ${addDays(day, -1)}::date AND ${addDays(day, 1)}::date
+         AND recorded_at >= ${from} AND recorded_at < ${to}
+       ORDER BY user_id, recorded_at`;
+    const by = new Map<string, SampleRow[]>();
+    for (const r of rows) by.set(r.user_id, [...(by.get(r.user_id) ?? []), r]);
+    const computedAt = new Date();
+    const values = ids.map((userId) => {
+      const raw = by.get(userId) ?? [];
+      const f = filterTrack(this.points(raw), policies.get(userId));
+      return Prisma.sql`(gen_random_uuid(), ${tenantId}::uuid, ${userId}::uuid, ${day}::date, ${raw[0]?.t ?? null}::timestamptz,
+        ${raw[raw.length - 1]?.t ?? null}::timestamptz, ${raw.length}::int, ${f.distanceKm}::float8,
+        ${JSON.stringify(
+          f.stops.map((st) => ({ ...st, from: new Date(st.from).toISOString(), to: new Date(st.to).toISOString() })),
+        )}::jsonb, ${f.movingMinutes}::int, ${f.idleMinutes}::int, ${raw.filter((r) => r.mock).length}::int,
+        ${computedAt}::timestamptz)`;
+    });
+    await tx.$executeRaw`
+      INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
+        moving_minutes, idle_minutes, mock_count, computed_at)
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT (tenant_id, user_id, date) DO UPDATE SET
+        first_at = EXCLUDED.first_at, last_at = EXCLUDED.last_at, samples = EXCLUDED.samples,
+        distance_km = EXCLUDED.distance_km, stops = EXCLUDED.stops, moving_minutes = EXCLUDED.moving_minutes,
+        idle_minutes = EXCLUDED.idle_minutes, mock_count = EXCLUDED.mock_count, computed_at = EXCLUDED.computed_at`;
+    await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${ids}::uuid[])`;
+    return ids.length;
   }
 
   /** Retention (§5.3): raw samples + geofence events older than gps.rawRetentionDays, summaries older than N months. */
@@ -863,15 +943,10 @@ export class TrackingAdminService implements OnModuleInit {
     const sumCut = new Date(`${day}T00:00:00Z`);
     sumCut.setUTCMonth(sumCut.getUTCMonth() - p.summaryRetentionMonths);
     const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
-    // whole partitions past the longest possible retention (365 days + 1 month) are dropped platform-wide
-    const [d] = await tx.$queryRaw<
-      { n: number }[]
-    >`SELECT drop_location_partitions_before(${addDays(day, -400)}::date) AS n`;
     return {
       purgedSamples: samples,
       purgedEvents: events.count,
       purgedSummaries: summaries.count,
-      droppedPartitions: d?.n ?? 0,
     };
   }
 

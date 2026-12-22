@@ -578,6 +578,22 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     unit: 'days',
     integer: true,
   },
+  // Phase 9 review M4: a completion missing a photo / signature, or shorter than the minimum, is refused (BLOCK) or
+  // completed with the flag EVIDENCE_MISSING / SHORT_DURATION (FLAG)
+  {
+    path: 'visit.evidenceMissingAction',
+    kind: 'select',
+    default: 'BLOCK',
+    label: 'Missing photo / signature on completion',
+    options: ['BLOCK', 'FLAG'],
+  },
+  {
+    path: 'visit.shortDurationAction',
+    kind: 'select',
+    default: 'BLOCK',
+    label: 'Visit shorter than the minimum duration',
+    options: ['BLOCK', 'FLAG'],
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

@@ -462,6 +462,14 @@ export class FilesService {
     return n > 0;
   }
 
+  /** Some file of the parent is still not uploaded (PENDING_UPLOAD) or was given up (MISSING). Review L2. */
+  async parentIncomplete(tx: Tx, type: string, parentId: string): Promise<boolean> {
+    const n = await tx.fileMetadata.count({
+      where: { parentType: type, parentId, status: { in: ['PENDING_UPLOAD', 'MISSING'] }, deletedAt: null },
+    });
+    return n > 0;
+  }
+
   /** Server-produced file (exports): stored at once as READY, owned by the actor, parent = the export job. */
   async storeSystemFile(
     tx: Tx,

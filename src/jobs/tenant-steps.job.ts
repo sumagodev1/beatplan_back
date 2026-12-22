@@ -15,8 +15,26 @@ export type TenantStep = {
   order: number;
   modules?: string[];
   everyMinutes?: number;
-  run: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
+  /** the whole step in one transaction */
+  run?: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
+  /**
+   * Large steps (10 000 employees, review M14): the step opens its own short transactions (RLS tenant) through
+   * `inTx`, typically one per chunk of ~500 employees, so one slow organization never holds a long transaction.
+   */
+  runChunked?: (
+    inTx: StepTx,
+    tenantId: string,
+    day: IsoDay,
+    nowHhMm: string,
+    now: Date,
+  ) => Promise<Record<string, number>>;
 };
+
+/** Runs `fn` in a new transaction of the step's organization (RLS tenant set). */
+export type StepTx = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
+
+/** Size of one chunk of a chunked step (employees / rows per transaction). */
+export const STEP_CHUNK = 500;
 
 export const localHhMm = (tz: string, at = new Date()) =>
   new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
@@ -70,9 +88,10 @@ export abstract class TenantStepsJob implements ScheduledJob {
       if (o.scheduled && s.everyMinutes && (this.lastRun.get(lk) ?? 0) > now.getTime() - s.everyMinutes * 60_000)
         continue;
       try {
-        const r = await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, day, hhmm, now), {
-          timeoutMs: 600_000,
-        });
+        const inTx: StepTx = (fn) => this.prisma.withTenant(tenantId, fn, { timeoutMs: 600_000 });
+        const r = s.runChunked
+          ? await s.runChunked(inTx, tenantId, day, hhmm, now)
+          : await inTx((tx) => s.run!(tx, tenantId, day, hhmm, now));
         this.lastRun.set(lk, now.getTime());
         for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
       } catch (err) {

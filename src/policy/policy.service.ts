@@ -122,6 +122,65 @@ export class PolicyService {
     });
   }
 
+  /**
+   * Effective policies of many users in five queries (field jobs over 10 000 employees, review M3 / M14): the same
+   * Organization → Role → Employee resolution as {@link effectiveFor}, users without roles or overrides share the
+   * organization layer.
+   */
+  async effectiveForMany(
+    tx: Tx,
+    tenantId: string,
+    userIds: readonly string[],
+  ): Promise<Map<string, ReturnType<typeof resolvePolicy>>> {
+    const out = new Map<string, ReturnType<typeof resolvePolicy>>();
+    if (!userIds.length) return out;
+    const fields = await this.fields();
+    const ids = [...new Set(userIds)];
+    const [tenant, links, userOverrides] = await Promise.all([
+      tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } }),
+      tx.userRole.findMany({ where: { userId: { in: ids } }, select: { userId: true, roleId: true } }),
+      tx.userPolicyOverride.findMany({ where: { tenantId, userId: { in: ids } } }),
+    ]);
+    const roleIds = [...new Set(links.map((l) => l.roleId))];
+    const roles = roleIds.length
+      ? await tx.role.findMany({
+          where: { id: { in: roleIds }, deletedAt: null, status: { in: [...GRANTING_ROLE_STATUSES] } },
+          select: { id: true, key: true, policyPriority: true },
+        })
+      : [];
+    const overrides = roles.length
+      ? await tx.rolePolicyOverride.findMany({ where: { roleId: { in: roles.map((r) => r.id) } } })
+      : [];
+    const byRole = new Map(overrides.map((o) => [o.roleId, o.policy]));
+    const roleById = new Map(roles.map((r) => [r.id, r]));
+    const rolesOf = new Map<string, string[]>();
+    for (const l of links)
+      if (roleById.has(l.roleId)) rolesOf.set(l.userId, [...(rolesOf.get(l.userId) ?? []), l.roleId]);
+    const userPol = new Map(userOverrides.map((u) => [u.userId, u.policy]));
+    const org = orgLayer(fields, tenant?.policyDefaults);
+    const memo = new Map<string, ReturnType<typeof resolvePolicy>>();
+    for (const id of ids) {
+      const rs = (rolesOf.get(id) ?? []).sort();
+      const own = userPol.get(id);
+      // identical role sets without an employee override resolve to the same policy
+      const key = own ? `u:${id}` : `r:${rs.join(',')}`;
+      let res = memo.get(key);
+      if (!res) {
+        res = resolvePolicy(fields, {
+          org,
+          roles: rs.map((r) => {
+            const role = roleById.get(r)!;
+            return { key: role.key, priority: role.policyPriority, policy: byRole.get(r) ?? {} };
+          }),
+          user: own ?? {},
+        });
+        memo.set(key, res);
+      }
+      out.set(id, res);
+    }
+    return out;
+  }
+
   // ───────────────────────────── Organization ─────────────────────────────
 
   async getOrg(auth: AuthContext) {

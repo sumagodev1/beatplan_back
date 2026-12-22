@@ -3943,6 +3943,8 @@ model LocationSample {
   batchId     String?  @map("batch_id")
   deviceId    String?  @map("device_id") @db.Uuid
   receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  /// the phone's own recordedAt (review M8: dedupe key, unique per user + day with recorded_on)
+  clientRecordedAt DateTime? @map("client_recorded_at") @db.Timestamptz(3)
 
   @@id([recordedOn, id])
   @@index([tenantId, userId, recordedAt])
@@ -3986,6 +3988,17 @@ model LocationDailySummary {
 
   @@unique([tenantId, userId, date])
   @@map("location_daily_summaries")
+}
+
+/// Review M9: (employee, day) whose samples arrived after that day — the next summaries run recomputes them
+model LocationSummaryDirty {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  date      DateTime @db.Date
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, date])
+  @@map("location_summary_dirty")
 }
 
 model GeofenceEvent {
@@ -4323,6 +4336,8 @@ model SlaTimer {
   sourceEventId String    @map("source_event_id") @db.Uuid
   startedAt     DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
   dueAt         DateTime  @map("due_at") @db.Timestamptz(3)
+  /// half-time reminder instant (review M15: start + half the duration)
+  remindAt      DateTime? @map("remind_at") @db.Timestamptz(3)
   remindedAt    DateTime? @map("reminded_at") @db.Timestamptz(3)
   breachedAt    DateTime? @map("breached_at") @db.Timestamptz(3)
   stoppedAt     DateTime? @map("stopped_at") @db.Timestamptz(3)
@@ -4330,5 +4345,7 @@ model SlaTimer {
   @@unique([tenantId, sourceEventId])
   @@index([tenantId, recordId, stoppedAt])
   @@index([tenantId, dueAt])
+  @@index([tenantId, stoppedAt, dueAt])
+  @@index([tenantId, stoppedAt, remindAt])
   @@map("sla_timers")
 }

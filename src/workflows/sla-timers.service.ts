@@ -45,6 +45,7 @@ export class SlaTimersService implements OnModuleInit {
         sourceEventId: row.id,
         startedAt,
         dueAt: new Date(startedAt.getTime() + hours * 3_600_000),
+        remindAt: new Date(startedAt.getTime() + (hours * 3_600_000) / 2),
       },
       update: {},
     });
@@ -58,40 +59,53 @@ export class SlaTimersService implements OnModuleInit {
     });
   }
 
+  /**
+   * Due work only (review M15): breached (`due_at <= now`, not flagged yet) or half-time reached (`remind_at <= now`,
+   * not reminded), oldest due first, records batch-loaded.
+   */
   async tick(tx: Tx, tenantId: string, now: Date): Promise<Record<string, number>> {
     const running = await tx.slaTimer.findMany({
       where: {
         stoppedAt: null,
-        OR: [
-          { breachedAt: null, dueAt: { lte: now } },
-          { remindedAt: null, breachedAt: null },
-        ],
+        breachedAt: null,
+        OR: [{ dueAt: { lte: now } }, { remindedAt: null, remindAt: { lte: now } }],
       },
+      orderBy: { dueAt: 'asc' },
       take: 1000,
     });
+    if (!running.length) return { slaReminded: 0, slaBreached: 0 };
+    const recs = new Map(
+      (
+        await tx.entityRecord.findMany({
+          where: { id: { in: [...new Set(running.map((t) => t.recordId))] } },
+          select: { id: true, title: true, stateKey: true, ownerUserId: true },
+        })
+      ).map((r) => [r.id, r]),
+    );
+    const owners = [...new Set([...recs.values()].map((r) => r.ownerUserId).filter((x): x is string => !!x))];
+    const managers = new Map(
+      (await tx.user.findMany({ where: { id: { in: owners } }, select: { id: true, reportsToUserId: true } })).map(
+        (u) => [u.id, u.reportsToUserId],
+      ),
+    );
     let reminded = 0;
     let breached = 0;
+    const stale: string[] = [];
     for (const t of running) {
-      const rec = await tx.entityRecord.findUnique({
-        where: { id: t.recordId },
-        select: { title: true, stateKey: true, ownerUserId: true },
-      });
+      const rec = recs.get(t.recordId);
       if (!rec || rec.stateKey !== t.stateKey) {
-        await tx.slaTimer.update({ where: { id: t.id }, data: { stoppedAt: now } });
+        stale.push(t.id);
         continue;
       }
       const owner = rec.ownerUserId;
       if (t.dueAt <= now) {
         await tx.slaTimer.update({ where: { id: t.id }, data: { breachedAt: now, remindedAt: t.remindedAt ?? now } });
-        const manager = owner
-          ? (await tx.user.findUnique({ where: { id: owner }, select: { reportsToUserId: true } }))?.reportsToUserId
-          : null;
         await this.notify(
           tx,
           tenantId,
           t.recordId,
           'workflow.sla_breached',
-          [owner, manager],
+          [owner, owner ? managers.get(owner) : null],
           rec.title,
           t.stateKey,
           t.entityKey,
@@ -99,23 +113,21 @@ export class SlaTimersService implements OnModuleInit {
         breached++;
         continue;
       }
-      const half = t.startedAt.getTime() + (t.dueAt.getTime() - t.startedAt.getTime()) / 2;
-      if (now.getTime() >= half) {
-        await tx.slaTimer.update({ where: { id: t.id }, data: { remindedAt: now } });
-        await this.notify(
-          tx,
-          tenantId,
-          t.recordId,
-          'workflow.sla_reminder',
-          [owner],
-          rec.title,
-          t.stateKey,
-          t.entityKey,
-          t.dueAt,
-        );
-        reminded++;
-      }
+      await tx.slaTimer.update({ where: { id: t.id }, data: { remindedAt: now } });
+      await this.notify(
+        tx,
+        tenantId,
+        t.recordId,
+        'workflow.sla_reminder',
+        [owner],
+        rec.title,
+        t.stateKey,
+        t.entityKey,
+        t.dueAt,
+      );
+      reminded++;
     }
+    if (stale.length) await tx.slaTimer.updateMany({ where: { id: { in: stale } }, data: { stoppedAt: now } });
     return { slaReminded: reminded, slaBreached: breached };
   }
 

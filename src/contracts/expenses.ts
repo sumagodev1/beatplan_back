@@ -300,6 +300,8 @@ export const ExpenseExportRequest = z
     /** master expense_export_profile code (seed PAYROLL, ACCOUNTING) */
     profile: z.string().min(1).max(64),
     markExported: z.boolean().default(false),
+    /** review M1: claims already exported are left out unless this is true (an explicit re-export) */
+    includeExported: z.boolean().default(false),
   })
   .strict()
   .meta({ id: 'ExpenseExportRequest' });

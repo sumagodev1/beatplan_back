@@ -79378,6 +79378,10 @@
           "markExported": {
             "default": false,
             "type": "boolean"
+          },
+          "includeExported": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [

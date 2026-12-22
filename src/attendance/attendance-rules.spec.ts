@@ -81,6 +81,27 @@ describe('computeStatus (§3.2)', () => {
     expect(s.primary).toBe('PRESENT');
     expect(s.workedMinutes).toBe(485);
   });
+  it('shift window is DST-correct outside IST (review M11)', () => {
+    // New York spring-forward day: 09:00–18:00 EDT = 13:00–22:00 UTC (not 14:00 / 23:00)
+    const ny = shiftWindow('2027-03-14', '09:00', '18:00', 'America/New_York');
+    expect(ny.start.toISOString()).toBe('2027-03-14T13:00:00.000Z');
+    expect(ny.end.toISOString()).toBe('2027-03-14T22:00:00.000Z');
+    // London fall-back day: 09:00 GMT = 09:00 UTC (BST ended at 02:00)
+    const ldn = shiftWindow('2027-10-31', '09:00', '17:30', 'Europe/London');
+    expect(ldn.start.toISOString()).toBe('2027-10-31T09:00:00.000Z');
+    // an overnight shift spanning the London spring-forward night is 7 h long, not 8
+    const night = shiftWindow('2027-03-27', '22:00', '06:00', 'Europe/London');
+    expect((night.end.getTime() - night.start.getTime()) / 3_600_000).toBe(7);
+    // late minutes on the DST day: check-in 09:20 local, grace 15 → 5 late
+    const st = computeStatus({
+      ...base,
+      expectedStart: ny.start,
+      expectedEnd: ny.end,
+      checkInAt: new Date('2027-03-14T13:20:00Z'),
+      checkOutAt: null,
+    });
+    expect(st.lateMinutes).toBe(5);
+  });
 });
 
 describe('recordedTime (clock skew, §3.2)', () => {

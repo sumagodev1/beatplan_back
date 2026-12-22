@@ -306,11 +306,14 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
         maxLng: 73.852,
       },
     });
+    // review M7: an older queued batch (before the latest position) never moves the geofence state
+    const old = await batch([sample(7, { lat: 20.0501, lng: 73.8501 }), sample(6, { lat: 20.06, lng: 73.85 })]);
+    expect(old).toMatchObject({ stored: 2, geofenceEvents: 0 });
     const r = await batch([
-      sample(7, { lat: 20.04, lng: 73.85 }),
-      sample(6, { lat: 20.0501, lng: 73.8501 }),
-      sample(5, { lat: 20.0502, lng: 73.85 }),
-      sample(4, { lat: 20.06, lng: 73.85 }),
+      sample(0.9, { lat: 20.04, lng: 73.85 }),
+      sample(0.8, { lat: 20.0501, lng: 73.8501 }),
+      sample(0.7, { lat: 20.0502, lng: 73.85 }),
+      sample(0.6, { lat: 20.06, lng: 73.85 }),
     ]);
     expect(r.geofenceEvents).toBe(2);
     const ev = await h.owner.geofenceEvent.findMany({ where: { userId: A.userId }, orderBy: { at: 'asc' } });

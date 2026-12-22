@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dayToDate, type IsoDay } from '../common/dates.js';
+import { addDays, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type {
@@ -44,6 +44,8 @@ const MOCK_EPISODE_MS = 60 * 60_000;
 type Interval = { from: number; to: number };
 type Candidate = {
   t: Date;
+  /** the phone's own recordedAt (dedupe key, review M8) */
+  raw: Date;
   lat: number;
   lng: number;
   acc: number;
@@ -90,6 +92,19 @@ export class TrackingService {
   ): Promise<{ p: TrackPolicy; effective: Record<string, unknown> }> {
     const { effective } = await this.policy.effectiveFor(tx, tenantId, userId);
     return { p: trackPolicyOf(effective), effective: effective };
+  }
+
+  /** Tracking policies of many employees (jobs; review M14). */
+  async policiesOf(tx: Tx, tenantId: string, userIds: readonly string[]): Promise<Map<string, TrackPolicy>> {
+    const all = await this.policy.effectiveForMany(tx, tenantId, userIds);
+    const parsed = new Map<unknown, TrackPolicy>();
+    const out = new Map<string, TrackPolicy>();
+    for (const [id, r] of all) {
+      let p = parsed.get(r);
+      if (!p) parsed.set(r, (p = trackPolicyOf(r.effective)));
+      out.set(id, p);
+    }
+    return out;
   }
 
   // ───────────────────────────── consent ─────────────────────────────
@@ -311,6 +326,7 @@ export class TrackingService {
       }
       const c: Candidate = {
         t: at,
+        raw: new Date(Date.parse(s.recordedAt)),
         lat: s.lat,
         lng: s.lng,
         acc: s.accuracyM,
@@ -330,11 +346,13 @@ export class TrackingService {
         mockBlocked = c;
         continue;
       }
-      if (seen.has(t)) {
+      // review M8: duplicates are recognised on the phone's raw timestamp (a resend under another batch id gets a
+      // slightly different skew shift, the raw time is identical)
+      if (seen.has(c.raw.getTime())) {
         dropped.duplicate++;
         continue;
       }
-      seen.add(t);
+      seen.add(c.raw.getTime());
       cands.push(c);
     }
     cands.sort((a, b) => a.t.getTime() - b.t.getTime());
@@ -343,13 +361,14 @@ export class TrackingService {
       const rows = cands.map(
         (c) => Prisma.sql`(gen_random_uuid(), ${auth.tenantId}::uuid, ${auth.userId}::uuid, ${c.t}, ${c.day}::date,
           ${c.lat}, ${c.lng}, ${c.acc}, ${c.alt}, ${c.speed}, ${c.heading}, ${c.battery}, ${c.mock}, ${c.low},
-          ${c.provider}, ${c.activity}, ${c.trigger}, ${batch.batchId}, ${auth.devicePk ?? null}::uuid)`,
+          ${c.provider}, ${c.activity}, ${c.trigger}, ${batch.batchId}, ${auth.devicePk ?? null}::uuid, ${c.raw})`,
       );
       const ins = await tx.$queryRaw<{ recorded_at: Date }[]>`
         INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m, altitude_m,
-          speed_mps, heading_deg, battery_pct, is_mock, low_accuracy, provider, activity, trigger, batch_id, device_id)
+          speed_mps, heading_deg, battery_pct, is_mock, low_accuracy, provider, activity, trigger, batch_id, device_id,
+          client_recorded_at)
         VALUES ${Prisma.join(rows)}
-        ON CONFLICT (tenant_id, user_id, recorded_on, recorded_at) DO NOTHING
+        ON CONFLICT DO NOTHING
         RETURNING recorded_at`;
       const ok = new Set(ins.map((r) => r.recorded_at.getTime()));
       stored = cands.filter((c) => ok.has(c.t.getTime()));
@@ -361,7 +380,18 @@ export class TrackingService {
       const last = stored[stored.length - 1]!;
       const prev = await tx.locationLatest.findUnique({ where: { userId: auth.userId } });
       const state = new Set<string>(Array.isArray(prev?.geofenceState) ? (prev.geofenceState as string[]) : []);
-      geofenceEvents = await this.geofences(tx, auth, stored, state, effective);
+      // review M7: the geofence state machine only advances on samples newer than the latest position (an older
+      // queued batch never produces ENTER / EXIT against the current state)
+      const newer = prev ? stored.filter((c) => c.t.getTime() > prev.recordedAt.getTime()) : stored;
+      if (newer.length) geofenceEvents = await this.geofences(tx, auth, newer, state, effective);
+      // review M9: samples of a past day mark (user, day) for the next summaries run
+      const today = todayIn(tz, now);
+      const past = [...new Set(stored.map((c) => c.day))].filter((d) => d < today);
+      if (past.length)
+        await tx.$executeRaw`
+          INSERT INTO location_summary_dirty (tenant_id, user_id, date)
+          SELECT ${auth.tenantId}::uuid, ${auth.userId}::uuid, d::date FROM unnest(${past}::text[]) AS d
+          ON CONFLICT DO NOTHING`;
       if (!prev || prev.recordedAt.getTime() <= last.t.getTime()) {
         const data = {
           recordedAt: last.t,

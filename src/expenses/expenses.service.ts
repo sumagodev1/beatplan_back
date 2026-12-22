@@ -293,7 +293,7 @@ export class ExpensesService implements OnModuleInit {
   async create(auth: AuthContext, input: DraftIn) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       if (input.id) {
-        const prior = await tx.expenseClaim.findUnique({ where: { id: input.id } });
+        const prior = await this.lock(tx, input.id);
         if (prior) {
           if (prior.userId !== auth.userId) throw notFound();
           return (await this.views(tx, [prior], { userId: auth.userId, permissions: new Set() }))[0]!;
@@ -306,15 +306,39 @@ export class ExpensesService implements OnModuleInit {
 
   async update(auth: AuthContext, id: string, input: In<typeof ExpenseClaimUpdate>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await this.ownClaim(tx, auth.userId, id);
+      const c = await this.ownClaim(tx, auth.userId, id, true);
       if (c.version !== input.version) throw stale(c.version);
       const saved = await this.saveIn(tx, auth, c, { ...input, id }, 'MOBILE');
       return (await this.views(tx, [saved], { userId: auth.userId, permissions: new Set([PERM.expClaimSubmit]) }))[0]!;
     });
   }
 
-  private async ownClaim(tx: Tx, userId: string, id: string) {
-    const c = await tx.expenseClaim.findFirst({ where: { id, deletedAt: null } });
+  /**
+   * Row lock of a claim for the rest of the transaction (review H4 / SEC9-M5): every write path (save, transition,
+   * adjust, engine decision, sync) locks first and re-reads, so concurrent writers serialize and the version / status
+   * checks see the committed state.
+   */
+  private async lock(tx: Tx, id: string): Promise<ExpenseClaim | null> {
+    await tx.$queryRaw`SELECT id FROM expense_claims WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.expenseClaim.findUnique({ where: { id } });
+  }
+
+  /**
+   * Conditional write of a claim (compare-and-set on version + status, defence in depth under the row lock): another
+   * write in between → stale.
+   */
+  private async casUpdate(tx: Tx, c: ExpenseClaim, data: Prisma.ExpenseClaimUpdateManyMutationInput) {
+    const n = await tx.expenseClaim.updateMany({ where: { id: c.id, version: c.version, status: c.status }, data });
+    if (n.count !== 1) {
+      const fresh = await tx.expenseClaim.findUnique({ where: { id: c.id }, select: { version: true } });
+      throw stale(fresh?.version ?? c.version);
+    }
+    return tx.expenseClaim.findUniqueOrThrow({ where: { id: c.id } });
+  }
+
+  private async ownClaim(tx: Tx, userId: string, id: string, forUpdate = false) {
+    const c = forUpdate ? await this.lock(tx, id) : await tx.expenseClaim.findFirst({ where: { id, deletedAt: null } });
+    if (c?.deletedAt) throw notFound();
     if (!c || c.userId !== userId) throw notFound();
     return c;
   }
@@ -549,7 +573,7 @@ export class ExpensesService implements OnModuleInit {
 
   async transitionMobile(auth: AuthContext, id: string, input: In<typeof ExpenseClaimTransition>, perms: Perms) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await this.ownClaim(tx, auth.userId, id);
+      const c = await this.ownClaim(tx, auth.userId, id, true);
       if (!OWNER_ACTIONS.has(input.action))
         throw new AppError('FORBIDDEN', 'Not allowed from the phone', { reason: 'NOT_ALLOWED' });
       const saved = await this.transitionIn(tx, auth, perms, c, input, 'MOBILE');
@@ -559,7 +583,7 @@ export class ExpensesService implements OnModuleInit {
 
   async transitionWeb(auth: AuthContext, perms: Perms, id: string, input: In<typeof ExpenseClaimTransition>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await this.visibleClaim(tx, auth, id);
+      const c = await this.visibleClaim(tx, auth, id, true);
       const saved = await this.transitionIn(tx, auth, perms, c, input, 'WEB');
       return this.detailOf(tx, saved, { userId: auth.userId, permissions: perms.permissions });
     });
@@ -728,10 +752,10 @@ export class ExpensesService implements OnModuleInit {
     list: { itemId: string; approvedAmount: number; comment?: string | null }[],
     actor: string,
   ): Promise<Record<string, unknown>> {
-    const c = await tx.expenseClaim.findUnique({ where: { id: claimId } });
+    const c = await this.lock(tx, claimId);
     if (!c) throw notFound();
     const approved = await this.applyAdjustments(tx, claimId, list);
-    await tx.expenseClaim.update({ where: { id: claimId }, data: { approvedAmount: approved } });
+    await this.casUpdate(tx, c, { approvedAmount: approved });
     await this.history(tx, c, {
       kind: 'ADJUSTED',
       data: { itemAdjustments: list, approvedAmount: approved },
@@ -749,7 +773,7 @@ export class ExpensesService implements OnModuleInit {
     comment: string | null,
   ) {
     if (outcome === 'CANCELLED') return;
-    const c = await tx.expenseClaim.findUnique({ where: { id } });
+    const c = await this.lock(tx, id);
     if (!c) return;
     const wf = await this.wf(tx);
     const action = outcome === 'APPROVED' ? 'approve' : outcome === 'REJECTED' ? 'reject' : 'return';
@@ -873,7 +897,7 @@ export class ExpensesService implements OnModuleInit {
           throw reject('DUPLICATE', 'Record already exists');
         saved = await this.saveIn(tx, actor, null, p.data, 'SYNC');
       } else {
-        const row = await tx.expenseClaim.findUnique({ where: { id: c.op.entityId } });
+        const row = await this.lock(tx, c.op.entityId);
         if (!row || row.deletedAt || row.userId !== actor.userId) throw reject('NOT_FOUND', 'Record not found');
         if (c.op.baseVersion != null && c.op.baseVersion !== row.version)
           throw conflictWith(row.version, (await this.views(tx, [row], null))[0]);
@@ -947,10 +971,15 @@ export class ExpensesService implements OnModuleInit {
     return Prisma.sql`(c.user_id = ${auth.userId}::uuid OR ${this.scope.sql(v, Prisma.sql`c.user_id`)})`;
   }
 
-  private async visibleClaim(tx: Tx, auth: AuthContext, id: string) {
+  private async visibleClaim(tx: Tx, auth: AuthContext, id: string, forUpdate = false) {
     const [r] = await tx.$queryRaw<{ id: string }[]>`
       SELECT c.id::text FROM expense_claims c WHERE c.id = ${id}::uuid AND c.deleted_at IS NULL AND ${this.visibleSql(auth)}`;
     if (!r) throw notFound();
+    if (forUpdate) {
+      const c = await this.lock(tx, id);
+      if (!c || c.deletedAt) throw notFound();
+      return c;
+    }
     return tx.expenseClaim.findUniqueOrThrow({ where: { id } });
   }
 

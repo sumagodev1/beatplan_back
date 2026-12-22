@@ -131,6 +131,11 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
       }),
     ]);
     expect(att!.status).toBe('ACCEPTED');
+    // the attendance day must cover the visit's recorded check-in time (review H3): checked in 30 minutes ago
+    await h.owner.attendanceDay.update({
+      where: { id: att!.serverRecord!.id as string },
+      data: { checkInAt: new Date(Date.now() - 30 * 60_000) },
+    });
     await policy(A.tenantId, { outOfRadiusAction: 'BLOCK' });
     const out = await act(v0, 'check_in', { ...FAR });
     expect(out.status).toBe('BLOCKED_BY_POLICY');

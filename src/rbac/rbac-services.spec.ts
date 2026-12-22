@@ -174,7 +174,10 @@ function recalcSetup(roles: R[]) {
       create: vi.fn(({ data }: { data: Record<string, unknown> }) => Promise.resolve(versions.push(data))),
     },
   };
-  const audit = { record: vi.fn(() => Promise.resolve(undefined)) };
+  const audit = {
+    record: vi.fn(() => Promise.resolve(undefined)),
+    recordMany: vi.fn(() => Promise.resolve(undefined)),
+  };
   const authz = {
     bump: vi.fn(() => Promise.resolve({ id: 't', authzVersion: 2, entitlementVersion: 1, timezone: 'UTC' })),
     revokeLostChannelSessions: vi.fn(() => Promise.resolve(4)),

@@ -5182,6 +5182,44 @@
       "labels": {
         "en": "Submit expenses within (days after the expense)"
       }
+    },
+    {
+      "path": "visit.evidenceMissingAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "BLOCK",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Missing photo / signature on completion"
+      }
+    },
+    {
+      "path": "visit.shortDurationAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "BLOCK",
+      "legacyKey": null,
+      "orgOnly": false,
+      "labels": {
+        "en": "Visit shorter than the minimum duration"
+      }
     }
   ],
   "roleTemplates": [

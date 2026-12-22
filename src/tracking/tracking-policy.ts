@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { IsoDay } from '../common/dates.js';
+import { localPartsIn, type IsoDay } from '../common/dates.js';
 import { TRACKING_MODES } from '../contracts/tracking.js';
 
 export type TrackingMode = (typeof TRACKING_MODES)[number];
@@ -104,19 +104,7 @@ export const expectedIntervalSec = (p: TrackPolicy) =>
   p.mode === 'LIVE' ? p.liveSeconds : p.mode === 'PERIODIC' || p.mode === 'GEOFENCE' ? p.periodicMinutes * 60 : 3600;
 
 /** Local HH:MM and day of an instant in a time zone. */
-export function localParts(at: Date, tz: string): { day: IsoDay; hhmm: string } {
-  const p = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(at);
-  const g = (k: string) => p.find((x) => x.type === k)?.value ?? '00';
-  return { day: `${g('year')}-${g('month')}-${g('day')}`, hhmm: `${g('hour')}:${g('minute')}` };
-}
+export const localParts = localPartsIn;
 
 /**
  * Stale-consent check (§5.1 / §11.5). The disclosure version is compared only when the platform has a current version;

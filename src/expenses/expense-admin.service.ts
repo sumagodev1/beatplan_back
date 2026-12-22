@@ -16,6 +16,7 @@ import type {
   ExpensePolicyVersionRequest,
 } from '../contracts/expenses.js';
 import { FilesService } from '../files/files.service.js';
+import { csvCell } from '../common/export/csv.js';
 import { Prisma, type ExpensePolicy } from '../generated/prisma/client.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -267,7 +268,9 @@ export class ExpenseAdminService {
            WHERE c.deleted_at IS NULL AND c.status = ${status}
              AND c.period_from <= ${input.to}::date AND c.period_to >= ${input.from}::date
              AND ${this.scope.sql(v, Prisma.sql`c.user_id`)}
-           ORDER BY u.employee_code, c.number`;
+             ${input.includeExported ? Prisma.empty : Prisma.sql`AND c.exported_at IS NULL`}
+           ORDER BY u.employee_code, c.number
+           ${input.markExported ? Prisma.sql`FOR UPDATE OF c SKIP LOCKED` : Prisma.empty}`;
         const items =
           level === 'ITEM' && claims.length
             ? await tx.expenseItem.findMany({
@@ -275,10 +278,7 @@ export class ExpenseAdminService {
                 orderBy: [{ date: 'asc' }, { sortOrder: 'asc' }],
               })
             : [];
-        const esc = (x: string | number | null | undefined) => {
-          const s = x == null ? '' : String(x);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        };
+        const esc = csvCell;
         const claimVal = (c: (typeof claims)[number], col: string): string | number | null | undefined =>
           ({
             employeeCode: c.code,
@@ -349,12 +349,12 @@ export class ExpenseAdminService {
           },
         });
         if (input.markExported && ids.length) {
-          await tx.expenseClaim.updateMany({
-            where: { id: { in: ids } },
-            data: { exportedAt: new Date(), version: { increment: 1 }, updatedAt: new Date() },
-          });
+          // review M1: claims are marked once (a re-export with includeExported keeps the first export time)
+          const marked = await tx.$queryRaw<{ id: string }[]>`
+            UPDATE expense_claims SET exported_at = now(), version = version + 1, updated_at = now()
+             WHERE id = ANY(${ids}::uuid[]) AND exported_at IS NULL RETURNING id::text`;
           await tx.expenseClaimHistory.createMany({
-            data: ids.map((id) => ({
+            data: marked.map(({ id }) => ({
               tenantId: auth.tenantId,
               claimId: id,
               kind: 'EXPORTED',

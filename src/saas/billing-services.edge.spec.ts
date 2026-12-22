@@ -80,8 +80,8 @@ function service() {
     {} as never,
     sync as never,
     { record: vi.fn() },
-    { record: vi.fn() },
-    { enqueue: vi.fn() },
+    { record: vi.fn(), recordMany: vi.fn() },
+    { enqueue: vi.fn(), enqueueMany: vi.fn() },
     {} as never,
     {} as never, // TenantLifecycleService (review C-M3: renew / assign move the organization status; unused here)
   );

@@ -22,6 +22,8 @@ export type TrackResult = {
 
 export const DEFAULT_TRACK_FILTER: TrackFilterPolicy = { maxSpeedKmh: 150, stopRadiusM: 100, stopMinMinutes: 5 };
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
+/** consecutive mutually consistent rejected points that re-anchor the track (review M10) */
+const REANCHOR_AFTER = 3;
 
 /**
  * PHASE9_CONTRACT §5.3 distance filter — the one function used by tracking summaries, the timeline and expenses:
@@ -33,27 +35,48 @@ export function filterTrack(
   input: readonly TrackPoint[],
   policy: TrackFilterPolicy = DEFAULT_TRACK_FILTER,
 ): TrackResult {
-  const pts = [...input].filter((p) => !p.mock && !p.lowAccuracy).sort((a, b) => a.t - b.t);
-  const kept: TrackPoint[] = [];
+  let pts = [...input].filter((p) => !p.mock && !p.lowAccuracy).sort((a, b) => a.t - b.t);
+  const jump = (a: TrackPoint, b: TrackPoint) => {
+    const d = distanceM(a.lat, a.lng, b.lat, b.lng);
+    const hours = (b.t - a.t) / 3_600_000;
+    return hours <= 0 ? d > 50 : d / 1000 / hours > policy.maxSpeedKmh;
+  };
+  // review M10: a bad kept fix (typically the first of the day) would reject every real point after it. When at least
+  // REANCHOR_AFTER consecutive rejected points agree with each other and outnumber the kept ones, the last kept point
+  // is the outlier: it is removed and the pass runs again.
+  let kept: TrackPoint[] = [];
   let meters = 0;
-  let anchor: TrackPoint | null = null; // last point the distance was measured from
-  for (const p of pts) {
-    const last = kept[kept.length - 1];
-    if (last) {
-      const d = distanceM(last.lat, last.lng, p.lat, p.lng);
-      const hours = (p.t - last.t) / 3_600_000;
-      if (hours <= 0 ? d > 50 : d / 1000 / hours > policy.maxSpeedKmh) continue; // impossible jump
+  for (let pass = 0; pass <= pts.length; pass++) {
+    kept = [];
+    meters = 0;
+    let anchor: TrackPoint | null = null; // last point the distance was measured from
+    let run: TrackPoint[] = [];
+    let outlier: TrackPoint | null = null;
+    for (const p of pts) {
+      const last = kept[kept.length - 1];
+      if (last && jump(last, p)) {
+        if (run.length && jump(run[run.length - 1]!, p)) run = [];
+        run.push(p);
+        if (run.length >= REANCHOR_AFTER && run.length > kept.length) {
+          outlier = last;
+          break;
+        }
+        continue;
+      }
+      run = [];
+      kept.push(p);
+      if (!anchor) {
+        anchor = p;
+        continue;
+      }
+      const d = distanceM(anchor.lat, anchor.lng, p.lat, p.lng);
+      if (d >= Math.max(p.acc ?? 0, anchor.acc ?? 0, 10)) {
+        meters += d;
+        anchor = p;
+      }
     }
-    kept.push(p);
-    if (!anchor) {
-      anchor = p;
-      continue;
-    }
-    const d = distanceM(anchor.lat, anchor.lng, p.lat, p.lng);
-    if (d >= Math.max(p.acc ?? 0, anchor.acc ?? 0, 10)) {
-      meters += d;
-      anchor = p;
-    }
+    if (!outlier) break;
+    pts = pts.filter((x) => x !== outlier);
   }
   const stops: TrackStop[] = [];
   let i = 0;

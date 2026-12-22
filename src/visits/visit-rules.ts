@@ -1,4 +1,5 @@
 /** Pure visit execution rules (PHASE9_CONTRACT §6.2). */
+import { recordedTime as sharedRecordedTime } from '../attendance/attendance-rules.js';
 
 export type VisitPolicy = {
   radiusM: number;
@@ -46,8 +47,8 @@ export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
     signatureRequired: b(v.signatureRequired, false),
     requireAttendance: b(v.requireAttendance, true),
     productiveRule: s(v.productiveRule, ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'] as const, 'OUTCOME'),
-    evidenceMissingAction: s(v.evidenceMissingAction, BF, 'FLAG'),
-    shortDurationAction: s(v.shortDurationAction, BF, 'FLAG'),
+    evidenceMissingAction: s(v.evidenceMissingAction, BF, 'BLOCK'),
+    shortDurationAction: s(v.shortDurationAction, BF, 'BLOCK'),
     mockLocationAction: s(g.mockLocationAction, BF, 'FLAG'),
     accuracyThresholdM: n(g.accuracyThresholdM, 50),
     clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
@@ -96,9 +97,11 @@ export function missingEvidence(
 }
 
 /**
- * Recorded time of an offline action: the phone's clock corrected by the batch skew when known (beyond the tolerance
- * the server time is used and CLOCK_SKEW flagged); without skew the server time when the op arrives within 5 min,
- * else the client time + OFFLINE. Never in the future, never before `floor`.
+ * Recorded time of an offline action (review L5: one implementation, shared with attendance —
+ * `attendance-rules.recordedTime`): the phone's clock corrected by the batch skew when known (beyond the tolerance the
+ * server time is used and CLOCK_SKEW flagged); without skew the server time when the op arrives within the offline
+ * threshold (SYNC_OFFLINE_THRESHOLD_SECONDS), else the client time + OFFLINE. Never in the future, never before
+ * `floor`.
  */
 export function recordedTime(
   clientTime: string,
@@ -106,21 +109,14 @@ export function recordedTime(
   skewMs: number | null,
   toleranceMin: number,
   floor: Date | null,
+  offlineThresholdMs: number,
 ): { at: Date; flags: string[] } {
-  const client = Date.parse(clientTime);
-  const flags: string[] = [];
-  let at: number;
-  if (skewMs !== null) {
-    if (Math.abs(skewMs) > toleranceMin * 60_000) {
-      flags.push('CLOCK_SKEW');
-      at = now.getTime();
-    } else at = client - skewMs;
-  } else if (now.getTime() - client <= 5 * 60_000) at = now.getTime();
-  else {
-    flags.push('OFFLINE');
-    at = client;
-  }
-  at = Math.min(at, now.getTime());
-  if (floor) at = Math.max(at, floor.getTime());
-  return { at: new Date(at), flags };
+  return sharedRecordedTime({
+    clientTime: new Date(clientTime),
+    now,
+    skewMs,
+    toleranceMin,
+    offlineThresholdMs,
+    previous: floor,
+  });
 }

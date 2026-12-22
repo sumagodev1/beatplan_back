@@ -4,6 +4,7 @@ import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { weeklyOffOn } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { PERM } from '../rbac/permission-keys.js';
 import { computeStatus, isStatusKind, shiftWindow, type StatusKind } from './attendance-rules.js';
 
 type Labels = Record<string, string>;
@@ -13,6 +14,14 @@ const lab = (v: unknown): Labels => obj(v) as Labels;
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 export const ATTENDANCE_MODULE = 'attendance';
+
+/**
+ * SQL predicate "the user is an attendance employee" (holds the attendance-mark permission through a live role) —
+ * shared by day close, no-check-in replanning and leave accrual (review L8: the key comes from PERM).
+ */
+export const attendanceEmployeeSql = (userId: Prisma.Sql) => Prisma.sql`EXISTS (
+  SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+   WHERE ur.user_id = ${userId} AND r.deleted_at IS NULL AND ${PERM.attendanceMark} = ANY(r.permission_keys))`;
 
 /** Effective attendance / GPS policy of one employee (policy data; Organization → Role → Employee). */
 export type AttPolicy = {
@@ -37,6 +46,38 @@ export type AttPolicy = {
   /** HH:MM after which a working employee with planned visits and no check-in triggers replanning; null = off */
   noCheckInCutoff: string | null;
 };
+
+/** Parses the attendance / GPS sections of an effective policy document (defaults for missing values). */
+export function attPolicy(effective: unknown): AttPolicy {
+  const e = effective as Record<string, Record<string, unknown>>;
+  const a = e.attendance ?? {};
+  const g = e.gps ?? {};
+  const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  const b = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+  const s = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.includes(v as T) ? (v as T) : d);
+  const t = (v: unknown, d: string) => (typeof v === 'string' && /^\d{2}:\d{2}$/.test(v) ? v : d);
+  return {
+    selfieRequired: b(a.selfieRequired, true),
+    selfieMissingAction: s(a.selfieMissingAction, ['FLAG', 'BLOCK'], 'FLAG'),
+    geofenceRequired: b(a.geofenceRequired, true),
+    geofenceAnchor: s(a.geofenceAnchor, ['OFFICE', 'FIRST_CUSTOMER'], 'FIRST_CUSTOMER'),
+    geofenceRadiusM: n(a.geofenceRadiusM, 300),
+    outsideGeofenceAction: s(a.outsideGeofenceAction, ['FLAG', 'BLOCK'], 'FLAG'),
+    offlineAllowed: b(a.offlineAllowed, false),
+    autoCheckoutTime: t(a.autoCheckoutTime, '22:00'),
+    lateGraceMin: n(a.lateGraceMin, 15),
+    halfDayMinHours: n(a.halfDayMinHours, 4),
+    fullDayMinHours: n(a.fullDayMinHours, 8),
+    correctionWindowDays: n(a.correctionWindowDays, 7),
+    trackBreaks: b(a.trackBreaks, false),
+    clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
+    mockLocationAction: s(g.mockLocationAction, ['FLAG', 'BLOCK'], 'FLAG'),
+    accuracyThresholdM: n(g.accuracyThresholdM, 50),
+    trackingStart: t(g.trackingStart, '09:00'),
+    trackingEnd: t(g.trackingEnd, '19:00'),
+    noCheckInCutoff: a.noCheckInCutoff === '' || a.noCheckInCutoff === null ? null : t(a.noCheckInCutoff, '11:00'),
+  };
+}
 
 export type AttMasters = {
   codeOfKind: Map<StatusKind, string>;
@@ -66,36 +107,21 @@ export class AttendanceContext {
 
   async policyOf(tx: Tx, tenantId: string, userId: string): Promise<AttPolicy> {
     const { effective } = await this.policy.effectiveFor(tx, tenantId, userId);
-    const e = effective as Record<string, Record<string, unknown>>;
-    const a = e.attendance ?? {};
-    const g = e.gps ?? {};
-    const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
-    const b = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
-    const s = <T extends string>(v: unknown, opts: readonly T[], d: T): T => (opts.includes(v as T) ? (v as T) : d);
-    const t = (v: unknown, d: string) => (typeof v === 'string' && /^\d{2}:\d{2}$/.test(v) ? v : d);
-    return {
-      selfieRequired: b(a.selfieRequired, true),
-      selfieMissingAction: s(a.selfieMissingAction, ['FLAG', 'BLOCK'], 'FLAG'),
-      geofenceRequired: b(a.geofenceRequired, true),
-      geofenceAnchor: s(a.geofenceAnchor, ['OFFICE', 'FIRST_CUSTOMER'], 'FIRST_CUSTOMER'),
-      geofenceRadiusM: n(a.geofenceRadiusM, 300),
-      outsideGeofenceAction: s(a.outsideGeofenceAction, ['FLAG', 'BLOCK'], 'FLAG'),
-      offlineAllowed: b(a.offlineAllowed, false),
-      autoCheckoutTime: t(a.autoCheckoutTime, '22:00'),
-      lateGraceMin: n(a.lateGraceMin, 15),
-      halfDayMinHours: n(a.halfDayMinHours, 4),
-      fullDayMinHours: n(a.fullDayMinHours, 8),
-      correctionWindowDays: n(a.correctionWindowDays, 7),
-      trackBreaks: b(a.trackBreaks, false),
-      clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
-      mockLocationAction: s(g.mockLocationAction, ['FLAG', 'BLOCK'], 'FLAG'),
-      accuracyThresholdM: n(g.accuracyThresholdM, 50),
-      trackingStart: t(g.trackingStart, '09:00'),
-      trackingEnd: t(g.trackingEnd, '19:00'),
-      noCheckInCutoff: a.noCheckInCutoff === '' || a.noCheckInCutoff === null ? null : t(a.noCheckInCutoff, '11:00'),
-    };
+    return attPolicy(effective);
   }
 
+  /** Effective attendance policies of many employees (field jobs; review M3 / M14). */
+  async policiesOf(tx: Tx, tenantId: string, userIds: readonly string[]): Promise<Map<string, AttPolicy>> {
+    const all = await this.policy.effectiveForMany(tx, tenantId, userIds);
+    const parsed = new Map<unknown, AttPolicy>();
+    const out = new Map<string, AttPolicy>();
+    for (const [id, r] of all) {
+      let p = parsed.get(r);
+      if (!p) parsed.set(r, (p = attPolicy(r.effective)));
+      out.set(id, p);
+    }
+    return out;
+  }
   async masters(tx: Tx): Promise<AttMasters> {
     const rows = await tx.$queryRaw<
       { list: string; code: string; labels: unknown; metadata: unknown; active: boolean }[]
@@ -211,6 +237,58 @@ export class AttendanceContext {
       : shiftWindow(day, p.trackingStart, p.trackingEnd, tz);
   }
 
+  /**
+   * Computed status fields of a day row (pure; set-based jobs write them in bulk). `null` = a correction that marked
+   * the day present without times keeps its status.
+   */
+  statusFields(
+    row: Pick<
+      AttendanceDay,
+      'date' | 'source' | 'checkInAt' | 'checkOutAt' | 'breakMinutes' | 'workTypeCode' | 'flags' | 'statusCode'
+    >,
+    o: {
+      tz: string;
+      policy: AttPolicy;
+      masters: AttMasters;
+      cls: DayClass | undefined;
+      closed: boolean;
+      extraFlags?: string[];
+    },
+  ) {
+    // a correction that marked the day present without times keeps its status
+    if (row.source === 'CORRECTION' && !row.checkInAt && row.statusCode) return null;
+    const day = dateToDay(row.date);
+    const win = this.window(day, o.cls, o.tz, o.policy);
+    const wt = row.workTypeCode ? o.masters.workTypes.get(row.workTypeCode) : undefined;
+    const nonWorking = row.source === 'LEAVE' ? 'LEAVE' : (o.cls?.nonWorking?.kind ?? null);
+    const st = computeStatus({
+      nonWorking,
+      checkInAt: row.checkInAt,
+      checkOutAt: row.checkOutAt,
+      expectedStart: win.start,
+      expectedEnd: win.end,
+      // review L1: an explicit shift grace of 0 is honoured
+      graceMinutes: o.cls?.shift?.graceMinutes ?? o.policy.lateGraceMin,
+      breakMinutes: row.breakMinutes,
+      halfDayMinHours: o.policy.halfDayMinHours,
+      fullDayMinHours: o.policy.fullDayMinHours,
+      workTypeKind: wt?.statusKind ?? null,
+      closed: o.closed,
+    });
+    const code = (k: StatusKind) => o.masters.codeOfKind.get(k) ?? k;
+    return {
+      statusCode: st.primary ? code(st.primary) : null,
+      statusCodes: st.kinds.map(code),
+      lateMinutes: st.lateMinutes,
+      earlyExitMinutes: st.earlyExitMinutes,
+      workedMinutes: st.workedMinutes,
+      expectedStart: win.start,
+      expectedEnd: win.end,
+      shiftId: o.cls?.shift?.id ?? null,
+      flags: [...new Set([...row.flags, ...(o.extraFlags ?? [])])],
+    };
+  }
+
   /** Recomputes the status of a day row (and writes it when it changed). Returns the updated row. */
   async recompute(
     tx: Tx,
@@ -226,46 +304,16 @@ export class AttendanceContext {
       bump?: boolean;
     },
   ): Promise<AttendanceDay> {
-    const day = dateToDay(row.date);
-    const win = this.window(day, o.cls, o.tz, o.policy);
-    const wt = row.workTypeCode ? o.masters.workTypes.get(row.workTypeCode) : undefined;
-    const nonWorking = row.source === 'LEAVE' ? 'LEAVE' : (o.cls?.nonWorking?.kind ?? null);
-    // a correction that marked the day present without times keeps its status
-    if (row.source === 'CORRECTION' && !row.checkInAt && row.statusCode) return row;
-    const st = computeStatus({
-      nonWorking,
-      checkInAt: row.checkInAt,
-      checkOutAt: row.checkOutAt,
-      expectedStart: win.start,
-      expectedEnd: win.end,
-      graceMinutes: o.cls?.shift?.graceMinutes || o.policy.lateGraceMin,
-      breakMinutes: row.breakMinutes,
-      halfDayMinHours: o.policy.halfDayMinHours,
-      fullDayMinHours: o.policy.fullDayMinHours,
-      workTypeKind: wt?.statusKind ?? null,
-      closed: o.closed,
-    });
-    const code = (k: StatusKind) => o.masters.codeOfKind.get(k) ?? k;
-    const flags = [...new Set([...row.flags, ...(o.extraFlags ?? [])])];
-    const data = {
-      statusCode: st.primary ? code(st.primary) : null,
-      statusCodes: st.kinds.map(code),
-      lateMinutes: st.lateMinutes,
-      earlyExitMinutes: st.earlyExitMinutes,
-      workedMinutes: st.workedMinutes,
-      expectedStart: win.start,
-      expectedEnd: win.end,
-      shiftId: o.cls?.shift?.id ?? null,
-      flags,
-    };
+    const data = this.statusFields(row, o);
+    if (!data) return row;
     const same =
       row.statusCode === data.statusCode &&
       row.statusCodes.join(',') === data.statusCodes.join(',') &&
       row.lateMinutes === data.lateMinutes &&
       row.earlyExitMinutes === data.earlyExitMinutes &&
       row.workedMinutes === data.workedMinutes &&
-      row.flags.join(',') === flags.join(',') &&
-      row.expectedStart?.getTime() === win.start.getTime() &&
+      row.flags.join(',') === data.flags.join(',') &&
+      row.expectedStart?.getTime() === data.expectedStart.getTime() &&
       row.shiftId === data.shiftId;
     if (same && !o.bump) return row;
     return tx.attendanceDay.update({
@@ -312,6 +360,35 @@ export class AttendanceContext {
       userId: a.userId,
       deletedAt: iso(a.deletedAt),
     };
+  }
+
+  /** Many append-only events in one statement (set-based jobs). */
+  async events(
+    tx: Tx,
+    list: readonly {
+      tenantId: string;
+      day: Pick<AttendanceDay, 'id' | 'userId' | 'date'>;
+      kind: string;
+      at: Date;
+      source: string;
+      data?: Record<string, unknown>;
+    }[],
+  ): Promise<void> {
+    if (!list.length) return;
+    await tx.attendanceEvent.createMany({
+      data: list.map((e) => ({
+        tenantId: e.tenantId,
+        dayId: e.day.id,
+        userId: e.day.userId,
+        date: e.day.date,
+        kind: e.kind,
+        at: e.at,
+        source: e.source,
+        actorUserId: null,
+        geofence: Prisma.DbNull,
+        data: (e.data ?? {}) as Prisma.InputJsonValue,
+      })),
+    });
   }
 
   /** Append-only event. */

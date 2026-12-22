@@ -13,6 +13,7 @@ import {
   TEAM_DAY_STATES,
 } from '../contracts/attendance.js';
 import { fileMeta, FilesService } from '../files/files.service.js';
+import { csvCell } from '../common/export/csv.js';
 import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -308,10 +309,7 @@ export class AttendanceAdminService {
           : [];
         const by = new Map<string, AttendanceDay[]>();
         for (const d of days) by.set(d.userId, [...(by.get(d.userId) ?? []), d]);
-        const esc = (s: string | number | null) => {
-          const t = s == null ? '' : String(s);
-          return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
-        };
+        const esc = csvCell;
         const lines = [
           [
             'employee_code',
