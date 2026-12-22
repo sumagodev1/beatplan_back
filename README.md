@@ -3,13 +3,45 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–7 done (tag `phase-07`, 2026-12-17). Phase 8 (planning, targets, exceptions) is done on branch
-`phase-08-planning` (2026-12-21); merge to `main` and tag `phase-08` pending. Next: Phase 9 (field execution and web
-monitoring). See `../PROGRESS.md`, `../docs/GAPS.md`, the document index
+Status: Phases 0–8 done (tag `phase-08`, 2026-12-21). Phase 9 (field execution and web monitoring) is done on branch
+`phase-09-fieldwork` (2026-12-22); merge to `main` and tag `phase-09` pending. Next: Phase 10 (mobile application).
+See `../PROGRESS.md`, `../docs/GAPS.md`, the plain-language field-work guide `../docs/generated/FIELD_EXECUTION_GUIDE.md`,
+the document index
 `../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md`,
 `../docs/generated/FORM_ENGINE.md` and `../docs/generated/ORG_SETUP_ENGINE.md`, and the contracts
-`../docs/generated/PHASE2_CONTRACT.md` … `PHASE8_CONTRACT.md` (plan / target / issue / exception / visit states:
-`../docs/generated/PLAN_AND_VISIT_STATE_MACHINES.md`).
+`../docs/generated/PHASE2_CONTRACT.md` … `PHASE9_CONTRACT.md` (plan / target / issue / exception / visit / attendance /
+leave / task / claim states: `../docs/generated/PLAN_AND_VISIT_STATE_MACHINES.md`).
+
+## What Phase 9 added (in plain words)
+
+New modules (each with its own folder under `src/`): **files**, **notifications**, **attendance**, **leave**,
+**tracking**, **visits** (execution rules on top of the Phase 7 visit), **tasks**, **expenses**, **monitoring**; the
+**approvals**, **sync**, **jobs** and **policy** modules were extended. Details: `../docs/generated/PHASE9_CONTRACT.md`
+(§11 = as built), plain words: `../docs/generated/FIELD_EXECUTION_GUIDE.md`.
+
+* **Files** (`/files/*`): signed, short-lived upload / download links; local disk (`STORAGE_DRIVER=local`, default) or
+  S3 / MinIO (`s3`); content, size and (mock) virus checks; a record may name a file before it is uploaded (offline
+  phones); storage is metered against the plan.
+* **Notifications**: one pipeline from the outbox (in-process dispatcher) to the in-app inbox, push, e-mail, SMS and
+  WhatsApp (mock adapters); 61 templates in en / hi / mr that organizations can override, preferences, quiet hours,
+  dedupe, retries → DEAD, delivery log, Socket.IO gateway at `/ws`. Texts never show codes or ISO dates.
+* **Attendance and corrections**: check-in / check-out through the phone's sync push with clock correction, geofence,
+  fake-GPS, selfie and offline policies; status calculated from master data; automatic check-out and day close;
+  corrections through the approval engine (also filed on someone's behalf); web register, today, day detail, export.
+* **Leave**: types with accrual rules, balances with an append-only ledger, year end carry-forward / lapse, preview,
+  calendar; approved leave writes Leave days and starts absence replanning.
+* **GPS tracking**: versioned consent, batches stored only inside the work window (monthly partitions), live map,
+  timeline, distance, stops, geofence events, offline / GPS-off alerts, location access audit, retention.
+* **Visits**: attendance first, radius, evidence per purpose, outcomes, dynamic forms, follow-ups, joint and unplanned
+  visits (optional approval), event trail; visit workflows accept evidence, state hooks and side effects.
+* **Tasks** (workflow v2 with escalation), **expenses** (policies by role / grade, caps, distance from GPS, two-level
+  approval, payroll export), **approvals** for every core entity with idempotent single / bulk decisions, **team live**.
+* **Migrations**: `20270114100000_phase9_files` … `20270127120000_phase9_notification_hints` (17). Upgrade-safe on
+  databases with earlier data (`npm run test:upgrade`). The DEMO seed adds a field day (attendance, GPS trail, visits,
+  tasks, a claim and a leave request waiting for approval).
+* **New environment variables**: `API_PUBLIC_URL`, `FILES_PUBLIC_BASE_URL`, `STORAGE_DRIVER`, `STORAGE_LOCAL_DIR`,
+  `FILES_SIGNING_SECRET`, `OUTBOX_POLL_MS`; `JOBS_ENABLED` now also switches the outbox dispatcher and the import runner
+  (see "Environment variables").
 
 ## What Phase 8 added (in plain words)
 
@@ -223,13 +255,14 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Tenant auth | `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL_SECONDS` (900 = 15 min), `REFRESH_TOKEN_TTL_DAYS`, `REFRESH_REUSE_GRACE_SECONDS`, `PASSWORD_RESET_MAX_PER_DAY` |
 | OTP / SMS | `OTP_PEPPER`, `OTP_TTL_SECONDS`, `OTP_RESEND_SECONDS`, `OTP_MAX_ATTEMPTS`, `OTP_MAX_PER_WINDOW`, `OTP_DEV_FIXED_CODE` (dev only), `SMS_PROVIDER` (`console` in dev) |
 | Platform (Super Admin) | `PLATFORM_JWT_ACCESS_SECRET` (must differ from the tenant secret), `PLATFORM_REFRESH_TOKEN_TTL_DAYS`, `PLATFORM_RESET_TOKEN_TTL_MINUTES`, `PLATFORM_INVITE_TTL_HOURS` (platform-user invitation link, default 72), `EXPORT_MAX_ROWS` (CSV export cap, default 10 000), `PLATFORM_WEB_URL`, `EMAIL_PROVIDER`, `EMAIL_FROM`, `SEED_SUPERADMIN_PASSWORD` (dev seed only) |
-| Jobs (Phase 3) | `JOBS_ENABLED` (on one instance only until BullMQ), `JOBS_TIMEZONE`, `JOBS_TICK_SECONDS`, `JOBS_ALLOW_FUTURE_AS_OF` (test / demo only, refused in production) |
+| Jobs (Phase 3, widened Phase 9) | `JOBS_ENABLED` switches every background worker of this instance — the job scheduler, the outbox dispatcher (notifications, workflow side effects) and the import runner; unset = on, except `NODE_ENV=test` (off); set it on **one** instance only until BullMQ. `OUTBOX_POLL_MS` (dispatcher poll, default 2000), `JOBS_TIMEZONE`, `JOBS_TICK_SECONDS`, `JOBS_ALLOW_FUTURE_AS_OF` (test / demo only, refused in production) |
+| Files (Phase 9) | `STORAGE_DRIVER` = `local` (default; objects in `STORAGE_LOCAL_DIR`, links served by the API) or `s3` (needs `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`); `FILES_SIGNING_SECRET` (optional, derived from the JWT secret when unset); `FILES_PUBLIC_BASE_URL` (absolute URL used as is, or a path — default `/api/v1` — joined to `API_PUBLIC_URL`); `API_PUBLIC_URL` (the address phones and browsers use to reach the API, e.g. a LAN IP for a real phone or `http://10.0.2.2:3000` for the Android emulator; unset outside production = the request's origin; **required in production with `STORAGE_DRIVER=local`**). Upload / download links handed to clients are always absolute |
 | Custom domains (Phase 3) | `DOMAIN_VERIFIER` = `mock` (dev / test default) or `dns` (TXT lookup; **production must set `dns`**) |
 | Sync | `SYNC_CURSOR_SECRET`, `SYNC_CURSOR_TTL_DAYS`, `SYNC_PULL_PAGE_SIZE`, `SYNC_OFFLINE_THRESHOLD_SECONDS`, `SYNC_PULL_SAFETY_LAG_MS` |
 | HTTP / security | `CORS_ORIGINS`, `RATE_LIMIT_*`, `AUTH_RATE_LIMIT_TTL_SECONDS` + `AUTH_RATE_LIMIT_MAX` (per IP + organization + identifier, default 20) + `AUTH_IP_RATE_LIMIT_MAX` (per-IP ceiling, default 200; new in Phase 4), `REFRESH_RATE_LIMIT_*`, `TRUST_PROXY`, `SWAGGER_ENABLED`, `SWAGGER_ALLOW_IN_PRODUCTION`, `APP_VERSION_CACHE_SECONDS` |
 | Organization look-up (Phase 7) | `ORG_LOOKUP_RATE_LIMIT_TTL_SECONDS` (default 60) + `ORG_LOOKUP_RATE_LIMIT_MAX` (per IP + org code or e-mail domain, default 10) + `ORG_LOOKUP_IP_RATE_LIMIT_MAX` (per-IP ceiling over all look-ups, default 60) — `/auth/discover` has its own buckets, separate from sign-in |
 | Duplicate check (Phase 7) | `PROBE_RATE_LIMIT_TTL_SECONDS` (default 60) + `PROBE_RATE_LIMIT_MAX` (per session + IP, default 30) — limits `POST /admin/customers/duplicates/check` so it cannot be used to list customers |
-| Dev services (not used by code yet) | `REDIS_URL`, `S3_*`, `SMTP_HOST`, `SMTP_PORT` |
+| Dev services | `REDIS_URL`, `SMTP_HOST`, `SMTP_PORT` (not used by code yet); `S3_*` (used with `STORAGE_DRIVER=s3`) |
 
 ## Test, build and contract
 
@@ -237,8 +270,10 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
-npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example)
-npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports, Phase 8 planning at 10k employees (needs PostgreSQL)
+npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day)
+npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports, Phase 8 planning and Phase 9 field work at 10k employees (needs PostgreSQL)
+npm run test:upgrade            # upgrade regression: the phase-08 release + its DEMO data → current migrations → seed twice (default and customized scenarios; needs git + PostgreSQL)
+npm run openapi:breaking        # fails when docs/openapi.json breaks the previous phase tag (removed paths / enum values, new required request fields)
 npm run test:cov                # unit tests with coverage
 npm run gen:engine              # copy packages/form-engine/src/index.ts into src/form-engine/ (also run by `npm run openapi`)
 npm run build                   # compile to dist/
@@ -246,7 +281,18 @@ npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 8 (2026-12-21, `2c5ce05`): lint and typecheck clean; **568 unit**, **648 integration**
+Status at the end of Phase 9 (2026-12-22, `f013158`; full report `../docs/generated/PHASE9_TEST_REPORT.md`): lint and
+typecheck clean; **817 unit** (69 files), **761 integration** (98 files, run twice), **16 e2e** (incl.
+`test/e2e/field-day.e2e-spec.ts`: attendance → GPS → visit with photo → task → claim → leave → manager approvals →
+team live → check-out) and **perf 12/12** (`test/perf/phase9-field.perf-spec.ts` at 10,000 employees: GPS ingest of
+200,000 samples 25.7 s, live map 113 ms, team live 285 ms, register page 24 ms, offline alerts 4.6 s, day summaries
+1.4 s, automatic check-out 5.2 s, day close 18.3 s, accrual 3.2 s); `test:upgrade` OK in both scenarios;
+`openapi:breaking` vs `phase-08`: 0 findings. Every Phase 9 service folder has ≥ 80 % line coverage (unit + integration).
+`docs/openapi.json` has 432 paths. Phase 9 suites: `test/integration/phase9-*.int-spec.ts` (files, notifications,
+attendance, leave, tracking, visits, visit workflow, tasks, expenses, approvals, approval idempotency, monitoring,
+producers, demo, security audit, attack).
+
+End of Phase 8 (2026-12-21, `2c5ce05`): lint and typecheck clean; **568 unit**, **648 integration**
 (82 files), **14 e2e** (incl. `test/e2e/p2-business-example.e2e-spec.ts`, the BUILD_GUIDE P.2 example: monthly target →
 weekly plans → daily visits → misses → absence → reassign → carry forward → week closure → next week) and **perf 5/5**
 (`test/perf/phase8-planning.perf-spec.ts`, 10,000 employees × 20 visits: week closure 45.6 s, KPI step 15.2 s, daily
@@ -272,8 +318,10 @@ attack regressions, security audit 2, RLS of every Phase 7 table, route auth mat
 | `lint`, `typecheck` | ESLint (type-aware) + Prettier rules, `tsc --noEmit` |
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
-| `test:e2e` | HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example) |
-| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`), Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) and Phase 8 planning (`phase8-planning.perf-spec.ts`: daily generation and publish, week closure, KPI, reads at scale; `PERF_N` sets the employee count, default 10,000) |
+| `test:e2e` | HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day) |
+| `test:upgrade` | upgrade regression (`scripts/upgrade-check.mjs`): builds the `phase-08` release with its own DEMO data in a temporary database (`<test db>_upgrade`), applies the current migrations and seeds twice; checks one published workflow version each, customized workflows kept, row counts stable. Never touches the test or dev database |
+| `openapi:breaking` | `scripts/openapi-breaking.mjs`: compares `docs/openapi.json` with the previous phase tag (`phase-08`); deliberate breaks need `docs/openapi-breaking-allow.json` + a DECISIONS row. Move the base tag at each phase merge |
+| `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`), Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) Phase 8 planning (`phase8-planning.perf-spec.ts`: daily generation and publish, week closure, KPI, reads at scale) and Phase 9 field work (`phase9-field.perf-spec.ts`: GPS ingest, live map, team live, register, offline alerts, summaries, automatic check-out, day close, accrual; ceilings overridable with `PERF_<NAME>_CEILING_MS`); `PERF_N` sets the employee count, default 10,000 |
 | `gen:engine` | copies the shared form engine (`packages/form-engine/src/index.ts`) into `src/form-engine/index.ts`; a unit test fails when the copy is stale |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
 | `openapi` | runs `gen:engine`, then writes `docs/openapi.json`, `docs/authz-seed.json` and `docs/ROLE_PERMISSION_CHANNEL_MATRIX.md` (no database needed) |
@@ -317,6 +365,17 @@ src/
                  Geocoder adapter (mock)
   customers/     customers, contacts, assignments, history, duplicates, verification, reassign, export, 360, notes
   beats/         beats, ordered customers, dated assignments + windows, impact, history, mobile beats
+  planning/      Phase 8: periods, plans (month / week / day), builder, change requests, targets + KPI, exceptions,
+                 carry-forward, absence replanning, issues, week closure, planning.maintenance job
+  files/         Phase 9: presign / blob / complete / download, purposes, storage adapters (local, S3), mock scanner
+  notifications/ Phase 9: catalogue, templates, preferences, quiet hours, outbox dispatcher, channel adapters, /ws gateway
+  attendance/    Phase 9: check-in / out (sync handler), status from masters, corrections, register, exports, jobs
+  leave/         Phase 9: leave requests, balances + ledger, accrual, year end, absence triggers, preview, calendar
+  tracking/      Phase 9: consent, GPS batches (partitioned), live map, timeline, distance, geofence events, alerts
+  visits/        Phase 9: execution rules (attendance first, radius, evidence, outcomes, forms, follow-ups), web reads
+  tasks/         Phase 9: tasks, workflow v2 (incl. escalation), comments, reassign, overdue job, phone sync
+  expenses/      Phase 9: claims, items, policies by role / grade, distance, exports, phone sync
+  monitoring/    Phase 9: team live view (web + mobile)
   policy/        policy engine Organization → Role → Employee, policy fields as data, effective policy
   platform/      Super Admin boundary: platform auth (separate tables / audience / secret), app-version catalogue,
                  maintenance windows, platform users + roles, system settings, CSV exports, platform audit, PlatformGuard
@@ -416,6 +475,16 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   `/admin/replanning-events` (+ `/:id`, `transitions`), `/admin/issues` (+ `comments`, `escalate`, `transitions`),
   `/admin/planning/week-closures`, `/admin/planning/weeks/close|summary`; phone `/mobile/plans` (+ `week-summary`,
   `change-requests`, `transitions`), `/mobile/targets/me`, `/mobile/exceptions`, `/mobile/issues`
+* Phase 9 (field execution): files `/files/purposes`, `/files/presign-upload`, `/files/blob/:token`, `/files/:id`
+  (+ `complete`, `presign-download`); me `/me/notifications` (+ `count`, `read`), `/me/notification-preferences`,
+  `/me/preferences`, `/me/push-tokens`, `/me/attendance` (+ `days/:id`); admin `/admin/attendance/{register,today,
+  days/:id,corrections,exports}`, `/admin/leave/{requests,balances,ledger,calendar,preview}`,
+  `/admin/tracking/{live,timeline,distance,geofence-events,alerts,compliance,access-audit}`, `/admin/team/live`,
+  `/admin/visits` (+ `states`, `summary`, `/:id`), `/admin/tasks` (+ `states`, `/:id`, `comments`, `reassign`,
+  `transitions`), `/admin/expense-claims`, `/admin/expense-policies` (+ `activate`, `deactivate`),
+  `/admin/expense-exports`, `/admin/notifications/{events,templates,channels,deliveries,test}`,
+  `POST /admin/carry-forwards/:id/reassign`; phone `/mobile/attendance/*`, `/mobile/leave*`, `/mobile/tracking/*`,
+  `/mobile/expense-claims*`, `/mobile/expenses/{policy,distance}`, `/mobile/team/live`; WebSocket `/ws`
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /
