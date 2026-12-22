@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { money } from '../notifications/notification-format.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -850,7 +851,7 @@ export class ExpensesService implements OnModuleInit {
       payload: {
         templateKey: template,
         recipients: [c.userId],
-        data: { number: c.number, status: c.status, comment: comment ?? '' },
+        data: { number: c.number, status: c.status, comment: comment ?? '', workflowKey: 'expense_claim' },
         link: { route: 'expenses', params: { id: c.id } },
       },
     });
@@ -870,7 +871,7 @@ export class ExpensesService implements OnModuleInit {
       payload: {
         templateKey: 'expense.submitted',
         recipients: rows.map((r) => r.id),
-        data: { userName: user?.name ?? '', number: c.number, amount: `${c.currency} ${Number(c.totalAmount)}` },
+        data: { userName: user?.name ?? '', number: c.number, amount: money(c.currency, Number(c.totalAmount)) },
         link: { route: 'expenses', params: { id: c.id } },
       },
     });

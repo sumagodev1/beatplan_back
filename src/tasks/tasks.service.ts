@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { SYSTEM_ACTOR } from '../notifications/catalogue.js';
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -386,7 +387,8 @@ export class TasksService implements OnModuleInit {
       (x) => ({
         title: x.title,
         dueAt: x.dueAt.toISOString(),
-        actorName: '',
+        // simulator re-test: who assigned it (the transition's actor, else "a workflow rule")
+        ...(p.actorUserId ? { actorUserId: p.actorUserId } : { actorName: SYSTEM_ACTOR }),
       }),
     );
   }

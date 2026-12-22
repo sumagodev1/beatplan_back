@@ -67,6 +67,38 @@ export const SyncPushRequest = z
   })
   .meta({ id: 'SyncPushRequest', description: 'operations: SyncOperation[] (max 100)' });
 
+/**
+ * Simulator re-test: the documented `error.details.reason` values the phone maps to its own text. Policy refusals
+ * have code FORBIDDEN; the permanent ones (sync-outcome PERMANENT_REFUSAL_REASONS, e.g. ATTENDANCE_REQUIRED: a visit
+ * check-in before the attendance day is open, DAY_CHECKED_OUT: after the day's check-out) come back REJECTED with
+ * `permanent: true`; liftable blocks stay BLOCKED_BY_POLICY.
+ */
+export const SYNC_ERROR_REASONS = [
+  'ATTENDANCE_REQUIRED',
+  'DAY_CHECKED_OUT',
+  'NOT_OWN_VISIT',
+  'NOT_ASSIGNEE',
+  'NOT_DRAFT',
+  'MOCK_LOCATION',
+  'OUT_OF_RADIUS',
+  'OUTSIDE_GEOFENCE',
+  'OFFLINE_NOT_ALLOWED',
+  'UNPLANNED_NOT_ALLOWED',
+  'LOCATION_DISCLOSURE',
+  'OPEN_DAY_EXISTS',
+  'DAY_CLOSED',
+  'DATE_MISMATCH',
+  'APPROVAL_PENDING',
+  'CORRECTION_PENDING',
+  'ALREADY_DECIDED',
+  'SELF_APPROVAL_FORBIDDEN',
+  'NOT_JOINABLE',
+  'GUARD_FAILED',
+  'DUPLICATE',
+  'VERSION_CONFLICT',
+] as const;
+export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
+
 export const SyncPushResult = z
   .object({
     operationId: z.string(),
@@ -81,7 +113,13 @@ export const SyncPushResult = z
         details: z
           .looseObject({
             permission: z.string().optional(),
-            reason: z.string().optional(),
+            /** Known reasons: SyncErrorReason (open list: a newer server may send others — show `message`) */
+            reason: z.union([SyncErrorReason, z.string()]).optional(),
+            /**
+             * Simulator re-test: true = sending this operation again can never succeed (status REJECTED; the phone
+             * stops retrying and shows the reason). Absent = BLOCKED_BY_POLICY blocks that can be lifted.
+             */
+            permanent: z.boolean().optional(),
             /**
              * Phase 7: DUPLICATE_SUSPECTED candidates ({ id, name, code, distanceM, score, matchedOn[], outOfScope }).
              * Review fix H1 (§11.8): out-of-scope candidates have id / name / code / distanceM / score null.

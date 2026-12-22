@@ -88,7 +88,10 @@ describeDb('E2E: a field day (Phase 9)', () => {
       baseVersion: await vv(),
       payload: at,
     });
-    expect(early).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { reason: 'ATTENDANCE_REQUIRED' } } });
+    expect(early).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'FORBIDDEN', details: { reason: 'ATTENDANCE_REQUIRED', permanent: true } },
+    });
     const att = await one({
       entity: 'attendance',
       op: 'CREATE',

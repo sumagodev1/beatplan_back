@@ -139,11 +139,16 @@ export class NotificationsGateway implements OnGatewayInit, OnGatewayConnection,
         const notes = notificationIds.length
           ? await tx.notification.findMany({
               where: { id: { in: notificationIds }, userId: { in: online } },
-              select: { id: true, userId: true, eventCode: true, title: true },
+              select: { id: true, userId: true, eventCode: true, title: true, titleLabels: true },
             })
           : [];
         for (const n of notes)
-          this.emitTo(tenantId, n.userId, 'notification.new', { id: n.id, eventCode: n.eventCode, title: n.title });
+          this.emitTo(tenantId, n.userId, 'notification.new', {
+            id: n.id,
+            eventCode: n.eventCode,
+            title: n.title,
+            titleLabels: n.titleLabels,
+          });
         const counts = await tx.notification.groupBy({
           by: ['userId'],
           where: { userId: { in: online }, readAt: null },

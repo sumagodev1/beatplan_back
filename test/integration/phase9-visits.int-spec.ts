@@ -119,8 +119,11 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
   it('check-in rules: attendance first, radius BLOCK / FLAG, mock + accuracy flags, server-corrected time', async () => {
     const v0 = A.visitIds[0]!;
     const noAtt = await act(v0, 'check_in', { ...AT });
-    expect(noAtt.status).toBe('BLOCKED_BY_POLICY');
-    expect(noAtt.error!.details).toMatchObject({ reason: 'ATTENDANCE_REQUIRED' });
+    expect(noAtt.status).toBe('REJECTED');
+    expect(noAtt.error).toMatchObject({
+      code: 'FORBIDDEN',
+      details: { reason: 'ATTENDANCE_REQUIRED', permanent: true },
+    });
     // attendance (phone sync)
     const [att] = await push([
       syncOp({
@@ -138,8 +141,8 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     });
     await policy(A.tenantId, { outOfRadiusAction: 'BLOCK' });
     const out = await act(v0, 'check_in', { ...FAR });
-    expect(out.status).toBe('BLOCKED_BY_POLICY');
-    expect(out.error!.details).toMatchObject({ reason: 'OUT_OF_RADIUS', radiusM: 200 });
+    expect(out.status).toBe('REJECTED');
+    expect(out.error!.details).toMatchObject({ reason: 'OUT_OF_RADIUS', radiusM: 200, permanent: true });
     expect(Number(out.error!.details!.distanceM)).toBeGreaterThan(20_000);
     await policy(A.tenantId, { outOfRadiusAction: 'FLAG' });
     // checked in 12 minutes ago while offline (no deviceTime): the client time is kept, flagged OFFLINE
@@ -156,6 +159,36 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     );
     expect(Date.now() - Date.parse(ok.serverRecord!.checkInAt as string)).toBeGreaterThan(11 * 60_000);
     expect(ok.serverRecord!.participants).toEqual([expect.objectContaining({ userId: A.userId, role: 'PRIMARY' })]);
+  });
+
+  it('§11.13: check-in after the attendance day was checked out → REJECTED DAY_CHECKED_OUT (permanent), not recorded', async () => {
+    await policy(B.tenantId, { requireAttendance: true });
+    const [att] = await push(
+      [
+        syncOp({
+          entity: 'attendance',
+          entityId: randomUUID(),
+          op: 'CREATE',
+          payload: { date: B.today, checkInLat: AT.lat, checkInLng: AT.lng },
+        }),
+      ],
+      fieldB,
+    );
+    expect(att!.status).toBe('ACCEPTED');
+    await h.owner.attendanceDay.update({
+      where: { id: att!.serverRecord!.id as string },
+      data: { checkInAt: new Date(Date.now() - 3 * 3_600_000), checkOutAt: new Date(Date.now() - 3_600_000) },
+    });
+    const v = B.visitIds[0]!;
+    const r = await act(v, 'check_in', { ...AT }, fieldB);
+    expect(r).toMatchObject({
+      status: 'REJECTED',
+      error: {
+        code: 'FORBIDDEN',
+        details: { reason: 'DAY_CHECKED_OUT', permanent: true, dayId: att!.serverRecord!.id },
+      },
+    });
+    expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v } })).status).toBe('PLANNED');
   });
 
   it('completion: evidence, minimum duration, outcomes + productive, form, follow-up, duplicate completion', async () => {
@@ -309,7 +342,10 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
         payload: { customerId: A.customerIds[2], plannedDate: A.today, status: 'UNPLANNED' },
       }),
     ]);
-    expect(off[0]!.status).toBe('BLOCKED_BY_POLICY');
+    expect(off[0]).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'UNPLANNED_NOT_ALLOWED', permanent: true } },
+    });
     await policy(A.tenantId, { allowUnplanned: true, unplannedNeedsApproval: true });
     const id = randomUUID();
     const [made] = await push([

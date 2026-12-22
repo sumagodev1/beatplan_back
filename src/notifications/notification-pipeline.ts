@@ -21,6 +21,7 @@ import {
   scalar,
 } from './catalogue.js';
 import { ChannelRegistry } from './channels.js';
+import { type FormatContext, formatVars, type LabelLookup, type Labels, labelCodes } from './notification-format.js';
 
 export type EventMeta = {
   code: string;
@@ -159,6 +160,15 @@ export class NotificationPipeline {
     }
     const settings = await this.orgSetup.settingsOf(tx, tenantId);
     const data = await this.enrich(tx, req.data ?? {});
+    // simulator re-test: codes → organization labels once; per language below → words + organization formats
+    const labelled = labelCodes(data, await this.labelLookup(tx, data));
+    const languages = [...new Set(['en', ...(settings.languages ?? [])])];
+    const fmt = (locale: string): FormatContext => ({
+      locale,
+      dateFormat: settings.dateFormat,
+      timeFormat: settings.timeFormat,
+      timezone: settings.timezone,
+    });
     const templates = await this.templates(tx, entry.key);
     const switches = await channelSwitches(tx);
     const termsByLocale = new Map<string, Record<string, string>>();
@@ -177,14 +187,25 @@ export class NotificationPipeline {
         continue;
       }
       const locale = r.language ?? settings.defaultLanguage ?? 'en';
-      let terms = termsByLocale.get(locale);
-      if (!terms) termsByLocale.set(locale, (terms = await this.terms(tx, locale)));
-      // review L6: the recipient's language for the fallback text and for label values ({ en, hi, mr } objects)
+      // review L6 + simulator re-test: the in-app text in every organization language (the phone shows the one of
+      // its current language without a refetch); title / body = the recipient's language
+      const texts: Record<string, { subject: string; body: string; vars: Record<string, unknown> }> = {};
+      for (const l of new Set([...languages, locale])) {
+        let t = termsByLocale.get(l);
+        if (!t) termsByLocale.set(l, (t = await this.terms(tx, l)));
+        const tpl = this.pick(templates, 'IN_APP', l) ?? {
+          subject: (entry.title as Record<string, string>)[l] ?? entry.title.en,
+          body: (entry.body as Record<string, string>)[l] ?? entry.body.en,
+        };
+        const v = { ...formatVars(labelled, fmt(l)), userName: data.userName ?? r.name, recipientName: r.name };
+        texts[l] = { subject: renderText(tpl.subject, v, t), body: renderText(tpl.body, v, t), vars: v };
+      }
+      const terms = termsByLocale.get(locale)!;
       const inApp = this.pick(templates, 'IN_APP', locale) ?? {
         subject: (entry.title as Record<string, string>)[locale] ?? entry.title.en,
         body: (entry.body as Record<string, string>)[locale] ?? entry.body.en,
       };
-      const vars = { ...localizeVars(data, locale), userName: data.userName ?? r.name, recipientName: r.name };
+      const vars = texts[locale]!.vars;
       const id = crypto.randomUUID();
       notifRows.push({
         id,
@@ -192,8 +213,10 @@ export class NotificationPipeline {
         userId: r.id,
         templateKey: entry.key,
         eventCode,
-        title: renderText(inApp.subject, vars, terms),
-        body: renderText(inApp.body, vars, terms),
+        title: texts[locale]!.subject,
+        body: texts[locale]!.body,
+        titleLabels: Object.fromEntries(Object.entries(texts).map(([l, t]) => [l, t.subject])),
+        bodyLabels: Object.fromEntries(Object.entries(texts).map(([l, t]) => [l, t.body])),
         link: link ?? Prisma.DbNull,
         urgent,
         mandatory,
@@ -444,6 +467,44 @@ export class NotificationPipeline {
          WHERE u.status = 'ACTIVE' AND ${ORG_ADMIN_MARKER} = ANY(ro.permission_keys)`;
     return tx.$queryRaw<Recipient[]>`
       SELECT id::text, full_name AS name, email, mobile, language FROM users WHERE status = 'ACTIVE'`;
+  }
+
+  /**
+   * Labels the codes of `data` may need (simulator re-test): the published workflow of `workflowKey ?? entityKey`
+   * (state + action labels), the terminology (organization override over the Sumago default) and the master values
+   * named by `{ master, code }` references.
+   */
+  private async labelLookup(tx: Tx, data: Record<string, unknown>): Promise<LabelLookup> {
+    const wf = [data.workflowKey, data.entityKey].find((x): x is string => typeof x === 'string' && !!x);
+    const def = wf
+      ? await tx.workflowDefinition.findFirst({ where: { key: wf, isPublished: true }, orderBy: { version: 'desc' } })
+      : null;
+    const d = (def?.definition ?? {}) as {
+      states?: { code: string; labels?: Labels }[];
+      transitions?: { action: string; labels?: Labels }[];
+    };
+    const termRows = await tx.$queryRaw<{ key: string; labels: Labels }[]>`
+      SELECT c.key, COALESCE(c.labels, '{}'::jsonb) || COALESCE(t.labels, '{}'::jsonb) AS labels FROM terminology_terms c
+        LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL`;
+    const terms = new Map(termRows.map((r) => [r.key, r.labels]));
+    const refs = Object.values(data).filter(
+      (v): v is { master: string; code: string } =>
+        !!v && typeof v === 'object' && typeof (v as { master?: unknown }).master === 'string',
+    );
+    const masters = new Map<string, Labels>();
+    for (const ref of refs) {
+      const [row] = await tx.$queryRaw<{ labels: Labels }[]>`
+        SELECT v.labels FROM master_values v JOIN master_lists l ON l.id = v.list_id
+         WHERE l.key = ${ref.master} AND v.code = ${ref.code} AND l.deleted_at IS NULL AND v.deleted_at IS NULL LIMIT 1`;
+      if (row) masters.set(`${ref.master}|${ref.code}`, row.labels);
+    }
+    const ok = (l: Labels | undefined) => (l && typeof l.en === 'string' && l.en ? l : undefined);
+    return {
+      state: (k, code) => (k === wf ? ok(d.states?.find((s) => s.code === code)?.labels) : undefined),
+      action: (k, code) => (k === wf ? ok(d.transitions?.find((t) => t.action === code)?.labels) : undefined),
+      term: (key) => ok(terms.get(key)),
+      master: (list, code) => ok(masters.get(`${list}|${code}`)),
+    };
   }
 
   /** Producers send ids; the texts want names. */

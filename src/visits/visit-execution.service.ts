@@ -344,8 +344,25 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         select: { id: true },
       });
       if (!covered) {
-        if (pol.requireAttendance)
+        if (pol.requireAttendance) {
+          // simulator re-test: "the day is already closed" is its own reason (the phone says so instead of "check in")
+          const closed = await tx.attendanceDay.findFirst({
+            where: {
+              userId: before.userId,
+              deletedAt: null,
+              checkInAt: { lte: rt.at, gte: new Date(rt.at.getTime() - 86_400_000) },
+              checkOutAt: { lt: rt.at },
+            },
+            select: { id: true, checkOutAt: true },
+          });
+          if (closed)
+            throw blocked('Your attendance day is already checked out', {
+              reason: 'DAY_CHECKED_OUT',
+              dayId: closed.id,
+              recordedAt: rt.at.toISOString(),
+            });
           throw blocked('Check in to attendance before starting a visit', { reason: 'ATTENDANCE_REQUIRED' });
+        }
         flags.add('NO_ATTENDANCE');
       }
       const cust = await tx.customer.findUnique({ where: { id: before.customerId }, select: { lat: true, lng: true } });

@@ -687,7 +687,7 @@ export class SyncPushService {
     const settings = await store.getSettings();
     const offlineMs = now.getTime() - Date.parse(op.clientTime);
     if (!settings.policies.allowOfflineAttendance && offlineMs > this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000) {
-      throw blocked('Offline attendance is not allowed by your organization policy');
+      throw blocked('Offline attendance is not allowed by your organization policy', { reason: 'OFFLINE_NOT_ALLOWED' });
     }
     if (op.op === 'CREATE') {
       const p = this.payload(AttendanceCreatePayload, op.payload);

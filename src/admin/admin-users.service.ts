@@ -448,7 +448,8 @@ export class AdminUsersService {
           payload: {
             templateKey: 'user.role_changed',
             recipients: [user.id],
-            data: { roles: after.roleKeys.join(', ') },
+            // simulator re-test: the roles' names, not their keys
+            data: { roles: roles.map((r) => r.name).join(', ') || '—' },
           },
         });
       return { ...after, revokedSessions };

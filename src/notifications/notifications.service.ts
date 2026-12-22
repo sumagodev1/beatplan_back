@@ -91,6 +91,8 @@ export class NotificationsService {
         templateKey: n.templateKey,
         title: n.title,
         body: n.body,
+        titleLabels: (n.titleLabels as NotificationItem['titleLabels']) ?? {},
+        bodyLabels: (n.bodyLabels as NotificationItem['bodyLabels']) ?? {},
         link: (n.link as NotificationItem['link']) ?? null,
         urgent: n.urgent,
         mandatory: n.mandatory,

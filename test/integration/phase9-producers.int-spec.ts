@@ -20,6 +20,9 @@ const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
  * assignment, customers reassigned), ROLE_CHANGE, SUBSCRIPTION_EXPIRING (renewal reminders through the pipeline to the
  * Org Admins; the billing e-mail stays). Each reaches the inbox of the right person via the outbox dispatcher.
  */
+/** YYYY-MM-DD → DD/MM/YYYY (the default organization date format). */
+const dmy = (d: string) => d.split('-').reverse().join('/');
+
 describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
@@ -90,7 +93,7 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
     await drain();
     const n = await notes(A.userId, 'plan.published');
     expect(n).toHaveLength(1);
-    expect(n[0]!.body).toContain(A.today);
+    expect(n[0]!.body).toContain(dmy(A.today)); // organization date format (simulator re-test)
     expect(n[0]!.link).toMatchObject({ route: 'plans' });
     expect(await notes(mgrId, 'plan.published')).toHaveLength(0);
   });
@@ -122,7 +125,7 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
     expect(toField[0]!.body).toContain('Producer Beat');
     const toMgr = await notes(mgrId, 'assignment.new');
     expect(toMgr).toHaveLength(1);
-    expect(toMgr[0]!.body).toContain('(2)');
+    expect(toMgr[0]!.body).toMatch(/: \S.* \+1$/); // "<first name> +1" (two customers)
   });
 
   it('ROLE_CHANGE: the person whose roles changed is told; the admin who changed them is not', async () => {
@@ -158,7 +161,7 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
     const n = await notes(adminId, 'subscription.expiring');
     expect(n).toHaveLength(1);
     expect(n[0]!.body).toContain('30');
-    expect(n[0]!.body).toContain(end);
+    expect(n[0]!.body).toContain(dmy(end));
     // not to field users
     expect(await notes(A.userId, 'subscription.expiring')).toHaveLength(0);
     const d = await h.owner.notificationDelivery.findMany({ where: { notificationId: n[0]!.id } });

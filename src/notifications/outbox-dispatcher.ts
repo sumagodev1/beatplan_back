@@ -3,7 +3,8 @@ import { APP_CONFIG } from '../config/config.module.js';
 import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { resolveTemplateKey, scalar } from './catalogue.js';
+import { resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
+import { deviceLabel } from './notification-format.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
 
@@ -218,7 +219,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         const data = {
           requestId,
           entityKey: req.entityKey,
-          entityLabel: await this.entityLabel(tx, req.entityKey, req.title),
+          entityLabel: await this.entityLabel(tx, req.entityKey),
           requesterUserId: req.requesterUserId,
           status: scalar(p.status ?? req.status),
         };
@@ -279,13 +280,24 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         ];
       }
       case 'security.new_device_login':
-        return [{ templateKey: 'security.new_device_login', recipients: [row.aggregateId], data: p }];
+        // simulator re-test: one device phrase ("Pixel 8 (Android)" / "iOS"), never "ios device ios"
+        return [
+          {
+            templateKey: 'security.new_device_login',
+            recipients: [row.aggregateId],
+            data: { ...p, device: deviceLabel(p.platform, p.model) },
+          },
+        ];
       case 'security.suspicious_login':
       case 'security.password_reset':
       case 'security.refresh_token_reuse': {
         const user = row.eventType === 'security.refresh_token_reuse' ? scalar(p.userId ?? '') : row.aggregateId;
         return [
-          { templateKey: 'security.alert', recipients: [user], data: { reason: humanize(row.eventType.slice(9)) } },
+          {
+            templateKey: 'security.alert',
+            recipients: [user],
+            data: { reason: SECURITY_ALERT_REASONS[row.eventType] ?? { en: humanize(row.eventType.slice(9)) } },
+          },
         ];
       }
       case 'tenant.status_changed':
@@ -296,15 +308,27 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     }
   }
 
-  /** Review L6: the entity's term in every language (the pipeline picks the recipient's), else the title. */
-  private async entityLabel(tx: Tx, entityKey: string, title: string): Promise<Record<string, string>> {
+  /**
+   * Review L6 + simulator re-test: the entity's name in every language (the pipeline picks the recipient's) — its
+   * term, else its workflow's name, else the key in words. Never the request title (a person's name + codes).
+   */
+  private async entityLabel(tx: Tx, entityKey: string): Promise<Record<string, string>> {
     const [t] = await tx.$queryRaw<{ labels: Record<string, string> | null }[]>`
       SELECT COALESCE(c.labels, '{}'::jsonb) || COALESCE(t.labels, '{}'::jsonb) AS labels FROM terminology_terms c
         LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL
        WHERE c.key = ${entityKey}`;
+    const wf = t?.labels
+      ? null
+      : await tx.workflowDefinition.findFirst({
+          where: { key: entityKey, isPublished: true },
+          orderBy: { version: 'desc' },
+          select: { labels: true },
+        });
     const labels = Object.fromEntries(
-      Object.entries(t?.labels ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]),
+      Object.entries((t?.labels ?? wf?.labels ?? {}) as Record<string, unknown>).filter(
+        (e): e is [string, string] => typeof e[1] === 'string' && !!e[1],
+      ),
     );
-    return { ...labels, en: labels.en ?? (title || humanize(entityKey)) };
+    return { ...labels, en: labels.en ?? humanize(entityKey) };
   }
 }

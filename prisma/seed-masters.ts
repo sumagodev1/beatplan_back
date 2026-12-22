@@ -389,7 +389,9 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
     labels: L('Expense type', 'खर्च का प्रकार', 'खर्चाचा प्रकार'),
     values: [
       // Phase 9 (§8): distanceBased → GPS distance suggestion; receiptRequired → NO_RECEIPT without a receipt
-      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए'), { metadata: { distanceBased: true, receiptRequired: false } }),
+      v('TA_DA', 1, L('TA / DA', 'टीए / डीए', 'टीए / डीए'), {
+        metadata: { distanceBased: true, receiptRequired: false },
+      }),
       v('FUEL', 2, L('Fuel', 'ईंधन', 'इंधन'), { metadata: { distanceBased: true, receiptRequired: false } }),
       v('LODGING', 3, L('Lodging', 'ठहरना', 'निवास'), { metadata: { distanceBased: false, receiptRequired: true } }),
       v('CLIENT_MEALS', 4, L('Client meals', 'ग्राहक भोजन', 'ग्राहक भोजन'), {
@@ -406,7 +408,15 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('PAYROLL', 1, L('Payroll', 'पेरोल', 'पगार'), {
         metadata: {
           level: 'CLAIM',
-          columns: ['employeeCode', 'employeeName', 'claimNumber', 'periodFrom', 'periodTo', 'approvedAmount', 'currency'],
+          columns: [
+            'employeeCode',
+            'employeeName',
+            'claimNumber',
+            'periodFrom',
+            'periodTo',
+            'approvedAmount',
+            'currency',
+          ],
         },
       }),
       v('ACCOUNTING', 2, L('Accounting', 'लेखांकन', 'लेखा'), {
@@ -598,6 +608,20 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'plan_change_approved', group: 'planning', labels: L('Approved', 'स्वीकृत', 'मंजूर') },
   { key: 'plan_change_rejected', group: 'planning', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
   { key: 'plan_change_cancelled', group: 'planning', labels: L('Cancelled', 'रद्द', 'रद्द') },
+  // simulator re-test: decision / status words in notifications when the record has no workflow of its own
+  // (approval requests, organization status); `status_<code>` (PHASE9_CONTRACT §11.14)
+  { key: 'status_pending', group: 'status', labels: L('Pending', 'लंबित', 'प्रलंबित') },
+  { key: 'status_approved', group: 'status', labels: L('Approved', 'स्वीकृत', 'मंजूर') },
+  { key: 'status_rejected', group: 'status', labels: L('Rejected', 'अस्वीकृत', 'नाकारले') },
+  {
+    key: 'status_returned',
+    group: 'status',
+    labels: L('Returned for changes', 'बदलाव के लिए लौटाया', 'बदलासाठी परत पाठवले'),
+  },
+  { key: 'status_cancelled', group: 'status', labels: L('Cancelled', 'रद्द', 'रद्द') },
+  { key: 'status_paid', group: 'status', labels: L('Paid', 'भुगतान हुआ', 'पैसे दिले') },
+  { key: 'status_active', group: 'status', labels: L('Active', 'सक्रिय', 'सक्रिय') },
+  { key: 'status_suspended', group: 'status', labels: L('Suspended', 'निलंबित', 'निलंबित') },
 ];
 
 /**

@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { assignmentName } from '../notifications/notification-format.js';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -965,7 +966,7 @@ export class CustomersService implements OnModuleInit {
                   jsonb_build_object('templateKey', 'assignment.new',
                                      'recipients', jsonb_build_array(${body.assignedUserId}::text),
                                      'data', jsonb_build_object('kind', 'CUSTOMER', 'count', ${changing.length}::int,
-                                                                'name', ${changing.length === 1 ? (changing[0]!.name ?? '') : ''}::text)))`;
+                                                                'name', ${assignmentName(changing.map((x) => x.name ?? ''))}::text)))`;
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,

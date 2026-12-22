@@ -188,9 +188,15 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
       attendance: { outsideGeofenceAction: 'BLOCK', selfieMissingAction: 'BLOCK' },
     });
     const [mock] = await push(fieldB, [checkIn(B.today, { isMock: true })]);
-    expect(mock!).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { reason: 'MOCK_LOCATION' } } });
+    expect(mock!).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'MOCK_LOCATION', permanent: true } },
+    });
     const [geo] = await push(fieldB, [checkIn(B.today, far)]);
-    expect(geo!).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { reason: 'OUTSIDE_GEOFENCE' } } });
+    expect(geo!).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'OUTSIDE_GEOFENCE', permanent: true } },
+    });
     expect(geo!.error!.details!.distanceM).toBeGreaterThan(300);
     const [selfie] = await push(fieldB, [checkIn(B.today)]);
     expect(selfie!).toMatchObject({
@@ -235,7 +241,10 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
         clientTime: new Date(Date.now() - 3_600_000).toISOString(),
       }),
     ]);
-    expect(off!).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { reason: 'OFFLINE_NOT_ALLOWED' } } });
+    expect(off!).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'OFFLINE_NOT_ALLOWED', permanent: true } },
+    });
   });
 
   it('corrections: validation, engine routing → manager approves → day corrected; pending conflict; offline entity + cancel', async () => {

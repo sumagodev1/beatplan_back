@@ -133,7 +133,11 @@ describeDb('Phase 4 — policy engine: Organization → Role → Employee (§6)'
       .set(s.headers)
       .send({ operations: [late] })
       .expect(200);
-    expect(r.body.data.results[0]).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { code: 'FORBIDDEN' } });
+    // §11.13 (simulator re-test): a permanent refusal — REJECTED + details.permanent, the phone stops retrying
+    expect(r.body.data.results[0]).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'FORBIDDEN', details: { reason: 'OFFLINE_NOT_ALLOWED', permanent: true } },
+    });
   });
 
   it('authorization and isolation: manager (no org.profile.view) → 403; other tenant ids → 404; out-of-scope user → 404', async () => {

@@ -3661,6 +3661,9 @@ model Notification {
   eventCode     String    @map("event_code")
   title         String
   body          String
+  /// Simulator re-test: { en, hi, mr } title / body in every organization language (title / body = the recipient's)
+  titleLabels   Json      @default("{}") @map("title_labels")
+  bodyLabels    Json      @default("{}") @map("body_labels")
   link          Json?
   urgent        Boolean   @default(false)
   mandatory     Boolean   @default(false)

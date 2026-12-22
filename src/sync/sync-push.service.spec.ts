@@ -287,7 +287,7 @@ describe('SyncPushService', () => {
     expect(r).toMatchObject({ status: 'REJECTED', error: { code: 'DUPLICATE' } });
   });
 
-  it('blocks offline attendance when the tenant policy forbids it (BLOCKED_BY_POLICY)', async () => {
+  it('refuses offline attendance when the tenant policy forbids it (REJECTED, permanent — §11.13)', async () => {
     const { push, state } = setup();
     state.settings = { ...state.settings, policies: { allowOfflineAttendance: false, visitRadiusMeters: 200 } };
     const offline = op({
@@ -297,7 +297,10 @@ describe('SyncPushService', () => {
       payload: { date: '2026-12-14' },
     });
     const [r] = await push([offline]);
-    expect(r!.status).toBe('BLOCKED_BY_POLICY');
+    expect(r).toMatchObject({
+      status: 'REJECTED',
+      error: { details: { reason: 'OFFLINE_NOT_ALLOWED', permanent: true } },
+    });
     const online = op({
       entity: 'attendance',
       op: 'CREATE',

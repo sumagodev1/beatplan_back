@@ -378,8 +378,8 @@ export class ReplanningService implements OnModuleInit {
         });
         await this.exceptions.notify(tx, c.tenantId, 'planning.absence_replanning', [input.userId], {
           replanningEventId: ev.id,
-          fromDate: input.fromDate,
-          toDate: input.toDate,
+          from: input.fromDate,
+          to: input.toDate,
         });
         return this.detailOf(tx, c, saved);
       },
@@ -504,8 +504,8 @@ export class ReplanningService implements OnModuleInit {
       if (e.trigger === 'LEAVE')
         await this.exceptions.notify(tx, tenantId, 'planning.absence_replanning', [e.userId], {
           replanningEventId: ev.id,
-          fromDate: chunk[0],
-          toDate: chunk[chunk.length - 1],
+          from: chunk[0],
+          to: chunk[chunk.length - 1],
         });
       else if (owner) {
         const name = await tx.user.findUnique({ where: { id: e.userId }, select: { name: true } });

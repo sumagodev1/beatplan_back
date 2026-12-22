@@ -574,7 +574,8 @@ export class ExceptionsService implements OnModuleInit {
         INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
         SELECT gen_random_uuid(), ${tenantId}::uuid, 'notification', recs.new_user_id::text, 'planning.notification',
                jsonb_build_object('template', 'planning.carry_forward', 'recipients', jsonb_build_array(recs.new_user_id),
-                                  'data', jsonb_build_object('count', count(*), 'auto', true))
+                                  'data', jsonb_build_object('count', count(*), 'auto', true,
+                                                            'date', min(recs.new_date)::text))
           FROM recs GROUP BY recs.new_user_id RETURNING id)
       SELECT (SELECT count(*) FROM recs)::int AS n,
              (SELECT array_agg(ex.id::text) FROM ex LEFT JOIN prior ON prior.origin_item_id = ex.root
@@ -1423,6 +1424,7 @@ export class ExceptionsService implements OnModuleInit {
       exceptionId: ex.id,
       customerId: item.customerId,
       date,
+      count: 1,
     });
     // repeated carry-forward of the same work escalates (policy of the employee who now has it); every move into a
     // later week counts (SEC8-M6)

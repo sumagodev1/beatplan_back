@@ -55450,6 +55450,12 @@
           "body": {
             "type": "string"
           },
+          "titleLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "bodyLabels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
           "link": {
             "nullable": true,
             "allOf": [
@@ -55479,6 +55485,8 @@
           "templateKey",
           "title",
           "body",
+          "titleLabels",
+          "bodyLabels",
           "link",
           "urgent",
           "mandatory",
@@ -65550,6 +65558,33 @@
         ],
         "description": "operations: SyncOperation[] (max 100)"
       },
+      "SyncErrorReason": {
+        "type": "string",
+        "enum": [
+          "ATTENDANCE_REQUIRED",
+          "DAY_CHECKED_OUT",
+          "NOT_OWN_VISIT",
+          "NOT_ASSIGNEE",
+          "NOT_DRAFT",
+          "MOCK_LOCATION",
+          "OUT_OF_RADIUS",
+          "OUTSIDE_GEOFENCE",
+          "OFFLINE_NOT_ALLOWED",
+          "UNPLANNED_NOT_ALLOWED",
+          "LOCATION_DISCLOSURE",
+          "OPEN_DAY_EXISTS",
+          "DAY_CLOSED",
+          "DATE_MISMATCH",
+          "APPROVAL_PENDING",
+          "CORRECTION_PENDING",
+          "ALREADY_DECIDED",
+          "SELF_APPROVAL_FORBIDDEN",
+          "NOT_JOINABLE",
+          "GUARD_FAILED",
+          "DUPLICATE",
+          "VERSION_CONFLICT"
+        ]
+      },
       "SyncPushResult": {
         "type": "object",
         "properties": {
@@ -65592,7 +65627,17 @@
                     "type": "string"
                   },
                   "reason": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/SyncErrorReason"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "permanent": {
+                    "type": "boolean"
                   },
                   "candidates": {
                     "type": "array",

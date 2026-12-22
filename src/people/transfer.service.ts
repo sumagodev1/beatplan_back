@@ -572,8 +572,16 @@ export class TransferService {
             eventType: 'employee.transferred',
             payload: { userId, effectiveFrom: from, reassignments },
           });
-          // I.8 ASSIGNMENT_NEW (P9-B2): the person hears about their new place (territory / team)
-          if (userId !== auth.userId)
+          // I.8 ASSIGNMENT_NEW (P9-B2): the person hears about their new place (territory / team), named
+          const terr = after.territories.find((t) => t.isPrimary) ?? after.territories[0];
+          const place = terr
+            ? { kind: 'TERRITORY', name: terr.name }
+            : after.team
+              ? { kind: 'TEAM', name: after.team.name }
+              : after.reporting
+                ? { kind: 'TERRITORY', name: after.reporting.name }
+                : null;
+          if (userId !== auth.userId && place?.name)
             await this.outbox.enqueue(tx, {
               tenantId: auth.tenantId,
               aggregateType: 'user',
@@ -582,7 +590,7 @@ export class TransferService {
               payload: {
                 templateKey: 'assignment.new',
                 recipients: [userId],
-                data: { kind: 'TERRITORY', count: 1, name: '', from },
+                data: { ...place, count: 1, from },
               },
             });
           return {

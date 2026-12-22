@@ -727,7 +727,16 @@ export class LeaveService implements OnModuleInit {
       payload: {
         templateKey,
         recipients: [...new Set(recipients)],
-        data: { from: dateToDay(row.fromDate), to: dateToDay(row.toDate), days: Number(row.days), ...extra },
+        // simulator re-test: the leave type's label (master leave_type) + status words of workflow leave_request
+        data: {
+          from: dateToDay(row.fromDate),
+          to: dateToDay(row.toDate),
+          days: Number(row.days),
+          leaveType: { master: 'leave_type', code: row.typeCode },
+          period: { from: dateToDay(row.fromDate), to: dateToDay(row.toDate) },
+          workflowKey: 'leave_request',
+          ...extra,
+        },
         link: { route: 'leave', params: { id: row.id } },
       },
     });

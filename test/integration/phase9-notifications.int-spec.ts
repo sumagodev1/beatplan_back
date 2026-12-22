@@ -34,7 +34,12 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
   let dispatcher: OutboxDispatcher;
   let push: MockPushAdapter;
 
-  const enqueue = (tenantId: string, eventType: string, payload: Record<string, unknown>, aggregateId = randomUUID()) =>
+  const enqueue = (
+    tenantId: string,
+    eventType: string,
+    payload: Record<string, unknown>,
+    aggregateId: string = randomUUID(),
+  ) =>
     withTenantTx(h.owner, tenantId, (tx) =>
       h.app.get(OutboxService).enqueue(tx, { tenantId, aggregateType: 'test', aggregateId, eventType, payload }),
     );
@@ -102,6 +107,66 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
       where: { tenantId: A.tenantId, eventType: 'planning.notification', status: { not: 'PUBLISHED' } },
     });
     expect(left).toBe(0);
+  });
+
+  it('simulator re-test: texts in every language — labels, org date format, no codes / ISO dates / empty variables', async () => {
+    // a Marathi user; the organization shows dates as DD MMM YYYY
+    await h.owner.user.update({ where: { id: A.userId }, data: { language: 'mr' } });
+    await h.owner.orgSettings.upsert({
+      where: { tenantId: A.tenantId },
+      update: { dateFormat: 'DD MMM YYYY' },
+      create: { tenantId: A.tenantId, dateFormat: 'DD MMM YYYY' },
+    });
+    const day = '2026-12-29';
+    await enqueue(A.tenantId, 'notification.requested', {
+      templateKey: 'leave.decided',
+      recipients: [A.userId],
+      data: {
+        from: day,
+        to: day,
+        days: 1,
+        period: { from: day, to: day },
+        leaveType: { master: 'leave_type', code: 'CASUAL' },
+        workflowKey: 'leave_request',
+        status: 'APPROVED',
+      },
+    });
+    await enqueue(A.tenantId, 'planning.notification', {
+      template: 'planning.absence_replanning',
+      recipients: [A.userId],
+      data: { replanningEventId: randomUUID(), from: day, to: '2026-12-31' },
+    });
+    const dev = randomUUID();
+    await enqueue(A.tenantId, 'security.new_device_login', { deviceId: dev, platform: 'ios', model: 'ios' }, A.userId);
+    await dispatcher.drain();
+    const items = (
+      (await h.http().get(`${api}/me/notifications`).set(field.headers).expect(200)).body as {
+        data: {
+          templateKey: string;
+          title: string;
+          body: string;
+          titleLabels: Record<string, string>;
+          bodyLabels: Record<string, string>;
+        }[];
+      }
+    ).data;
+    const leave = items.find((n) => n.templateKey === 'leave.decided')!;
+    expect(leave.body).toMatch(/^तुमची रजा \(नैमित्तिक\) 29 \S+ 2026: मंजूर$/);
+    expect(leave.title).toBe('रजेवर निर्णय');
+    expect(leave.bodyLabels).toMatchObject({ en: 'Your leave (Casual) 29 Dec 2026: Approved' });
+    expect(leave.bodyLabels.hi).toMatch(/^आपकी छुट्टी \(आकस्मिक\) 29 \S+ 2026: स्वीकृत$/);
+    expect(leave.titleLabels).toMatchObject({ en: 'Leave decided', hi: 'छुट्टी पर निर्णय', mr: 'रजेवर निर्णय' });
+    const replan = items.find((n) => n.templateKey === 'planning.absence_replanning')!;
+    expect(replan.bodyLabels.en).toBe('Planned work from 29 Dec 2026 to 31 Dec 2026 was replanned during your absence');
+    const device = items.find(
+      (n) => n.templateKey === 'security.new_device_login' && n.bodyLabels.en?.endsWith(': iOS'),
+    );
+    expect(device?.bodyLabels.en).toBe('Your account was signed in on a new device: iOS');
+    for (const n of items)
+      for (const t of [...Object.values(n.titleLabels), ...Object.values(n.bodyLabels)])
+        expect(t, n.templateKey).not.toMatch(/\d{4}-\d{2}-\d{2}|\bAPPROVED\b|\bCASUAL\b/);
+    await h.owner.user.update({ where: { id: A.userId }, data: { language: null } });
+    await h.owner.orgSettings.update({ where: { tenantId: A.tenantId }, data: { dateFormat: 'DD/MM/YYYY' } });
   });
 
   it('inbox: list newest first with cursor, count, mark read (ids / all), own data only', async () => {
@@ -185,7 +250,7 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
     const msg = push.sent.find((m) => m.to === 'mock-token-field-1')!;
     expect(msg.title).toBe('New task');
     expect(msg.body).not.toContain('Secret customer'); // push variables only
-    expect(msg.body).toContain('2026-12-31');
+    expect(msg.body).toContain('31/12/2026'); // organization date format (simulator re-test)
 
     // failing provider: 1 m, 5 m, 30 m, 2 h, 6 h → DEAD on the 6th failure
     push.failAlways = true;

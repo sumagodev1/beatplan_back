@@ -174,9 +174,9 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     ['date'],
     L('Work carried forward', 'काम आगे बढ़ाया गया', 'काम पुढे नेले'),
     L(
-      'Pending work was carried forward to {{date}} {{customerName}}',
-      'लंबित काम {{date}} तक आगे बढ़ाया गया {{customerName}}',
-      'प्रलंबित काम {{date}} पर्यंत पुढे नेले {{customerName}}',
+      'Pending work ({{count}}) was carried forward to {{date}}',
+      'लंबित काम ({{count}}) {{date}} तक आगे बढ़ाया गया',
+      'प्रलंबित काम ({{count}}) {{date}} पर्यंत पुढे नेले',
     ),
     { link: { route: 'plans', params: { date: 'date' } }, hint: 'employee' },
   ),
@@ -378,39 +378,39 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'leave.requested',
     'LEAVE_REQUEST',
-    ['userName', 'from', 'to', 'days'],
-    ['from', 'to'],
+    ['userName', 'leaveType', 'period', 'from', 'to', 'days'],
+    ['period'],
     L('Leave request', 'छुट्टी अनुरोध', 'रजा विनंती'),
     L(
-      '{{userName}} asked for leave {{from}} – {{to}} ({{days}} days)',
-      '{{userName}} ने {{from}} – {{to}} ({{days}} दिन) छुट्टी मांगी',
-      '{{userName}} यांनी {{from}} – {{to}} ({{days}} दिवस) रजा मागितली',
+      '{{userName}} asked for leave ({{leaveType}}): {{period}}, days: {{days}}',
+      '{{userName}} ने छुट्टी ({{leaveType}}) मांगी: {{period}}, दिन: {{days}}',
+      '{{userName}} यांनी रजा ({{leaveType}}) मागितली: {{period}}, दिवस: {{days}}',
     ),
     { link: leaveLink, hint: 'approver (no rule)' },
   ),
   e(
     'leave.decided',
     'LEAVE_REQUEST',
-    ['from', 'to', 'status'],
-    ['from', 'to', 'status'],
+    ['leaveType', 'period', 'from', 'to', 'status'],
+    ['period', 'status'],
     L('Leave decided', 'छुट्टी पर निर्णय', 'रजेवर निर्णय'),
     L(
-      'Your leave {{from}} – {{to}}: {{status}}',
-      'आपकी छुट्टी {{from}} – {{to}}: {{status}}',
-      'तुमची रजा {{from}} – {{to}}: {{status}}',
+      'Your leave ({{leaveType}}) {{period}}: {{status}}',
+      'आपकी छुट्टी ({{leaveType}}) {{period}}: {{status}}',
+      'तुमची रजा ({{leaveType}}) {{period}}: {{status}}',
     ),
     { link: leaveLink, hint: 'requester' },
   ),
   e(
     'leave.cancelled',
     'LEAVE_REQUEST',
-    ['userName', 'from', 'to'],
-    ['from', 'to'],
+    ['userName', 'leaveType', 'period', 'from', 'to'],
+    ['period'],
     L('Leave cancelled', 'छुट्टी रद्द', 'रजा रद्द'),
     L(
-      'Leave {{from}} – {{to}} of {{userName}} was cancelled',
-      '{{userName}} की {{from}} – {{to}} की छुट्टी रद्द हुई',
-      '{{userName}} यांची {{from}} – {{to}} रजा रद्द झाली',
+      'Leave ({{leaveType}}) {{period}} of {{userName}} was cancelled',
+      '{{userName}} की छुट्टी ({{leaveType}}) {{period}} रद्द हुई',
+      '{{userName}} यांची रजा ({{leaveType}}) {{period}} रद्द झाली',
     ),
     { link: leaveLink, hint: 'manager' },
   ),
@@ -644,13 +644,13 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'security.new_device_login',
     'NEW_DEVICE_LOGIN',
-    ['platform', 'model'],
-    ['platform'],
+    ['device', 'platform', 'model'],
+    ['device'],
     L('New device sign-in', 'नए डिवाइस से लॉगिन', 'नवीन डिव्हाइसवरून लॉगिन'),
     L(
-      'Your account was used on a new {{platform}} device {{model}}',
-      'आपका खाता नए {{platform}} डिवाइस {{model}} पर उपयोग हुआ',
-      'तुमचे खाते नवीन {{platform}} डिव्हाइस {{model}} वर वापरले गेले',
+      'Your account was signed in on a new device: {{device}}',
+      'आपके खाते में नए डिवाइस से लॉगिन हुआ: {{device}}',
+      'तुमच्या खात्यात नवीन डिव्हाइसवरून लॉगिन झाले: {{device}}',
     ),
     { urgent: true, hint: 'the user' },
   ),
@@ -746,9 +746,9 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     [],
     L('New assignment', 'नया असाइनमेंट', 'नवीन नेमणूक'),
     L(
-      'You have a new assignment ({{count}}): {{name}}',
-      'आपको नया असाइनमेंट मिला ({{count}}): {{name}}',
-      'तुम्हाला नवीन नेमणूक मिळाली ({{count}}): {{name}}',
+      'New {{kind}} assigned to you: {{name}}',
+      'आपको नया {{kind}} सौंपा गया: {{name}}',
+      'तुम्हाला नवीन {{kind}} सोपवले: {{name}}',
     ),
     { hint: 'the person (beat assignment, customers reassigned to them, transfer)' },
   ),
@@ -805,6 +805,20 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     { hint: 'the admin who sent it (event replaced by the chosen one)' },
   ),
 ];
+
+/** Who did it when no person did (a workflow side effect, a job). */
+export const SYSTEM_ACTOR = L('A workflow rule', 'एक वर्कफ़्लो नियम', 'एक वर्कफ्लो नियम');
+
+/** security.alert `reason` per security event (simulator re-test: in the recipient's language). */
+export const SECURITY_ALERT_REASONS: Record<string, Record<string, string>> = {
+  'security.suspicious_login': L('Suspicious sign-in', 'संदिग्ध लॉगिन', 'संशयास्पद लॉगिन'),
+  'security.password_reset': L('Password reset', 'पासवर्ड रीसेट', 'पासवर्ड रीसेट'),
+  'security.refresh_token_reuse': L(
+    'A signed-out session was used again',
+    'लॉग आउट सत्र फिर से उपयोग हुआ',
+    'लॉग आउट सत्र पुन्हा वापरले गेले',
+  ),
+};
 
 export const CATALOGUE_BY_KEY = new Map(NOTIFICATION_CATALOGUE.map((c) => [c.key, c]));
 export const NOTIFICATION_LOCALES = ['en', 'hi', 'mr'] as const;

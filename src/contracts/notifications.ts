@@ -29,6 +29,12 @@ export const NotificationItem = z
     templateKey: z.string(),
     title: z.string(),
     body: z.string(),
+    /**
+     * Simulator re-test: the title / body in every organization language (title / body = the person's language when
+     * it was sent); clients show `titleLabels[current language] ?? title`. Older rows: {}.
+     */
+    titleLabels: LanguageLabels,
+    bodyLabels: LanguageLabels,
     link: NotificationLink.nullable(),
     urgent: z.boolean(),
     mandatory: z.boolean(),
