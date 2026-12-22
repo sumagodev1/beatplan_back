@@ -97,6 +97,36 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
     expect(await notes(adminId, 'plan.submitted')).toHaveLength(0);
   });
 
+  it('PLAN_SUBMITTED: the manager who submits the plan themselves is not told about it', async () => {
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = t.policyDefaults as Record<string, unknown>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { ...pd, beat: { approvalRequired: true } } as never },
+    });
+    const before = (await notes(mgrId, 'plan.submitted')).length;
+    const week = addDays(A.today, 21);
+    const p = (
+      await send(
+        'post',
+        '/admin/plans',
+        {
+          kind: 'WEEK',
+          date: week,
+          ownerUserId: A.userId,
+          items: [{ itemType: 'VISIT', customerId: A.customerIds[0], date: week }],
+        },
+        mgr,
+      ).expect(200)
+    ).body.data as { id: string; version: number };
+    const sub = await send('post', `/admin/plans/${p.id}/transitions`, { action: 'submit', version: p.version }, mgr);
+    await h.owner.tenant.update({ where: { id: A.tenantId }, data: { policyDefaults: pd as never } });
+    expect(sub.status, JSON.stringify(sub.body)).toBe(200);
+    await drain();
+    expect(await notes(mgrId, 'plan.submitted')).toHaveLength(before);
+    expect(await notes(A.userId, 'plan.submitted')).toHaveLength(0);
+  });
+
   it('PLAN_NEW: the daily publish tells each owner (not the publisher)', async () => {
     if (isSunday(A.today)) return; // no planned work on the weekly off
     // a weekly plan for the field user, submitted by the manager (approval rules off → approved on submit)
