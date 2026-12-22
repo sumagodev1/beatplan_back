@@ -416,6 +416,42 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
       expect(await h.owner.entityRecord.count({ where: { id: { in: ops.map((o) => o.entityId) } } })).toBe(2);
     });
 
+    it('dependent operations in one batch apply in order; a replay after an app restart (new session) is DUPLICATE', async () => {
+      const c = assetOp(40);
+      const ops = [
+        c,
+        syncOp({
+          entity: 'entity_record',
+          op: 'UPDATE',
+          entityId: c.entityId,
+          baseVersion: 1,
+          payload: { data: { name: 'Renamed offline' } },
+        }),
+        syncOp({
+          entity: 'entity_record',
+          op: 'ACTION',
+          action: 'transition',
+          entityId: c.entityId,
+          baseVersion: 2,
+          payload: { transitionKey: 'issue' },
+        }),
+      ];
+      const first = await push(field, ops);
+      expect(first.map((r) => [r.status, r.serverVersion])).toEqual([
+        ['ACCEPTED', 1],
+        ['ACCEPTED', 2],
+        ['ACCEPTED', 3],
+      ]);
+      // the app was killed before it stored the answers: a new login replays the whole outbox
+      const again = await login(h, A.code);
+      const replay = await push(again, ops);
+      expect(replay.map((r) => r.status)).toEqual(Array(3).fill('DUPLICATE_ALREADY_PROCESSED'));
+      expect(replay[2]).toMatchObject({ serverVersion: 3, serverRecord: { stateKey: 'ISSUED' } });
+      expect(await h.owner.entityRecord.count({ where: { id: c.entityId } })).toBe(1);
+      const log = await h.owner.workflowTransitionLog.count({ where: { recordId: c.entityId } });
+      expect(log).toBe(1);
+    });
+
     it('a stale offline edit never overwrites the server: CONFLICT with the server copy, then a rebased edit applies', async () => {
       const op = assetOp(50);
       await push(field, [op]);
