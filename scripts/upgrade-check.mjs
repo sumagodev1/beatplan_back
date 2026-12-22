@@ -97,6 +97,16 @@ try {
   run(tree, 'npx', ['tsx', 'prisma/seed.ts']);
   const [before] = await query(`SELECT count(*)::int AS n FROM visits`);
   log(`base seeded (${before.n} visits)`);
+  // Phase 10 N.16: people the organization added in the app before the upgrade hold the employee code / the active
+  // mobile the Phase 10 DEMO team would use — the seed must reuse them as they are (no duplicate, no overwrite)
+  const appMade = await query(`
+    INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
+    SELECT gen_random_uuid(), t.id, v.code, v.name, v.mobile, now()
+      FROM tenants t, (VALUES ('EMP-0002', 'App-made Employee', '9000000002'),
+                              ('APP-0099', 'App-made Mobile Holder', '9876543214')) v(code, name, mobile)
+     WHERE t.tenant_code = 'DEMO'
+    RETURNING id::text, employee_code, full_name, mobile`);
+  log(`app-made people with the Phase 10 DEMO code / mobile: ${appMade.length}`);
   let own = null;
   let ownClaim = null;
   let claimRunnable = false;
@@ -186,6 +196,23 @@ try {
     if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
     await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
   }
+  // Phase 10 N.16: the app-made people are kept as they were, nobody duplicated
+  for (const u of appMade) {
+    const [now] = await query(
+      `SELECT employee_code, full_name, mobile, status::text,
+              (SELECT count(*)::int FROM user_credentials c WHERE c.user_id = users.id) AS creds,
+              (SELECT count(*)::int FROM user_roles r WHERE r.user_id = users.id) AS roles
+         FROM users WHERE id = $1::uuid`,
+      [u.id],
+    );
+    if (!now || now.full_name !== u.full_name || now.employee_code !== u.employee_code || now.creds || now.roles)
+      problems.push(`app-made person changed by the seed: ${JSON.stringify({ before: u, now })}`);
+  }
+  const dupPeople = await query(`
+    SELECT tenant_id, lower(employee_code) AS code, count(*)::int FROM users GROUP BY 1, 2 HAVING count(*) > 1
+    UNION ALL
+    SELECT tenant_id, mobile, count(*)::int FROM users WHERE status = 'ACTIVE' GROUP BY 1, 2 HAVING count(*) > 1`);
+  if (dupPeople.length) problems.push(`duplicate people: ${JSON.stringify(dupPeople)}`);
   // Phase 10 N.1: every policy field labelled in hi / mr; Home and Sync pinned mobile tabs
   const unlabelled = await query(
     `SELECT path FROM policy_fields WHERE is_active AND NOT (labels ? 'hi' AND labels ? 'mr')`,

@@ -228,10 +228,37 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     select: { id: true, lat: true, lng: true },
     take: 6,
   });
-  const ids: string[] = [];
+  // Who plays each team member. Databases seeded before Phase 10, or where people were added in the app, may already
+  // hold a person with the employee code (unique per organization) or the active mobile: that person is reused as they
+  // are (never a duplicate, never overwritten); one of the core DEMO people is never taken over (the member is skipped).
+  const core = new Set([d.userId, d.managerId, d.adminId]);
+  const members: { p: (typeof TEAM)[number]; id: string; own: boolean }[] = [];
   for (const p of TEAM) {
-    const id = k(`user:${p.slot}`);
-    ids.push(id);
+    const own = k(`user:${p.slot}`);
+    if (await prisma.user.findUnique({ where: { id: own }, select: { id: true } })) {
+      members.push({ p, id: own, own: true });
+      continue;
+    }
+    const clash = await prisma.user.findFirst({
+      where: {
+        tenantId: d.tenantId,
+        OR: [{ employeeCode: { equals: p.code, mode: 'insensitive' } }, { mobile: p.mobile, status: 'ACTIVE' }],
+      },
+      // the employee-code holder first: that is the hard constraint
+      orderBy: [{ createdAt: 'asc' }],
+      select: { id: true, employeeCode: true },
+    });
+    if (!clash) {
+      members.push({ p, id: own, own: true });
+      continue;
+    }
+    if (core.has(clash.id)) continue;
+    members.push({ p, id: clash.id, own: false });
+  }
+  const ids = members.filter((m) => m.own).map((m) => m.id);
+  for (const { p, id, own } of members) {
+    // a reused person keeps their record, sign-in, roles, profile and placement exactly as the organization has them
+    if (!own) continue;
     const data = {
       tenantId: d.tenantId,
       employeeCode: p.code,
@@ -259,7 +286,6 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     await prisma.employeeProfile.upsert({
       where: { tenantId_userId: { tenantId: d.tenantId, userId: id } },
       create: {
-        id: k(`profile:${p.slot}`),
         tenantId: d.tenantId,
         userId: id,
         departmentCode: 'SALES',
@@ -286,7 +312,6 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     if (rahulTeam && !(await prisma.teamMembership.count({ where: { tenantId: d.tenantId, userId: id } })))
       await prisma.teamMembership.create({
         data: {
-          id: k(`team-member:${rahulTeam.teamId}:${p.slot}`),
           tenantId: d.tenantId,
           teamId: rahulTeam.teamId,
           userId: id,
@@ -313,8 +338,10 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     },
   }));
   let visits = 0;
-  for (const [n, p] of TEAM.entries()) {
-    const userId = ids[n]!;
+  for (const { p, id: userId } of members) {
+    const n = TEAM.indexOf(p);
+    const person = await prisma.user.findUnique({ where: { id: userId }, select: { status: true } });
+    if (person?.status !== 'ACTIVE') continue;
     const mine = customers.slice(3 + n * 2, 5 + n * 2).length
       ? customers.slice(3 + n * 2, 5 + n * 2)
       : customers.slice(0, 2);
@@ -361,7 +388,7 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
     const exists = await prisma.attendanceDay.findFirst({
       where: { tenantId: d.tenantId, userId, date: day(d.today), deletedAt: null },
     });
-    if (exists) continue;
+    if (exists || (await prisma.attendanceDay.findUnique({ where: { id: dayId }, select: { id: true } }))) continue;
     await prisma.attendanceDay.create({
       data: {
         id: dayId,
@@ -398,5 +425,9 @@ export async function seedDemoTeamDay(prisma: PrismaClient, d: DemoCtx, k: (s: s
       update: {},
     });
   }
-  return { teamMembers: ids.length, teamVisitsCreated: visits };
+  return {
+    teamMembers: members.length,
+    teamMembersReused: members.filter((m) => !m.own).length,
+    teamVisitsCreated: visits,
+  };
 }
