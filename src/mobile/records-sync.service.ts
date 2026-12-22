@@ -100,7 +100,7 @@ export class RecordsSyncService implements OnModuleInit {
       entityKey: s.entityKey,
       recordId: s.recordId,
       customerId: s.customerId,
-      values: (s.data && typeof s.data === 'object' ? s.data : {}),
+      values: s.data && typeof s.data === 'object' ? s.data : {},
       submittedBy: s.submittedBy,
       createdAt: s.createdAt.toISOString(),
     };
@@ -127,7 +127,7 @@ export class RecordsSyncService implements OnModuleInit {
   /** The record's current copy (visible to the caller by the service's own check) as a CONFLICT with the server. */
   private async conflict(tx: Tx, id: string): Promise<never> {
     const fresh = await tx.entityRecord.findUnique({ where: { id } });
-    throw conflictWith(fresh?.version, fresh ? (this.records.view(fresh)) : undefined);
+    throw conflictWith(fresh?.version, fresh ? this.records.view(fresh) : undefined);
   }
 
   private async applyRecord(tx: Tx, c: SyncHandlerContext): Promise<SyncHandlerRow> {

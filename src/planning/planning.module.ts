@@ -17,7 +17,12 @@ import { ExceptionsController, MobileExceptionsController } from './exceptions.c
 import { ExceptionsService } from './exceptions.service.js';
 import { IssuesService } from './issues.service.js';
 import { KpiEngine } from './kpi-engine.js';
-import { IssuesController, MobileIssuesController, ReplanningController } from './replanning-issues.controller.js';
+import {
+  IssuesController,
+  MobileIssuesController,
+  MobileReplanningController,
+  ReplanningController,
+} from './replanning-issues.controller.js';
 import { ReplanningService } from './replanning.service.js';
 import { MobileWeekSummaryController, WeekClosureController } from './week-closure.controller.js';
 import { WeekClosureService } from './week-closure.service.js';
@@ -38,6 +43,7 @@ import { TargetsService } from './targets.service.js';
     ExceptionsController,
     MobileExceptionsController,
     ReplanningController,
+    MobileReplanningController,
     IssuesController,
     MobileIssuesController,
     WeekClosureController,

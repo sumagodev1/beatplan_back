@@ -90,7 +90,9 @@ describeDb('E2E: Phase 10 — Asset entity on mobile (Phase 6 exit test on the p
       definition: ASSET_MOBILE_WORKFLOW,
       reason: 'assets on the phone',
     }).expect(201);
-    await req(h, 'post', '/admin/studio/workflows/asset_mobile/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    await req(h, 'post', '/admin/studio/workflows/asset_mobile/publish', admin, { version: 1, reason: 'go' }).expect(
+      201,
+    );
     await req(h, 'post', '/admin/studio/entities', admin, {
       key: 'asset',
       labels: L('Asset', 'संपत्ति', 'मालमत्ता'),
@@ -118,9 +120,10 @@ describeDb('E2E: Phase 10 — Asset entity on mobile (Phase 6 exit test on the p
       },
       reason: 'capex',
     }).expect(201);
-    await req(h, 'post', '/admin/studio/approval-rules/asset_capex/publish', admin, { version: 1, reason: 'go' }).expect(
-      201,
-    );
+    await req(h, 'post', '/admin/studio/approval-rules/asset_capex/publish', admin, {
+      version: 1,
+      reason: 'go',
+    }).expect(201);
     const roles = (await req(h, 'get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
     for (const key of ['FIELD_EMPLOYEE', 'MANAGER']) {
       const id = roles.find((r) => r.key === key)!.id;
@@ -151,7 +154,9 @@ describeDb('E2E: Phase 10 — Asset entity on mobile (Phase 6 exit test on the p
     ]);
     expect(ent.labels).toMatchObject({ hi: 'संपत्ति', mr: 'मालमत्ता' });
     const boot = (await req(h, 'get', '/mobile/bootstrap', field).expect(200)).body.data;
-    expect([...boot.navigation.tabs, ...boot.navigation.drawer].map((n: { key: string }) => n.key)).toContain('records');
+    expect([...boot.navigation.tabs, ...boot.navigation.drawer].map((n: { key: string }) => n.key)).toContain(
+      'records',
+    );
 
     // 3. Offline: CREATE + ACTION submit queued, then one push (the outbox order).
     const category = await h.owner.masterValue.findFirst({
@@ -186,9 +191,8 @@ describeDb('E2E: Phase 10 — Asset entity on mobile (Phase 6 exit test on the p
       baseVersion: 1,
       payload: { transitionKey: 'submit', comment: 'Van for the north route' },
     });
-    const res = (
-      await req(h, 'post', '/mobile/sync/push', field, { operations: [create, submit] }).expect(200)
-    ).body.data.results as { status: string; serverRecord?: Record<string, unknown> }[];
+    const res = (await req(h, 'post', '/mobile/sync/push', field, { operations: [create, submit] }).expect(200)).body
+      .data.results as { status: string; serverRecord?: Record<string, unknown> }[];
     expect(res.map((r) => r.status)).toEqual(['ACCEPTED', 'ACCEPTED']);
     expect(res[0]!.serverRecord).toMatchObject({ id: create.entityId, stateKey: 'DRAFT', data: { total: 122501 } });
     // waiting for approval: state unchanged, the request id on the record
@@ -223,9 +227,8 @@ describeDb('E2E: Phase 10 — Asset entity on mobile (Phase 6 exit test on the p
       record: { stateKey: 'APPROVED', data: expect.objectContaining({ serial: 'SN-0007', total: 122501 }) },
     });
     // replaying the whole outbox after an app kill changes nothing
-    const replay = (
-      await req(h, 'post', '/mobile/sync/push', field, { operations: [create, submit] }).expect(200)
-    ).body.data.results as { status: string }[];
+    const replay = (await req(h, 'post', '/mobile/sync/push', field, { operations: [create, submit] }).expect(200)).body
+      .data.results as { status: string }[];
     expect(replay.map((r) => r.status)).toEqual(['DUPLICATE_ALREADY_PROCESSED', 'DUPLICATE_ALREADY_PROCESSED']);
     expect(await h.owner.entityRecord.count({ where: { tenantId: T.tenantId, entityKey: 'asset' } })).toBe(1);
   });

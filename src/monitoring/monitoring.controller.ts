@@ -1,10 +1,10 @@
-import { Controller, Get, Query, Req } from '@nestjs/common';
+import { Controller, Get, Param, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
-import { parseOrThrow } from '../common/validation/parse.js';
-import { TeamLiveQuery } from '../contracts/monitoring.js';
+import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
+import { TeamLiveQuery, TeamMemberDayQuery } from '../contracts/monitoring.js';
 import { ApiEnvelope, ApiZodQuery } from '../openapi/api-docs.js';
 import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -49,5 +49,18 @@ export class TeamLiveMobileController {
   live(@Auth() auth: AuthContext, @Query() q: unknown, @Req() req: Request) {
     assertAnyHeld(req, TEAM_LIVE_KEYS);
     return this.s.tree(auth, authzOf(req), parseOrThrow(TeamLiveQuery, q));
+  }
+
+  /** Phase 10 (PHASE10_CONTRACT §7.2): member day (screen 36). */
+  @Get('members/:userId/day')
+  @ApiOperation({
+    summary:
+      "One team member's day: attendance, visits (joinable), tasks due, open exceptions — each block with its permission + module + scope; out of scope → 404",
+  })
+  @ApiZodQuery(TeamMemberDayQuery)
+  @ApiEnvelope('TeamMemberDay')
+  memberDay(@Auth() auth: AuthContext, @Param('userId') userId: string, @Query() q: unknown, @Req() req: Request) {
+    assertAnyHeld(req, [PERM.attendanceView, PERM.visitView, PERM.taskView, PERM.exceptionView]);
+    return this.s.memberDay(auth, authzOf(req), uuidParam(userId), parseOrThrow(TeamMemberDayQuery, q));
   }
 }

@@ -724,7 +724,7 @@ export const PERMISSIONS: PermRow[] = [
   P(
     'bpl',
     'replan.record.manage',
-    'WEB',
+    'BOTH',
     'beat_planning',
     L('Absence replanning', 'अनुपस्थिति पुनर्योजना', 'गैरहजेरी पुनर्नियोजन'),
   ),

@@ -83,6 +83,63 @@ export class ReplanningController {
   }
 }
 
+/**
+ * Phase 10 (PHASE10_CONTRACT §7.2) — the manager's replanning on the phone: same service, shapes, scope and audit as
+ * /admin/replanning-events (online only; Idempotency-Key on create).
+ */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/replanning-events')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+@RequiresModule(PLANNING_MODULE)
+export class MobileReplanningController {
+  constructor(private readonly s: ReplanningService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Absence replanning events in my scope (replan.record.manage | exception.record.view)' })
+  @ApiZodQuery(ReplanningEventsQuery)
+  @ApiEnvelope('ReplanningEventList', { paginated: true })
+  async list(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
+    assertAnyHeld(req, [PERM.replanManage, PERM.exceptionView]);
+    const q = parseOrThrow(ReplanningEventsQuery, query);
+    const r = await this.s.list(auth, q);
+    return paged(r.items, q.page, q.pageSize, r.total);
+  }
+
+  @Post()
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.replanManage)
+  @ApiOperation({ summary: 'Mark a team member absent for a date range (replan.record.manage)' })
+  @ApiZodBody('ReplanningCreateRequest')
+  @ApiEnvelope('ReplanningEventDetail')
+  create(@Auth() auth: AuthContext, @Body() body: unknown) {
+    return this.s.create(auth, parseOrThrow(ReplanningCreateRequest, body));
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Event with affected work, team availability and suggestions' })
+  @ApiEnvelope('ReplanningEventDetail')
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number, description: 'affected work per page (1–500, 100)' })
+  detail(@Auth() auth: AuthContext, @Param('id') id: string, @Query() query: unknown, @Req() req: Request) {
+    assertAnyHeld(req, [PERM.replanManage, PERM.exceptionView]);
+    return this.s.detail(auth, uuidParam(id), parseOrThrow(ReplanningDetailQuery, query));
+  }
+
+  @Post(':id/transitions')
+  @HttpCode(200)
+  @Idempotent()
+  @RequirePermissions(PERM.replanManage)
+  @ApiOperation({ summary: 'close (done) or cancel (employee available: open absence exceptions close)' })
+  @ApiZodBody('ReplanningTransitionRequest')
+  @ApiEnvelope('ReplanningEventDetail')
+  transition(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    return this.s.transition(auth, uuidParam(id), parseOrThrow(ReplanningTransitionRequest, body));
+  }
+}
+
 /** PHASE8_CONTRACT §5.5 / §11.5 — coordination issues (web). */
 @ApiTags('admin')
 @ApiBearerAuth()

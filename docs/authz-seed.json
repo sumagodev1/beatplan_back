@@ -1493,7 +1493,7 @@
       "key": "replan.record.manage",
       "groupKey": "bpl",
       "moduleKey": "beat_planning",
-      "channel": "WEB",
+      "channel": "BOTH",
       "sensitive": false,
       "labels": {
         "en": "Absence replanning",

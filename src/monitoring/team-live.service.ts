@@ -3,7 +3,13 @@ import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { todayIn } from '../common/dates.js';
-import type { BootstrapTeam, TeamLiveQuery, TeamLiveTree } from '../contracts/monitoring.js';
+import type {
+  BootstrapTeam,
+  TeamLiveQuery,
+  TeamLiveTree,
+  TeamMemberDay,
+  TeamMemberDayQuery,
+} from '../contracts/monitoring.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -206,6 +212,156 @@ export class TeamLiveService {
     const direct = r?.direct ?? 0;
     const subtree = r?.subtree ?? 0;
     return { hasTeam: subtree > 0, directCount: direct, subtreeCount: subtree };
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.2): one member's day for the manager's phone. Every block needs its permission, its
+   * module and the member inside THAT permission's scope (the web rules); a member outside all of them → 404.
+   */
+  async memberDay(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    userId: string,
+    q: In<typeof TeamMemberDayQuery>,
+  ): Promise<z.infer<typeof TeamMemberDay>> {
+    const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
+    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const notFound = () => new AppError('NOT_FOUND', 'Employee not found');
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, employeeCode: true },
+      });
+      if (!user) throw notFound();
+      const inScope = async (perm: string) =>
+        userId === auth.userId || (await this.scope.isVisible(tx, this.scope.visible(auth, perm), userId));
+      const block = async (perm: string, mod: string) => has(perm, mod) && (await inScope(perm));
+      const [att, vis, tsk, exc] = [
+        await block(PERM.attendanceView, 'attendance'),
+        await block(PERM.visitView, 'visits'),
+        await block(PERM.taskView, 'tasks'),
+        await block(PERM.exceptionView, 'beat_planning'),
+      ];
+      if (!att && !vis && !tsk && !exc) throw notFound();
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const now = new Date();
+      const today = todayIn(t.timezone, now);
+      const date = q.date ?? today;
+      const day = new Date(`${date}T00:00:00Z`);
+      return {
+        user: { id: user.id, name: user.name, employeeCode: user.employeeCode },
+        date,
+        attendance: att ? await this.dayAttendance(tx, userId, day) : null,
+        visits: vis ? await this.dayVisits(tx, auth, authz, userId, day, date === today) : null,
+        tasks: tsk ? await this.dayTasks(tx, userId, date, t.timezone) : null,
+        exceptions: exc ? await this.openExceptions(tx, userId) : null,
+      };
+    });
+  }
+
+  private async dayAttendance(tx: Tx, userId: string, day: Date) {
+    const d = await tx.attendanceDay.findFirst({ where: { userId, date: day, deletedAt: null } });
+    if (!d)
+      return {
+        state: 'NOT_CHECKED_IN' as const,
+        statusCode: null,
+        checkInAt: null,
+        checkOutAt: null,
+        flags: [],
+        selfieFileId: null,
+      };
+    return {
+      state: !d.checkInAt
+        ? ('NOT_CHECKED_IN' as const)
+        : d.checkOutAt
+          ? ('CHECKED_OUT' as const)
+          : d.onBreakSince
+            ? ('ON_BREAK' as const)
+            : ('CHECKED_IN' as const),
+      statusCode: d.statusCode,
+      checkInAt: d.checkInAt?.toISOString() ?? null,
+      checkOutAt: d.checkOutAt?.toISOString() ?? null,
+      flags: d.flags,
+      selfieFileId: d.selfieFileId,
+    };
+  }
+
+  private async dayVisits(
+    tx: Tx,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    userId: string,
+    day: Date,
+    isToday: boolean,
+  ) {
+    const rows = await tx.visit.findMany({
+      where: { userId, plannedDate: day, deletedAt: null },
+      orderBy: [{ sequence: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+      take: 500,
+    });
+    const [customers, wf, joined] = await Promise.all([
+      tx.customer.findMany({
+        where: { id: { in: [...new Set(rows.map((r) => r.customerId))] } },
+        select: { id: true, name: true },
+      }),
+      loadPublishedWorkflow(tx, 'visit'),
+      tx.visitParticipant.findMany({
+        where: { visitId: { in: rows.map((r) => r.id) }, userId: auth.userId, leftAt: null },
+        select: { visitId: true },
+      }),
+    ]);
+    const name = new Map(customers.map((c) => [c.id, c.name]));
+    const cat = new Map((wf?.definition.states ?? []).map((s) => [s.code, s.category]));
+    const mine = new Set(joined.map((j) => j.visitId));
+    // the join rule of sync visit ACTION join (visit-execution.service): in progress, or open on today's date
+    const canJoin = authz.permissions.has(PERM.visitJoint) && userId !== auth.userId;
+    return rows.map((v) => {
+      const c = cat.get(v.status);
+      return {
+        visitId: v.id,
+        customerId: v.customerId,
+        customerName: name.get(v.customerId) ?? null,
+        statusCode: v.status,
+        plannedSequence: v.sequence,
+        checkInAt: v.checkInAt?.toISOString() ?? null,
+        checkOutAt: v.checkOutAt?.toISOString() ?? null,
+        flags: v.flags,
+        joinable: canJoin && !mine.has(v.id) && (c === 'IN_PROGRESS' || (c === 'OPEN' && isToday)),
+      };
+    });
+  }
+
+  private async dayTasks(tx: Tx, userId: string, date: string, tz: string) {
+    const rows = await tx.$queryRaw<{ id: string; title: string; status: string; due_at: Date; overdue: boolean }[]>`
+      SELECT t.id::text, t.title, t.status, t.due_at, (t.overdue_at IS NOT NULL) AS overdue
+        FROM tasks t
+       WHERE t.assignee_user_id = ${userId}::uuid AND t.deleted_at IS NULL
+         AND ((t.due_at AT TIME ZONE ${tz})::date = ${date}::date
+              OR (t.closed_at IS NULL AND (t.due_at AT TIME ZONE ${tz})::date < ${date}::date))
+       ORDER BY t.due_at, t.id LIMIT 200`;
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      statusCode: r.status,
+      dueAt: r.due_at.toISOString(),
+      overdue: r.overdue,
+    }));
+  }
+
+  private async openExceptions(tx: Tx, userId: string) {
+    const rows = await tx.$queryRaw<
+      { id: string; kind: string; status: string; date: Date; customer_name: string | null }[]
+    >`SELECT e.id::text, e.kind, e.status, e.date, c.name AS customer_name
+        FROM exception_events e LEFT JOIN customers c ON c.id = e.customer_id
+       WHERE e.user_id = ${userId}::uuid AND e.status = 'OPEN'
+       ORDER BY e.date DESC, e.id LIMIT 200`;
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      statusCode: r.status,
+      date: r.date.toISOString().slice(0, 10),
+      customerName: r.customer_name,
+    }));
   }
 
   private async counts(tx: Tx, sql: Prisma.Sql) {

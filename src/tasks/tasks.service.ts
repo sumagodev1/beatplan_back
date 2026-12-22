@@ -488,7 +488,8 @@ export class TasksService implements OnModuleInit {
       OR ${this.scope.sql(v, Prisma.sql`t.assignee_user_id`)})`;
   }
 
-  async list(auth: AuthContext, q: In<typeof TasksQuery>) {
+  /** `othersOnly` (Phase 10 mobile scope=team): tasks of other people (not assigned to me). */
+  async list(auth: AuthContext, q: In<typeof TasksQuery>, opts: { othersOnly?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const wf = await this.wf(tx);
       const conds: Prisma.Sql[] = [Prisma.sql`t.deleted_at IS NULL`, this.visibleSql(auth)];
@@ -496,6 +497,7 @@ export class TasksService implements OnModuleInit {
       if (q.category) conds.push(Prisma.sql`t.category_code = ${q.category}`);
       if (q.assigneeUserId) conds.push(Prisma.sql`t.assignee_user_id = ${q.assigneeUserId}::uuid`);
       if (q.mine) conds.push(Prisma.sql`t.assignee_user_id = ${auth.userId}::uuid`);
+      if (opts.othersOnly) conds.push(Prisma.sql`t.assignee_user_id <> ${auth.userId}::uuid`);
       if (q.createdByMe) conds.push(Prisma.sql`t.assigned_by_user_id = ${auth.userId}::uuid`);
       if (q.overdue !== undefined)
         conds.push(

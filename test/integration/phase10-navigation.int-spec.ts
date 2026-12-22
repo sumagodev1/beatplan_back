@@ -100,7 +100,12 @@ describeDb('Phase 10 N.1 — navigation, policy labels, deviceTime setting, role
     expect(rel.body.data.deviceTimeRequiredFromBuild).toBe(2);
     const cfg = (await h.http().get(`${api}/app-config`).set(ANDROID(1)).expect(200)).body.data;
     expect(cfg.deviceTimeRequiredFromBuild).toBe(2);
-    const ios = (await h.http().get(`${api}/app-config`).set({ ...ANDROID(1), 'X-App-Platform': 'ios' })).body.data;
+    const ios = (
+      await h
+        .http()
+        .get(`${api}/app-config`)
+        .set({ ...ANDROID(1), 'X-App-Platform': 'ios' })
+    ).body.data;
     expect(ios?.deviceTimeRequiredFromBuild ?? null).toBeNull();
     const audit = await h.owner.platformAuditLog.findFirst({
       where: { entityId: rel.body.data.id, action: 'platform.app_version.created' },

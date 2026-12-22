@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IsoDate } from './common.js';
 import { LIVE_STATUSES } from './tracking.js';
 
 /** PHASE9_CONTRACT §10.1 — team live tree (web MG-02 + phone, Phase 10). */
@@ -82,3 +83,72 @@ export const TeamLiveTree = z
 export const BootstrapTeam = z
   .object({ hasTeam: z.boolean(), directCount: z.number().int(), subtreeCount: z.number().int() })
   .meta({ id: 'BootstrapTeam' });
+
+// ───────────────────────────── Phase 10: member day on the phone (PHASE10_CONTRACT §7.2) ─────────────────────────────
+
+export const TeamMemberDayQuery = z.object({ date: IsoDate.optional() }).meta({ id: 'TeamMemberDayQuery' });
+
+/**
+ * GET /mobile/team/members/:userId/day — one team member's day. Each block is present only when the caller holds its
+ * permission (+ module) AND the member is inside that permission's data scope; otherwise null. A member outside every
+ * block's scope → 404.
+ */
+export const TeamMemberDay = z
+  .object({
+    user: z.object({ id: z.uuid(), name: z.string(), employeeCode: z.string() }),
+    date: z.string(),
+    /** att.record.view + module attendance; null = no block (or no permission) — a day not started is NOT_CHECKED_IN */
+    attendance: z
+      .object({
+        state: z.enum(['NOT_CHECKED_IN', 'CHECKED_IN', 'ON_BREAK', 'CHECKED_OUT']),
+        statusCode: z.string().nullable(),
+        checkInAt: z.string().nullable(),
+        checkOutAt: z.string().nullable(),
+        flags: z.array(z.string()),
+        /** download through GET /files/:id/download (files scope rules) */
+        selfieFileId: z.uuid().nullable(),
+      })
+      .nullable(),
+    /** visit.record.view + module visits: the member's visits of the day, plan order */
+    visits: z
+      .array(
+        z.object({
+          visitId: z.uuid(),
+          customerId: z.uuid(),
+          customerName: z.string().nullable(),
+          statusCode: z.string(),
+          plannedSequence: z.number().int().nullable(),
+          checkInAt: z.string().nullable(),
+          checkOutAt: z.string().nullable(),
+          flags: z.array(z.string()),
+          /** the caller may join it now (visit.joint.create, in progress or open today, not own, not joined) */
+          joinable: z.boolean(),
+        }),
+      )
+      .nullable(),
+    /** task.record.view + module tasks: open tasks due on or before the day, and tasks due that day */
+    tasks: z
+      .array(
+        z.object({
+          id: z.uuid(),
+          title: z.string(),
+          statusCode: z.string(),
+          dueAt: z.string(),
+          overdue: z.boolean(),
+        }),
+      )
+      .nullable(),
+    /** exception.record.view + module beat_planning: the member's open exceptions (any date) */
+    exceptions: z
+      .array(
+        z.object({
+          id: z.uuid(),
+          kind: z.string(),
+          statusCode: z.string(),
+          date: z.string(),
+          customerName: z.string().nullable(),
+        }),
+      )
+      .nullable(),
+  })
+  .meta({ id: 'TeamMemberDay' });

@@ -154,7 +154,8 @@ describe('navigation filter', () => {
     const f = splitMobile(tabs(field), drawer(field), 4);
     expect(f.tabs.map((i) => i.key)).toEqual(['home', 'today', 'outlets', 'sync']);
     const fd = f.drawer.map((i) => i.key);
-    for (const k of ['tasks', 'expenses', 'leave', 'map', 'activity', 'permissions', 'settings']) expect(fd).toContain(k);
+    for (const k of ['tasks', 'expenses', 'leave', 'map', 'activity', 'permissions', 'settings'])
+      expect(fd).toContain(k);
     for (const k of ['team-exceptions', 'team-tasks', 'records', 'forms', 'approvals']) expect(fd).not.toContain(k);
     const manager = new Set([
       ...field,

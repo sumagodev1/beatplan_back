@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, Res } 
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, ProbeThrottle, SkipDevice } from '../common/decorators/route-flags.js';
+import { Idempotent, ProbeThrottle, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -12,6 +12,7 @@ import {
   CustomerReassignRequest,
   CustomersQuery,
   CustomerStatusRequest,
+  CustomerTimelineQuery,
   CustomerUpdateRequest,
   CustomerVerifyRequest,
   DuplicateCheckRequest,
@@ -240,5 +241,28 @@ export class CustomersController {
   @ApiEnvelope('CustomerDetail')
   verify(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.s.verify(auth, uuidParam(id), parseOrThrow(CustomerVerifyRequest, body));
+  }
+}
+
+/** Phase 10 (PHASE10_CONTRACT §7.2) — the customer's history on the phone (online; customer.record.view + scope). */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/customers')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+@RequiresModule(SYNC_ENTITY_MODULE.customer)
+export class MobileCustomersController {
+  constructor(private readonly s: CustomersService) {}
+
+  @Get(':id/timeline')
+  @RequirePermissions(PERM.customerView)
+  @ApiOperation({
+    summary:
+      'Visits, tasks, notes, issues and verification decisions of a customer in my scope, newest first (keyset cursor; out of scope → 404)',
+  })
+  @ApiZodQuery(CustomerTimelineQuery)
+  @ApiEnvelope('CustomerTimelinePage')
+  timeline(@Auth() auth: AuthContext, @Req() req: Request, @Param('id') id: string, @Query() q: unknown) {
+    return this.s.timeline(auth, authzOf(req), uuidParam(id), parseOrThrow(CustomerTimelineQuery, q));
   }
 }

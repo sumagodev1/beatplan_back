@@ -40,7 +40,32 @@ export class MobileTrackingController {
   constructor(
     private readonly tracking: TrackingService,
     private readonly gates: GatesService,
+    private readonly admin: TrackingAdminService,
   ) {}
+
+  /** Phase 10 (PHASE10_CONTRACT §7.2): the manager's map on the phone — same service, scope and access audit (channel MOBILE). */
+  @Get('live')
+  @RequirePermissions(PERM.gpsLiveView)
+  @ApiOperation({
+    summary: 'Live positions of the field employees in my scope (gps.live.view; written to location_access_audit)',
+  })
+  @ApiZodQuery(TrackingLiveQuery)
+  @ApiEnvelope('LivePosition', { array: true })
+  live(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.admin.live(auth, parseOrThrow(TrackingLiveQuery, q));
+  }
+
+  @Get('timeline')
+  @RequirePermissions(PERM.gpsTimelineView)
+  @ApiOperation({
+    summary:
+      'Day timeline of one employee in my scope: points, stops, visits, gaps (gps.timeline.view; written to location_access_audit)',
+  })
+  @ApiZodQuery(TrackingTimelineQuery)
+  @ApiEnvelope('TrackingTimeline')
+  timeline(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.admin.timeline(auth, parseOrThrow(TrackingTimelineQuery, q));
+  }
 
   @Get('config')
   @ApiOperation({ summary: 'My tracking policy, whether tracking is on now (and why not), consent state' })

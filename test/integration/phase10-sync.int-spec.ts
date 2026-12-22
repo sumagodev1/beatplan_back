@@ -51,9 +51,11 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     let last = '';
     for (let i = 0; i < 20; i++) {
       const d = (
-        await req('get', `/mobile/sync/pull?dataset=entity_records${c ? `&cursor=${encodeURIComponent(c)}` : ''}`, s).expect(
-          200,
-        )
+        await req(
+          'get',
+          `/mobile/sync/pull?dataset=entity_records${c ? `&cursor=${encodeURIComponent(c)}` : ''}`,
+          s,
+        ).expect(200)
       ).body.data as { changes: Change[]; nextCursor: string; hasMore: boolean };
       out.push(...d.changes);
       last = d.nextCursor;
@@ -110,7 +112,16 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     await createRule(h, admin, 'asset_high', 50_000);
     const roles = (await req('get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
     for (const [key, extra] of [
-      ['FIELD_EMPLOYEE', ['entity.asset.view', 'entity.asset.create', 'entity.asset.update', 'entity.gadget.view', 'form.submission.create']],
+      [
+        'FIELD_EMPLOYEE',
+        [
+          'entity.asset.view',
+          'entity.asset.create',
+          'entity.asset.update',
+          'entity.gadget.view',
+          'form.submission.create',
+        ],
+      ],
       ['MANAGER', ['entity.asset.view', 'entity.asset.create', 'entity.asset.update']],
     ] as const) {
       const id = roles.find((r) => r.key === key)!.id;
@@ -183,7 +194,11 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect((u!.serverRecord!.data as Record<string, unknown>).name).toBe('Laptop (spare)');
     // validation by the shared engine: path + code back to the phone
     const [bad] = await push(field, [
-      syncOp({ entity: 'entity_record', op: 'CREATE', payload: { entityKey: 'asset', data: { name: 'x', amount: -1 } } }),
+      syncOp({
+        entity: 'entity_record',
+        op: 'CREATE',
+        payload: { entityKey: 'asset', data: { name: 'x', amount: -1 } },
+      }),
     ]);
     expect(bad).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
     expect(JSON.stringify(bad!.error!.details)).toMatch(/assetTag/);
@@ -206,7 +221,10 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
         payload: { transitionKey: 'issue', comment: 'New laptop' },
       }),
     ]);
-    expect(t1).toMatchObject({ status: 'ACCEPTED', serverRecord: { stateKey: 'ISSUED', pendingApprovalRequestId: null } });
+    expect(t1).toMatchObject({
+      status: 'ACCEPTED',
+      serverRecord: { stateKey: 'ISSUED', pendingApprovalRequestId: null },
+    });
     expect(t2).toMatchObject({ status: 'ACCEPTED', serverRecord: { stateKey: 'REQUESTED' } });
     const requestId = t2!.serverRecord!.pendingApprovalRequestId as string;
     expect(requestId).toEqual(expect.any(String));
@@ -245,7 +263,9 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     });
     // audit + outbox like the web
     const audit = await h.owner.auditLog.findMany({ where: { tenantId: A.tenantId, entityId: cheap.entityId } });
-    expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(['entity_record.created', 'entity_record.updated', 'entity.record.transitioned']));
+    expect(audit.map((a) => a.action)).toEqual(
+      expect.arrayContaining(['entity_record.created', 'entity_record.updated', 'entity.record.transitioned']),
+    );
   });
 
   it('permissions: entity key missing → BLOCKED_BY_POLICY (liftable); delete refused; other tenant sees nothing', async () => {
@@ -312,9 +332,10 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     }).expect(201);
     const one = ids[0]!;
     const cur = (await req('get', `/entities/asset/records/${one}`, field).expect(200)).body.data;
-    await req('patch', `/entities/asset/records/${one}`, field, { data: { name: 'touched' }, version: cur.version }).expect(
-      200,
-    );
+    await req('patch', `/entities/asset/records/${one}`, field, {
+      data: { name: 'touched' },
+      version: cur.version,
+    }).expect(200);
     const next = await pullAll(field, first.cursor);
     expect(next.changes.find((c) => c.id === one)).toMatchObject({ deleted: true });
     expect(next.changes.find((c) => c.id === one)!.record).toBeUndefined();
@@ -325,9 +346,10 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
       version: e2.version,
       reason: 'offline again',
     }).expect(200);
-    await req('post', '/admin/studio/entities/asset/publish', admin, { version: s2.body.data.version, reason: 'v3' }).expect(
-      201,
-    );
+    await req('post', '/admin/studio/entities/asset/publish', admin, {
+      version: s2.body.data.version,
+      reason: 'v3',
+    }).expect(201);
   });
 
   it('form_submission CREATE: engine validation, replay, older version kept, withdrawn form → STALE_VERSION', async () => {
@@ -356,11 +378,16 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect(JSON.stringify(bad!.error!.details)).toContain('facings');
     // the form is withdrawn while the phone is offline → permanent refusal, the phone stops retrying
     const f = (await req('get', '/admin/studio/forms/shelf_check', admin).expect(200)).body.data;
-    await req('post', '/admin/studio/forms/shelf_check/deactivate', admin, { version: f.version, reason: 'retired' }).expect(
-      201,
-    );
+    await req('post', '/admin/studio/forms/shelf_check/deactivate', admin, {
+      version: f.version,
+      reason: 'retired',
+    }).expect(201);
     const [stale] = await push(field, [
-      syncOp({ entity: 'form_submission', op: 'CREATE', payload: { formKey: 'shelf_check', formVersion: 1, values: { facings: 1 } } }),
+      syncOp({
+        entity: 'form_submission',
+        op: 'CREATE',
+        payload: { formKey: 'shelf_check', formVersion: 1, values: { facings: 1 } },
+      }),
     ]);
     expect(stale).toMatchObject({
       status: 'REJECTED',
@@ -394,7 +421,9 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect(bad.body.error.details).toEqual([{ path: 'sort', code: 'NOT_SORTABLE' }]);
     // a cursor of another sort is refused
     const c1 = (await page('sort=amount&order=asc&limit=1')).pagination.nextCursor!;
-    await req('get', `/entities/asset/records?sort=amount&order=desc&cursor=${encodeURIComponent(c1)}`, field).expect(400);
+    await req('get', `/entities/asset/records?sort=amount&order=desc&cursor=${encodeURIComponent(c1)}`, field).expect(
+      400,
+    );
   });
 
   describe('M.2-#23 Offline sync never duplicates or silently loses data', () => {

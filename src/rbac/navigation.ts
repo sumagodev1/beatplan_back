@@ -35,7 +35,12 @@ export function holdsKey(permissions: ReadonlySet<string>, key: string): boolean
   if (!key.includes('*')) return permissions.has(key);
   let re = wildcard.get(key);
   if (!re) {
-    re = new RegExp(`^${key.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^.]+')}$`);
+    re = new RegExp(
+      `^${key
+        .split('*')
+        .map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+        .join('[^.]+')}$`,
+    );
     wildcard.set(key, re);
   }
   for (const p of permissions) if (re.test(p)) return true;

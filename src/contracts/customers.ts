@@ -483,3 +483,30 @@ export const CustomerVerificationStates = z
     }),
   )
   .meta({ id: 'CustomerVerificationStates' });
+
+// ───────────────────────────── Phase 10: customer timeline on the phone (PHASE10_CONTRACT §7.2) ─────────────────────────────
+
+export const CUSTOMER_TIMELINE_KINDS = ['VISIT', 'TASK', 'NOTE', 'ISSUE', 'VERIFICATION'] as const;
+export const CustomerTimelineQuery = z
+  .object({
+    cursor: z.string().max(300).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(30),
+  })
+  .meta({ id: 'CustomerTimelineQuery' });
+export const CustomerTimelineItem = z
+  .object({
+    kind: z.enum(CUSTOMER_TIMELINE_KINDS),
+    /** ISO instant (a planned visit without check-in: its planned day, 00:00 UTC) */
+    at: z.string(),
+    /** visit: purpose code (or status); task / issue: title; note: text (≤ 200); verification: VERIFIED | REJECTED */
+    title: z.string(),
+    /** visit / task / issue status code; note: null; verification: the history action */
+    statusCode: z.string().nullable(),
+    actorName: z.string().nullable(),
+    /** visit / task / issue / note id; verification: the customer history row id */
+    refId: z.uuid(),
+  })
+  .meta({ id: 'CustomerTimelineItem' });
+export const CustomerTimelinePage = z
+  .object({ items: z.array(CustomerTimelineItem), nextCursor: z.string().nullable() })
+  .meta({ id: 'CustomerTimelinePage' });

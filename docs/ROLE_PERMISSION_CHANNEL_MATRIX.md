@@ -152,7 +152,7 @@ Columns: tenant templates (T), system roles (S), A2.4 demo roles (D). `x` = the 
 | `target.record.allocate` | WEB |  | x | x | x | x |  |  |  |  |  |  | x | x | x | x | x |  |  |  |  |  |
 | `target.record.publish` | WEB |  | x | x |  |  |  |  |  |  |  |  |  | x | x | x |  |  |  |  |  |  |
 | `exception.record.view` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
-| `replan.record.manage` | WEB |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
+| `replan.record.manage` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `issue.record.view` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `issue.record.create` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `issue.record.respond` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
