@@ -160,7 +160,7 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
     expect(upd!.serverRecord).toMatchObject({ progressNote: 'Half paid' });
     // the field user cannot close; the supervisor needs a comment to return
     let d = (await get(`/admin/tasks/${taskId}`, mgr).expect(200)).body.data;
-    expect(d.actions.map((a: { action: string }) => a.action).sort()).toEqual(['close', 'return']);
+    expect(d.actions.map((a: { action: string }) => a.action).sort()).toEqual(['close', 'escalate', 'return']);
     await send(`/admin/tasks/${taskId}/transitions`, { action: 'return', version: d.version }, mgr).expect(400);
     d = (
       await send(
@@ -323,6 +323,65 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
     await send(`/admin/plans/${plan.id}/generate`, { version: plan.version }, mgr).expect(200);
     const item = await h.owner.planItem.findFirst({ where: { planId: plan.id, customerId: cust } });
     expect(item).toMatchObject({ source: 'TASK', itemType: 'VISIT' });
+  });
+
+  it('P9-B3 escalate: assignee → manager, manager → their manager, top → NO_ESCALATION_TARGET; history + notification', async () => {
+    const adminId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, email: A.adminEmail } })).id;
+    const t = (
+      (
+        await send(
+          '/admin/tasks',
+          {
+            title: 'Stuck dues',
+            categoryCode: 'COLLECTION_FOLLOW_UP',
+            dueAt: due(),
+            assignees: { userIds: [A.userId] },
+          },
+          mgr,
+        ).expect(200)
+      ).body.data as { tasks: Row[] }
+    ).tasks[0]!;
+    // the workflow offers it (data), reason required
+    const detail = (await get(`/admin/tasks/${t.id}`, mgr).expect(200)).body.data as { actions: { action: string }[] };
+    expect(detail.actions.map((x) => x.action)).toContain('escalate');
+    expect(await act(t.id, 'escalate')).toMatchObject({ status: 'REJECTED', error: { code: 'VALIDATION_FAILED' } });
+    // 1. the assignee escalates from the phone (state kept) → their manager
+    const r1 = await act(t.id, 'escalate', { comment: 'Shop owner refuses' });
+    expect(r1.status, JSON.stringify(r1)).toBe('ACCEPTED');
+    const after1 = await h.owner.task.findUniqueOrThrow({ where: { id: t.id } });
+    expect(after1.status).toBe('OPEN');
+    const h1 = await h.owner.taskHistory.findFirstOrThrow({ where: { taskId: t.id, action: 'escalate' } });
+    expect(h1.data).toMatchObject({ escalatedTo: mgrId, level: 1 });
+    expect(h1.comment).toBe('Shop owner refuses');
+    const notes = await h.owner.outboxEvent.findMany({
+      where: { tenantId: A.tenantId, aggregateId: t.id, eventType: 'notification.requested' },
+    });
+    expect(
+      notes.some(
+        (n) =>
+          (n.payload as { templateKey: string; recipients: string[] }).templateKey === 'task.escalated' &&
+          (n.payload as { recipients: string[] }).recipients.includes(mgrId),
+      ),
+    ).toBe(true);
+    // 2. the manager escalates further → the admin (next up the assignee's chain, above the manager)
+    await send(
+      `/admin/tasks/${t.id}/transitions`,
+      { action: 'escalate', version: after1.version, comment: 'Needs a call from the top' },
+      mgr,
+    ).expect(200);
+    const h2 = await h.owner.taskHistory.findMany({
+      where: { taskId: t.id, action: 'escalate' },
+      orderBy: { at: 'asc' },
+    });
+    expect(h2[1]!.data).toMatchObject({ escalatedTo: adminId, level: 2 });
+    // 3. nobody above the admin
+    const v = (await h.owner.task.findUniqueOrThrow({ where: { id: t.id } })).version;
+    const top = await send(
+      `/admin/tasks/${t.id}/transitions`,
+      { action: 'escalate', version: v, comment: 'again' },
+      admin,
+    ).expect(409);
+    expect(top.body.error.details).toMatchObject({ reason: 'NO_ESCALATION_TARGET' });
   });
 
   it('isolation, channel, module off', async () => {

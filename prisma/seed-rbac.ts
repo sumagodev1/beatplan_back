@@ -420,6 +420,8 @@ export const PERMISSIONS: PermRow[] = [
   ),
   P('task', 'task.record.execute', 'MOBILE', 'tasks', L('Execute assigned tasks', 'सौंपे गए कार्य करें', 'सोपवलेली कामे करणे')),
   P('task', 'task.record.close', 'BOTH', 'tasks', L('Close / return tasks', 'कार्य बंद / वापस करें', 'कामे बंद / परत करणे')),
+  // Phase 9 audit P9-B3: manual escalation to the next manager up the reporting chain
+  P('task', 'task.record.escalate', 'BOTH', 'tasks', L('Escalate tasks', 'कार्य आगे भेजें', 'कामे वरिष्ठांकडे पाठवणे')),
   // Expenses
   P('exp', 'exp.claim.view', 'BOTH', 'expenses', L('View claims', 'दावे देखें', 'दावे पाहणे')),
   P('exp', 'exp.claim.submit', 'MOBILE', 'expenses', L('Submit claims', 'दावे जमा करें', 'दावे सादर करणे')),
@@ -828,6 +830,7 @@ const TEAM = [
   'task.record.view',
   'task.record.create',
   'task.record.close',
+  'task.record.escalate',
   'exp.claim.view',
   'exp.claim.approve',
   'approval.inbox.view',
@@ -1020,6 +1023,8 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       'task.record.create',
       // Phase 9 (§10.5): the Team Leader closes / returns the team's submitted tasks
       'task.record.close',
+      // Phase 9 audit P9-B3: and escalates the team's tasks (the assignee escalates with task.record.execute)
+      'task.record.escalate',
       // Phase 8: the Team Leader publishes the daily plans of the team (P.2 step 4) and follows its exceptions / issues
       'plan.record.view',
       'plan.record.publish',

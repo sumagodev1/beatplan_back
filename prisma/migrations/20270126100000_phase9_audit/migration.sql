@@ -11,8 +11,8 @@ INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", 
   ('notification.digest', 'notification', 'bool', ARRAY[]::TEXT[], NULL, NULL, false, NULL, 'false'::jsonb, '{"en":"Notification digest (future)"}'::jsonb, NULL, true, 900, true, CURRENT_TIMESTAMP)
 ON CONFLICT ("path") DO NOTHING;
 
--- ───────────── P9-B2: templates of PLAN_NEW, PLAN_SUBMITTED / APPROVED / REJECTED, ASSIGNMENT_NEW, TARGET_SHORTFALL,
--- SUBSCRIPTION_EXPIRING, ROLE_CHANGE (the whole catalogue is re-emitted; existing rows are left as they are) ─────────────
+-- ───────────── P9-B2 / B3: templates of PLAN_NEW, PLAN_SUBMITTED / APPROVED / REJECTED, ASSIGNMENT_NEW, TARGET_SHORTFALL,
+-- SUBSCRIPTION_EXPIRING, ROLE_CHANGE, task.escalated (the whole catalogue is re-emitted; existing rows are left as they are) ─────────────
 -- generated: npx tsx scripts/gen-phase9-sql.ts --part notifications
 INSERT INTO "notification_template_catalogue" ("template_key", "event_code", "variables", "push_variables", "deep_link", "recipients_hint", "mandatory", "urgent") VALUES
   ('exception.missed', 'VISIT_MISSED', ARRAY['userName', 'customerName', 'date']::TEXT[], ARRAY['date']::TEXT[], '{"route":"exceptions","params":{"id":"exceptionId"}}'::jsonb, 'manager of the employee', false, false),
@@ -54,6 +54,7 @@ INSERT INTO "notification_template_catalogue" ("template_key", "event_code", "va
   ('task.closed', 'TASK_UPDATE', ARRAY['title']::TEXT[], ARRAY[]::TEXT[], '{"route":"tasks","params":{"id":"taskId"}}'::jsonb, 'assignee', false, false),
   ('task.cancelled', 'TASK_UPDATE', ARRAY['title']::TEXT[], ARRAY[]::TEXT[], '{"route":"tasks","params":{"id":"taskId"}}'::jsonb, 'assignee', false, false),
   ('task.overdue', 'TASK_OVERDUE', ARRAY['title', 'dueAt']::TEXT[], ARRAY['dueAt']::TEXT[], '{"route":"tasks","params":{"id":"taskId"}}'::jsonb, 'assignee + creator', false, false),
+  ('task.escalated', 'ESCALATION', ARRAY['title', 'userName', 'comment']::TEXT[], ARRAY[]::TEXT[], '{"route":"tasks","params":{"id":"taskId"}}'::jsonb, 'next manager up the reporting chain + task creator (manual escalate, P9-B3)', false, false),
   ('expense.submitted', 'EXPENSE', ARRAY['userName', 'number', 'amount']::TEXT[], ARRAY['number']::TEXT[], '{"route":"expenses","params":{"id":"claimId"}}'::jsonb, 'approver (no rule)', false, false),
   ('expense.decided', 'EXPENSE', ARRAY['number', 'status']::TEXT[], ARRAY['number', 'status']::TEXT[], '{"route":"expenses","params":{"id":"claimId"}}'::jsonb, 'claimant', false, false),
   ('expense.returned', 'EXPENSE', ARRAY['number', 'comment']::TEXT[], ARRAY['number']::TEXT[], '{"route":"expenses","params":{"id":"claimId"}}'::jsonb, 'claimant', false, false),
@@ -311,6 +312,12 @@ INSERT INTO "notification_templates" ("key", "channel", "locale", "subject", "bo
   ('task.overdue', 'PUSH', 'hi', 'कार्य विलंबित', '{{dueAt}}', CURRENT_TIMESTAMP),
   ('task.overdue', 'IN_APP', 'mr', 'काम थकीत', '{{title}} ची मुदत {{dueAt}} होती', CURRENT_TIMESTAMP),
   ('task.overdue', 'PUSH', 'mr', 'काम थकीत', '{{dueAt}}', CURRENT_TIMESTAMP),
+  ('task.escalated', 'IN_APP', 'en', 'Task escalated', '{{userName}} escalated {{title}}: {{comment}}', CURRENT_TIMESTAMP),
+  ('task.escalated', 'PUSH', 'en', 'Task escalated', '', CURRENT_TIMESTAMP),
+  ('task.escalated', 'IN_APP', 'hi', 'कार्य आगे भेजा गया', '{{userName}} ने {{title}} आगे भेजा: {{comment}}', CURRENT_TIMESTAMP),
+  ('task.escalated', 'PUSH', 'hi', 'कार्य आगे भेजा गया', '', CURRENT_TIMESTAMP),
+  ('task.escalated', 'IN_APP', 'mr', 'काम वरिष्ठांकडे पाठवले', '{{userName}} यांनी {{title}} वरिष्ठांकडे पाठवले: {{comment}}', CURRENT_TIMESTAMP),
+  ('task.escalated', 'PUSH', 'mr', 'काम वरिष्ठांकडे पाठवले', '', CURRENT_TIMESTAMP),
   ('expense.submitted', 'IN_APP', 'en', 'Expense claim submitted', '{{userName}} submitted claim {{number}} ({{amount}})', CURRENT_TIMESTAMP),
   ('expense.submitted', 'PUSH', 'en', 'Expense claim submitted', '{{number}}', CURRENT_TIMESTAMP),
   ('expense.submitted', 'IN_APP', 'hi', 'खर्च दावा जमा', '{{userName}} ने दावा {{number}} ({{amount}}) जमा किया', CURRENT_TIMESTAMP),
@@ -438,7 +445,6 @@ INSERT INTO "notification_templates" ("key", "channel", "locale", "subject", "bo
   ('notification.test', 'IN_APP', 'mr', 'चाचणी सूचना', 'नमस्कार {{userName}}, ही {{channel}} वर चाचणी आहे', CURRENT_TIMESTAMP),
   ('notification.test', 'PUSH', 'mr', 'चाचणी सूचना', '{{channel}}', CURRENT_TIMESTAMP)
 ON CONFLICT ("key", "channel", "locale") DO NOTHING;
-
 -- ───────────── Simulator H1: notification.staleAfterHours (stale backlog guard) ─────────────
 INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "org_only", "sort_order", "is_active", "updated_at") VALUES
   ('notification.staleAfterHours', 'notification', 'number', ARRAY[]::TEXT[], 1, 168, true, 'h', '24'::jsonb, '{"en":"Do not push notifications older than"}'::jsonb, NULL, true, 910, true, CURRENT_TIMESTAMP)
@@ -446,3 +452,71 @@ ON CONFLICT ("path") DO NOTHING;
 ALTER TABLE "notification_deliveries" DROP CONSTRAINT "notification_deliveries_reason_check";
 ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_deliveries_reason_check"
   CHECK ("suppressed_reason" IS NULL OR "suppressed_reason" IN ('PREFERENCE', 'DEDUPE', 'EVENT_DISABLED', 'CHANNEL_DISABLED', 'NO_TOKEN', 'NO_ADDRESS', 'SKIPPED_STALE'));
+
+
+-- ───────────── P9-B3: task workflow v-next (manual escalate) — replaces the Sumago default where the organization never published its own
+-- generated: npx tsx scripts/gen-phase9-sql.ts --part workflows --keys task --next-version
+CREATE TEMP TABLE "_p9_workflows" ("key" TEXT PRIMARY KEY, "labels" JSONB, "definition" JSONB);
+INSERT INTO "_p9_workflows" VALUES
+  ('task', '{"en":"Task","hi":"कार्य","mr":"कार्य"}'::jsonb, '{"states":[{"code":"OPEN","category":"OPEN","labels":{"en":"Open","hi":"खुला","mr":"उघडे"},"color":"#64748B","initial":true},{"code":"ACCEPTED","category":"OPEN","labels":{"en":"Accepted","hi":"स्वीकार किया","mr":"स्वीकारले"},"color":"#64748B"},{"code":"IN_PROGRESS","category":"IN_PROGRESS","labels":{"en":"In progress","hi":"जारी","mr":"सुरू आहे"},"color":"#2563EB"},{"code":"SUBMITTED","category":"IN_PROGRESS","labels":{"en":"Submitted","hi":"जमा किया","mr":"सादर केले"},"color":"#2563EB"},{"code":"CLOSED","category":"DONE","labels":{"en":"Closed","hi":"बंद","mr":"बंद"},"color":"#16A34A","terminal":true},{"code":"CANCELLED","category":"CANCELLED","labels":{"en":"Cancelled","hi":"रद्द","mr":"रद्द"},"color":"#DC2626","terminal":true}],"transitions":[{"from":"OPEN","to":"ACCEPTED","action":"accept","labels":{"en":"Accept","hi":"स्वीकार करें","mr":"स्वीकारा"},"permissions":["task.record.execute"]},{"from":"ACCEPTED","to":"IN_PROGRESS","action":"start","labels":{"en":"Start","hi":"शुरू करें","mr":"सुरू करा"},"permissions":["task.record.execute"]},{"from":"IN_PROGRESS","to":"SUBMITTED","action":"submit","labels":{"en":"Submit","hi":"जमा करें","mr":"सादर करा"},"permissions":["task.record.execute"],"evidence":{}},{"from":"SUBMITTED","to":"CLOSED","action":"close","labels":{"en":"Close","hi":"बंद करें","mr":"बंद करा"},"permissions":["task.record.close"]},{"from":"SUBMITTED","to":"IN_PROGRESS","action":"return","labels":{"en":"Return","hi":"लौटाएँ","mr":"परत करा"},"permissions":["task.record.close"],"reasonRequired":true},{"from":"OPEN","to":"CANCELLED","action":"cancel","labels":{"en":"Cancel","hi":"रद्द करें","mr":"रद्द करा"},"permissions":["task.record.create"],"reasonRequired":true},{"from":"ACCEPTED","to":"CANCELLED","action":"cancel","labels":{"en":"Cancel","hi":"रद्द करें","mr":"रद्द करा"},"permissions":["task.record.create"],"reasonRequired":true},{"from":"IN_PROGRESS","to":"CANCELLED","action":"cancel","labels":{"en":"Cancel","hi":"रद्द करें","mr":"रद्द करा"},"permissions":["task.record.create"],"reasonRequired":true},{"from":"OPEN","to":"OPEN","action":"escalate","labels":{"en":"Escalate","hi":"आगे भेजें","mr":"वरिष्ठांकडे पाठवा"},"permissions":["task.record.escalate","task.record.execute"],"reasonRequired":true},{"from":"ACCEPTED","to":"ACCEPTED","action":"escalate","labels":{"en":"Escalate","hi":"आगे भेजें","mr":"वरिष्ठांकडे पाठवा"},"permissions":["task.record.escalate","task.record.execute"],"reasonRequired":true},{"from":"IN_PROGRESS","to":"IN_PROGRESS","action":"escalate","labels":{"en":"Escalate","hi":"आगे भेजें","mr":"वरिष्ठांकडे पाठवा"},"permissions":["task.record.escalate","task.record.execute"],"reasonRequired":true},{"from":"SUBMITTED","to":"SUBMITTED","action":"escalate","labels":{"en":"Escalate","hi":"आगे भेजें","mr":"वरिष्ठांकडे पाठवा"},"permissions":["task.record.escalate","task.record.execute"],"reasonRequired":true}]}'::jsonb);
+ALTER TABLE "workflow_definitions" NO FORCE ROW LEVEL SECURITY;
+UPDATE "workflow_definitions" d
+   SET "is_published" = false
+ WHERE d."is_published"
+   AND d."key" IN (SELECT w."key" FROM "_p9_workflows" w)
+   AND NOT EXISTS (SELECT 1 FROM "workflow_definitions" o
+                    WHERE o."tenant_id" = d."tenant_id" AND o."key" = d."key" AND o."published_by" IS NOT NULL);
+INSERT INTO "workflow_definitions" ("id", "tenant_id", "key", "version", "is_published", "definition", "labels", "reason")
+SELECT gen_random_uuid(), t."id", w."key",
+       COALESCE((SELECT max(d."version") FROM "workflow_definitions" d WHERE d."tenant_id" = t."id" AND d."key" = w."key"), 0) + 1,
+       true, w."definition", w."labels", 'Phase 9 default workflow (new version)'
+  FROM "tenants" t CROSS JOIN "_p9_workflows" w
+ WHERE NOT EXISTS (SELECT 1 FROM "workflow_definitions" d
+                    WHERE d."tenant_id" = t."id" AND d."key" = w."key" AND d."published_by" IS NOT NULL);
+ALTER TABLE "workflow_definitions" FORCE ROW LEVEL SECURITY;
+UPDATE "tenant_templates" tt
+   SET "bundle" = jsonb_set(tt."bundle", '{workflows}',
+         COALESCE(tt."bundle"->'workflows', '[]'::jsonb) || COALESCE((
+           SELECT jsonb_agg(jsonb_build_object('key', w."key", 'labels', w."labels", 'definition', w."definition") ORDER BY w."key")
+             FROM "_p9_workflows" w
+            WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(tt."bundle"->'workflows', '[]'::jsonb)) e WHERE e->>'key' = w."key")
+         ), '[]'::jsonb))
+ WHERE tt."key" = 'STANDARD';
+DROP TABLE "_p9_workflows";
+
+-- ───────────── P9-B3: permission task.record.escalate (system roles of the templates that hold it; the assignee escalates with task.record.execute)
+-- generated: npx tsx scripts/gen-phase9-sql.ts --part authz --keys task.record.escalate --roles ORG_ADMIN,BUSINESS_HEAD,REGIONAL_MANAGER,MANAGER,TEAM_LEADER
+INSERT INTO "permission_catalogue" ("key", "group_key", "module_key", "labels", "description_labels", "channel", "sensitive", "sort_order", "catalogue_version", "updated_at") VALUES
+  ('task.record.escalate', 'task', 'tasks', '{"en":"Escalate tasks","hi":"कार्य आगे भेजें","mr":"कामे वरिष्ठांकडे पाठवणे"}'::jsonb, '{}'::jsonb, 'BOTH', false, 680, 1, CURRENT_TIMESTAMP)
+ON CONFLICT ("key") DO NOTHING;
+UPDATE "role_templates" SET "permission_keys" = ARRAY['portal.org.access', 'org.profile.view', 'org.profile.manage', 'org.policy.manage', 'org.calendar.manage', 'org.terminology.manage', 'masters.list.view', 'masters.list.manage', 'terminology.term.manage', 'org.custom_field.manage', 'config.version.view', 'config.version.rollback', 'employee.record.view', 'employee.record.create', 'employee.record.edit', 'employee.record.deactivate', 'employee.record.import', 'role.record.view', 'role.record.manage', 'device.record.view', 'device.record.revoke', 'device.record.wipe', 'hierarchy.node.view', 'hierarchy.node.manage', 'hierarchy.level.manage', 'hierarchy.assignment.manage', 'hierarchy.restructure.execute', 'org.hierarchy.backdate', 'studio.entity.manage', 'studio.form.manage', 'studio.workflow.manage', 'approval.rule.manage', 'form.submission.view', 'form.submission.create', 'territory.node.view', 'territory.node.manage', 'customer.record.view', 'customer.record.create', 'customer.record.edit', 'customer.record.verify', 'customer.record.export', 'plan.record.view', 'plan.record.create', 'plan.record.submit', 'plan.record.approve', 'exception.record.action', 'gps.live.view', 'gps.timeline.view', 'gps.alert.view', 'att.record.view', 'att.correction.approve', 'leave.request.approve', 'visit.record.view', 'task.record.view', 'task.record.create', 'task.record.close', 'task.record.escalate', 'exp.claim.view', 'exp.claim.approve', 'exp.claim.export', 'exp.policy.manage', 'approval.inbox.view', 'approval.request.act', 'approval.delegation.manage', 'approval.request.bulk_act', 'dashboard.org.view', 'dashboard.team.view', 'report.standard.view', 'report.builder.use', 'report.export.run', 'notify.center.view', 'notify.template.manage', 'notify.channel.manage', 'integration.webhook.manage', 'integration.apikey.manage', 'audit.log.view', 'audit.log.export', 'org.calendar.view', 'employee.record.transfer', 'team.record.view', 'team.record.manage', 'customer.record.import', 'customer.record.reassign', 'customer.record.deactivate', 'customer.duplicate.review', 'territory.boundary.manage', 'geofence.record.view', 'geofence.record.manage', 'beat.record.view', 'beat.record.manage', 'beat.assignment.manage', 'org.module.manage', 'customer.note.create', 'plan.record.edit', 'plan.record.publish', 'plan.change.request', 'plan.change.approve', 'plan.template.manage', 'target.record.view', 'target.record.edit', 'target.record.allocate', 'target.record.publish', 'exception.record.view', 'replan.record.manage', 'issue.record.view', 'issue.record.create', 'issue.record.respond', 'period.record.close', 'leave.balance.manage']::TEXT[], "calculated_channel" = 'BOTH', "updated_at" = CURRENT_TIMESTAMP WHERE "key" = 'ORG_ADMIN';
+UPDATE "role_templates" SET "permission_keys" = ARRAY['portal.manager.access', 'dashboard.team.view', 'employee.record.view', 'customer.record.view', 'plan.record.view', 'plan.record.approve', 'exception.record.action', 'gps.live.view', 'gps.timeline.view', 'gps.alert.view', 'att.record.view', 'att.correction.approve', 'leave.request.approve', 'visit.record.view', 'visit.joint.create', 'task.record.view', 'task.record.create', 'task.record.close', 'task.record.escalate', 'exp.claim.view', 'exp.claim.approve', 'approval.inbox.view', 'approval.request.act', 'approval.request.bulk_act', 'notify.center.view', 'hierarchy.node.view', 'territory.node.view', 'beat.record.view', 'team.record.view', 'geofence.record.view', 'customer.record.verify', 'org.calendar.view', 'plan.record.create', 'plan.record.edit', 'plan.record.submit', 'plan.record.publish', 'plan.change.request', 'plan.change.approve', 'plan.template.manage', 'target.record.view', 'target.record.allocate', 'exception.record.view', 'replan.record.manage', 'issue.record.view', 'issue.record.create', 'issue.record.respond', 'period.record.close', 'portal.org.access', 'dashboard.org.view', 'report.standard.view', 'report.builder.use', 'report.export.run', 'customer.record.export', 'target.record.edit', 'target.record.publish', 'portal.mobile.access']::TEXT[], "calculated_channel" = 'BOTH', "updated_at" = CURRENT_TIMESTAMP WHERE "key" = 'BUSINESS_HEAD';
+UPDATE "role_templates" SET "permission_keys" = ARRAY['portal.manager.access', 'dashboard.team.view', 'employee.record.view', 'customer.record.view', 'plan.record.view', 'plan.record.approve', 'exception.record.action', 'gps.live.view', 'gps.timeline.view', 'gps.alert.view', 'att.record.view', 'att.correction.approve', 'leave.request.approve', 'visit.record.view', 'visit.joint.create', 'task.record.view', 'task.record.create', 'task.record.close', 'task.record.escalate', 'exp.claim.view', 'exp.claim.approve', 'approval.inbox.view', 'approval.request.act', 'approval.request.bulk_act', 'notify.center.view', 'hierarchy.node.view', 'territory.node.view', 'beat.record.view', 'team.record.view', 'geofence.record.view', 'customer.record.verify', 'org.calendar.view', 'plan.record.create', 'plan.record.edit', 'plan.record.submit', 'plan.record.publish', 'plan.change.request', 'plan.change.approve', 'plan.template.manage', 'target.record.view', 'target.record.allocate', 'exception.record.view', 'replan.record.manage', 'issue.record.view', 'issue.record.create', 'issue.record.respond', 'period.record.close', 'report.standard.view', 'portal.mobile.access']::TEXT[], "calculated_channel" = 'BOTH', "updated_at" = CURRENT_TIMESTAMP WHERE "key" = 'REGIONAL_MANAGER';
+UPDATE "role_templates" SET "permission_keys" = ARRAY['portal.manager.access', 'dashboard.team.view', 'employee.record.view', 'customer.record.view', 'plan.record.view', 'plan.record.approve', 'exception.record.action', 'gps.live.view', 'gps.timeline.view', 'gps.alert.view', 'att.record.view', 'att.correction.approve', 'leave.request.approve', 'visit.record.view', 'visit.joint.create', 'task.record.view', 'task.record.create', 'task.record.close', 'task.record.escalate', 'exp.claim.view', 'exp.claim.approve', 'approval.inbox.view', 'approval.request.act', 'approval.request.bulk_act', 'notify.center.view', 'hierarchy.node.view', 'territory.node.view', 'beat.record.view', 'team.record.view', 'geofence.record.view', 'customer.record.verify', 'org.calendar.view', 'plan.record.create', 'plan.record.edit', 'plan.record.submit', 'plan.record.publish', 'plan.change.request', 'plan.change.approve', 'plan.template.manage', 'target.record.view', 'target.record.allocate', 'exception.record.view', 'replan.record.manage', 'issue.record.view', 'issue.record.create', 'issue.record.respond', 'period.record.close', 'portal.mobile.access', 'att.record.mark', 'visit.record.create', 'visit.unplanned.create', 'customer.field.create', 'task.record.execute', 'exp.claim.submit', 'report.standard.view']::TEXT[], "calculated_channel" = 'BOTH', "updated_at" = CURRENT_TIMESTAMP WHERE "key" = 'MANAGER';
+UPDATE "role_templates" SET "permission_keys" = ARRAY['portal.mobile.access', 'att.record.mark', 'visit.record.create', 'visit.unplanned.create', 'customer.field.create', 'task.record.execute', 'exp.claim.submit', 'portal.manager.access', 'dashboard.team.view', 'visit.record.view', 'att.record.view', 'task.record.create', 'task.record.close', 'task.record.escalate', 'plan.record.view', 'plan.record.publish', 'exception.record.view', 'issue.record.view', 'issue.record.create', 'issue.record.respond']::TEXT[], "calculated_channel" = 'BOTH', "updated_at" = CURRENT_TIMESTAMP WHERE "key" = 'TEAM_LEADER';
+ALTER TABLE "roles" NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE "role_versions" NO FORCE ROW LEVEL SECURITY;
+CREATE TEMP TABLE "_p9_role_add" ("role_id" UUID PRIMARY KEY);
+INSERT INTO "_p9_role_add"
+SELECT r."id" FROM "roles" r
+ WHERE r."key" IN ('ORG_ADMIN', 'BUSINESS_HEAD', 'REGIONAL_MANAGER', 'MANAGER', 'TEAM_LEADER') AND r."is_system_role" AND r."deleted_at" IS NULL
+   AND NOT (r."permission_keys" @> ARRAY['task.record.escalate']::TEXT[]);
+UPDATE "roles" r
+   SET "permission_keys" = ARRAY(SELECT DISTINCT k FROM unnest(r."permission_keys" || ARRAY['task.record.escalate']::TEXT[]) AS k ORDER BY k),
+       "version" = r."version" + 1, "updated_at" = CURRENT_TIMESTAMP
+  FROM "_p9_role_add" c WHERE r."id" = c."role_id";
+INSERT INTO "role_versions" ("id", "tenant_id", "role_id", "version", "action", "snapshot", "actor_user_id", "reason")
+SELECT gen_random_uuid(), r."tenant_id", r."id", r."version", 'permissions_changed',
+       jsonb_build_object(
+         'key', r."key", 'name', r."name", 'description', r."description", 'status', r."status",
+         'dataScope', r."data_scope", 'scopeMaxDepth', r."scope_max_depth",
+         'permissionKeys', (SELECT to_jsonb(array_agg(k ORDER BY k)) FROM unnest(r."permission_keys") AS k),
+         'calculatedChannel', r."calculated_channel", 'confirmedChannel', r."confirmed_channel",
+         'policyPriority', r."policy_priority", 'version', r."version"),
+       NULL, 'Sumago seed update (Phase 9): + task.record.escalate'
+  FROM "roles" r JOIN "_p9_role_add" c ON c."role_id" = r."id";
+ALTER TABLE "roles" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "role_versions" FORCE ROW LEVEL SECURITY;
+DROP TABLE "_p9_role_add";
+-- every organization re-reads its menu and permissions (served with /auth/me + bootstrap, keyed by authz_version)
+UPDATE "tenants" SET "authz_version" = "authz_version" + 1;

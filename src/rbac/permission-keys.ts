@@ -114,6 +114,7 @@ export const PERM = {
   taskCreate: 'task.record.create',
   taskExecute: 'task.record.execute',
   taskClose: 'task.record.close',
+  taskEscalate: 'task.record.escalate',
   expClaimView: 'exp.claim.view',
   expClaimSubmit: 'exp.claim.submit',
   expClaimApprove: 'exp.claim.approve',

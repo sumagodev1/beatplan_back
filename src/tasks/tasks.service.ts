@@ -46,6 +46,8 @@ const obj = (v: unknown): Record<string, unknown> =>
 const uniq = <T>(a: T[]) => [...new Set(a)];
 /** actions the assignee runs (phone or web); the rest are supervisor / creator actions — by permission, not by name */
 const EXECUTOR_PERMS = new Set<string>([PERM.taskExecute]);
+/** Workflow action the code runs as a manual escalation (P9-B3): state kept, next manager up the reporting chain. */
+export const TASK_ESCALATE_ACTION = 'escalate';
 
 export type EvidenceRule = { photo: boolean; gps: boolean; comment: boolean; minPhotos: number };
 export function evidenceRuleOf(md: unknown): EvidenceRule {
@@ -605,6 +607,8 @@ export class TasksService implements OnModuleInit {
   private allowed(auth: AuthContext, authz: Authz, t: Task, tr: Tr): boolean {
     const perms = tr.permissions?.length ? tr.permissions : [PERM.taskExecute];
     if (!perms.some((p) => authz.permissions.has(p))) return false;
+    if (tr.action === TASK_ESCALATE_ACTION)
+      return authz.permissions.has(PERM.taskEscalate) || t.assigneeUserId === auth.userId;
     if (this.isExecutor(tr)) return t.assigneeUserId === auth.userId;
     return true;
   }
@@ -777,13 +781,23 @@ export class TasksService implements OnModuleInit {
     const perms = tr.permissions?.length ? tr.permissions : [PERM.taskExecute];
     if (!perms.some((p) => authz.permissions.has(p)))
       throw new AppError('FORBIDDEN', 'You may not run this action', { permission: perms[0], anyOf: perms });
-    if (this.isExecutor(tr)) {
+    const escalating = tr.action === TASK_ESCALATE_ACTION;
+    if (escalating) {
+      // P9-B3: managers in scope escalate with task.record.escalate; the assignee escalates their own task
+      if (!authz.permissions.has(PERM.taskEscalate) && t.assigneeUserId !== auth.userId)
+        throw new AppError('FORBIDDEN', 'Only the assignee can do this', { reason: 'NOT_ASSIGNEE' });
+    } else if (this.isExecutor(tr)) {
       if (t.assigneeUserId !== auth.userId)
         throw new AppError('FORBIDDEN', 'Only the assignee can do this', { reason: 'NOT_ASSIGNEE' });
-    } else if (t.assigneeUserId === auth.userId && tr.to !== 'CANCELLED' && this.catOf(wf, tr.to) !== 'CANCELLED') {
+    } else if (
+      !escalating &&
+      t.assigneeUserId === auth.userId &&
+      tr.to !== 'CANCELLED' &&
+      this.catOf(wf, tr.to) !== 'CANCELLED'
+    ) {
       throw new AppError('FORBIDDEN', 'You cannot decide your own task', { reason: 'SELF_APPROVAL_FORBIDDEN' });
     }
-    if (!this.isExecutor(tr) && t.approvalRequestId)
+    if (!escalating && !this.isExecutor(tr) && t.approvalRequestId)
       throw new AppError('CONFLICT', 'This task waits in the approvals inbox', { reason: 'APPROVAL_PENDING' });
     if (tr.reasonRequired && !a.comment?.trim())
       throw invalid('Add a comment', [{ path: 'comment', code: 'REQUIRED' }]);
@@ -794,6 +808,7 @@ export class TasksService implements OnModuleInit {
         id: t.id,
       });
     }
+    const escalateTo = escalating ? await this.escalationTarget(tx, t, auth.userId) : null;
     const toCat = this.catOf(wf, tr.to);
     if (tr.evidence || (this.isExecutor(tr) && a.action === this.submitAction(wf))) {
       const rule = evidenceRuleOf(await this.masterMeta(tx, 'task_category', t.categoryCode));
@@ -837,7 +852,19 @@ export class TasksService implements OnModuleInit {
       actorUserId: auth.userId,
       source: a.source,
       operationId: a.operationId,
+      ...(escalateTo ? { data: { escalatedTo: escalateTo.userId, level: escalateTo.level } } : {}),
     });
+    if (escalateTo) {
+      const user = await tx.user.findUnique({ where: { id: auth.userId }, select: { name: true } });
+      await this.notify(
+        tx,
+        auth.tenantId,
+        [saved],
+        'task.escalated',
+        (x) => [escalateTo.userId, x.assignedByUserId].filter((u) => u !== auth.userId),
+        (x) => ({ title: x.title, userName: user?.name ?? '', comment: a.comment ?? '' }),
+      );
+    }
     // optional approval rule on core entity `task` (none seeded): the submit waits in the inbox for close / return
     if (this.isExecutor(tr) && tr.action === this.submitAction(wf)) {
       const req = await this.approvals.requestCore(tx, {
@@ -870,8 +897,9 @@ export class TasksService implements OnModuleInit {
       if (req) await tx.task.update({ where: { id: t.id }, data: { approvalRequestId: req.requestId } });
     }
     const user = await tx.user.findUnique({ where: { id: t.assigneeUserId }, select: { name: true } });
-    const template =
-      toCat === 'DONE'
+    const template = escalating
+      ? null
+      : toCat === 'DONE'
         ? 'task.closed'
         : toCat === 'CANCELLED'
           ? 'task.cancelled'
@@ -899,6 +927,31 @@ export class TasksService implements OnModuleInit {
       after: { status: tr.to },
     });
     return tx.task.findUniqueOrThrow({ where: { id: t.id } });
+  }
+
+  /**
+   * P9-B3: the manager the task goes to — one step further up the ASSIGNEE's reporting chain per escalation, and always
+   * above the person escalating (a manager escalating their report's task sends it to their own manager).
+   */
+  private async escalationTarget(tx: Tx, t: Task, actorId: string): Promise<{ userId: string; level: number }> {
+    const chain = (
+      await tx.$queryRaw<{ id: string }[]>`
+        WITH RECURSIVE up AS (
+          SELECT u.reports_to_user_id AS id, 1 AS depth FROM users u WHERE u.id = ${t.assigneeUserId}::uuid
+          UNION ALL
+          SELECT u.reports_to_user_id, up.depth + 1 FROM users u JOIN up ON u.id = up.id
+           WHERE up.depth < 15 AND u.reports_to_user_id IS NOT NULL)
+        SELECT up.id::text FROM up JOIN users m ON m.id = up.id AND m.status = 'ACTIVE' ORDER BY up.depth`
+    ).map((r) => r.id);
+    const done = await tx.taskHistory.count({ where: { taskId: t.id, action: TASK_ESCALATE_ACTION } });
+    const start = Math.max(done, chain.indexOf(actorId) + 1);
+    const userId = chain[start];
+    if (!userId)
+      throw new AppError('CONFLICT', 'There is no manager above to escalate to', {
+        reason: 'NO_ESCALATION_TARGET',
+        level: done,
+      });
+    return { userId, level: done + 1 };
   }
 
   /** The executor transition that declares evidence (seed: `submit`); data-driven by the workflow. */

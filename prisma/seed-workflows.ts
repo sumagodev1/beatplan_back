@@ -85,6 +85,15 @@ const TASK: WorkflowDefinition = {
         reasonRequired: true,
       }),
     ),
+    // Phase 9 audit P9-B3 (v2): manual escalation — the state stays, the task goes one manager further up the
+    // assignee's reporting chain each time (history + notification task.escalated); the code runs it by action name.
+    ...['OPEN', 'ACCEPTED', 'IN_PROGRESS', 'SUBMITTED'].map((from) =>
+      tr(from, 'escalate', from, L('Escalate', 'आगे भेजें', 'वरिष्ठांकडे पाठवा'), {
+        // the assignee (execute, own task only) or a manager in scope (escalate)
+        permissions: ['task.record.escalate', 'task.record.execute'],
+        reasonRequired: true,
+      }),
+    ),
   ],
 };
 

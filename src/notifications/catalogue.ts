@@ -544,6 +544,19 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     L('{{title}} was due {{dueAt}}', '{{title}} की समय-सीमा {{dueAt}} थी', '{{title}} ची मुदत {{dueAt}} होती'),
     { link: taskLink, hint: 'assignee + creator' },
   ),
+  e(
+    'task.escalated',
+    'ESCALATION',
+    ['title', 'userName', 'comment'],
+    [],
+    L('Task escalated', 'कार्य आगे भेजा गया', 'काम वरिष्ठांकडे पाठवले'),
+    L(
+      '{{userName}} escalated {{title}}: {{comment}}',
+      '{{userName}} ने {{title}} आगे भेजा: {{comment}}',
+      '{{userName}} यांनी {{title}} वरिष्ठांकडे पाठवले: {{comment}}',
+    ),
+    { link: taskLink, hint: 'next manager up the reporting chain + task creator (manual escalate, P9-B3)' },
+  ),
   // ── expenses ──
   e(
     'expense.submitted',
