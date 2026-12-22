@@ -18,7 +18,10 @@ export class PlatformNotifier {
   async fanOut(templateKey: string, data: Record<string, unknown>, tenantId: string | null, dedupeKey: string) {
     const tenants = tenantId
       ? [{ id: tenantId }]
-      : await this.prisma.client.tenant.findMany({ where: { status: { in: ['ACTIVE', 'TRIAL'] } }, select: { id: true } });
+      : await this.prisma.client.tenant.findMany({
+          where: { status: { in: ['ACTIVE', 'TRIAL'] } },
+          select: { id: true },
+        });
     let n = 0;
     for (const t of tenants) {
       try {

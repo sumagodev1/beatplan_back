@@ -865,10 +865,17 @@ export class ExceptionsService implements OnModuleInit {
         throw invalid('Choose another employee', [{ path: 'userId', code: 'SAME_USER' }]);
       await this.store.scope.assertVisible(tx, c.visible, input.userId, 'Employee');
       const u = await tx.user.findUnique({ where: { id: input.userId }, select: { status: true } });
-      if (!u || u.status !== 'ACTIVE') throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
+      if (!u || u.status !== 'ACTIVE')
+        throw invalid('The employee is not active', [{ path: 'userId', code: 'INACTIVE' }]);
       const date = input.date ?? dateToDay(r.newDate);
       if (date < c.today) throw invalid('The new day is in the past', [{ path: 'date', code: 'PAST_DAY' }]);
-      const params = { action: 'REASSIGN', userId: input.userId, date, reason: input.reason, remark: input.remark ?? null };
+      const params = {
+        action: 'REASSIGN',
+        userId: input.userId,
+        date,
+        reason: input.reason,
+        remark: input.remark ?? null,
+      };
       const req = await this.approvals.requestCore(tx, {
         auth,
         entityKey: 'carry_forward',
@@ -1660,7 +1667,12 @@ export class ExceptionsService implements OnModuleInit {
       // Phase 9 (§9): a direct reassignment of a waiting carry-forward record
       const rec = await tx.carryForwardRecord.findFirst({ where: { id: req.recordId, pendingRequestId: req.id } });
       if (!rec) return;
-      const p = (rec.pendingAction ?? {}) as { userId?: string; date?: string; reason?: string; remark?: string | null };
+      const p = (rec.pendingAction ?? {}) as {
+        userId?: string;
+        date?: string;
+        reason?: string;
+        remark?: string | null;
+      };
       await tx.carryForwardRecord.update({
         where: { id: rec.id },
         data: { pendingRequestId: null, pendingAction: Prisma.DbNull },

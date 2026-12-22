@@ -150,7 +150,10 @@ export type S3Config = { endpoint: string; region: string; bucket: string; acces
  */
 export function presignS3(c: S3Config, method: string, key: string, ttlSeconds: number, now = new Date()): string {
   const u = new URL(c.endpoint);
-  const amzDate = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const amzDate = now
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}/, '');
   const date = amzDate.slice(0, 8);
   const scope = `${date}/${c.region}/s3/aws4_request`;
   const canonicalUri = `${u.pathname.replace(/\/$/, '')}/${rfc3986(c.bucket)}/${key.split('/').map(rfc3986).join('/')}`;

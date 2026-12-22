@@ -180,7 +180,10 @@ export class TrackingAdminService implements OnModuleInit {
    * permission; the read is audited as LIVE_VIEW by the caller's request).
    */
   async statusOf(tx: Tx, tenantId: string, userIds: string[], now = new Date()) {
-    const out = new Map<string, { status: LiveStatus; lastSeenAt: string | null; batteryPct: number | null; isMock: boolean }>();
+    const out = new Map<
+      string,
+      { status: LiveStatus; lastSeenAt: string | null; batteryPct: number | null; isMock: boolean }
+    >();
     if (!userIds.length) return out;
     const tz = await this.att.tz(tx, tenantId);
     const today = todayIn(tz, now);

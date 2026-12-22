@@ -143,7 +143,10 @@ export class FilesService {
           return this.ticket(auth.tenantId, f, purpose);
         }
         if (f.status !== 'PENDING_UPLOAD' && f.status !== 'MISSING')
-          throw new AppError('CONFLICT', 'This file can no longer be uploaded', { reason: 'FILE_EXISTS', status: f.status });
+          throw new AppError('CONFLICT', 'This file can no longer be uploaded', {
+            reason: 'FILE_EXISTS',
+            status: f.status,
+          });
         if (f.purpose !== purpose.key) throw invalid('purpose', 'MISMATCH', { expected: f.purpose });
         if (input.parent && f.parentId && (f.parentType !== input.parent.type || f.parentId !== input.parent.id))
           throw invalid('parent', 'MISMATCH');
@@ -193,7 +196,13 @@ export class FilesService {
 
   private async ticket(tenantId: string, f: FileMetadata, purpose: FilePurpose) {
     const s = await this.storage.presignPut(
-      { tenantId, key: f.storageKey, mime: f.mime ?? 'application/octet-stream', maxBytes: purpose.maxBytes, fileId: f.id },
+      {
+        tenantId,
+        key: f.storageKey,
+        mime: f.mime ?? 'application/octet-stream',
+        maxBytes: purpose.maxBytes,
+        fileId: f.id,
+      },
       UPLOAD_TTL_S,
     );
     return {
@@ -219,7 +228,10 @@ export class FilesService {
       if (!f || f.ownerUserId !== auth.userId || f.deletedAt) throw notFound();
       if (f.status !== 'PENDING_UPLOAD') {
         if (f.sha256 === sha256 && f.status !== 'MISSING') return fileMeta(f);
-        throw new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING', status: f.status });
+        throw new AppError('CONFLICT', 'This file is not waiting for an upload', {
+          reason: 'NOT_PENDING',
+          status: f.status,
+        });
       }
       if (f.sha256 && f.sha256 !== sha256)
         throw new AppError('CONFLICT', 'The hash differs from the one announced', { reason: 'HASH_MISMATCH' });
@@ -293,7 +305,8 @@ export class FilesService {
     if (exif.lat !== null && exif.lng !== null) {
       let ref: { lat: number; lng: number } | null =
         f.captureLat !== null && f.captureLng !== null ? { lat: f.captureLat, lng: f.captureLng } : null;
-      if (!ref && f.parentType && f.parentId) ref = (await this.parents.get(f.parentType)?.position?.(tx, f.parentId)) ?? null;
+      if (!ref && f.parentType && f.parentId)
+        ref = (await this.parents.get(f.parentType)?.position?.(tx, f.parentId)) ?? null;
       if (ref && distanceM(exif.lat, exif.lng, ref.lat, ref.lng) > EXIF_DISTANCE_TOLERANCE_M)
         flags.add('EXIF_LOCATION_MISMATCH');
     }
@@ -333,7 +346,12 @@ export class FilesService {
           metadata: { purpose: f.purpose, parent: f.parentType ? { type: f.parentType, id: f.parentId } : null },
         });
       const s = await this.storage.presignGet(
-        { tenantId: auth.tenantId, key: f.storageKey, mime: f.mime ?? 'application/octet-stream', fileName: f.fileName },
+        {
+          tenantId: auth.tenantId,
+          key: f.storageKey,
+          mime: f.mime ?? 'application/octet-stream',
+          fileName: f.fileName,
+        },
         DOWNLOAD_TTL_S,
       );
       return { url: s.url, expiresAt: s.expiresAt.toISOString() };
@@ -406,9 +424,16 @@ export class FilesService {
       if (f.ownerUserId !== actorId && !sameParent)
         throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED', fileId: id });
       if (UNUSABLE.includes(f.status) || f.deletedAt)
-        throw new AppError('CONFLICT', 'This file cannot be used', { reason: 'FILE_NOT_USABLE', fileId: id, status: f.status });
+        throw new AppError('CONFLICT', 'This file cannot be used', {
+          reason: 'FILE_NOT_USABLE',
+          fileId: id,
+          status: f.status,
+        });
       if (parent && f.parentId && !sameParent)
-        throw new AppError('CONFLICT', 'This file belongs to another record', { reason: 'FILE_ATTACHED_ELSEWHERE', fileId: id });
+        throw new AppError('CONFLICT', 'This file belongs to another record', {
+          reason: 'FILE_ATTACHED_ELSEWHERE',
+          fileId: id,
+        });
       if (parent && !purpose.parentTypes.includes(parent.type))
         throw new AppError('VALIDATION_FAILED', 'This file cannot be attached here', [
           { path: 'fileIds', code: 'NOT_ALLOWED', params: { fileId: id } },
@@ -481,9 +506,12 @@ export class FilesService {
   async blobPut(token: string, body: Buffer): Promise<void> {
     const t = verifyBlobToken(this.secret, token, 'PUT');
     if (t.x !== undefined && body.length > t.x)
-      throw new AppError('VALIDATION_FAILED', 'The file is too large', [{ path: 'body', code: 'TOO_LARGE', params: { max: t.x } }]);
+      throw new AppError('VALIDATION_FAILED', 'The file is too large', [
+        { path: 'body', code: 'TOO_LARGE', params: { max: t.x } },
+      ]);
     const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
-    if (!f || f.status !== 'PENDING_UPLOAD') throw new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING' });
+    if (!f || f.status !== 'PENDING_UPLOAD')
+      throw new AppError('CONFLICT', 'This file is not waiting for an upload', { reason: 'NOT_PENDING' });
     await this.storage.put(t.k, body, f.mime ?? 'application/octet-stream');
   }
 

@@ -221,13 +221,21 @@ export class CustomerWriter implements OnModuleInit {
     // Phase 9 (§9): customer onboarding verification through the approval engine (rule customer_verification_manager,
     // inactive by default — POST /admin/customers/:id/verify stays the no-rule path)
     this.approvals?.registerCore('customer_verification', {
-      decided: (tx, req, outcome, actor, comment) => this.verificationDecided(tx, req.recordId, outcome, actor, comment),
+      decided: (tx, req, outcome, actor, comment) =>
+        this.verificationDecided(tx, req.recordId, outcome, actor, comment),
     });
   }
 
   /** A direct verification decision closes a pending engine request of the customer (CANCELLED, cause DECIDED_DIRECTLY). */
   async closeVerificationRequests(tx: Tx, customerId: string, actor: string, comment: string | null) {
-    await this.approvals?.cancelForRecords(tx, 'customer_verification', [customerId], actor, 'DECIDED_DIRECTLY', comment);
+    await this.approvals?.cancelForRecords(
+      tx,
+      'customer_verification',
+      [customerId],
+      actor,
+      'DECIDED_DIRECTLY',
+      comment,
+    );
   }
 
   /** Engine request for a new customer waiting for verification (null when no active rule matches). */

@@ -52,7 +52,15 @@ export function pushBox(config: AppConfig): SecretBox {
 
 /** Notification event metadata of the organization (master `notification_event`), by code. */
 export async function eventMetas(tx: Tx): Promise<Map<string, EventMeta>> {
-  const rows = await tx.$queryRaw<{ code: string; labels: Record<string, string>; metadata: Record<string, unknown>; active: boolean; version: number }[]>`
+  const rows = await tx.$queryRaw<
+    {
+      code: string;
+      labels: Record<string, string>;
+      metadata: Record<string, unknown>;
+      active: boolean;
+      version: number;
+    }[]
+  >`
     SELECT v.code, v.labels, v.metadata, v.active, v.version FROM master_values v
       JOIN master_lists l ON l.id = v.list_id AND l.key = 'notification_event' AND l.deleted_at IS NULL
      WHERE v.deleted_at IS NULL`;
@@ -144,7 +152,8 @@ export class NotificationPipeline {
     const ids = recipients.map((r) => r.id);
     const prefs = await tx.notificationPreference.findMany({ where: { userId: { in: ids }, eventCode } });
     const tokens = await tx.pushToken.findMany({ where: { userId: { in: ids }, invalidatedAt: null } });
-    const deferrable = meta.defaultChannels.some((c) => DEFERRABLE.has(c)) || prefs.some((p) => DEFERRABLE.has(p.channel));
+    const deferrable =
+      meta.defaultChannels.some((c) => DEFERRABLE.has(c)) || prefs.some((p) => DEFERRABLE.has(p.channel));
     const notifRows: Prisma.NotificationCreateManyInput[] = [];
     const deliveryRows: Prisma.NotificationDeliveryCreateManyInput[] = [];
 
@@ -193,7 +202,8 @@ export class NotificationPipeline {
           channel: ch,
           provider: this.channels.get(ch)?.provider ?? null,
         };
-        const suppressed = (reason: string) => deliveryRows.push({ ...base, status: 'SUPPRESSED', suppressedReason: reason });
+        const suppressed = (reason: string) =>
+          deliveryRows.push({ ...base, status: 'SUPPRESSED', suppressedReason: reason });
         if (!switches[ch] || !this.channels.get(ch)?.configured) {
           suppressed('CHANNEL_DISABLED');
           continue;
@@ -205,7 +215,11 @@ export class NotificationPipeline {
           continue;
         }
         const tpl = this.pick(templates, ch, locale) ?? inApp;
-        const title = renderText(tpl.subject || inApp.subject, ch === 'PUSH' ? this.only(vars, entry.pushVariables) : vars, terms);
+        const title = renderText(
+          tpl.subject || inApp.subject,
+          ch === 'PUSH' ? this.only(vars, entry.pushVariables) : vars,
+          terms,
+        );
         const body = renderText(tpl.body, ch === 'PUSH' ? this.only(vars, entry.pushVariables) : vars, terms);
         if (!urgent && DEFERRABLE.has(ch) && deferrable && quiet === undefined)
           quiet = await this.quietUntil(tx, tenantId, r.id, settings.timezone, now);
@@ -242,7 +256,11 @@ export class NotificationPipeline {
       // idempotent per outbox row (a re-processed row never doubles the inbox)
       if (req.sourceEventId) {
         const existing = await tx.notification.findMany({
-          where: { sourceEventId: req.sourceEventId, userId: { in: notifRows.map((n) => n.userId) }, templateKey: entry.key },
+          where: {
+            sourceEventId: req.sourceEventId,
+            userId: { in: notifRows.map((n) => n.userId) },
+            templateKey: entry.key,
+          },
           select: { userId: true },
         });
         if (existing.length) {
@@ -254,7 +272,8 @@ export class NotificationPipeline {
           out.userIds = notifRows.map((n) => n.userId);
         }
       }
-      for (let i = 0; i < notifRows.length; i += 2000) await tx.notification.createMany({ data: notifRows.slice(i, i + 2000) });
+      for (let i = 0; i < notifRows.length; i += 2000)
+        await tx.notification.createMany({ data: notifRows.slice(i, i + 2000) });
       for (let i = 0; i < deliveryRows.length; i += 2000)
         await tx.notificationDelivery.createMany({ data: deliveryRows.slice(i, i + 2000) });
       if (mandatory || urgent)
@@ -308,7 +327,11 @@ export class NotificationPipeline {
       if (!adapter || !u || u.status !== 'ACTIVE' || !to) {
         await tx.notificationDelivery.update({
           where: { id: d.id },
-          data: { status: 'SUPPRESSED', suppressedReason: d.channel === 'PUSH' ? 'NO_TOKEN' : 'NO_ADDRESS', updatedAt: now },
+          data: {
+            status: 'SUPPRESSED',
+            suppressedReason: d.channel === 'PUSH' ? 'NO_TOKEN' : 'NO_ADDRESS',
+            updatedAt: now,
+          },
         });
         continue;
       }
@@ -340,8 +363,7 @@ export class NotificationPipeline {
         });
         continue;
       }
-      if (r.invalidToken && tok)
-        await tx.pushToken.update({ where: { id: tok.id }, data: { invalidatedAt: now } });
+      if (r.invalidToken && tok) await tx.pushToken.update({ where: { id: tok.id }, data: { invalidatedAt: now } });
       const dead = r.permanent || attempts > DELIVERY_BACKOFF_MS.length;
       if (dead) res.dead++;
       else res.failed++;
@@ -411,14 +433,17 @@ export class NotificationPipeline {
     ];
     const want = pairs.filter(([n, id]) => id && out[n] == null) as [string, string][];
     if (want.length) {
-      const us = await tx.user.findMany({ where: { id: { in: want.map((w) => w[1]) } }, select: { id: true, name: true } });
+      const us = await tx.user.findMany({
+        where: { id: { in: want.map((w) => w[1]) } },
+        select: { id: true, name: true },
+      });
       for (const [n, id] of want) out[n] = us.find((u) => u.id === id)?.name ?? '';
     }
     const cid = uid('customerId');
     if (cid && out.customerName == null)
       out.customerName = (await tx.customer.findUnique({ where: { id: cid }, select: { name: true } }))?.name ?? '';
     for (const k of ['date', 'from', 'to', 'newDate'])
-      if (out[k] instanceof Date) out[k] = (out[k]).toISOString().slice(0, 10);
+      if (out[k] instanceof Date) out[k] = out[k].toISOString().slice(0, 10);
     return out;
   }
 

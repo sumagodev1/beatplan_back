@@ -8,7 +8,12 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import { LeaveCancelRequest, LeaveDecisionRequest, LeaveRequestCreate, type LeaveRequestRow } from '../contracts/leave.js';
+import {
+  LeaveCancelRequest,
+  LeaveDecisionRequest,
+  LeaveRequestCreate,
+  type LeaveRequestRow,
+} from '../contracts/leave.js';
 import { FilesService } from '../files/files.service.js';
 import type { LeaveRequest } from '../generated/prisma/client.js';
 import { Prisma } from '../generated/prisma/client.js';
@@ -172,7 +177,10 @@ export class LeaveService implements OnModuleInit {
   async policyOf(tx: Tx, tenantId: string, userId: string | null): Promise<LeavePolicy> {
     const effective = userId
       ? (await this.policy.effectiveFor(tx, tenantId, userId)).effective
-      : obj((await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } })).policyDefaults);
+      : obj(
+          (await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } }))
+            .policyDefaults,
+        );
     const l = (effective as Record<string, Record<string, unknown>>).leave ?? {};
     const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
     return {
@@ -259,7 +267,9 @@ export class LeaveService implements OnModuleInit {
     const types = await this.types(tx);
     const type = types.get(input.typeCode);
     if (!type || !type.active)
-      throw invalid('Unknown leave type', [{ path: 'typeCode', code: 'UNKNOWN_VALUE', params: { value: input.typeCode } }]);
+      throw invalid('Unknown leave type', [
+        { path: 'typeCode', code: 'UNKNOWN_VALUE', params: { value: input.typeCode } },
+      ]);
     if (input.toDate < input.fromDate)
       throw invalid('The leave ends before it starts', [{ path: 'toDate', code: 'BEFORE_START' }]);
     if (addDays(input.fromDate, MAX_RANGE_DAYS - 1) < input.toDate)
@@ -274,13 +284,19 @@ export class LeaveService implements OnModuleInit {
       throw invalid('A one-day leave cannot start in the afternoon and end in the morning', [
         { path: 'toHalf', code: 'INVALID_HALVES' },
       ]);
-    const isHalf =
-      input.fromHalf === 'SECOND' || input.toHalf === 'FIRST';
+    const isHalf = input.fromHalf === 'SECOND' || input.toHalf === 'FIRST';
     if (isHalf && !type.halfDayAllowed)
       throw invalid('Half days are not allowed for this leave type', [
         { path: input.fromHalf === 'SECOND' ? 'fromHalf' : 'toHalf', code: 'HALF_DAY_NOT_ALLOWED' },
       ]);
-    const dayList = await this.workingDays(tx, actor.userId, input.fromDate, input.toDate, input.fromHalf, input.toHalf);
+    const dayList = await this.workingDays(
+      tx,
+      actor.userId,
+      input.fromDate,
+      input.toDate,
+      input.fromHalf,
+      input.toHalf,
+    );
     const days = half(dayList.reduce((a, d) => a + d.amount, 0));
     if (!days) throw invalid('No working day in this range', [{ path: 'fromDate', code: 'NO_WORKING_DAYS' }]);
     const documentRequired = type.documentAfterDays !== null && days > type.documentAfterDays;
@@ -318,7 +334,12 @@ export class LeaveService implements OnModuleInit {
     for (const [y, amount] of years) {
       const b = await tx.leaveBalance.findUnique({
         where: {
-          tenantId_userId_typeCode_year: { tenantId: actor.tenantId, userId: actor.userId, typeCode: input.typeCode, year: y },
+          tenantId_userId_typeCode_year: {
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            typeCode: input.typeCode,
+            year: y,
+          },
         },
       });
       const a = availableOfRow(b);

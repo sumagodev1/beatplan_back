@@ -13,7 +13,14 @@ export const TRACKING_INACTIVE_REASONS = [
 ] as const;
 export const LIVE_STATUSES = ['LIVE', 'STALE', 'OFFLINE', 'GPS_OFF', 'NOT_TRACKING'] as const;
 export const TRACKING_ALERT_KINDS = ['MOCK_LOCATION', 'OFFLINE', 'GPS_OFF', 'OUTSIDE_TERRITORY'] as const;
-export const LOCATION_ACCESS_KINDS = ['LIVE_VIEW', 'TIMELINE_VIEW', 'DISTANCE_VIEW', 'DAY_DETAIL', 'EXPORT', 'VISIT_DETAIL'] as const;
+export const LOCATION_ACCESS_KINDS = [
+  'LIVE_VIEW',
+  'TIMELINE_VIEW',
+  'DISTANCE_VIEW',
+  'DAY_DETAIL',
+  'EXPORT',
+  'VISIT_DETAIL',
+] as const;
 const Page = {
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),

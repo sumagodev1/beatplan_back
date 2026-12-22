@@ -69,7 +69,8 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
   async handleConnection(socket: Socket): Promise<void> {
     const hs = socket.handshake as { auth?: Record<string, unknown>; headers: Record<string, unknown> };
-    const header = typeof hs.headers.authorization === 'string' ? hs.headers.authorization.replace(/^Bearer\s+/i, '') : null;
+    const header =
+      typeof hs.headers.authorization === 'string' ? hs.headers.authorization.replace(/^Bearer\s+/i, '') : null;
     const auth = await this.authenticate(hs.auth?.token ?? header);
     if (!auth) {
       socket.emit('error', { code: 'UNAUTHENTICATED' });
@@ -121,8 +122,13 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
               select: { id: true, userId: true, eventCode: true, title: true },
             })
           : [];
-        for (const n of notes) this.emitTo(tenantId, n.userId, 'notification.new', { id: n.id, eventCode: n.eventCode, title: n.title });
-        const counts = await tx.notification.groupBy({ by: ['userId'], where: { userId: { in: online }, readAt: null }, _count: true });
+        for (const n of notes)
+          this.emitTo(tenantId, n.userId, 'notification.new', { id: n.id, eventCode: n.eventCode, title: n.title });
+        const counts = await tx.notification.groupBy({
+          by: ['userId'],
+          where: { userId: { in: online }, readAt: null },
+          _count: true,
+        });
         for (const u of online)
           this.emitTo(tenantId, u, 'notification.count', { unread: counts.find((c) => c.userId === u)?._count ?? 0 });
       });
@@ -136,8 +142,10 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     const online = [...new Set(userIds)].filter((u) => this.hasListeners(tenantId, u));
     if (!online.length) return;
     try {
-      const rows = await this.prisma.withTenant(tenantId, (tx) =>
-        tx.$queryRaw<{ userId: string; mine: number; overdue: number }[]>`
+      const rows = await this.prisma.withTenant(
+        tenantId,
+        (tx) =>
+          tx.$queryRaw<{ userId: string; mine: number; overdue: number }[]>`
           SELECT x.user_id::text AS "userId", count(*)::int AS mine, count(*) FILTER (WHERE x.overdue)::int AS overdue
             FROM (SELECT a.user_id, r.id, bool_or(s.due_at IS NOT NULL AND s.due_at < now()) AS overdue
                     FROM approval_requests r

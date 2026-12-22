@@ -159,7 +159,12 @@ export class NotificationsAdminController {
   @RequirePermissions(PERM.notifyTemplateManage)
   @ApiOperation({ summary: 'Back to the platform text' })
   @ApiEnvelope('NotificationTemplateRow')
-  delTemplate(@Auth() auth: AuthContext, @Param('key') key: string, @Param('channel') channel: string, @Param('locale') locale: string) {
+  delTemplate(
+    @Auth() auth: AuthContext,
+    @Param('key') key: string,
+    @Param('channel') channel: string,
+    @Param('locale') locale: string,
+  ) {
     return this.s.deleteTemplate(auth, key, channel, locale);
   }
 
@@ -176,7 +181,13 @@ export class NotificationsAdminController {
     @Param('locale') locale: string,
     @Body() body: unknown,
   ) {
-    return this.s.preview(auth, key, channel, locale, parseOrThrow(NotificationTemplatePreviewRequest, body ?? {}).data);
+    return this.s.preview(
+      auth,
+      key,
+      channel,
+      locale,
+      parseOrThrow(NotificationTemplatePreviewRequest, body ?? {}).data,
+    );
   }
 
   @Get('channels')

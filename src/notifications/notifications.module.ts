@@ -35,6 +35,14 @@ import { PlatformNotifier } from './platform-notifier.js';
     OutboxDispatcher,
     PlatformNotifier,
   ],
-  exports: [PlatformNotifier, NotificationPipeline, NotificationsGateway, NotificationsService, OutboxDispatcher, ChannelRegistry, MockPushAdapter],
+  exports: [
+    PlatformNotifier,
+    NotificationPipeline,
+    NotificationsGateway,
+    NotificationsService,
+    OutboxDispatcher,
+    ChannelRegistry,
+    MockPushAdapter,
+  ],
 })
 export class NotificationsModule {}

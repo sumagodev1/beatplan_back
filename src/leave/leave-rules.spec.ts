@@ -23,7 +23,9 @@ describe('leave rules (§4)', () => {
     ]);
     const h = leaveDays('2027-01-08', '2027-01-11', (d) => !sunday(d), 'SECOND', 'FIRST');
     expect(h.map((d) => d.amount)).toEqual([0.5, 1, 0.5]);
-    expect(leaveDays('2027-01-08', '2027-01-08', () => true, null, 'FIRST')).toEqual([{ date: '2027-01-08', amount: 0.5 }]);
+    expect(leaveDays('2027-01-08', '2027-01-08', () => true, null, 'FIRST')).toEqual([
+      { date: '2027-01-08', amount: 0.5 },
+    ]);
     expect(leaveDays('2027-01-10', '2027-01-10', (d) => !sunday(d), null, null)).toEqual([]);
     expect(invalidHalves('2027-01-08', '2027-01-08', 'SECOND', 'FIRST')).toBe(true);
     expect(invalidHalves('2027-01-08', '2027-01-09', 'SECOND', 'FIRST')).toBe(false);
@@ -34,12 +36,22 @@ describe('leave rules (§4)', () => {
     expect(leaveYearOf('2027-04-01', 4)).toBe(2027);
     expect(leaveYearRange(2026, 4)).toEqual({ from: '2026-04-01', to: '2027-03-31' });
     expect(leaveYearRange(2027, 1)).toEqual({ from: '2027-01-01', to: '2027-12-31' });
-    const el = leaveTypeRule('EARNED', { accrualPerMonth: 1.25, maxPerYear: 15, carryForward: true, carryForwardMax: 10 });
+    const el = leaveTypeRule('EARNED', {
+      accrualPerMonth: 1.25,
+      maxPerYear: 15,
+      carryForward: true,
+      carryForwardMax: 10,
+    });
     expect(accrualFor(el, 14.5)).toBe(0.5);
     expect(accrualFor(el, 15)).toBe(0);
     expect(yearEnd(el, 12)).toEqual({ carry: 10, lapse: 2 });
     expect(yearEnd(leaveTypeRule('CASUAL', { accrualPerMonth: 1 }), 3)).toEqual({ carry: 0, lapse: 3 });
     expect(yearEnd(el, -2)).toEqual({ carry: 0, lapse: 0 });
-    expect(leaveTypeRule('X', {})).toMatchObject({ halfDayAllowed: true, paid: true, allowNegative: null, maxPerYear: null });
+    expect(leaveTypeRule('X', {})).toMatchObject({
+      halfDayAllowed: true,
+      paid: true,
+      allowNegative: null,
+      maxPerYear: null,
+    });
   });
 });

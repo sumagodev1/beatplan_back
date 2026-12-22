@@ -107,7 +107,11 @@ export class LeaveAdminService implements OnModuleInit {
 
   async list(auth: AuthContext, q: In<typeof LeaveRequestsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, [PERM.leaveRequestApprove, PERM.attendanceView, PERM.leaveBalanceManage], 'any');
+      const v = this.scope.visible(
+        auth,
+        [PERM.leaveRequestApprove, PERM.attendanceView, PERM.leaveBalanceManage],
+        'any',
+      );
       const where = Prisma.sql`WHERE ${q.mine ? Prisma.sql`r.user_id = ${auth.userId}::uuid` : Prisma.sql`(r.user_id = ${auth.userId}::uuid OR ${this.scope.sql(v, Prisma.sql`r.user_id`)})`}
         ${q.status ? Prisma.sql`AND r.status = ${q.status}` : Prisma.empty}
         ${q.userId ? Prisma.sql`AND r.user_id = ${q.userId}::uuid` : Prisma.empty}
@@ -132,7 +136,11 @@ export class LeaveAdminService implements OnModuleInit {
     if (q.to < q.from || addDays(q.from, 61) < q.to)
       throw invalid('Invalid range', [{ path: 'to', code: 'RANGE', params: { maxDays: 62 } }]);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, [PERM.leaveRequestApprove, PERM.attendanceView, PERM.leaveBalanceManage], 'any');
+      const v = this.scope.visible(
+        auth,
+        [PERM.leaveRequestApprove, PERM.attendanceView, PERM.leaveBalanceManage],
+        'any',
+      );
       const rows = await tx.$queryRaw<{ id: string }[]>`
         SELECT r.id::text FROM leave_requests r JOIN users u ON u.id = r.user_id
          WHERE ${this.scope.sql(v, Prisma.sql`r.user_id`)}
@@ -171,8 +179,7 @@ export class LeaveAdminService implements OnModuleInit {
               status: r.status,
               requestId: r.id,
             });
-      for (const x of by.values())
-        (x.days as { date: string }[]).sort((a, b) => a.date.localeCompare(b.date));
+      for (const x of by.values()) (x.days as { date: string }[]).sort((a, b) => a.date.localeCompare(b.date));
       return [...by.values()];
     });
   }
@@ -259,7 +266,11 @@ export class LeaveAdminService implements OnModuleInit {
 
   async balances(auth: AuthContext, q: In<typeof LeaveBalancesQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, [PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView], 'any');
+      const v = this.scope.visible(
+        auth,
+        [PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView],
+        'any',
+      );
       const pol = await this.leave.policyOf(tx, auth.tenantId, null);
       const tz = await this.att.tz(tx, auth.tenantId);
       const year = q.year ?? leaveYearOf(todayIn(tz), pol.yearStartMonth);
@@ -276,7 +287,9 @@ export class LeaveAdminService implements OnModuleInit {
                  WHERE a.user_id = u.id AND c.ancestor_id = ${q.nodeId}::uuid AND a.effective_to IS NULL)`
             : Prisma.empty
         }`;
-      const [{ n }] = (await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM users u ${where}`) as [{ n: bigint }];
+      const [{ n }] = (await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM users u ${where}`) as [
+        { n: bigint },
+      ];
       const users = await tx.$queryRaw<{ id: string; name: string }[]>`
         SELECT u.id::text, u.full_name AS name FROM users u ${where}
          ORDER BY u.full_name, u.id LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
@@ -306,7 +319,9 @@ export class LeaveAdminService implements OnModuleInit {
       const v = this.scope.visible(auth, PERM.leaveBalanceManage);
       if (!(await this.scope.isVisible(tx, v, input.userId))) throw new AppError('NOT_FOUND', 'Employee not found');
       if (input.userId === auth.userId)
-        throw new AppError('FORBIDDEN', 'You cannot adjust your own leave balance', { reason: 'SELF_APPROVAL_FORBIDDEN' });
+        throw new AppError('FORBIDDEN', 'You cannot adjust your own leave balance', {
+          reason: 'SELF_APPROVAL_FORBIDDEN',
+        });
       const types = await this.leave.types(tx);
       const t = types.get(input.typeCode);
       if (!t) throw invalid('Unknown leave type', [{ path: 'typeCode', code: 'UNKNOWN_VALUE' }]);
@@ -343,7 +358,11 @@ export class LeaveAdminService implements OnModuleInit {
 
   async ledgerOf(auth: AuthContext, q: In<typeof LeaveLedgerQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, [PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView], 'any');
+      const v = this.scope.visible(
+        auth,
+        [PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView],
+        'any',
+      );
       if (q.userId !== auth.userId && !(await this.scope.isVisible(tx, v, q.userId)))
         throw new AppError('NOT_FOUND', 'Employee not found');
       const rows = await tx.leaveAccrual.findMany({
@@ -399,7 +418,10 @@ export class LeaveAdminService implements OnModuleInit {
     const done = new Set(
       (
         await tx.leaveAccrual.findMany({
-          where: { kind: { in: ['ACCRUAL', 'LAPSE', 'CARRY_FORWARD'] }, periodKey: { in: [period, `YEAR_END:${year - 1}`] } },
+          where: {
+            kind: { in: ['ACCRUAL', 'LAPSE', 'CARRY_FORWARD'] },
+            periodKey: { in: [period, `YEAR_END:${year - 1}`] },
+          },
           select: { userId: true, typeCode: true, kind: true, periodKey: true },
         })
       ).map((r) => `${r.userId}|${r.typeCode}|${r.kind === 'ACCRUAL' ? 'A' : 'Y'}|${r.periodKey}`),

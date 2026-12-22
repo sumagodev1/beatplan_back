@@ -157,7 +157,11 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
   // Phase 9 (§4)
   {
     key: 'leave_manager',
-    labels: L('Leave — reporting manager approves', 'छुट्टी — रिपोर्टिंग मैनेजर स्वीकृत करें', 'रजा — रिपोर्टिंग व्यवस्थापक मंजूर करतात'),
+    labels: L(
+      'Leave — reporting manager approves',
+      'छुट्टी — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'रजा — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
     entityKey: 'leave_request',
     definition: {
       triggerActions: ['request'],
@@ -189,7 +193,15 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       triggerActions: ['unplanned'],
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 24, reminderHours: [12], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 24,
+          reminderHours: [12],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },
@@ -209,8 +221,20 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       priority: 10,
       treeKey: 'ORG_REPORTING',
       steps: [
-        { route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' },
-        { route: { type: 'LEVELS_UP', levels: 2 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' },
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+        {
+          route: { type: 'LEVELS_UP', levels: 2 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
       ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
@@ -228,7 +252,15 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       triggerActions: ['submit'],
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },
@@ -247,7 +279,15 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
       triggerActions: ['request'],
       priority: 0,
       treeKey: 'ORG_REPORTING',
-      steps: [{ route: { type: 'LEVELS_UP', levels: 1 }, mode: 'ANY', slaHours: 48, reminderHours: [24], escalation: 'NEXT_LEVEL' }],
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 48,
+          reminderHours: [24],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
       delegationAllowed: true,
       selfApproval: 'FORBIDDEN',
     },

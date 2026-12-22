@@ -52,7 +52,10 @@ export abstract class TenantStepsJob implements ScheduledJob {
     o: { day?: IsoDay; hhmm?: string; now?: Date; only?: string[]; scheduled?: boolean } = {},
   ): Promise<Record<string, number>> {
     const totals: Record<string, number> = {};
-    const t = await this.prisma.client.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
+    const t = await this.prisma.client.tenant.findUniqueOrThrow({
+      where: { id: tenantId },
+      select: { timezone: true },
+    });
     const now = o.now ?? new Date();
     const day = o.day ?? todayIn(t.timezone, now);
     const hhmm = o.hhmm ?? localHhMm(t.timezone, now);

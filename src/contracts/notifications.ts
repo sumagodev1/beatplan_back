@@ -76,7 +76,12 @@ export const NotificationPreferencesUpdate = z
   .meta({ id: 'NotificationPreferencesUpdate' });
 
 export const MePreferencesUpdate = z
-  .object({ language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).nullable() })
+  .object({
+    language: z
+      .string()
+      .regex(/^[a-z]{2}(-[A-Z]{2})?$/)
+      .nullable(),
+  })
   .strict()
   .meta({ id: 'MePreferencesUpdate' });
 export const MePreferences = z.object({ language: z.string().nullable() }).meta({ id: 'MePreferences' });

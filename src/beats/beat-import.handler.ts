@@ -311,8 +311,7 @@ export class BeatImportHandler implements ImportHandler<State> {
         await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`);
         if (!isUniqueViolation(e)) throw e;
         const msg = (e as { message?: unknown }).message;
-        const text =
-          (typeof msg === 'string' ? msg : '') + JSON.stringify((e as { meta?: unknown }).meta ?? {});
+        const text = (typeof msg === 'string' ? msg : '') + JSON.stringify((e as { meta?: unknown }).meta ?? {});
         out.push({
           rowNo: r.rowNo,
           status: 'FAILED',

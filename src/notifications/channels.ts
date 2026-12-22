@@ -15,8 +15,7 @@ export type ChannelMessage = {
   templateKey: string;
 };
 export type SendResult =
-  | { ok: true; providerId?: string }
-  | { ok: false; error: string; permanent?: boolean; invalidToken?: boolean };
+  { ok: true; providerId?: string } | { ok: false; error: string; permanent?: boolean; invalidToken?: boolean };
 
 /** Port of an outbound channel (PHASE9 §2). Real providers (FCM / APNS, SMTP, SMS, WhatsApp) are owner keys (GAPS). */
 export abstract class ChannelAdapter {

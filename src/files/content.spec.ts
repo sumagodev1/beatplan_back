@@ -43,13 +43,26 @@ describe('files content checks (PHASE9_CONTRACT §1)', () => {
       { key: 'n', type: 'text' },
       { key: 'rows', type: 'repeat', fields: [{ key: 'f', type: 'file' }] },
     ];
-    expect(fileIdsInValues(fields, { p: [a, 'local/path.jpg'], sig: 'data:image/png;base64,xx', n: b, rows: [{ f: b }, { f: a }] }).sort()).toEqual([a, b]);
+    expect(
+      fileIdsInValues(fields, {
+        p: [a, 'local/path.jpg'],
+        sig: 'data:image/png;base64,xx',
+        n: b,
+        rows: [{ f: b }, { f: a }],
+      }).sort(),
+    ).toEqual([a, b]);
     expect(fileIdsInValues(fields, null)).toEqual([]);
   });
 
   it('signs local blob links: tampering, method and expiry are refused', () => {
     const secret = 'x'.repeat(40);
-    const tok = signBlobToken(secret, { t: 'tenant', k: 't/a/2026/12/f', m: 'PUT', e: Math.floor(Date.now() / 1000) + 60, x: 10 });
+    const tok = signBlobToken(secret, {
+      t: 'tenant',
+      k: 't/a/2026/12/f',
+      m: 'PUT',
+      e: Math.floor(Date.now() / 1000) + 60,
+      x: 10,
+    });
     expect(verifyBlobToken(secret, tok, 'PUT').k).toBe('t/a/2026/12/f');
     expect(() => verifyBlobToken(secret, tok, 'GET')).toThrow();
     expect(() => verifyBlobToken('y'.repeat(40), tok, 'PUT')).toThrow();

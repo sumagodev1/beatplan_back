@@ -484,7 +484,13 @@ export class ReplanningService implements OnModuleInit {
         action: 'replanning.created',
         entity: 'replanning_event',
         entityId: ev.id,
-        after: { userId: e.userId, fromDate: chunk[0], toDate: chunk[chunk.length - 1], affected: n, trigger: e.trigger },
+        after: {
+          userId: e.userId,
+          fromDate: chunk[0],
+          toDate: chunk[chunk.length - 1],
+          affected: n,
+          trigger: e.trigger,
+        },
       });
       await this.outbox.enqueue(tx, {
         tenantId,

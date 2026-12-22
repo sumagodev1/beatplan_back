@@ -39,21 +39,31 @@ describe('notification catalogue (PHASE9 §2)', () => {
   });
 
   it('renders variables and tenant terminology; unknown names render empty', () => {
-    expect(renderText('{{userName}} missed {{term.visit}} on {{date}} {{x}}', { userName: 'Rahul', date: '2026-12-21' }, { visit: 'Call' })).toBe(
-      'Rahul missed Call on 2026-12-21',
-    );
+    expect(
+      renderText(
+        '{{userName}} missed {{term.visit}} on {{date}} {{x}}',
+        { userName: 'Rahul', date: '2026-12-21' },
+        { visit: 'Call' },
+      ),
+    ).toBe('Rahul missed Call on 2026-12-21');
     expect(renderText('{{term.beat_plan}}', {}, {})).toBe('beat plan');
   });
 
   it('quiet hours: overnight window, same-day window, off', () => {
     const tz = 'Asia/Kolkata';
     // 22:30 IST = 17:00Z → quiet until 07:00 IST (01:30Z next day)
-    expect(quietUntil(new Date('2026-12-21T17:00:00Z'), tz, '21:00', '07:00')?.toISOString()).toBe('2026-12-22T01:30:00.000Z');
+    expect(quietUntil(new Date('2026-12-21T17:00:00Z'), tz, '21:00', '07:00')?.toISOString()).toBe(
+      '2026-12-22T01:30:00.000Z',
+    );
     // 06:00 IST → until 07:00 IST
-    expect(quietUntil(new Date('2026-12-21T00:30:00Z'), tz, '21:00', '07:00')?.toISOString()).toBe('2026-12-21T01:30:00.000Z');
+    expect(quietUntil(new Date('2026-12-21T00:30:00Z'), tz, '21:00', '07:00')?.toISOString()).toBe(
+      '2026-12-21T01:30:00.000Z',
+    );
     // 12:00 IST → not quiet
     expect(quietUntil(new Date('2026-12-21T06:30:00Z'), tz, '21:00', '07:00')).toBeNull();
-    expect(quietUntil(new Date('2026-12-21T06:30:00Z'), tz, '11:00', '13:00')?.toISOString()).toBe('2026-12-21T07:30:00.000Z');
+    expect(quietUntil(new Date('2026-12-21T06:30:00Z'), tz, '11:00', '13:00')?.toISOString()).toBe(
+      '2026-12-21T07:30:00.000Z',
+    );
     expect(quietUntil(new Date(), tz, '10:00', '10:00')).toBeNull();
     expect(quietUntil(new Date(), tz, null, '07:00')).toBeNull();
   });

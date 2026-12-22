@@ -97,8 +97,10 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         ).map((r) => r.tenant_id);
     for (const tenantId of tenants) {
       for (let round = 0; round < 50; round++) {
-        const ids = await this.prisma.withTenant(tenantId, (tx) =>
-          tx.$queryRaw<{ id: string }[]>`
+        const ids = await this.prisma.withTenant(
+          tenantId,
+          (tx) =>
+            tx.$queryRaw<{ id: string }[]>`
             SELECT id::text FROM outbox_events
              WHERE status IN ('PENDING', 'FAILED') AND available_at <= ${now}
                AND event_type = ANY(${[...NOTIFICATION_EVENT_TYPES]}::text[])
@@ -169,7 +171,9 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           SELECT attempts FROM outbox_events WHERE id = ${id}::uuid FOR UPDATE`;
         const attempts = (cur?.attempts ?? 0) + 1;
         const dead = attempts >= OUTBOX_MAX_ATTEMPTS;
-        const next = new Date(now.getTime() + OUTBOX_BACKOFF_S[Math.min(attempts, OUTBOX_BACKOFF_S.length) - 1]! * 1000);
+        const next = new Date(
+          now.getTime() + OUTBOX_BACKOFF_S[Math.min(attempts, OUTBOX_BACKOFF_S.length) - 1]! * 1000,
+        );
         await tx.$executeRaw`
           UPDATE outbox_events SET attempts = ${attempts}, last_error = ${msg}, available_at = ${next},
                  status = ${dead ? 'DEAD' : 'FAILED'}::"OutboxStatus"
@@ -185,7 +189,13 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     const ids = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : []);
     switch (row.eventType) {
       case 'planning.notification':
-        return [{ templateKey: scalar(p.template), recipients: ids(p.recipients), data: (p.data as Record<string, unknown>) ?? {} }];
+        return [
+          {
+            templateKey: scalar(p.template),
+            recipients: ids(p.recipients),
+            data: (p.data as Record<string, unknown>) ?? {},
+          },
+        ];
       case 'notification.requested':
         return [p as unknown as NotificationRequest];
       case 'approval.requested':
@@ -219,8 +229,20 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           // approval.requested + step_started of step 0 would double the first notification
           if (row.eventType === 'approval.step_started' && step === 0) return [];
         }
-        const key = row.eventType === 'approval.reminder' ? 'approval.sla_reminder' : row.eventType === 'approval.step_started' ? 'approval.requested' : row.eventType;
-        return [{ templateKey: key, recipients: to, data, dedupeKey: `${requestId}:${row.eventType}:${scalar(p.stepIndex ?? '')}:${scalar(p.reminder ?? '')}` }];
+        const key =
+          row.eventType === 'approval.reminder'
+            ? 'approval.sla_reminder'
+            : row.eventType === 'approval.step_started'
+              ? 'approval.requested'
+              : row.eventType;
+        return [
+          {
+            templateKey: key,
+            recipients: to,
+            data,
+            dedupeKey: `${requestId}:${row.eventType}:${scalar(p.stepIndex ?? '')}:${scalar(p.reminder ?? '')}`,
+          },
+        ];
       }
       case 'workflow.notify': {
         const cfg = (p.config ?? {}) as { to?: string; template?: string };
@@ -228,8 +250,9 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
         if (cfg.to === 'OWNER') to = (p.ownerUserId as string) ?? null;
         else if (cfg.to === 'ACTOR') to = (p.actorUserId as string) ?? null;
         else if (cfg.to === 'MANAGER' && p.ownerUserId)
-          to = (await tx.user.findUnique({ where: { id: scalar(p.ownerUserId) }, select: { reportsToUserId: true } }))
-            ?.reportsToUserId ?? null;
+          to =
+            (await tx.user.findUnique({ where: { id: scalar(p.ownerUserId) }, select: { reportsToUserId: true } }))
+              ?.reportsToUserId ?? null;
         if (!to) return [];
         const rec = p.recordId
           ? await tx.entityRecord.findUnique({ where: { id: scalar(p.recordId) }, select: { title: true } })
@@ -249,7 +272,9 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
       case 'security.password_reset':
       case 'security.refresh_token_reuse': {
         const user = row.eventType === 'security.refresh_token_reuse' ? scalar(p.userId ?? '') : row.aggregateId;
-        return [{ templateKey: 'security.alert', recipients: [user], data: { reason: humanize(row.eventType.slice(9)) } }];
+        return [
+          { templateKey: 'security.alert', recipients: [user], data: { reason: humanize(row.eventType.slice(9)) } },
+        ];
       }
       case 'tenant.status_changed':
         if (p.to !== 'SUSPENDED') return [];

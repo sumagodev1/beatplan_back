@@ -375,7 +375,14 @@ export const UserNamesQuery = z.object({
   ids: z
     .string()
     .max(3800)
-    .transform((s) => [...new Set(s.split(',').map((x) => x.trim()).filter(Boolean))])
+    .transform((s) => [
+      ...new Set(
+        s
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+      ),
+    ])
     .pipe(z.array(z.uuid()).max(100)),
 });
 export const UserNameList = z

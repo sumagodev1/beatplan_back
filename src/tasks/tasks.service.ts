@@ -322,7 +322,9 @@ export class TasksService implements OnModuleInit {
     if (cfg.assignTo === 'OWNER') to = p.ownerUserId ?? null;
     else if (cfg.assignTo === 'ACTOR') to = p.actorUserId ?? null;
     else if (cfg.assignTo === 'MANAGER' && p.ownerUserId)
-      to = (await tx.user.findUnique({ where: { id: p.ownerUserId }, select: { reportsToUserId: true } }))?.reportsToUserId ?? null;
+      to =
+        (await tx.user.findUnique({ where: { id: p.ownerUserId }, select: { reportsToUserId: true } }))
+          ?.reportsToUserId ?? null;
     const user = to ? await tx.user.findUnique({ where: { id: to }, select: { status: true } }) : null;
     if (!to || user?.status !== 'ACTIVE') return;
     const [cat] = await tx.$queryRaw<{ code: string }[]>`
@@ -354,11 +356,18 @@ export class TasksService implements OnModuleInit {
       source: 'SYSTEM',
       data: { entityKey: p.entityKey ?? null, recordId: p.recordId ?? null },
     });
-    await this.notify(tx, row.tenantId, [t], 'task.assigned', (x) => [x.assigneeUserId], (x) => ({
-      title: x.title,
-      dueAt: x.dueAt.toISOString(),
-      actorName: '',
-    }));
+    await this.notify(
+      tx,
+      row.tenantId,
+      [t],
+      'task.assigned',
+      (x) => [x.assigneeUserId],
+      (x) => ({
+        title: x.title,
+        dueAt: x.dueAt.toISOString(),
+        actorName: '',
+      }),
+    );
   }
 
   async createFollowUp(
@@ -819,8 +828,11 @@ export class TasksService implements OnModuleInit {
             title: t.title,
             categoryCode: t.categoryCode,
             dueAt: t.dueAt.toISOString(),
-            assigneeName: (await tx.user.findUnique({ where: { id: t.assigneeUserId }, select: { name: true } }))?.name ?? null,
-            evidenceCount: await tx.fileMetadata.count({ where: { parentType: 'task', parentId: t.id, deletedAt: null } }),
+            assigneeName:
+              (await tx.user.findUnique({ where: { id: t.assigneeUserId }, select: { name: true } }))?.name ?? null,
+            evidenceCount: await tx.fileMetadata.count({
+              where: { parentType: 'task', parentId: t.id, deletedAt: null },
+            }),
           },
           ownerUserId: t.assigneeUserId,
           nodeId: null,

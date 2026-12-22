@@ -81,7 +81,12 @@ export class MaintenanceAdminService {
       return out;
     });
     this.versions.clearCache();
-    await this.notifier?.fanOut('platform.maintenance', { message: input.message }, result.tenantId ?? null, `maintenance:${result.id}`);
+    await this.notifier?.fanOut(
+      'platform.maintenance',
+      { message: input.message },
+      result.tenantId ?? null,
+      `maintenance:${result.id}`,
+    );
     return result;
   }
 

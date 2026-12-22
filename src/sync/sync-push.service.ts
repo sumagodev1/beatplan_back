@@ -510,7 +510,7 @@ export class SyncPushService {
           skewMs,
         }
       : null;
-    const raw = (op.payload ?? {});
+    const raw = op.payload ?? {};
     const wf = await store.loadWorkflow('visit');
     if (!wf)
       throw new OpOutcome({

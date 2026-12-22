@@ -6,7 +6,9 @@ import { AppError } from '../common/errors/app-error.js';
 
 const notFound = (what: string) => new AppError('NOT_FOUND', `${what} not found`);
 const stale = (what: string) =>
-  new AppError('CONFLICT', `The ${what} was changed by someone else. Reload and try again.`, { reason: 'VERSION_CONFLICT' });
+  new AppError('CONFLICT', `The ${what} was changed by someone else. Reload and try again.`, {
+    reason: 'VERSION_CONFLICT',
+  });
 import { paged, Paginated } from '../common/http/envelope.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { APP_CONFIG } from '../config/config.module.js';
@@ -192,7 +194,13 @@ export class NotificationsService {
               channel: e.channel,
             },
           },
-          create: { tenantId: auth.tenantId, userId: auth.userId, eventCode: e.eventCode, channel: e.channel, enabled: e.enabled },
+          create: {
+            tenantId: auth.tenantId,
+            userId: auth.userId,
+            eventCode: e.eventCode,
+            channel: e.channel,
+            enabled: e.enabled,
+          },
           update: { enabled: e.enabled, updatedAt: new Date() },
         });
       return this.preferencesIn(tx, auth);
@@ -220,7 +228,14 @@ export class NotificationsService {
     );
   }
 
-  async upsertPushToken(tx: Tx, tenantId: string, userId: string, deviceId: string | null, provider: string, token: string) {
+  async upsertPushToken(
+    tx: Tx,
+    tenantId: string,
+    userId: string,
+    deviceId: string | null,
+    provider: string,
+    token: string,
+  ) {
     const hash = sha256Hex(token);
     const now = new Date();
     const t = await tx.pushToken.upsert({
@@ -279,7 +294,10 @@ export class NotificationsService {
       if (!row) throw notFound('Notification event');
       if (row.version !== input.version) throw stale('event');
       if (row.metadata.mandatory === true && input.enabled === false)
-        throw new AppError('CONFLICT', 'A mandatory event cannot be disabled', { reason: 'MANDATORY_EVENT', eventCode: code });
+        throw new AppError('CONFLICT', 'A mandatory event cannot be disabled', {
+          reason: 'MANDATORY_EVENT',
+          eventCode: code,
+        });
       const next = {
         ...row.metadata,
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
@@ -347,12 +365,19 @@ export class NotificationsService {
     const known = new Set(c.variables);
     for (const v of [...textVariables(subject), ...textVariables(body)]) {
       if (!known.has(v)) throw invalid([{ path: 'body', code: 'UNKNOWN_VARIABLE', params: { variable: v } }]);
-      if (!allowed.has(v)) throw invalid([{ path: 'body', code: 'PUSH_VARIABLE_NOT_ALLOWED', params: { variable: v } }]);
+      if (!allowed.has(v))
+        throw invalid([{ path: 'body', code: 'PUSH_VARIABLE_NOT_ALLOWED', params: { variable: v } }]);
     }
     return c;
   }
 
-  async putTemplate(auth: AuthContext, key: string, channel: string, locale: string, input: In<typeof NotificationTemplateUpdate>) {
+  async putTemplate(
+    auth: AuthContext,
+    key: string,
+    channel: string,
+    locale: string,
+    input: In<typeof NotificationTemplateUpdate>,
+  ) {
     if (!(NOTIFY_CHANNELS as readonly string[]).includes(channel)) throw notFound('Channel');
     if (!['en', 'hi', 'mr'].includes(locale)) throw notFound('Locale');
     this.checkText(key, channel, input.subject ?? '', input.body);
@@ -360,15 +385,28 @@ export class NotificationsService {
       const cur = await tx.tenantNotificationTemplate.findUnique({
         where: { tenantId_templateKey_channel_locale: { tenantId: auth.tenantId, templateKey: key, channel, locale } },
       });
-      if (cur && input.version !== undefined && cur.version !== input.version)
-        throw stale('template');
+      if (cur && input.version !== undefined && cur.version !== input.version) throw stale('template');
       const saved = cur
         ? await tx.tenantNotificationTemplate.update({
             where: { id: cur.id },
-            data: { subject: input.subject ?? cur.subject, body: input.body, version: { increment: 1 }, updatedBy: auth.userId, updatedAt: new Date() },
+            data: {
+              subject: input.subject ?? cur.subject,
+              body: input.body,
+              version: { increment: 1 },
+              updatedBy: auth.userId,
+              updatedAt: new Date(),
+            },
           })
         : await tx.tenantNotificationTemplate.create({
-            data: { tenantId: auth.tenantId, templateKey: key, channel, locale, subject: input.subject ?? '', body: input.body, updatedBy: auth.userId },
+            data: {
+              tenantId: auth.tenantId,
+              templateKey: key,
+              channel,
+              locale,
+              subject: input.subject ?? '',
+              body: input.body,
+              updatedBy: auth.userId,
+            },
           });
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -436,8 +474,7 @@ export class NotificationsService {
       const cur = await tx.tenantNotificationChannel.findUnique({
         where: { tenantId_channel: { tenantId: auth.tenantId, channel } },
       });
-      if (cur && input.version !== undefined && cur.version !== input.version)
-        throw stale('channel');
+      if (cur && input.version !== undefined && cur.version !== input.version) throw stale('channel');
       await tx.tenantNotificationChannel.upsert({
         where: { tenantId_channel: { tenantId: auth.tenantId, channel } },
         create: { tenantId: auth.tenantId, channel, enabled: input.enabled, updatedBy: auth.userId },
@@ -478,7 +515,10 @@ export class NotificationsService {
       ]);
       const users = new Map(
         (
-          await tx.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.userId))] } }, select: { id: true, name: true } })
+          await tx.user.findMany({
+            where: { id: { in: [...new Set(rows.map((r) => r.userId))] } },
+            select: { id: true, name: true },
+          })
         ).map((u) => [u.id, u.name]),
       );
       return paged(
@@ -529,7 +569,10 @@ export class NotificationsService {
         entityId: id,
         after: { eventCode, channel },
       });
-      const deliveries = await tx.notificationDelivery.findMany({ where: { notificationId: id }, select: { channel: true, status: true } });
+      const deliveries = await tx.notificationDelivery.findMany({
+        where: { notificationId: id },
+        select: { channel: true, status: true },
+      });
       return { notificationId: id, deliveries: deliveries as { channel: 'PUSH'; status: string }[] };
     });
     await this.gateway.notifyUsers(auth.tenantId, [auth.userId], [r.notificationId]);

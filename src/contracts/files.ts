@@ -80,7 +80,9 @@ export const FileMeta = z
     ownerUserId: z.uuid().nullable(),
     parent: FileParentRef.nullable(),
     capturedAt: z.string().nullable(),
-    exif: z.object({ takenAt: z.string().nullable(), lat: z.number().nullable(), lng: z.number().nullable() }).nullable(),
+    exif: z
+      .object({ takenAt: z.string().nullable(), lat: z.number().nullable(), lng: z.number().nullable() })
+      .nullable(),
     flags: z.array(z.string()),
     createdAt: z.string(),
     completedAt: z.string().nullable(),

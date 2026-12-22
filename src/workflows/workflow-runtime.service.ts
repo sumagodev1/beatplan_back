@@ -349,9 +349,23 @@ export class WorkflowRuntimeService implements OnModuleInit {
       if (this.files) {
         const parent = { type: 'entity_record' as const, id: r.id };
         if (input.evidence?.photos?.length)
-          await this.files.reference(tx, auth.tenantId, auth.userId, input.evidence.photos, 'ENTITY_ATTACHMENT', parent);
+          await this.files.reference(
+            tx,
+            auth.tenantId,
+            auth.userId,
+            input.evidence.photos,
+            'ENTITY_ATTACHMENT',
+            parent,
+          );
         if (input.evidence?.signature)
-          await this.files.reference(tx, auth.tenantId, auth.userId, [input.evidence.signature], 'ENTITY_ATTACHMENT', parent);
+          await this.files.reference(
+            tx,
+            auth.tenantId,
+            auth.userId,
+            [input.evidence.signature],
+            'ENTITY_ATTACHMENT',
+            parent,
+          );
       }
       let submissionId: string | null = null;
       if (ev.form && input.formValues) {

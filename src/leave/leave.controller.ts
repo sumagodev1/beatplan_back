@@ -42,7 +42,9 @@ export class MobileLeaveController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'My leave: balances of the current leave year, my requests (12 months + pending), leave types, policy' })
+  @ApiOperation({
+    summary: 'My leave: balances of the current leave year, my requests (12 months + pending), leave types, policy',
+  })
   @ApiEnvelope('MobileLeave')
   async mine(@Auth() auth: AuthContext, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.leave));
@@ -178,7 +180,9 @@ export class LeaveAdminController {
 
   @Get('ledger')
   @RequireAnyPermission(PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView)
-  @ApiOperation({ summary: 'Leave ledger of one employee (accruals, use, restores, adjustments, carry-forward, lapse)' })
+  @ApiOperation({
+    summary: 'Leave ledger of one employee (accruals, use, restores, adjustments, carry-forward, lapse)',
+  })
   @ApiZodQuery(LeaveLedgerQuery)
   @ApiEnvelope('LeaveLedgerEntry', { array: true })
   ledger(@Auth() auth: AuthContext, @Query() q: unknown) {

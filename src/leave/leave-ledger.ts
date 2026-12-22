@@ -4,14 +4,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { availableOf, r2 } from './leave-rules.js';
 
 export type LedgerKind =
-  | 'ACCRUAL'
-  | 'USE'
-  | 'RESTORE'
-  | 'ADJUST'
-  | 'CARRY_FORWARD'
-  | 'LAPSE'
-  | 'PENDING_HOLD'
-  | 'PENDING_RELEASE';
+  'ACCRUAL' | 'USE' | 'RESTORE' | 'ADJUST' | 'CARRY_FORWARD' | 'LAPSE' | 'PENDING_HOLD' | 'PENDING_RELEASE';
 
 /** Balance field each ledger kind moves (amounts are positive except ADJUST, which is signed). */
 const FIELD: Record<LedgerKind, { field: 'opening' | 'accrued' | 'used' | 'pending' | 'adjusted'; sign: 1 | -1 }> = {

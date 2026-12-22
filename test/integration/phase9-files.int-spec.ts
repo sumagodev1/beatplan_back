@@ -36,7 +36,11 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
       .set({ ...s.headers, 'Idempotency-Key': key })
       .send(body);
   const put = (t: Ticket, body: Buffer) =>
-    h.http().put(t.url).set('Content-Type', t.headers['Content-Type'] ?? 'application/octet-stream').send(body);
+    h
+      .http()
+      .put(t.url)
+      .set('Content-Type', t.headers['Content-Type'] ?? 'application/octet-stream')
+      .send(body);
   const complete = (s: Session | WebSession, id: string, sha: string) =>
     h.http().post(`${api}/files/${id}/complete`).set(s.headers).send({ sha256: sha });
   /** presign + PUT + complete; returns the meta */
@@ -80,14 +84,23 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     const meta = await upload(field, body);
     expect(meta).toMatchObject({ status: 'READY', ownerUserId: A.userId, flags: [] });
     const got = await h.http().get(`${api}/files/${meta.id}`).set(field.headers).expect(200);
-    expect(got.body.data).toMatchObject({ id: meta.id, purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: body.length });
+    expect(got.body.data).toMatchObject({
+      id: meta.id,
+      purpose: 'VISIT_PHOTO',
+      mime: 'image/jpeg',
+      sizeBytes: body.length,
+    });
     const dl = await h.http().post(`${api}/files/${meta.id}/presign-download`).set(field.headers).expect(200);
     expect(Date.parse(dl.body.data.expiresAt) - Date.now()).toBeLessThanOrEqual(5 * 60_000 + 1000);
-    const bytes = await h.http().get(dl.body.data.url).buffer(true).parse((res, cb) => {
-      const c: Buffer[] = [];
-      res.on('data', (d: Buffer) => c.push(d));
-      res.on('end', () => cb(null, Buffer.concat(c)));
-    });
+    const bytes = await h
+      .http()
+      .get(dl.body.data.url)
+      .buffer(true)
+      .parse((res, cb) => {
+        const c: Buffer[] = [];
+        res.on('data', (d: Buffer) => c.push(d));
+        res.on('end', () => cb(null, Buffer.concat(c)));
+      });
     expect(bytes.status).toBe(200);
     expect(Buffer.compare(bytes.body as Buffer, body)).toBe(0);
     // complete again (same hash) is idempotent
@@ -116,7 +129,11 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     const mime = await presign(field, { ...base, mime: 'application/zip' }).expect(400);
     expect(mime.body.error.details[0]).toMatchObject({ path: 'mime', code: 'NOT_ALLOWED' });
     const big = await presign(field, { ...base, sizeBytes: 50 * 1024 * 1024 }).expect(400);
-    expect(big.body.error.details[0]).toMatchObject({ path: 'sizeBytes', code: 'TOO_LARGE', params: { max: 10485760 } });
+    expect(big.body.error.details[0]).toMatchObject({
+      path: 'sizeBytes',
+      code: 'TOO_LARGE',
+      params: { max: 10485760 },
+    });
     await presign(field, { ...base, purpose: 'NOPE' }).expect(400);
     const sys = await presign(field, { ...base, purpose: 'EXPORT', mime: 'text/csv' }).expect(400);
     expect(sys.body.error.details[0]).toMatchObject({ path: 'purpose', code: 'NOT_ALLOWED' });
@@ -146,7 +163,12 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
   it('hash mismatch, content-type mismatch (REJECTED) and malware (QUARANTINED)', async () => {
     const body = plainJpeg('announced');
     const t = (
-      await presign(field, { purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: body.length, sha256: sha256(body) }).expect(200)
+      await presign(field, {
+        purpose: 'VISIT_PHOTO',
+        mime: 'image/jpeg',
+        sizeBytes: body.length,
+        sha256: sha256(body),
+      }).expect(200)
     ).body.data as Ticket;
     const other = plainJpeg('different');
     await put(t, other).expect(200);
@@ -158,13 +180,20 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     const text = Buffer.from('this is not a picture');
     const r = await (async () => {
       const tt = (
-        await presign(field, { purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: text.length, sha256: sha256(text) }).expect(200)
+        await presign(field, {
+          purpose: 'VISIT_PHOTO',
+          mime: 'image/jpeg',
+          sizeBytes: text.length,
+          sha256: sha256(text),
+        }).expect(200)
       ).body.data as Ticket;
       await put(tt, text).expect(200);
       return (await complete(field, tt.fileId, sha256(text)).expect(200)).body.data as { id: string; status: string };
     })();
     expect(r.status).toBe('REJECTED');
-    const audit = await h.owner.auditLog.findFirst({ where: { tenantId: A.tenantId, action: 'file.rejected', entityId: r.id } });
+    const audit = await h.owner.auditLog.findFirst({
+      where: { tenantId: A.tenantId, action: 'file.rejected', entityId: r.id },
+    });
     expect(audit).not.toBeNull();
 
     const eicar = plainJpeg('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
@@ -237,22 +266,38 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
 
   it('blob links: tampered / wrong method tokens refused', async () => {
     const meta = await upload(field, plainJpeg('blob'));
-    const dl = (await h.http().post(`${api}/files/${meta.id}/presign-download`).set(field.headers).expect(200)).body.data;
+    const dl = (await h.http().post(`${api}/files/${meta.id}/presign-download`).set(field.headers).expect(200)).body
+      .data;
     const token = (dl.url as string).split('/').pop()!;
-    await h.http().put(`${api}/files/blob/${token}`).set('Content-Type', 'image/jpeg').send(Buffer.from('x')).expect(403);
-    await h.http().get(`${api}/files/blob/${token.slice(0, -2)}xx`).expect(403);
+    await h
+      .http()
+      .put(`${api}/files/blob/${token}`)
+      .set('Content-Type', 'image/jpeg')
+      .send(Buffer.from('x'))
+      .expect(403);
+    await h
+      .http()
+      .get(`${api}/files/blob/${token.slice(0, -2)}xx`)
+      .expect(403);
     await h.http().get(`${api}/files/blob/not-a-token`).expect(403);
   });
 
   it('sensitive purpose download is audited (file.download)', async () => {
     const body = plainJpeg('selfie');
     const t = (
-      await presign(field, { purpose: 'ATTENDANCE_SELFIE', mime: 'image/jpeg', sizeBytes: body.length, sha256: sha256(body) }).expect(200)
+      await presign(field, {
+        purpose: 'ATTENDANCE_SELFIE',
+        mime: 'image/jpeg',
+        sizeBytes: body.length,
+        sha256: sha256(body),
+      }).expect(200)
     ).body.data as Ticket;
     await put(t, body).expect(200);
     await complete(field, t.fileId, sha256(body)).expect(200);
     await h.http().post(`${api}/files/${t.fileId}/presign-download`).set(field.headers).expect(200);
-    const a = await h.owner.auditLog.findFirst({ where: { tenantId: A.tenantId, action: 'file.download', entityId: t.fileId } });
+    const a = await h.owner.auditLog.findFirst({
+      where: { tenantId: A.tenantId, action: 'file.download', entityId: t.fileId },
+    });
     expect(a).not.toBeNull();
   });
 
@@ -265,7 +310,12 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
       update: { limitValue: 0, unlimited: false },
     });
     await h.owner.tenant.update({ where: { id: A.tenantId }, data: { entitlementVersion: { increment: 1 } } });
-    const r = await presign(field, { purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: 100, sha256: sha256(Buffer.from('q')) });
+    const r = await presign(field, {
+      purpose: 'VISIT_PHOTO',
+      mime: 'image/jpeg',
+      sizeBytes: 100,
+      sha256: sha256(Buffer.from('q')),
+    });
     expect(r.status).toBe(409);
     expect(r.body.error.code).toBe('STORAGE_LIMIT_EXCEEDED');
     expect(r.body.error.details).toMatchObject({ limitMb: 0 });
@@ -287,7 +337,9 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     expect(row).toMatchObject({ status: 'PENDING_UPLOAD', ownerUserId: A.userId, parentType: 'customer' });
     // someone else referencing the same id → FILE_NOT_OWNED
     await expect(
-      withTenantTx(h.owner, A.tenantId, (tx) => svc.reference(tx, A.tenantId, A.managerId, [id], 'CUSTOMER_PHOTO', null)),
+      withTenantTx(h.owner, A.tenantId, (tx) =>
+        svc.reference(tx, A.tenantId, A.managerId, [id], 'CUSTOMER_PHOTO', null),
+      ),
     ).rejects.toMatchObject({ details: { reason: 'FILE_NOT_OWNED' } });
     // another organization naming the id → invisible → FILE_NOT_OWNED, nothing created there
     await expect(
@@ -296,14 +348,25 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     // the owner uploads later (resume of the reference)
     const body = plainJpeg('late');
     const t = (
-      await presign(field, { fileId: id, purpose: 'CUSTOMER_PHOTO', mime: 'image/jpeg', sizeBytes: body.length, sha256: sha256(body) }).expect(200)
+      await presign(field, {
+        fileId: id,
+        purpose: 'CUSTOMER_PHOTO',
+        mime: 'image/jpeg',
+        sizeBytes: body.length,
+        sha256: sha256(body),
+      }).expect(200)
     ).body.data as Ticket;
     await put(t, body).expect(200);
     expect((await complete(field, id, sha256(body)).expect(200)).body.data.status).toBe('READY');
     // an old reference never uploaded → MISSING after files.pendingUploadHours
     const stale = randomUUID();
-    await withTenantTx(h.owner, A.tenantId, (tx) => svc.reference(tx, A.tenantId, A.userId, [stale], 'VISIT_PHOTO', null));
-    await h.owner.fileMetadata.update({ where: { id: stale }, data: { createdAt: new Date(Date.now() - 80 * 3_600_000) } });
+    await withTenantTx(h.owner, A.tenantId, (tx) =>
+      svc.reference(tx, A.tenantId, A.userId, [stale], 'VISIT_PHOTO', null),
+    );
+    await h.owner.fileMetadata.update({
+      where: { id: stale },
+      data: { createdAt: new Date(Date.now() - 80 * 3_600_000) },
+    });
     const job = h.app.get(FieldMaintenanceJob);
     const totals = await job.runTenant(A.tenantId, { only: ['filesPending'] });
     expect(totals.filesMissing).toBeGreaterThanOrEqual(1);
@@ -330,17 +393,26 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
     const { FilesService } = await import('../../src/files/files.service.js');
     const svc = h.app.get(FilesService);
     await expect(
-      withTenantTx(h.owner, A.tenantId, (tx) => svc.reference(tx, A.tenantId, A.userId, [bFile.id], 'ENTITY_ATTACHMENT', null)),
+      withTenantTx(h.owner, A.tenantId, (tx) =>
+        svc.reference(tx, A.tenantId, A.userId, [bFile.id], 'ENTITY_ATTACHMENT', null),
+      ),
     ).rejects.toMatchObject({ details: { reason: 'FILE_NOT_OWNED' } });
     // rejected file cannot be referenced
     const text = Buffer.from('nope');
     const tt = (
-      await presign(field, { purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: text.length, sha256: sha256(text) }).expect(200)
+      await presign(field, {
+        purpose: 'VISIT_PHOTO',
+        mime: 'image/jpeg',
+        sizeBytes: text.length,
+        sha256: sha256(text),
+      }).expect(200)
     ).body.data as Ticket;
     await put(tt, text).expect(200);
     await complete(field, tt.fileId, sha256(text)).expect(200);
     await expect(
-      withTenantTx(h.owner, A.tenantId, (tx) => svc.reference(tx, A.tenantId, A.userId, [tt.fileId], 'VISIT_PHOTO', null)),
+      withTenantTx(h.owner, A.tenantId, (tx) =>
+        svc.reference(tx, A.tenantId, A.userId, [tt.fileId], 'VISIT_PHOTO', null),
+      ),
     ).rejects.toMatchObject({ details: { reason: 'FILE_NOT_USABLE' } });
   });
 });
