@@ -31,6 +31,8 @@ export const PLAN_ITEM_SOURCES = [
   'DUE',
   'TASK',
   'ISSUE',
+  /** Phase 10 (§11.9.6): next visit asked for when a visit was completed (visit follow-up, carry_forward FOLLOW_UP) */
+  'FOLLOW_UP',
 ] as const;
 /** What happened to the item (technical lifecycle; the visit itself follows the visit workflow). */
 export const PLAN_ITEM_STATES = [

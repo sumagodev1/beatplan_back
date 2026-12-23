@@ -3104,7 +3104,7 @@ model PlanItem {
   metricCode      String?   @map("metric_code")
   value           Decimal?  @db.Decimal(18, 2)
   title           String?
-  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY
+  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY | DUE | TASK | ISSUE | FOLLOW_UP
   source          String    @default("MANUAL")
   originItemId    String?   @map("origin_item_id") @db.Uuid
   /// Phase 10 (D-13): plannable issue this item was generated from (source ISSUE)

@@ -67945,7 +67945,8 @@
               "COPY",
               "DUE",
               "TASK",
-              "ISSUE"
+              "ISSUE",
+              "FOLLOW_UP"
             ]
           },
           "originItemId": {
