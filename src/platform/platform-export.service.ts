@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
+import { todayIn } from '../common/dates.js';
 import { type CsvCell, sendCsv, toCsv } from '../common/export/csv.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
@@ -37,7 +38,8 @@ export class PlatformExportService {
         metadata: { export: e.export, rows: e.rows.length, filters },
       }),
     );
-    const day = new Date().toISOString().slice(0, 10);
+    // platform exports: the platform's day (JOBS_TIMEZONE, as the platform reports), not the UTC date
+    const day = todayIn(this.config.JOBS_TIMEZONE);
     sendCsv(res, `${e.export}-${day}.csv`, toCsv(e.headers, e.rows));
   }
 }

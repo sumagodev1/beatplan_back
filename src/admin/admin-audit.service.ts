@@ -10,6 +10,7 @@ import { type AuditLog, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 
 const EXPORT_CHUNK = 1000;
 
@@ -78,6 +79,11 @@ export class AdminAuditService {
       metadata: r.metadata ?? null,
       createdAt: r.createdAt.toISOString(),
     }));
+  }
+
+  /** The organization's day (export file names; the UTC date is a day behind 00:00-05:30 IST). */
+  async orgDay(auth: AuthContext): Promise<string> {
+    return this.prisma.withTenant(auth.tenantId, (tx) => tenantToday(tx, auth.tenantId));
   }
 
   async list(auth: AuthContext, q: z.infer<typeof AdminAuditQuery>, opts: { export?: boolean } = {}) {

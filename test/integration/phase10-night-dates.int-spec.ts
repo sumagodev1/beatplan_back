@@ -172,6 +172,24 @@ describeDb('Phase 10 — organization day after midnight (fixed clock 00:30 IST)
     expect((await inputs()).filter((x) => x.customerId === cid)).toEqual([]);
   });
 
+  it('export file names carry the organization day at 00:30 IST (customers, users, audit log)', async () => {
+    // the most recent 00:30 IST (never later than now: tokens and sessions stay valid under the fixed clock)
+    let day = todayIn(TZ);
+    if (localTimeIn(day, '00:30', TZ).getTime() > Date.now()) day = addDays(day, -1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(localTimeIn(day, '00:30', TZ)); // 19:00Z the day before
+    for (const path of [
+      '/admin/customers/export?format=csv',
+      '/admin/users/export.csv',
+      '/admin/audit-logs/export.csv',
+    ]) {
+      const r = await h.http().get(`${api}${path}`).set(admin.headers);
+      expect(r.status, path).toBe(200);
+      // before the fix: the UTC date, the day before
+      expect(r.headers['content-disposition'], path).toMatch(new RegExp(`-${day}\\.csv"$`));
+    }
+  });
+
   it('SEC8-M1 own node plan: a placement is current on the organization day (hierarchy_today), not CURRENT_DATE (UTC)', async () => {
     // a timezone whose date differs from the UTC date right now (UTC+14 from 10:00 UTC, else UTC−12): the database
     // clock cannot be fixed, so the organization is put where "after midnight" (or "before midnight") is now

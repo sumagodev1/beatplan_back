@@ -5,6 +5,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
+import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type {
   CustomerCreateRequest,
@@ -1177,9 +1178,10 @@ export class CustomersService implements OnModuleInit {
         entityId: null,
         metadata: { rows: data.length, format: q.format, filters: { ...q, format: undefined } },
       });
-      return { header, data };
+      return { header, data, stamp: await tenantToday(tx, auth.tenantId) };
     });
-    const stamp = new Date().toISOString().slice(0, 10);
+    // the file is named after the organization's day (the UTC date is a day behind 00:00-05:30 IST)
+    const stamp = out.stamp;
     // Security M9: the workbook is zipped in a worker thread, never on the event loop (CSV is linear and cheap)
     if (q.format === 'xlsx')
       return {

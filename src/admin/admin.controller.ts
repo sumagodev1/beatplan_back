@@ -101,7 +101,7 @@ export class AdminController {
     const r = await this.users.list(auth, q, { export: true });
     sendCsv(
       res,
-      `users-${new Date().toISOString().slice(0, 10)}.csv`,
+      `users-${await this.auditLogs.orgDay(auth)}.csv`,
       toCsv(
         ['id', 'employeeCode', 'name', 'mobile', 'email', 'status', 'roleKeys', 'lastLoginAt', 'createdAt'],
         r.items.map((u) => [
@@ -290,7 +290,7 @@ export class AdminController {
     const json = (v: unknown) => (v === null || v === undefined ? '' : JSON.stringify(v));
     sendCsv(
       res,
-      `audit-${new Date().toISOString().slice(0, 10)}.csv`,
+      `audit-${await this.auditLogs.orgDay(auth)}.csv`,
       toCsv(
         [
           'createdAt',

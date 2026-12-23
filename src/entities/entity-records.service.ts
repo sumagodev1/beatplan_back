@@ -1253,7 +1253,8 @@ export class EntityRecordsService implements OnModuleInit {
               : {}),
           },
         });
-        return { filename: `${key}-${new Date().toISOString().slice(0, 10)}.csv`, body };
+        // named after the organization's day (not the UTC date)
+        return { filename: `${key}-${await tenantToday(tx, auth.tenantId)}.csv`, body };
       },
       { timeoutMs: 60_000 },
     );
