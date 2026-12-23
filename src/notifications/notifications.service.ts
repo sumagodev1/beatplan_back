@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { maskSecrets } from './channels.js';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { sha256Hex, type SecretBox } from '../common/crypto/secret-box.js';
@@ -589,7 +590,7 @@ export class NotificationsService {
           status: d.status as 'SENT',
           suppressedReason: (d.suppressedReason as 'PREFERENCE' | null) ?? null,
           attempts: d.attempts,
-          lastError: d.lastError,
+          lastError: d.lastError ? maskSecrets(d.lastError) : null,
           nextAttemptAt: iso(d.nextAttemptAt),
           createdAt: d.createdAt.toISOString(),
           sentAt: iso(d.sentAt),

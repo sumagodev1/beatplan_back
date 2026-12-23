@@ -1,10 +1,10 @@
 import { createHash, createSign, sign as edSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { connect, constants as h2, type ClientHttp2Session } from 'node:http2';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
-import { ChannelAdapter, type ChannelMessage, MockPushAdapter, type SendResult } from '../channels.js';
+import { ChannelAdapter, type ChannelMessage, maskSecrets, MockPushAdapter, type SendResult } from '../channels.js';
 
 /**
  * Phase 10 push transport (PHASE10_CONTRACT §7.5, D-2). One port (`ChannelAdapter` channel PUSH) with adapters:
@@ -32,7 +32,7 @@ const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 const retryable = (status: number) => status === 429 || status >= 500;
 const fail = (error: string, o: { permanent?: boolean; invalidToken?: boolean } = {}): SendResult => ({
   ok: false,
-  error,
+  error: maskSecrets(error),
   ...o,
 });
 
@@ -90,7 +90,7 @@ export class ExpoPushAdapter extends ChannelAdapter {
   }
 
   /** Chunks of 100; one result per message, same order. Ticket ids come back as `providerId` (receipts later). */
-  async sendMany(msgs: ChannelMessage[]): Promise<SendResult[]> {
+  override async sendMany(msgs: ChannelMessage[]): Promise<SendResult[]> {
     const out: SendResult[] = [];
     for (let i = 0; i < msgs.length; i += ExpoPushAdapter.CHUNK) {
       const chunk = msgs.slice(i, i + ExpoPushAdapter.CHUNK);
@@ -233,15 +233,23 @@ export class FcmPushAdapter extends ChannelAdapter {
     if (res.ok) return { ok: true, providerId: ((await res.json()) as { name?: string }).name };
     const err = (
       (await res.json().catch(() => ({}))) as {
-        error?: { status?: string; details?: { errorCode?: string }[] };
+        error?: {
+          status?: string;
+          details?: { errorCode?: string; fieldViolations?: { field?: string }[] }[];
+        };
       }
     ).error;
     const code = err?.details?.find((d) => d.errorCode)?.errorCode ?? err?.status ?? `HTTP ${res.status}`;
     if (res.status === 401) this.token = null;
-    const invalid = code === 'UNREGISTERED' || (res.status === 400 && code === 'INVALID_ARGUMENT');
+    // review M3: INVALID_ARGUMENT is also a malformed / oversized message — the token is dropped only when the
+    // field violation names it; otherwise the delivery fails for good and the token stays
+    const tokenField = (err?.details ?? []).some((d) =>
+      (d.fieldViolations ?? []).some((f) => f.field === 'message.token'),
+    );
+    const invalid = code === 'UNREGISTERED' || (res.status === 400 && code === 'INVALID_ARGUMENT' && tokenField);
     return fail(`fcm: ${code}`, {
       invalidToken: invalid,
-      permanent: invalid || (!retryable(res.status) && res.status !== 401),
+      permanent: invalid || code === 'INVALID_ARGUMENT' || (!retryable(res.status) && res.status !== 401),
     });
   }
 }
@@ -249,7 +257,7 @@ export class FcmPushAdapter extends ChannelAdapter {
 // ───────────────────────────── APNs (token auth, HTTP/2) ─────────────────────────────
 
 @Injectable()
-export class ApnsPushAdapter extends ChannelAdapter {
+export class ApnsPushAdapter extends ChannelAdapter implements OnModuleDestroy {
   readonly channel = 'PUSH' as const;
   readonly provider = 'APNS';
   private jwt: { value: string; until: number } | null = null;
@@ -289,6 +297,17 @@ export class ApnsPushAdapter extends ChannelAdapter {
     this.session = null;
   }
 
+  /** review L4: the HTTP/2 session is closed on shutdown */
+  onModuleDestroy(): void {
+    this.close();
+  }
+
+  /** review L4: a timed-out request drops the session (a dead connection must not cost 15 s per message) */
+  private drop(): void {
+    this.session?.destroy();
+    this.session = null;
+  }
+
   send(m: ChannelMessage): Promise<SendResult> {
     if (!this.configured) return Promise.resolve(fail('apns: not configured', { permanent: true }));
     const hint = m.data?.kind === 'hint';
@@ -317,7 +336,10 @@ export class ApnsPushAdapter extends ChannelAdapter {
       let status = 0;
       let id: string | undefined;
       let raw = '';
-      req.setTimeout(15_000, () => req.close(h2.NGHTTP2_CANCEL));
+      req.setTimeout(15_000, () => {
+        req.close(h2.NGHTTP2_CANCEL);
+        this.drop();
+      });
       req.on('response', (h) => {
         status = Number(h[h2.HTTP2_HEADER_STATUS]);
         id = h['apns-id'] as string | undefined;
@@ -388,5 +410,31 @@ export class PushRouter extends ChannelAdapter {
     const a = this.adapterFor(m.pushProvider);
     if (!a) return Promise.resolve(fail(`UNSUPPORTED_TOKEN_PROVIDER ${m.pushProvider ?? ''}`, { permanent: true }));
     return a.send(m);
+  }
+
+  /**
+   * Review H1: one batch per adapter (Expo: requests of 100; FCM / APNs: bounded concurrency), the adapters in
+   * parallel — a slow provider delays only its own messages. One result per message, same order.
+   */
+  override async sendMany(msgs: ChannelMessage[]): Promise<SendResult[]> {
+    const out = new Array<SendResult>(msgs.length);
+    const groups = new Map<ChannelAdapter, number[]>();
+    msgs.forEach((m, i) => {
+      const a = this.adapterFor(m.pushProvider);
+      if (!a) out[i] = fail(`UNSUPPORTED_TOKEN_PROVIDER ${m.pushProvider ?? ''}`, { permanent: true });
+      else groups.set(a, [...(groups.get(a) ?? []), i]);
+    });
+    await Promise.all(
+      [...groups].map(async ([a, idx]) => {
+        let rs: SendResult[];
+        try {
+          rs = await a.sendMany(idx.map((i) => msgs[i]!));
+        } catch (e) {
+          rs = idx.map(() => fail(`${a.provider}: ${e instanceof Error ? e.message : String(e)}`));
+        }
+        idx.forEach((i, k) => (out[i] = rs[k] ?? fail(`${a.provider}: missing result`)));
+      }),
+    );
+    return out;
   }
 }

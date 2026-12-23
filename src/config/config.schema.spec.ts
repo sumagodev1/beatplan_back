@@ -142,4 +142,23 @@ describe('absolute file links (simulator H2)', () => {
       'http://localhost:3000/api/v1',
     );
   });
+
+  it('security audit L6: production refuses mock push and plain-http push addresses', () => {
+    const prod = { ...base, NODE_ENV: 'production' };
+    const issues = (env: Record<string, string>) => {
+      try {
+        loadConfig(env);
+        return '';
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(issues(prod)).toMatch(/PUSH_PROVIDER/);
+    expect(issues({ ...prod, PUSH_PROVIDER: 'expo' })).not.toMatch(/PUSH_PROVIDER/);
+    expect(issues({ ...prod, PUSH_PROVIDER: 'expo', EXPO_PUSH_URL: 'http://exp.host/x' })).toMatch(/EXPO_PUSH_URL/);
+    expect(issues({ ...prod, PUSH_PROVIDER: 'native', FCM_BASE_URL: 'http://fcm' })).toMatch(/FCM_BASE_URL/);
+    expect(issues({ ...prod, PUSH_PROVIDER: 'native', APNS_HOST: 'http://apns' })).toMatch(/APNS_HOST/);
+    // outside production the local stubs (http) and the mock stay allowed
+    expect(loadConfig({ ...base, EXPO_PUSH_URL: 'http://127.0.0.1:1' }).PUSH_PROVIDER).toBe('mock');
+  });
 });

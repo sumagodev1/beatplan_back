@@ -378,7 +378,7 @@ describeDb('Phase 10 security audit — extra attacks', () => {
       }
       expect(error).toContain('DeviceNotRegistered');
     });
-    it.fails('the stored delivery error must not contain the device token', () => {
+    it('the stored delivery error must not contain the device token', () => {
       expect(error).not.toBe('');
       expect(error).not.toContain(token);
     });

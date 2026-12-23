@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { OutboxService } from '../../src/common/outbox/outbox.service.js';
 import { MockPushAdapter } from '../../src/notifications/channels.js';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { pushUid } from '../../src/notifications/push/push-adapters.js';
+import { PushHints } from '../../src/notifications/push/push-hints.js';
 import { PushReceipts } from '../../src/notifications/push/push-receipts.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { NotificationPipeline } from '../../src/notifications/notification-pipeline.js';
+import { vi } from 'vitest';
 import {
   createHarness,
   describeDb,
@@ -53,6 +57,11 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
       );
   const token = (s: Session, t: string) =>
     h.http().post(`${api}/me/push-tokens`).set(s.headers).send({ provider: 'MOCK', token: t }).expect(200);
+  // review H2: the outbox worker marks hints; the hint worker sends them on its own timer
+  const pump = async (at: Date) => {
+    await dispatcher.drain(at);
+    await h.app.get(PushHints).run(at);
+  };
   const hintsTo = (to: string) => push.sent.filter((m) => m.to === to && m.data?.kind === 'hint');
 
   beforeAll(async () => {
@@ -116,6 +125,80 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
     expect(d).toMatchObject({ status: 'SENT', provider: 'MOCK_PUSH:MOCK', providerRef: `mock-${d.id}` });
   });
 
+  it('review H1: a slow provider is called outside any transaction; the leased delivery is never sent twice', async () => {
+    push.reset();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const orig = push.send.bind(push);
+    const spy = vi.spyOn(push, 'send').mockImplementation(async (m) => {
+      calls++;
+      await gate;
+      return orig(m);
+    });
+    try {
+      await enqueue(A.tenantId, 'notification.requested', {
+        templateKey: 'task.assigned',
+        recipients: [A.userId],
+        data: { title: 'Slow provider', dueAt: '2026-12-31', taskId: randomUUID() },
+      });
+      const at = new Date(Date.now() + 1000);
+      const first = dispatcher.drain(at, { tenantId: A.tenantId });
+      while (calls === 0) await new Promise((r) => setTimeout(r, 20));
+      const d = await h.owner.notificationDelivery.findFirstOrThrow({
+        where: { tenantId: A.tenantId, userId: A.userId, channel: 'PUSH', templateKey: 'task.assigned' },
+        orderBy: { createdAt: 'desc' },
+      });
+      // no transaction holds the row while the provider answers; the row is leased (not due) meanwhile
+      await h.owner.$transaction(
+        (tx) => tx.$queryRaw`SELECT id FROM notification_deliveries WHERE id = ${d.id}::uuid FOR UPDATE NOWAIT`,
+      );
+      expect(d.status).toBe('QUEUED');
+      expect(d.nextAttemptAt!.getTime()).toBeGreaterThan(at.getTime() + 9 * 60_000);
+      // another worker pass at the same time finds nothing to send
+      await dispatcher.drain(at, { tenantId: A.tenantId });
+      expect(calls).toBe(1);
+      release();
+      expect((await first).sent).toBe(1);
+      expect(await h.owner.notificationDelivery.findUniqueOrThrow({ where: { id: d.id } })).toMatchObject({
+        status: 'SENT',
+        attempts: 1,
+      });
+      await dispatcher.drain(new Date(at.getTime() + 11 * 60_000), { tenantId: A.tenantId });
+      expect(calls).toBe(1);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
+  it('review H1: one organization failing never stops the others', async () => {
+    push.reset();
+    const pipeline = h.app.get(NotificationPipeline);
+    const orig = pipeline.claimDue.bind(pipeline);
+    const spy = vi
+      .spyOn(pipeline, 'claimDue')
+      .mockImplementation((tx, tenantId, ...rest) =>
+        tenantId === B.tenantId ? Promise.reject(new Error('organization B broken')) : orig(tx, tenantId, ...rest),
+      );
+    try {
+      for (const [t, u] of [
+        [B.tenantId, B.userId],
+        [A.tenantId, A.userId],
+      ] as const)
+        await enqueue(t, 'notification.requested', {
+          templateKey: 'task.assigned',
+          recipients: [u],
+          data: { title: 'Isolation', dueAt: '2026-12-31', taskId: randomUUID() },
+        });
+      await dispatcher.drain(new Date(Date.now() + 1000));
+      expect(push.sent.filter((m) => m.to === 'mock-p10-field' && m.templateKey === 'task.assigned')).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+    await dispatcher.drain(new Date(Date.now() + 1000));
+  });
+
   it('GET /me/notifications/:id: own → item + marked read (idempotent, MOBILE + WEB); another person / org → 404', async () => {
     await enqueue(A.tenantId, 'notification.requested', {
       templateKey: 'task.assigned',
@@ -163,7 +246,7 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
     await enqueue(A.tenantId, 'user.roles_changed', { userId: A.userId, roleKeys: ['FIELD_EMPLOYEE'] }, A.userId);
     await enqueue(A.tenantId, 'employee.transferred', { userId: A.userId, effectiveFrom: A.today }, A.userId);
     await enqueue(A.tenantId, 'form.published', { key: 'any' });
-    await dispatcher.drain(new Date(Date.now() + 1000));
+    await pump(new Date(Date.now() + 1000));
     const f = hintsTo('mock-p10-field');
     expect(f.map((m) => m.data!.eventCode).sort()).toEqual(['authz.changed', 'config.changed', 'team.changed']);
     expect(f[0]!.data).toMatchObject({
@@ -192,10 +275,32 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
         },
       }),
     ).toBe(0);
-    // coalesced: the same hint again within 30 s is not re-sent
+    // coalesced: changes within 30 s are not sent at once, but ONE trailing hint follows at the end of the window
+    // (review M4: the last change is never lost)
+    const authz = () => hintsTo('mock-p10-field').filter((m) => m.data!.eventCode === 'authz.changed');
     await enqueue(A.tenantId, 'user.roles_changed', { userId: A.userId }, A.userId);
-    await dispatcher.drain(new Date(Date.now() + 2000));
-    expect(hintsTo('mock-p10-field').filter((m) => m.data!.eventCode === 'authz.changed')).toHaveLength(1);
+    await enqueue(A.tenantId, 'user.roles_changed', { userId: A.userId }, A.userId);
+    await pump(new Date(Date.now() + 2000));
+    expect(authz()).toHaveLength(1);
+    await pump(new Date(Date.now() + 20_000));
+    expect(authz()).toHaveLength(1);
+    await pump(new Date(Date.now() + 32_000));
+    expect(authz()).toHaveLength(2);
+    await pump(new Date(Date.now() + 70_000));
+    expect(authz()).toHaveLength(2);
+    // review L5: a transfer also hints the managers it names (before and after)
+    const t = await h.app.get(PrismaService).withTenant(A.tenantId, (tx) =>
+      h.app.get(PushHints).targets(
+        tx,
+        {
+          eventType: 'employee.transferred',
+          aggregateId: A.userId,
+          payload: { userId: A.userId, managerUserIds: [B.userId] },
+        },
+        [],
+      ),
+    );
+    expect(t!.userIds).toEqual(expect.arrayContaining([A.userId, B.userId]));
     // a stale backlog event (> 1 h old) is consumed without a hint
     push.reset();
     await enqueue(B.tenantId, 'user.roles_changed', { userId: B.userId }, B.userId);
@@ -203,7 +308,7 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
       where: { tenantId: B.tenantId, eventType: 'user.roles_changed', status: 'PENDING' },
       data: { createdAt: new Date(Date.now() - 2 * 3_600_000) },
     });
-    await dispatcher.drain(new Date(Date.now() + 1000));
+    await pump(new Date(Date.now() + 1000));
     expect(hintsTo('mock-p10-fieldB')).toHaveLength(0);
     // the organization switched push off → no hints
     await h.owner.tenantNotificationChannel.upsert({
@@ -212,7 +317,7 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
       update: { enabled: false },
     });
     await enqueue(B.tenantId, 'form.published', { key: 'x' });
-    await dispatcher.drain(new Date(Date.now() + 1000));
+    await pump(new Date(Date.now() + 1000));
     expect(hintsTo('mock-p10-fieldB')).toHaveLength(0);
   });
 
@@ -243,8 +348,8 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
       data: { sentAt: new Date() }, // < 15 min: not read yet
     });
     const r = await h.app
-      .get(PrismaService)
-      .withTenant(A.tenantId, (tx) => h.app.get(PushReceipts).check(tx, new Date()));
+      .get(PushReceipts)
+      .check((fn) => h.app.get(PrismaService).withTenant(A.tenantId, fn), new Date());
     expect(r).toEqual({ pushReceipts: 2, pushDelivered: 1, pushFailed: 1, pushTokensInvalidated: 1 });
     const get = (id: string) => h.owner.notificationDelivery.findUniqueOrThrow({ where: { id } });
     expect(await get(ok.id)).toMatchObject({ status: 'DELIVERED', receiptCheckedAt: expect.any(Date) as unknown });
@@ -252,9 +357,41 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
       status: 'DEAD',
       lastError: expect.stringContaining('DeviceNotRegistered') as unknown,
     });
-    expect(await get(later.id)).toMatchObject({ status: 'SENT', receiptCheckedAt: null });
+    // review M8: a receipt not ready is retried later, behind rows never read
+    expect(await get(later.id)).toMatchObject({
+      status: 'SENT',
+      receiptCheckedAt: null,
+      receiptAttemptAt: expect.any(Date),
+    });
     expect(await get(fresh.id)).toMatchObject({ status: 'SENT', receiptCheckedAt: null });
     expect((await h.owner.pushToken.findUniqueOrThrow({ where: { id: tok.id } })).invalidatedAt).not.toBeNull();
+  });
+
+  it('security audit L2: the upgrade masks push tokens in errors stored before (other organizations, idempotent)', async () => {
+    const n = await h.owner.notification.findFirstOrThrow({ where: { tenantId: A.tenantId, userId: A.userId } });
+    const row = await h.owner.notificationDelivery.create({
+      data: {
+        tenantId: A.tenantId,
+        notificationId: n.id,
+        userId: A.userId,
+        templateKey: 'task.assigned',
+        eventCode: n.eventCode,
+        channel: 'PUSH',
+        provider: 'EXPO:EXPO',
+        status: 'DEAD',
+        lastError:
+          'expo: DeviceNotRegistered "ExponentPushToken[abc-123]" is not a registered push notification recipient',
+      },
+    });
+    const sql = readFileSync('prisma/migrations/20270205400000_phase10_push_delivery/migration.sql', 'utf8');
+    const block = /DO \$\$[\s\S]*?END \$\$;/.exec(sql)![0];
+    for (const run of [1, 2]) {
+      await h.owner.$executeRawUnsafe(block);
+      const e = (await h.owner.notificationDelivery.findUniqueOrThrow({ where: { id: row.id } })).lastError!;
+      expect(e, `run ${run}`).toBe(
+        'expo: DeviceNotRegistered "ExponentPushToken[…]" is not a registered push notification recipient',
+      );
+    }
   });
 
   it('catalogue: workflow / assignment / target events carry a deep link (code + platform mirror)', async () => {

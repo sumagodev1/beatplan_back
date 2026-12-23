@@ -1,7 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { APP_CONFIG } from '../../config/config.module.js';
-import type { AppConfig } from '../../config/config.schema.js';
+import { type AppConfig, jobsEnabled } from '../../config/config.schema.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
+import type { ChannelMessage } from '../channels.js';
 import { pushBox } from '../notification-pipeline.js';
 import { PushRouter, pushUid } from './push-adapters.js';
 
@@ -27,8 +28,12 @@ export const HINT_OF_EVENT: Record<string, PushHint> = {
 const HINT_MAX_AGE_MS = 60 * 60_000;
 /** One hint of a kind per person per window (coalesces bursts like a bulk role change). */
 const HINT_WINDOW_MS = 30_000;
-/** config.changed goes to every person of the organization with a live token: bounded. */
-const BROADCAST_MAX = 10_000;
+/** Tokens per batch of a hint (one sendMany per batch). */
+const HINT_BATCH = 500;
+/** Sending time per organization and pass (review H2); a cut broadcast resumes from its cursor on the next pass. */
+const HINT_BUDGET_MS = 15_000;
+/** user_id of an organization-wide hint mark (config.changed). */
+export const EVERYONE = '00000000-0000-0000-0000-000000000000';
 
 export type HintTarget = { hint: PushHint; userIds: string[] | 'ALL' };
 
@@ -36,19 +41,40 @@ export type HintTarget = { hint: PushHint; userIds: string[] | 'ALL' };
  * Hint pushes: `data { v: 1, kind: 'hint', eventCode: <hint>, notificationId: null, route: null, params: {}, uid }`,
  * no title / body, no inbox row, no delivery row (best effort; the phone also polls). Respects the organization's PUSH
  * channel switch. Invalid tokens are invalidated like for notifications.
+ *
+ * Review H2 / M4: the outbox worker only MARKS a hint (`mark`, inside the event's transaction); this worker sends due
+ * marks on its own timer, in batches with a time budget, so hints never delay notifications. Window: the first change
+ * is hinted at once, later changes within 30 s give ONE trailing hint at the end of the window (shared by every API
+ * instance through the table). A hint lost in a crash is not resent (best effort).
  */
 @Injectable()
-export class PushHints {
+export class PushHints implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger('PushHints');
-  private readonly last = new Map<string, number>();
   private readonly box: ReturnType<typeof pushBox>;
+  private timer: NodeJS.Timeout | null = null;
+  private running: Promise<unknown> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly router: PushRouter,
-    @Inject(APP_CONFIG) config: AppConfig,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {
     this.box = pushBox(config);
+  }
+
+  onApplicationBootstrap(): void {
+    if (!jobsEnabled(this.config)) return;
+    this.timer = setInterval(() => {
+      if (this.running) return;
+      this.running = this.run()
+        .catch((e: unknown) => this.log.error({ err: e }, 'push hints pass failed'))
+        .finally(() => (this.running = null));
+    }, this.config.OUTBOX_POLL_MS);
+    this.timer.unref();
+  }
+  async onModuleDestroy(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    await this.running;
   }
 
   /** Who should hear about an outbox row (inside the row's transaction). */
@@ -63,6 +89,7 @@ export class PushHints {
     if (row.createdAt && now.getTime() - row.createdAt.getTime() > HINT_MAX_AGE_MS) return null;
     const p = row.payload ?? {};
     const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
     switch (hint) {
       case 'config.changed':
         return { hint, userIds: 'ALL' };
@@ -71,7 +98,13 @@ export class PushHints {
       case 'team.changed': {
         const userId = str(p.userId) ?? row.aggregateId;
         const u = await tx.user.findUnique({ where: { id: userId }, select: { reportsToUserId: true } });
-        return { hint, userIds: [userId, ...(u?.reportsToUserId ? [u.reportsToUserId] : [])] };
+        // review L5: a transfer names the managers before and after — the old manager's team list changes too
+        return {
+          hint,
+          userIds: [
+            ...new Set([userId, ...(u?.reportsToUserId ? [u.reportsToUserId] : []), ...strs(p.managerUserIds)]),
+          ],
+        };
       }
       case 'approvals.changed': {
         const req = await tx.approvalRequest.findUnique({
@@ -83,28 +116,120 @@ export class PushHints {
     }
   }
 
-  /** Sends one hint to the live push tokens of the people (own transaction, after the event committed). */
-  async send(tenantId: string, t: HintTarget, now = new Date()): Promise<number> {
-    const sw = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.tenantNotificationChannel.findUnique({ where: { tenantId_channel: { tenantId, channel: 'PUSH' } } }),
-    );
-    if (sw && !sw.enabled) return 0;
-    const fresh = (userId: string) => {
-      const k = `${tenantId}:${userId}:${t.hint}`;
-      const at = this.last.get(k);
-      if (at && now.getTime() - at < HINT_WINDOW_MS) return false;
-      this.last.set(k, now.getTime());
-      return true;
-    };
-    if (this.last.size > 50_000) this.last.clear();
+  /**
+   * Marks the hint as due (inside the event's transaction): at once when nothing was sent within the window, else at
+   * the end of the window (one trailing hint for any number of changes); an already due mark keeps its time.
+   */
+  async mark(tx: Tx, tenantId: string, t: HintTarget, now = new Date()): Promise<void> {
+    const users = t.userIds === 'ALL' ? [EVERYONE] : [...new Set(t.userIds)];
+    if (!users.length) return;
+    await tx.$executeRaw`
+      INSERT INTO push_hint_marks (tenant_id, user_id, hint, due_at, updated_at)
+      SELECT ${tenantId}::uuid, u, ${t.hint}, ${now}, ${now} FROM unnest(${users}::uuid[]) u
+      ON CONFLICT (tenant_id, user_id, hint) DO UPDATE SET
+        due_at = COALESCE(push_hint_marks.due_at,
+                          GREATEST(EXCLUDED.due_at,
+                                   COALESCE(push_hint_marks.last_sent_at + ${HINT_WINDOW_MS} * INTERVAL '1 millisecond',
+                                            EXCLUDED.due_at))),
+        updated_at = EXCLUDED.updated_at`;
+  }
+
+  /** One pass: every organization with due hints (the timer; tests call it directly). Returns hints sent. */
+  async run(now = new Date(), opts: { tenantId?: string } = {}): Promise<number> {
+    const tenants = opts.tenantId
+      ? [opts.tenantId]
+      : (
+          await this.prisma.client.$queryRaw<{ tenant_id: string }[]>`
+            SELECT tenant_id::text FROM push_hint_due_tenants(${now}, 500)`
+        ).map((r) => r.tenant_id);
+    let sent = 0;
+    for (const tenantId of tenants) {
+      try {
+        sent += await this.runTenant(tenantId, now);
+      } catch (e) {
+        this.log.warn({ tenantId, err: e instanceof Error ? e.message : String(e) }, 'push hints failed');
+      }
+    }
+    return sent;
+  }
+
+  private async runTenant(tenantId: string, now: Date): Promise<number> {
+    const until = Date.now() + HINT_BUDGET_MS;
+    // claim every due mark of the organization (another instance skips the locked rows)
+    const marks = await this.prisma.withTenant(tenantId, async (tx) => {
+      const rows = await tx.$queryRaw<{ user_id: string; hint: PushHint; cursor_token_id: string | null }[]>`
+        UPDATE push_hint_marks m SET due_at = NULL, last_sent_at = ${now}, updated_at = ${now}
+          FROM (SELECT tenant_id, user_id, hint FROM push_hint_marks
+                 WHERE due_at <= ${now} ORDER BY due_at LIMIT 5000 FOR UPDATE SKIP LOCKED) d
+         WHERE m.tenant_id = d.tenant_id AND m.user_id = d.user_id AND m.hint = d.hint
+        RETURNING m.user_id::text, m.hint, m.cursor_token_id::text`;
+      const sw = await tx.tenantNotificationChannel.findUnique({
+        where: { tenantId_channel: { tenantId, channel: 'PUSH' } },
+      });
+      return sw && !sw.enabled ? [] : rows;
+    });
+    let sent = 0;
+    // organization-wide marks first (one per hint), then per-person marks grouped by hint
+    for (const m of marks.filter((x) => x.user_id === EVERYONE)) {
+      let cursor = m.cursor_token_id;
+      for (;;) {
+        if (Date.now() >= until) {
+          // budget spent: resume from the cursor on the next pass
+          await this.prisma.withTenant(tenantId, (tx) =>
+            tx.pushHintMark.update({
+              where: { tenantId_userId_hint: { tenantId, userId: EVERYONE, hint: m.hint } },
+              data: { dueAt: now, cursorTokenId: cursor },
+            }),
+          );
+          break;
+        }
+        const r = await this.sendBatch(tenantId, m.hint, null, cursor, now);
+        sent += r.sent;
+        cursor = r.last;
+        if (!r.last) {
+          await this.prisma.withTenant(tenantId, (tx) =>
+            tx.pushHintMark.updateMany({
+              where: { tenantId, userId: EVERYONE, hint: m.hint },
+              data: { cursorTokenId: null },
+            }),
+          );
+          break;
+        }
+      }
+    }
+    const byHint = new Map<PushHint, string[]>();
+    for (const m of marks.filter((x) => x.user_id !== EVERYONE))
+      byHint.set(m.hint, [...(byHint.get(m.hint) ?? []), m.user_id]);
+    for (const [hint, users] of byHint) {
+      let cursor: string | null = null;
+      for (;;) {
+        const r = await this.sendBatch(tenantId, hint, users, cursor, now);
+        sent += r.sent;
+        cursor = r.last;
+        if (!r.last) break;
+      }
+    }
+    if (sent) this.log.debug({ tenantId, sent }, 'push hints sent');
+    return sent;
+  }
+
+  /** One batch of live tokens (ordered by id after `cursor`) → sendMany. `last` = cursor for the next batch, or null. */
+  private async sendBatch(
+    tenantId: string,
+    hint: PushHint,
+    users: string[] | null,
+    cursor: string | null,
+    now: Date,
+  ): Promise<{ sent: number; last: string | null }> {
     const tokens = await this.prisma.withTenant(tenantId, async (tx) => {
       const rows = await tx.pushToken.findMany({
         where: {
           invalidatedAt: null,
-          ...(t.userIds === 'ALL' ? {} : { userId: { in: [...new Set(t.userIds)] } }),
+          ...(users ? { userId: { in: users } } : {}),
+          ...(cursor ? { id: { gt: cursor } } : {}),
         },
-        orderBy: { lastSeenAt: 'desc' },
-        take: BROADCAST_MAX,
+        orderBy: { id: 'asc' },
+        take: HINT_BATCH,
       });
       const active = new Set(
         (
@@ -114,23 +239,21 @@ export class PushHints {
           })
         ).map((u) => u.id),
       );
-      return rows.filter((r) => active.has(r.userId));
+      return { rows, live: rows.filter((r) => active.has(r.userId)) };
     });
-    const users = new Set(tokens.map((x) => x.userId).filter(fresh));
-    let sent = 0;
-    const invalid: string[] = [];
-    for (const tok of tokens) {
-      if (!users.has(tok.userId)) continue;
+    const msgs: { tokenId: string; m: ChannelMessage }[] = [];
+    for (const tok of tokens.live) {
       let to: string;
       try {
         to = this.box.open(tok.tokenEnc);
       } catch {
         continue;
       }
-      const r = await this.router
-        .send({
+      msgs.push({
+        tokenId: tok.id,
+        m: {
           tenantId,
-          deliveryId: `hint-${t.hint}-${tok.id}`,
+          deliveryId: `hint-${hint}-${tok.id}`,
           userId: tok.userId,
           channel: 'PUSH',
           to,
@@ -139,26 +262,31 @@ export class PushHints {
           body: '',
           link: null,
           urgent: false,
-          templateKey: t.hint,
+          templateKey: hint,
           data: {
             v: 1,
             kind: 'hint',
             notificationId: null,
-            eventCode: t.hint,
+            eventCode: hint,
             route: null,
             params: {},
             uid: pushUid(tenantId, tok.userId),
           },
-        })
-        .catch((e: unknown) => ({ ok: false as const, error: String(e), invalidToken: false }));
-      if (r.ok) sent++;
-      else if (r.invalidToken) invalid.push(tok.id);
+        },
+      });
     }
+    const results = msgs.length ? await this.router.sendMany(msgs.map((x) => x.m)) : [];
+    const invalid = msgs
+      .filter((_, i) => {
+        const r = results[i];
+        return r && !r.ok && r.invalidToken;
+      })
+      .map((x) => x.tokenId);
     if (invalid.length)
       await this.prisma.withTenant(tenantId, (tx) =>
         tx.pushToken.updateMany({ where: { id: { in: invalid } }, data: { invalidatedAt: now } }),
       );
-    if (sent) this.log.debug({ tenantId, hint: t.hint, sent }, 'push hints sent');
-    return sent;
+    const last = tokens.rows.length === HINT_BATCH ? tokens.rows[tokens.rows.length - 1]!.id : null;
+    return { sent: results.filter((r) => r.ok).length, last };
   }
 }

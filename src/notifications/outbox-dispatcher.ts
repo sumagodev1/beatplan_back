@@ -14,7 +14,7 @@ import { resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.
 import { deviceLabel } from './notification-format.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
-import { type HintTarget, PushHints } from './push/push-hints.js';
+import { PushHints } from './push/push-hints.js';
 
 export type OutboxRow = {
   id: string;
@@ -56,9 +56,21 @@ export const NOTIFICATION_EVENT_TYPES = [
   'entity.published',
 ] as const;
 
+type DrainTotals = {
+  events: number;
+  notifications: number;
+  failed: number;
+  dead: number;
+  sent: number;
+  deliveryFailed: number;
+  deliveryDead: number;
+};
+
 /** Outbox retry schedule (row processing errors; delivery retries are separate). */
 const OUTBOX_BACKOFF_S = [10, 30, 60, 300, 900, 1800, 3600];
 const OUTBOX_MAX_ATTEMPTS = 8;
+/** Sending time per organization and pass (review H1); what is left is sent on the next pass. */
+const SEND_BUDGET_MS = 20_000;
 
 /** A module consuming an outbox event type inside the row's transaction (no notification of its own). */
 export type OutboxConsumer = (tx: Tx, row: OutboxRow) => Promise<void>;
@@ -108,7 +120,15 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
 
   /** One pass over every organization with work (tests call it directly). */
   async drain(now = new Date(), opts: { tenantId?: string } = {}) {
-    const totals = { events: 0, notifications: 0, failed: 0, dead: 0, sent: 0, deliveryFailed: 0, deliveryDead: 0 };
+    const totals: DrainTotals = {
+      events: 0,
+      notifications: 0,
+      failed: 0,
+      dead: 0,
+      sent: 0,
+      deliveryFailed: 0,
+      deliveryDead: 0,
+    };
     const tenants = opts.tenantId
       ? [opts.tenantId]
       : (
@@ -116,43 +136,58 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             SELECT tenant_id::text FROM notification_work_tenants(${[...NOTIFICATION_EVENT_TYPES]}::text[], 500, ${now})`
         ).map((r) => r.tenant_id);
     for (const tenantId of tenants) {
-      for (let round = 0; round < 50; round++) {
-        const ids = await this.prisma.withTenant(
-          tenantId,
-          (tx) =>
-            tx.$queryRaw<{ id: string }[]>`
+      // review H1: one organization's failure never stops the others (logged; its rows stay due for the next pass)
+      try {
+        await this.drainTenant(tenantId, now, totals);
+      } catch (e) {
+        this.log.error(
+          { tenantId, err: e instanceof Error ? e.message : String(e) },
+          'outbox drain of organization failed',
+        );
+      }
+    }
+    return totals;
+  }
+
+  private async drainTenant(tenantId: string, now: Date, totals: DrainTotals) {
+    for (let round = 0; round < 50; round++) {
+      const ids = await this.prisma.withTenant(
+        tenantId,
+        (tx) =>
+          tx.$queryRaw<{ id: string }[]>`
             SELECT id::text FROM outbox_events
              WHERE status IN ('PENDING', 'FAILED') AND available_at <= ${now}
                AND event_type = ANY(${[...NOTIFICATION_EVENT_TYPES]}::text[])
              ORDER BY created_at LIMIT 100`,
-        );
-        if (!ids.length) break;
-        for (const { id } of ids) {
-          const r = await this.processOne(tenantId, id, now);
-          if (r === 'done') totals.events++;
-          else if (r === 'failed') totals.failed++;
-          else if (r === 'dead') totals.dead++;
-        }
-        if (ids.length < 100) break;
+      );
+      if (!ids.length) break;
+      for (const { id } of ids) {
+        const r = await this.processOne(tenantId, id, now);
+        if (r === 'done') totals.events++;
+        else if (r === 'failed') totals.failed++;
+        else if (r === 'dead') totals.dead++;
       }
-      for (let round = 0; round < 50; round++) {
-        const s = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.sendDue(tx, tenantId, now), {
-          timeoutMs: 60_000,
-        });
-        totals.sent += s.sent;
-        totals.deliveryFailed += s.failed;
-        totals.deliveryDead += s.dead;
-        if (s.sent + s.failed + s.dead < 200) break;
-      }
+      if (ids.length < 100) break;
     }
-    return totals;
+    // review H1: claim (short transaction, lease) → send outside any transaction → record (short transaction);
+    // a time budget per organization keeps one large backlog from holding up the others (the rest waits a tick)
+    const until = Date.now() + SEND_BUDGET_MS;
+    for (let round = 0; round < 50 && Date.now() < until; round++) {
+      const claimed = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.claimDue(tx, tenantId, now));
+      if (!claimed.length) break;
+      const results = await this.pipeline.sendClaimed(claimed);
+      const s = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.recordResults(tx, claimed, results, now));
+      totals.sent += s.sent;
+      totals.deliveryFailed += s.failed;
+      totals.deliveryDead += s.dead;
+      if (claimed.length < 200) break;
+    }
   }
 
   private async processOne(tenantId: string, id: string, now: Date): Promise<'done' | 'skip' | 'failed' | 'dead'> {
     let users: string[] = [];
     let notes: string[] = [];
     let approvers: string[] = [];
-    let hint: HintTarget | null = null;
     try {
       const r = await this.prisma.withTenant(
         tenantId,
@@ -170,7 +205,11 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             ).map((x) => x.user_id);
           const consumer = this.consumers.get(row.eventType);
           if (consumer) await consumer(tx, row);
-          if (this.hints) hint = await this.hints.targets(tx, row, approvers, now);
+          // review H2: the hint is only marked here (same transaction); the hint worker sends it on its own timer
+          if (this.hints) {
+            const hint = await this.hints.targets(tx, row, approvers, now);
+            if (hint) await this.hints.mark(tx, tenantId, hint, now);
+          }
           for (const req of await this.map(tx, row)) {
             const d = await this.pipeline.deliver(
               tx,
@@ -189,11 +228,6 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
       );
       if (users.length) await this.gateway.notifyUsers(tenantId, [...new Set(users)], notes);
       if (approvers.length) await this.gateway.approvalCounts(tenantId, approvers);
-      // best effort after commit: a hint that fails never fails the event
-      if (hint && this.hints)
-        await this.hints
-          .send(tenantId, hint, now)
-          .catch((e: unknown) => this.log.warn({ tenantId, err: String(e) }, 'push hint failed'));
       return r;
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);

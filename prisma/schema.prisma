@@ -3726,6 +3726,8 @@ model NotificationDelivery {
   providerRef      String?   @map("provider_ref")
   /// Phase 10: when the Expo receipt was read (DELIVERED / DEAD decided)
   receiptCheckedAt DateTime? @map("receipt_checked_at") @db.Timestamptz(3)
+  /// Phase 10 review M8: last Expo receipt read (rows whose receipt never arrives rotate to the back)
+  receiptAttemptAt DateTime? @map("receipt_attempt_at") @db.Timestamptz(3)
 
   @@index([tenantId, createdAt])
   @@map("notification_deliveries")
@@ -4423,4 +4425,20 @@ model EntityRecordFile {
   @@id([tenantId, recordId, fileId])
   @@index([tenantId, fileId], map: "entity_record_files_file_idx")
   @@map("entity_record_files")
+}
+
+/// Phase 10 review H2 / M4: push hint windows (one per organization, person, hint; user 00000000-… = everyone).
+/// FORCE RLS. Written by the outbox worker, claimed by the hint worker.
+model PushHintMark {
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  hint          String
+  lastSentAt    DateTime? @map("last_sent_at") @db.Timestamptz(3)
+  dueAt         DateTime? @map("due_at") @db.Timestamptz(3)
+  cursorTokenId String?   @map("cursor_token_id") @db.Uuid
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, hint])
+  @@index([dueAt], map: "push_hint_marks_due_idx")
+  @@map("push_hint_marks")
 }

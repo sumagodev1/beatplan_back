@@ -279,6 +279,16 @@ export const ConfigSchema = z
         if (v && isPlaceholder(v))
           ctx.addIssue({ code: 'custom', path: [key], message: 'placeholder value from .env.example in production' });
       }
+      // security audit L6: real push transports only, over https (bearer tokens / provider keys never in clear)
+      if (c.PUSH_PROVIDER === 'mock')
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PUSH_PROVIDER'],
+          message: 'mock push forbidden in production (pushes would be marked SENT but never leave): expo or native',
+        });
+      for (const key of ['EXPO_PUSH_URL', 'FCM_BASE_URL', 'APNS_HOST'] as const)
+        if (!c[key].startsWith('https://'))
+          ctx.addIssue({ code: 'custom', path: [key], message: 'must be https:// in production' });
       if (c.SWAGGER_ENABLED && !c.SWAGGER_ALLOW_IN_PRODUCTION) {
         ctx.addIssue({
           code: 'custom',

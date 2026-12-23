@@ -484,6 +484,7 @@ export class TransferService {
         const { groups: plan, warnings: planWarnings } = await this.plan(ctx, userId, input.reassignments, move, held);
         return this.dryRun(ctx, preview, async () => {
           const before = await this.snapshot(tx, userId, from < ctx.today ? from : ctx.today);
+          const mgrBefore = (await this.snapshotOn(tx, userId, from < ctx.today ? from : ctx.today)).managerUserId;
           const stepsBefore = await this.pendingSteps(tx, userId);
           const warnings: { code: string; params: Record<string, unknown> }[] = [...planWarnings];
           if (input.reporting) {
@@ -570,7 +571,13 @@ export class TransferService {
             aggregateType: 'user',
             aggregateId: userId,
             eventType: 'employee.transferred',
-            payload: { userId, effectiveFrom: from, reassignments },
+            // review L5: managers before and after (both team lists change; push hint team.changed)
+            payload: {
+              userId,
+              effectiveFrom: from,
+              reassignments,
+              managerUserIds: [...new Set([mgrBefore, (await this.snapshotOn(tx, userId, from)).managerUserId].filter((x): x is string => !!x))],
+            },
           });
           // I.8 ASSIGNMENT_NEW (P9-B2): the person hears about their new place (territory / team), named
           const terr = after.territories.find((t) => t.isPrimary) ?? after.territories[0];

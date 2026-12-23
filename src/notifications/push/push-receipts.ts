@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { FieldMaintenanceJob } from '../../jobs/field-jobs.js';
-import type { Tx } from '../../prisma/prisma.service.js';
+import type { StepTx } from '../../jobs/tenant-steps.job.js';
+import { maskSecrets } from '../channels.js';
 import { ExpoPushAdapter } from './push-adapters.js';
 
 /** Expo keeps receipts ~24 h and advises reading them after ~15 min. */
@@ -25,61 +26,78 @@ export class PushReceipts implements OnModuleInit {
       key: 'pushReceipts',
       order: 95,
       everyMinutes: 15,
-      run: async (tx, _tenantId, _d, _h, now) => this.check(tx, now),
+      // review M8: short transactions; the HTTP read runs outside any transaction
+      runChunked: async (inTx, _tenantId, _d, _h, now) => this.check(inTx, now),
     });
   }
 
-  async check(tx: Tx, now = new Date()): Promise<Record<string, number>> {
-    const rows = await tx.notificationDelivery.findMany({
-      where: {
-        channel: 'PUSH',
-        // pipeline stores `<transport>:<token provider>`; Expo tickets exist only for EXPO tokens in expo mode
-        provider: 'EXPO:EXPO',
-        status: 'SENT',
-        providerRef: { not: null },
-        receiptCheckedAt: null,
-        sentAt: { lte: new Date(now.getTime() - RECEIPT_AFTER_MS), gte: new Date(now.getTime() - RECEIPT_KEEP_MS) },
-      },
-      select: { id: true, providerRef: true, targetRef: true },
-      orderBy: { sentAt: 'asc' },
-      take: BATCH,
-    });
+  /**
+   * Oldest unread first, but a row read before without an answer goes behind rows never read (receipt_attempt_at), so
+   * receipts that never arrive cannot hold the front of the queue for 24 h. Results are written in bulk per outcome.
+   */
+  async check(inTx: StepTx, now = new Date()): Promise<Record<string, number>> {
+    const rows = await inTx((tx) =>
+      tx.notificationDelivery.findMany({
+        where: {
+          channel: 'PUSH',
+          // pipeline stores `<transport>:<token provider>`; Expo tickets exist only for EXPO tokens in expo mode
+          provider: 'EXPO:EXPO',
+          status: 'SENT',
+          providerRef: { not: null },
+          receiptCheckedAt: null,
+          sentAt: { lte: new Date(now.getTime() - RECEIPT_AFTER_MS), gte: new Date(now.getTime() - RECEIPT_KEEP_MS) },
+        },
+        select: { id: true, providerRef: true, targetRef: true },
+        orderBy: [{ receiptAttemptAt: { sort: 'asc', nulls: 'first' } }, { sentAt: 'asc' }],
+        take: BATCH,
+      }),
+    );
     const res = { pushReceipts: 0, pushDelivered: 0, pushFailed: 0, pushTokensInvalidated: 0 };
     if (!rows.length) return res;
     const receipts = await this.expo.receipts(rows.map((r) => r.providerRef!));
+    const delivered: string[] = [];
+    const pending: string[] = [];
+    const failed = new Map<string, string[]>();
     const invalid = new Set<string>();
     for (const r of rows) {
       const rc = receipts.get(r.providerRef!);
-      if (!rc) continue; // not ready yet; read again next run (until the 24 h window closes)
+      if (!rc) {
+        pending.push(r.id); // not ready yet; read again on a later run (until the 24 h window closes)
+        continue;
+      }
       res.pushReceipts++;
       if (rc.status === 'ok') {
-        res.pushDelivered++;
-        await tx.notificationDelivery.update({
-          where: { id: r.id },
-          data: { status: 'DELIVERED', receiptCheckedAt: now, updatedAt: now },
-        });
+        delivered.push(r.id);
         continue;
       }
       res.pushFailed++;
       const code = rc.details?.error ?? 'Error';
       if (code === 'DeviceNotRegistered' && r.targetRef) invalid.add(r.targetRef);
-      await tx.notificationDelivery.update({
-        where: { id: r.id },
-        data: {
-          status: 'DEAD',
-          receiptCheckedAt: now,
-          lastError: `expo receipt: ${code}${rc.message ? ` ${rc.message}` : ''}`.slice(0, 500),
-          updatedAt: now,
-        },
-      });
+      const err = maskSecrets(`expo receipt: ${code}${rc.message ? ` ${rc.message}` : ''}`).slice(0, 500);
+      failed.set(err, [...(failed.get(err) ?? []), r.id]);
     }
-    if (invalid.size) {
-      const u = await tx.pushToken.updateMany({
-        where: { id: { in: [...invalid] }, invalidatedAt: null },
-        data: { invalidatedAt: now },
-      });
-      res.pushTokensInvalidated = u.count;
-    }
+    res.pushDelivered = delivered.length;
+    await inTx(async (tx) => {
+      if (delivered.length)
+        await tx.notificationDelivery.updateMany({
+          where: { id: { in: delivered }, status: 'SENT' },
+          data: { status: 'DELIVERED', receiptCheckedAt: now, receiptAttemptAt: now, updatedAt: now },
+        });
+      for (const [lastError, ids] of failed)
+        await tx.notificationDelivery.updateMany({
+          where: { id: { in: ids }, status: 'SENT' },
+          data: { status: 'DEAD', receiptCheckedAt: now, receiptAttemptAt: now, lastError, updatedAt: now },
+        });
+      if (pending.length)
+        await tx.notificationDelivery.updateMany({ where: { id: { in: pending } }, data: { receiptAttemptAt: now } });
+      if (invalid.size) {
+        const u = await tx.pushToken.updateMany({
+          where: { id: { in: [...invalid] }, invalidatedAt: null },
+          data: { invalidatedAt: now },
+        });
+        res.pushTokensInvalidated = u.count;
+      }
+    });
     return res;
   }
 }

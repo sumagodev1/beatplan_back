@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppConfig } from '../../config/config.schema.js';
-import { type ChannelMessage, MockPushAdapter } from '../channels.js';
+import { type ChannelMessage, mapLimit, maskSecrets, MockPushAdapter } from '../channels.js';
 import {
   ApnsPushAdapter,
   ExpoPushAdapter,
@@ -180,6 +180,21 @@ describe('FcmPushAdapter (local stub, HTTP v1 + service-account JWT)', () => {
         }
         const body = JSON.parse(raw) as { message: { token: string } };
         sent.push({ auth: req.headers.authorization, body });
+        if (body.message.token === 'bad-token' || body.message.token === 'big-message') {
+          res.statusCode = 400;
+          const violations =
+            body.message.token === 'bad-token'
+              ? [{ field: 'message.token', description: 'Invalid registration token' }]
+              : [{ field: 'message.data', description: 'too large' }];
+          return res.end(
+            JSON.stringify({
+              error: {
+                status: 'INVALID_ARGUMENT',
+                details: [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: violations }],
+              },
+            }),
+          );
+        }
         if (body.message.token === 'gone') {
           res.statusCode = 404;
           return res.end(JSON.stringify({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }));
@@ -218,6 +233,10 @@ describe('FcmPushAdapter (local stub, HTTP v1 + service-account JWT)', () => {
       android: { priority: 'NORMAL' },
     });
     expect(await a.send(msg('gone'))).toMatchObject({ ok: false, invalidToken: true, permanent: true });
+    // review M3: INVALID_ARGUMENT drops the token only when the violation names message.token
+    expect(await a.send(msg('bad-token'))).toMatchObject({ ok: false, invalidToken: true, permanent: true });
+    const big = await a.send(msg('big-message'));
+    expect(big).toMatchObject({ ok: false, invalidToken: false, permanent: true });
     expect(tokenCalls).toBe(1);
     // hint: data only, high priority
     await a.send(msg('device-1', { data: { ...data, kind: 'hint' } }));
@@ -324,5 +343,55 @@ describe('PushRouter', () => {
     expect(await router('native').send(msg('t', { pushProvider: 'EXPO' }))).toMatchObject({ ok: false });
     expect(await router('native').send(msg('t', { pushProvider: 'MOCK' }))).toMatchObject({ ok: true });
     expect(router('native').provider).toBe('NATIVE');
+  });
+});
+
+describe('review H1 / audit L2: batches and masked errors', () => {
+  it('PushRouter.sendMany: one batch per transport, results in input order, unsupported refused', async () => {
+    const calls: string[][] = [];
+    const batch = (provider: string) =>
+      ({
+        provider,
+        sendMany: (ms: { to: string }[]) => {
+          calls.push(ms.map((m) => m.to));
+          return Promise.resolve(ms.map((m) => ({ ok: true as const, providerId: `${provider}:${m.to}` })));
+        },
+      }) as never;
+    const r = new PushRouter(
+      cfg({ PUSH_PROVIDER: 'native' }),
+      new MockPushAdapter(),
+      batch('EXPO'),
+      batch('FCM'),
+      batch('APNS'),
+    );
+    const out = await r.sendMany([
+      msg('a', { pushProvider: 'FCM' }),
+      msg('b', { pushProvider: 'APNS' }),
+      msg('c', { pushProvider: 'EXPO' }),
+      msg('d', { pushProvider: 'FCM' }),
+    ]);
+    expect(out.map((x) => (x.ok ? x.providerId : 'refused'))).toEqual(['FCM:a', 'APNS:b', 'refused', 'FCM:d']);
+    expect(calls).toEqual(expect.arrayContaining([['a', 'd'], ['b']]));
+  });
+
+  it('maskSecrets: Expo, FCM and APNs tokens never appear in a stored error', () => {
+    const fcm = `${'f'.repeat(22)}:APA91b${'x'.repeat(140)}`;
+    const apns = 'a1'.repeat(32);
+    const e = maskSecrets(`"ExponentPushToken[secret]" and ExpoPushToken[x] / ${fcm} / ${apns}`);
+    expect(e).not.toMatch(/secret|APA91b|a1a1a1/);
+    expect(e).toContain('ExponentPushToken[…]');
+  });
+
+  it('mapLimit keeps the order and never runs more than the limit at once', async () => {
+    let live = 0;
+    let peak = 0;
+    const out = await mapLimit([5, 1, 4, 2, 3], 2, async (n) => {
+      peak = Math.max(peak, ++live);
+      await new Promise((r) => setTimeout(r, n));
+      live--;
+      return n * 10;
+    });
+    expect(out).toEqual([50, 10, 40, 20, 30]);
+    expect(peak).toBe(2);
   });
 });
