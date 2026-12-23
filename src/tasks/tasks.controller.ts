@@ -193,6 +193,6 @@ export class MobileTasksController {
   @ApiEnvelope('TaskRow')
   comment(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     assertAnyHeld(req, ANY);
-    return this.tasks.comment(auth, uuidParam(id), parseOrThrow(TaskCommentRequest, body));
+    return this.tasks.comment(auth, uuidParam(id), parseOrThrow(TaskCommentRequest, body), 'MOBILE');
   }
 }

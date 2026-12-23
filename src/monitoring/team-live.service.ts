@@ -6,6 +6,8 @@ import { todayIn } from '../common/dates.js';
 import type {
   BootstrapTeam,
   TeamLiveQuery,
+  TeamLiveSummary,
+  TeamLiveSummaryQuery,
   TeamLiveTree,
   TeamMemberDay,
   TeamMemberDayQuery,
@@ -195,6 +197,113 @@ export class TeamLiveService {
         page: q.page,
         pageSize: q.pageSize,
       };
+    });
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §11.9.2): Home card counts over the whole team below me (live-tree people, no paging).
+   * Each block follows the live tree's rules (permission + module + that permission's scope). Counts only — no person,
+   * no position — so no LIVE_VIEW access row.
+   */
+  async summary(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    q: In<typeof TeamLiveSummaryQuery>,
+  ): Promise<z.infer<typeof TeamLiveSummary>> {
+    const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
+    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const v = this.scope.visible(auth, TEAM_LIVE_KEYS, 'any');
+      const now = new Date();
+      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const today = todayIn(t.timezone, now);
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        WITH RECURSIVE team AS (
+          SELECT u.id, 1 AS depth FROM users u
+           WHERE u.reports_to_user_id = ${auth.userId}::uuid AND u.status = 'ACTIVE' AND u.id <> ${auth.userId}::uuid
+          UNION
+          SELECT u.id, t.depth + 1 FROM users u JOIN team t ON u.reports_to_user_id = t.id
+           WHERE u.status = 'ACTIVE' AND t.depth < ${q.depth} AND u.id <> ${auth.userId}::uuid
+        ), people AS MATERIALIZED (SELECT DISTINCT id FROM team)
+        SELECT p.id::text FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}`;
+      const ids = rows.map((r) => r.id);
+      const within = async (perm: string): Promise<string[]> => {
+        if (!ids.length) return [];
+        const ok = await tx.$queryRaw<{ id: string }[]>`
+          SELECT x.id::text FROM unnest(${ids}::uuid[]) AS x(id)
+           WHERE ${this.scope.sql(this.scope.visible(auth, perm), Prisma.sql`x.id`)}`;
+        return ok.map((o) => o.id);
+      };
+      const sum = (m: Map<string, number> | null) => [...(m?.values() ?? [])].reduce((a, n) => a + n, 0);
+      let attendance: z.infer<typeof TeamLiveSummary>['attendance'] = null;
+      if (has(PERM.attendanceView, 'attendance')) {
+        const who = await within(PERM.attendanceView);
+        const att = await this.attendance(tx, who, today);
+        const st = who.map((id) => att.get(id) ?? { state: 'NOT_CHECKED_IN' as const, lateMinutes: null });
+        attendance = {
+          checkedIn: st.filter((a) => a.state === 'CHECKED_IN').length,
+          onBreak: st.filter((a) => a.state === 'ON_BREAK').length,
+          checkedOut: st.filter((a) => a.state === 'CHECKED_OUT').length,
+          notCheckedIn: st.filter((a) => a.state === 'NOT_CHECKED_IN').length,
+          late: st.filter((a) => !!a.lateMinutes).length,
+        };
+      }
+      let tracking: z.infer<typeof TeamLiveSummary>['tracking'] = null;
+      if (has(PERM.gpsLiveView, 'gps_tracking')) {
+        const who = await within(PERM.gpsLiveView);
+        const trk = await this.tracking.statusOf(tx, auth.tenantId, who, now);
+        const of = (s: string) => who.filter((id) => (trk.get(id)?.status ?? 'NOT_TRACKING') === s).length;
+        tracking = {
+          live: of('LIVE'),
+          stale: of('STALE'),
+          offline: of('OFFLINE'),
+          gpsOff: of('GPS_OFF'),
+          notTracking: of('NOT_TRACKING'),
+        };
+      }
+      let visits: z.infer<typeof TeamLiveSummary>['visits'] = null;
+      if (has(PERM.visitView, 'visits')) {
+        const vis = await this.visits(tx, await within(PERM.visitView), today);
+        visits = { planned: 0, done: 0, missed: 0, inProgress: 0 };
+        for (const x of vis.values()) {
+          visits.planned += x.planned;
+          visits.done += x.done;
+          visits.missed += x.missed;
+          visits.inProgress += x.inProgress;
+        }
+      }
+      let tasks: z.infer<typeof TeamLiveSummary>['tasks'] = null;
+      if (has(PERM.taskView, 'tasks')) {
+        const who = await within(PERM.taskView);
+        tasks = {
+          overdue: who.length
+            ? sum(
+                await this.counts(
+                  tx,
+                  Prisma.sql`SELECT assignee_user_id AS uid, count(*)::int AS n FROM tasks
+                    WHERE assignee_user_id = ANY(${who}::uuid[]) AND deleted_at IS NULL AND closed_at IS NULL
+                      AND due_at < ${now} GROUP BY assignee_user_id`,
+                ),
+              )
+            : 0,
+        };
+      }
+      let exceptions: z.infer<typeof TeamLiveSummary>['exceptions'] = null;
+      if (has(PERM.exceptionView, 'beat_planning')) {
+        const who = await within(PERM.exceptionView);
+        exceptions = {
+          open: who.length
+            ? sum(
+                await this.counts(
+                  tx,
+                  Prisma.sql`SELECT user_id AS uid, count(*)::int AS n FROM exception_events
+                    WHERE user_id = ANY(${who}::uuid[]) AND status = 'OPEN' GROUP BY user_id`,
+                ),
+              )
+            : 0,
+        };
+      }
+      return { generatedAt: now.toISOString(), total: ids.length, attendance, tracking, visits, tasks, exceptions };
     });
   }
 

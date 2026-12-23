@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/c
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { SkipDevice } from '../common/decorators/route-flags.js';
+import { RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { AppError } from '../common/errors/app-error.js';
 import { paginated } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
@@ -14,14 +14,16 @@ import {
   FormSubmissionListQuery,
   FormSubmitRequest,
   FormUpdateRequest,
+  MyFormSubmissionQuery,
   PublishedFormListQuery,
   PublishedFormQuery,
 } from '../contracts/forms.js';
 import { ENTITY_MODULE } from '../entities/entity-permissions.js';
-import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
-import { authzOf } from '../rbac/assert-permission.js';
-import { RequirePermissions } from '../rbac/decorators.js';
-import { PERM } from '../rbac/permission-keys.js';
+import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
+import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
+import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { FormsService } from './forms.service.js';
 
@@ -158,5 +160,31 @@ export class FormsController {
   async submissions(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Query() q: unknown) {
     const r = await this.forms.listSubmissions(auth, authzOf(req), key(k), parseOrThrow(FormSubmissionListQuery, q));
     return paginated(r.data, r.nextCursor, r.hasMore);
+  }
+}
+
+/** Phase 10 (PHASE10_CONTRACT §11.9.3) — my own form submissions on the phone (online, paged). */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/forms')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+@RequiresModule(ENTITY_MODULE)
+export class MobileFormsController {
+  constructor(
+    private readonly forms: FormsService,
+    private readonly gates: GatesService,
+  ) {}
+
+  @Get('submissions')
+  @ApiOperation({
+    summary:
+      'My own form submissions (all forms or ?formKey=), newest first, keyset cursor; submissions about a record I can no longer see are left out',
+  })
+  @ApiZodQuery(MyFormSubmissionQuery)
+  @ApiEnvelope('MyFormSubmissionPage')
+  async mine(@Auth() auth: AuthContext, @Req() req: Request, @Query() q: unknown) {
+    assertAnyHeld(req, await this.gates.anyOf(GATE.forms));
+    return this.forms.mySubmissions(auth, authzOf(req), parseOrThrow(MyFormSubmissionQuery, q));
   }
 }

@@ -1075,11 +1075,12 @@ export class TasksService implements OnModuleInit {
     });
   }
 
-  async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>) {
+  /** `source` MOBILE for the phone's POST /mobile/tasks/:id/comments (PHASE10_CONTRACT §11.9.3). */
+  async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>, source: 'WEB' | 'MOBILE' = 'WEB') {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const t = await this.load(tx, auth, id);
       const saved = await tx.task.update({ where: { id }, data: { version: { increment: 1 }, updatedAt: new Date() } });
-      await this.history(tx, saved, { kind: 'COMMENT', comment: input.body, actorUserId: auth.userId, source: 'WEB' });
+      await this.history(tx, saved, { kind: 'COMMENT', comment: input.body, actorUserId: auth.userId, source });
       void t;
       return (await this.rows(tx, [saved]))[0]!;
     });
@@ -1222,7 +1223,7 @@ export class TasksService implements OnModuleInit {
       comment?: string | null;
       evidence?: Record<string, unknown>;
       actorUserId: string | null;
-      source: 'WEB' | 'SYNC' | 'JOB' | 'SYSTEM';
+      source: 'WEB' | 'MOBILE' | 'SYNC' | 'JOB' | 'SYSTEM';
       operationId?: string;
       data?: Record<string, unknown>;
     },

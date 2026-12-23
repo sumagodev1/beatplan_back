@@ -151,6 +151,22 @@ export const FormSubmission = z
   .meta({ id: 'FormSubmission' });
 export const FormSubmissionList = z.array(FormSubmission).meta({ id: 'FormSubmissionList' });
 
+/** Phase 10 (PHASE10_CONTRACT §11.9.3): GET /mobile/forms/submissions — my own submissions, newest first. */
+export const MyFormSubmissionQuery = z
+  .object({
+    formKey: z.string().min(1).max(100).optional(),
+    cursor: z.string().max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+export const MyFormSubmission = FormSubmission.extend({
+  /** labels of the form (null when the form is gone) */
+  formLabels: LanguageLabels.nullable(),
+}).meta({ id: 'MyFormSubmission' });
+export const MyFormSubmissionPage = z
+  .object({ data: z.array(MyFormSubmission), nextCursor: z.string().nullable(), hasMore: z.boolean() })
+  .meta({ id: 'MyFormSubmissionPage' });
+
 export const FormSubmissionListQuery = z
   .object({
     limit: z.coerce.number().int().min(1).max(200).default(50),

@@ -510,3 +510,20 @@ export const CustomerTimelineItem = z
 export const CustomerTimelinePage = z
   .object({ items: z.array(CustomerTimelineItem), nextCursor: z.string().nullable() })
   .meta({ id: 'CustomerTimelinePage' });
+
+/** Phase 10 (PHASE10_CONTRACT §11.9.2): READY images of a customer, newest first (≤ 50), with 5-minute download links. */
+export const CustomerPhotoList = z
+  .object({
+    items: z.array(
+      z.object({
+        fileId: z.uuid(),
+        purpose: z.string(),
+        contentType: z.string(),
+        sizeBytes: z.number().int().nullable(),
+        createdAt: z.string(),
+        downloadUrl: z.string(),
+        expiresAt: z.string(),
+      }),
+    ),
+  })
+  .meta({ id: 'CustomerPhotoList' });

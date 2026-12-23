@@ -6894,6 +6894,93 @@
         ]
       }
     },
+    "/api/v1/mobile/forms/submissions": {
+      "get": {
+        "operationId": "MobileFormsController_mine",
+        "parameters": [
+          {
+            "name": "formKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MyFormSubmissionPage"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My own form submissions (all forms or ?formKey=), newest first, keyset cursor; submissions about a record I can no longer see are left out",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
     "/api/v1/admin/studio/workflows": {
       "get": {
         "operationId": "WorkflowStudioController_list",
@@ -21342,6 +21429,71 @@
         ]
       }
     },
+    "/api/v1/mobile/customers/{id}/photos": {
+      "get": {
+        "operationId": "MobileCustomersController_photos",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CustomerPhotoList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "READY images of a customer assigned to me or in my customer.record.view / edit scope, newest first (≤ 50), each with a 5-minute download link; otherwise 404",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
     "/api/v1/mobile/customers/{id}/timeline": {
       "get": {
         "operationId": "MobileCustomersController_timeline",
@@ -25105,7 +25257,148 @@
             "bearer": []
           }
         ],
-        "summary": "Workflow action on my own weekly plan from a draft-side state (submit, withdraw) — the permission of the transition is checked (plan.record.submit by default)",
+        "summary": "Workflow action on my own weekly plan from a draft-side state (submit, withdraw) — the permission of the transition is checked (plan.record.submit by default). Phase 10 (§11.9.1): also my own daily plan that I made, with plan.own.create (submit after today’s lock time → 409 PLAN_LOCKED)",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/api/v1/mobile/plans/day": {
+      "post": {
+        "operationId": "MobilePlansController_createDay",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileDayPlanCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WorkPlanDetail"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create my own daily plan (plan.own.create; online, Idempotency-Key), submitted in the same transaction unless submit=false. 409 WEEK_PLAN_COVERS / DUPLICATE PLAN_EXISTS / PLAN_LOCKED (LOCK_TIME); 400 date NON_WORKING_DAY, item issues",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/api/v1/mobile/plans/{id}/edit": {
+      "post": {
+        "operationId": "MobilePlansController_editDay",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WorkPlanDetail"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One all-or-nothing edit of my own daily plan that I made (plan.own.create), while editable: 404 not mine, 409 PLAN_LOCKED / VERSION_CONFLICT",
         "tags": [
           "mobile"
         ]
@@ -36989,6 +37282,74 @@
         ]
       }
     },
+    "/api/v1/mobile/team/summary": {
+      "get": {
+        "operationId": "TeamLiveMobileController_summary",
+        "parameters": [
+          {
+            "name": "depth",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TeamLiveSummary"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Counts of my whole team (people of the live tree, no paging): attendance, tracking, visits, tasks, exceptions — each block with its permission + module + scope",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
     "/api/v1/mobile/team/members/{userId}/day": {
       "get": {
         "operationId": "TeamLiveMobileController_memberDay",
@@ -47907,6 +48268,164 @@
           "total",
           "page",
           "pageSize"
+        ]
+      },
+      "TeamLiveSummary": {
+        "type": "object",
+        "properties": {
+          "generatedAt": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "attendance": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "checkedIn": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "onBreak": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "checkedOut": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "notCheckedIn": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "late": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "checkedIn",
+              "onBreak",
+              "checkedOut",
+              "notCheckedIn",
+              "late"
+            ]
+          },
+          "tracking": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "live": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "stale": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "offline": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "gpsOff": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "notTracking": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "live",
+              "stale",
+              "offline",
+              "gpsOff",
+              "notTracking"
+            ]
+          },
+          "visits": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "planned": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "done": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "missed": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "inProgress": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "planned",
+              "done",
+              "missed",
+              "inProgress"
+            ]
+          },
+          "tasks": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "overdue": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "overdue"
+            ]
+          },
+          "exceptions": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "open": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "open"
+            ]
+          }
+        },
+        "required": [
+          "generatedAt",
+          "total",
+          "attendance",
+          "tracking",
+          "visits",
+          "tasks",
+          "exceptions"
         ]
       },
       "BootstrapTeam": {
@@ -63931,6 +64450,111 @@
           "$ref": "#/components/schemas/FormSubmission"
         }
       },
+      "MyFormSubmission": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "formKey": {
+            "type": "string"
+          },
+          "formVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "entityKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "recordId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "submittedBy": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "submittedByName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "clientTime": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "formLabels": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LanguageLabels"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "formKey",
+          "formVersion",
+          "entityKey",
+          "recordId",
+          "customerId",
+          "data",
+          "submittedBy",
+          "submittedByName",
+          "operationId",
+          "clientTime",
+          "createdAt",
+          "formLabels"
+        ]
+      },
+      "MyFormSubmissionPage": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyFormSubmission"
+            }
+          },
+          "nextCursor": {
+            "nullable": true,
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "nextCursor",
+          "hasMore"
+        ]
+      },
       "WorkflowCreateRequest": {
         "type": "object",
         "properties": {
@@ -67533,6 +68157,9 @@
           },
           "updatedAt": {
             "type": "string"
+          },
+          "ownPlan": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -67956,6 +68583,9 @@
           },
           "updatedAt": {
             "type": "string"
+          },
+          "ownPlan": {
+            "type": "boolean"
           },
           "policy": {
             "$ref": "#/components/schemas/PlanPolicyView"
@@ -68773,6 +69403,41 @@
         },
         "required": [
           "version"
+        ],
+        "additionalProperties": false
+      },
+      "MobileDayPlanCreateRequest": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "items": {
+            "minItems": 1,
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanItemInput"
+            }
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "submit": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "items"
         ],
         "additionalProperties": false
       },
@@ -79978,6 +80643,57 @@
         "required": [
           "items",
           "nextCursor"
+        ]
+      },
+      "CustomerPhotoList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "fileId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                },
+                "sizeBytes": {
+                  "nullable": true,
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "downloadUrl": {
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileId",
+                "purpose",
+                "contentType",
+                "sizeBytes",
+                "createdAt",
+                "downloadUrl",
+                "expiresAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "LeaveRequestCreate": {

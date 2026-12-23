@@ -79,6 +79,26 @@ export const TeamLiveTree = z
   })
   .meta({ id: 'TeamLiveTree' });
 
+/**
+ * Phase 10 (PHASE10_CONTRACT §11.9.2): Home card — counts of the whole team below me (the people of the live tree, no
+ * paging). Each block null without its permission / module; it counts only the people inside that permission's scope.
+ */
+export const TeamLiveSummaryQuery = z.object({
+  depth: z.coerce.number().int().min(1).max(6).default(2),
+});
+const N = z.number().int();
+export const TeamLiveSummary = z
+  .object({
+    generatedAt: z.string(),
+    total: N,
+    attendance: z.object({ checkedIn: N, onBreak: N, checkedOut: N, notCheckedIn: N, late: N }).nullable(),
+    tracking: z.object({ live: N, stale: N, offline: N, gpsOff: N, notTracking: N }).nullable(),
+    visits: z.object({ planned: N, done: N, missed: N, inProgress: N }).nullable(),
+    tasks: z.object({ overdue: N }).nullable(),
+    exceptions: z.object({ open: N }).nullable(),
+  })
+  .meta({ id: 'TeamLiveSummary' });
+
 /** Bootstrap `team` block (§10.1): whether the user leads anyone (phone shows the team tab in Phase 10). */
 export const BootstrapTeam = z
   .object({ hasTeam: z.boolean(), directCount: z.number().int(), subtreeCount: z.number().int() })

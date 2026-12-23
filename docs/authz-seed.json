@@ -1560,6 +1560,18 @@
         "hi": "छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)",
         "mr": "रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)"
       }
+    },
+    {
+      "key": "plan.own.create",
+      "groupKey": "bpl",
+      "moduleKey": "beat_planning",
+      "channel": "MOBILE",
+      "sensitive": false,
+      "labels": {
+        "en": "Create own daily plan",
+        "hi": "अपना दैनिक प्लान बनाएँ",
+        "mr": "स्वतःचा दैनंदिन प्लॅन तयार करणे"
+      }
     }
   ],
   "groups": [
@@ -1823,6 +1835,9 @@
       "issue.record.create",
       "issue.record.view",
       "visit.record.create"
+    ],
+    "mobile.plan.own": [
+      "plan.own.create"
     ],
     "mobile.plan.change": [
       "plan.change.request",

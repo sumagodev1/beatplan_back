@@ -397,6 +397,56 @@ export class FilesService {
     });
   }
 
+  /**
+   * Phase 10 (PHASE10_CONTRACT §11.9.2): the READY images of one parent the caller may see (the parent's visibility rule;
+   * otherwise 404 `notFound`), newest first, each with a 5-minute download link (sensitive purposes audited as on
+   * POST /files/:id/presign-download).
+   */
+  async parentImages(auth: AuthContext, parentType: string, parentId: string, notFound: string, limit = 50) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const resolver = this.parents.get(parentType);
+      if (!resolver || !(await resolver.visible(tx, auth, [parentId])).has(parentId))
+        throw new AppError('NOT_FOUND', notFound);
+      const rows = await tx.fileMetadata.findMany({
+        where: {
+          parentType,
+          parentId,
+          deletedAt: null,
+          status: 'READY',
+          mime: { startsWith: 'image/' },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      });
+      const items = [];
+      for (const f of rows) {
+        if ((await this.purpose(f.purpose))?.sensitive)
+          await this.audit.record(tx, {
+            tenantId: auth.tenantId,
+            actorUserId: auth.userId,
+            action: 'file.download',
+            entity: 'file',
+            entityId: f.id,
+            metadata: { purpose: f.purpose, parent: { type: parentType, id: parentId } },
+          });
+        const s = await this.storage.presignGet(
+          { tenantId: auth.tenantId, key: f.storageKey, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
+          DOWNLOAD_TTL_S,
+        );
+        items.push({
+          fileId: f.id,
+          purpose: f.purpose,
+          contentType: f.mime ?? 'image/jpeg',
+          sizeBytes: f.sizeBytes == null ? null : Number(f.sizeBytes),
+          createdAt: f.createdAt.toISOString(),
+          downloadUrl: s.url,
+          expiresAt: s.expiresAt.toISOString(),
+        });
+      }
+      return { items };
+    });
+  }
+
   /** Files of one parent the caller may see (detail screens: evidence, receipts, attachments). */
   async ofParent(tx: Tx, type: string, parentId: string): Promise<FileMeta[]> {
     const rows = await tx.fileMetadata.findMany({

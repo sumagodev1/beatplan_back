@@ -14,7 +14,9 @@ import type {
   FormSubmissionListQuery,
   FormSubmitRequest,
   FormUpdateRequest,
+  MyFormSubmissionQuery,
 } from '../contracts/forms.js';
+import type { LanguageLabels } from '../contracts/common.js';
 import { diffDefinitions, EMPTY_DEFINITION } from '../entities/entity-definition.js';
 import { EntityRecordsService } from '../entities/entity-records.service.js';
 import { type FormSchema, migrate } from '../form-engine/index.js';
@@ -590,6 +592,48 @@ export class FormsService {
       const last = rows.at(-1);
       return {
         data: rows.map((r) => this.submissionView(r, names)),
+        nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
+        hasMore: ids.length > q.limit,
+      };
+    });
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §11.9.3): my own submissions across forms (or of one form), newest first. The
+   * submitter is the caller (never from the client); a submission about a record I can no longer see is left out (the
+   * same rule as GET /forms/submissions/:id), so a page may hold fewer than `limit` rows while `hasMore` is true.
+   */
+  async mySubmissions(auth: AuthContext, authz: Authz, q: In<typeof MyFormSubmissionQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const conds: Prisma.Sql[] = [Prisma.sql`s.submitted_by = ${auth.userId}::uuid`];
+      if (q.formKey) conds.push(Prisma.sql`s.form_key = ${q.formKey}`);
+      if (q.cursor) {
+        const c = decodeCursor(q.cursor);
+        conds.push(Prisma.sql`(s.created_at, s.id) < (${c.d}, ${c.id}::uuid)`);
+      }
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT s.id FROM form_submissions s WHERE ${Prisma.join(conds, ' AND ')}
+         ORDER BY s.created_at DESC, s.id DESC LIMIT ${q.limit + 1}`;
+      const rows = await tx.formSubmission.findMany({
+        where: { id: { in: ids.slice(0, q.limit).map((r) => r.id) } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const last = rows.at(-1);
+      const byEntity = new Map<string, string[]>();
+      for (const r of rows)
+        if (r.recordId && r.entityKey) byEntity.set(r.entityKey, [...(byEntity.get(r.entityKey) ?? []), r.recordId]);
+      const seen = new Set<string>();
+      for (const [entityKey, recIds] of byEntity)
+        for (const id of await this.records.visibleTargets(tx, auth, authz, entityKey, recIds)) seen.add(id);
+      const kept = rows.filter((r) => !r.recordId || (r.entityKey && seen.has(r.recordId)));
+      const forms = await tx.formDefinition.findMany({
+        where: { key: { in: [...new Set(kept.map((r) => r.formKey))] } },
+        select: { key: true, labels: true },
+      });
+      const labels = new Map(forms.map((f) => [f.key, f.labels as z.infer<typeof LanguageLabels>]));
+      const names = await this.names(tx, [auth.userId]);
+      return {
+        data: kept.map((r) => ({ ...this.submissionView(r, names), formLabels: labels.get(r.formKey) ?? null })),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
