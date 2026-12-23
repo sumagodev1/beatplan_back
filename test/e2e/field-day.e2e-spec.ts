@@ -62,6 +62,8 @@ describeDb('E2E: a field day (Phase 9)', () => {
         policyDefaults: {
           ...pd,
           visit: { ...(pd.visit ?? {}), requireAttendance: true, photoRequired: true, minDurationMin: 0 },
+          // the run must not depend on the time of day (default tracking hours end at 19:00)
+          gps: { ...(pd.gps ?? {}), trackingStart: '00:00', trackingEnd: '23:59' },
         } as never,
       },
     });
