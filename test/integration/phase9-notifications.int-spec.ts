@@ -61,6 +61,20 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P9N');
     B = await seedTestTenant(h, 'P9O');
+    // push must not depend on the time of day (default quiet hours 21:00–07:00); the quiet-hours test sets its own window
+    for (const t of [A, B]) {
+      const row = await h.owner.tenant.findUniqueOrThrow({ where: { id: t.tenantId } });
+      const pd = (row.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: {
+          policyDefaults: {
+            ...pd,
+            notification: { ...(pd.notification ?? {}), quietHoursStart: '00:00', quietHoursEnd: '00:00' },
+          } as never,
+        },
+      });
+    }
     field = await login(h, A.code);
     fieldB = await login(h, B.code);
     mgr = await webLogin(h, A.code, '9876543211');
