@@ -248,11 +248,14 @@ try {
   const [term] = await query(`SELECT labels ->> 'mr' AS mr FROM terminology_terms WHERE key = 'attendance'`);
   if (term?.mr !== 'हजेरी') problems.push(`platform default of attendance (mr) not updated: ${term?.mr}`);
   if (ownTerm) {
-    const [kept] = await query(`SELECT labels ->> 'mr' AS mr FROM tenant_terminology WHERE id = $1::uuid`, [ownTerm.id]);
+    const [kept] = await query(`SELECT labels ->> 'mr' AS mr FROM tenant_terminology WHERE id = $1::uuid`, [
+      ownTerm.id,
+    ]);
     if (kept?.mr !== 'उपस्थिती') problems.push(`organization term for attendance changed: ${kept?.mr}`);
   }
   const dailyRules = await query(`
-    SELECT r.id::text, r.status, r.labels ->> 'en' AS en, v.definition -> 'steps' -> 0 -> 'route' ->> 'levels' AS levels
+    SELECT r.id::text, r.status, r.labels ->> 'en' AS en, v.definition -> 'steps' -> 0 -> 'route' ->> 'levels' AS levels,
+           v.definition ->> 'priority' AS priority
       FROM approval_rules r JOIN tenants t ON t.id = r.tenant_id
       LEFT JOIN approval_rule_versions v ON v.rule_id = r.id AND v.version = r.published_version
      WHERE t.tenant_code = 'DEMO' AND r.key = 'plan_daily_own'`);
@@ -261,7 +264,7 @@ try {
     const r = dailyRules[0];
     if (r.id !== ownRule.id || r.status !== 'INACTIVE' || r.levels !== '2')
       problems.push(`organization rule plan_daily_own changed: ${JSON.stringify(r)}`);
-  } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1')
+  } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1' || dailyRules[0].priority !== '-1000')
     problems.push(`default rule plan_daily_own missing or wrong: ${JSON.stringify(dailyRules[0])}`);
   // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
   // once and left as the organization saved it (also by the seed)

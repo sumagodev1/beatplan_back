@@ -116,7 +116,8 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
     definition: {
       triggerActions: ['submit'],
       condition: { and: [{ '==': [{ var: 'kind' }, 'DAY'] }, { '==': [{ var: 'ownPlan' }, true] }] },
-      priority: 0,
+      // SEC10-2 M3: the floor — an organization's own matching rule always decides first
+      priority: -1000,
       treeKey: 'ORG_REPORTING',
       steps: [
         {
