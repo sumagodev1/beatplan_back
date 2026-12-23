@@ -126,19 +126,39 @@ export function sortSpec(def: EntityDefinition, sort = 'updatedAt', order: 'asc'
   const cast = f ? SORT_CAST[f.type] : undefined;
   if (!f || !cast) throw invalid('This field cannot be sorted', [{ path: 'sort', code: 'NOT_SORTABLE' }]);
   const raw = Prisma.sql`(r.data ->> ${sort})`;
-  // a value that does not parse as the field type sorts as empty (never a query error)
+  // a value that does not parse as the field type sorts as empty (never a query error). Review L1: `[.]`, not `\.`
+  // (a tagged template drops the backslash); dates / times are also checked with pg_input_is_valid (2027-02-31).
   const expr =
     cast === 'text'
       ? Prisma.sql`NULLIF(${raw}, '')`
       : cast === 'numeric'
-        ? Prisma.sql`(CASE WHEN ${raw} ~ '^-?[0-9]+(\.[0-9]+)?$' THEN ${raw}::numeric END)`
+        ? Prisma.sql`(CASE WHEN ${raw} ~ '^-?[0-9]+([.][0-9]+)?$' THEN ${raw}::numeric END)`
         : cast === 'date'
-          ? Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN ${raw}::date END)`
-          : Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN ${raw}::timestamptz END)`;
+          ? Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pg_input_is_valid(${raw}, 'date') THEN ${raw}::date END)`
+          : Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' AND pg_input_is_valid(${raw}, 'timestamptz') THEN ${raw}::timestamptz END)`;
   return { key: sort, order, cast, expr };
 }
 
 type SortCursor = { n: boolean; v: string | null; id: string };
+/** Whether a cursor value casts to the sort type (the same forms the sort expression accepts). */
+function castable(cast: SortSpec['cast'], v: string): boolean {
+  if (cast === 'text') return true;
+  if (cast === 'numeric') return /^-?[0-9]+([.][0-9]+)?$/.test(v);
+  if (cast === 'date') {
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v)) return false;
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }
+  // timestamptz::text ("2027-01-10 09:00:00.123+05:30", offset possibly "+00") or ISO from the data
+  const m =
+    /^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?)(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$/.exec(
+      v,
+    );
+  if (!m) return false;
+  const off = m[5] === undefined ? 'Z' : /^[+-][0-9]{2}$/.test(m[5]) ? `${m[5]}:00` : m[5];
+  const t = Date.parse(`${m[1]}T${m[2]}${off}`);
+  return !Number.isNaN(t) && castable('date', m[1]!);
+}
 export function encodeSortCursor(s: SortSpec, n: boolean, v: string | null, id: string): string {
   return 's.' + Buffer.from(JSON.stringify([s.key, s.order, n, v, id])).toString('base64url');
 }
@@ -150,6 +170,8 @@ export function decodeSortCursor(c: string, s: SortSpec): SortCursor {
     if (!(v === null || typeof v === 'string') || typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
       throw new Error('bad');
     if (!n && v === null) throw new Error('bad');
+    // review L2: the value must cast to the sort type (a hand-edited cursor is a 400, never a query error)
+    if (typeof v === 'string' && !castable(s.cast, v)) throw new Error('bad');
     return { n, v, id };
   } catch {
     throw invalid('Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);

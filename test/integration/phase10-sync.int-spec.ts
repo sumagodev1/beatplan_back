@@ -487,6 +487,23 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     await req('get', `/entities/asset/records?sort=amount&order=desc&cursor=${encodeURIComponent(c1)}`, field).expect(
       400,
     );
+    // review L2: a hand-edited cursor value that does not cast is a 400 (never a 500)
+    const [, , , , id] = JSON.parse(Buffer.from(c1.slice(2), 'base64url').toString('utf8')) as unknown[];
+    const forged = 's.' + Buffer.from(JSON.stringify(['amount', 'asc', false, 'abc', id])).toString('base64url');
+    const f400 = await req(
+      'get',
+      `/entities/asset/records?sort=amount&order=asc&cursor=${encodeURIComponent(forged)}`,
+      field,
+    );
+    expect(f400.status).toBe(400);
+    expect(f400.body.error.details).toEqual([{ path: 'cursor', code: 'INVALID' }]);
+    // the server's own timestamptz cursor text (e.g. "2027-01-10 09:00:00.123+05:30") is accepted on the next page
+    const t1 = (await page('sort=updatedAt&order=asc&limit=1')).pagination.nextCursor!;
+    await req(
+      'get',
+      `/entities/asset/records?sort=updatedAt&order=asc&limit=1&cursor=${encodeURIComponent(t1)}`,
+      field,
+    ).expect(200);
   });
 
   describe('M.2-#23 Offline sync never duplicates or silently loses data', () => {
