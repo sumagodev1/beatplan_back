@@ -91,6 +91,25 @@ export function todayIn(timezone: string, at: Date): string {
  * Offline sync push (F.7). One result per operation, same order. Each operation runs in its own tenant transaction:
  * idempotency record + business change + audit + outbox commit together. Server time wins for timestamps.
  */
+/** The operation id of a not-applied earlier operation this raw operation builds on, if any. */
+function dependencyIn(raw: unknown, pending: Map<string, string>, created: Map<string, string>): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { entityId?: unknown; payload?: unknown };
+  if (typeof r.entityId === 'string') {
+    const hit = pending.get(r.entityId.toLowerCase());
+    if (hit) return hit;
+  }
+  if (!created.size) return null;
+  let text: string;
+  try {
+    text = JSON.stringify(r.payload ?? null).toLowerCase();
+  } catch {
+    return null;
+  }
+  for (const [id, opId] of created) if (text.includes(id)) return opId;
+  return null;
+}
+
 @Injectable()
 export class SyncPushService {
   constructor(
@@ -114,8 +133,38 @@ export class SyncPushService {
     const received = now();
     const skewMs = opts.deviceTime ? Date.parse(opts.deviceTime) - received.getTime() : null;
     const results: SyncPushResult[] = [];
+    // Review (missing test): a later operation of the same batch that builds on an entity whose operation was not
+    // applied for a passing reason (RETRYABLE_FAILURE / BLOCKED_BY_POLICY) is not applied either — it would end in a
+    // final NOT_FOUND and be lost. It is answered RETRYABLE_FAILURE (reason DEPENDENCY_PENDING) and sent again later.
+    // "Builds on" = same entityId, or the id appears in its payload (the wire carries no dependsOn).
+    // same entity: any not-applied earlier op (order); payload reference: only a not-applied CREATE (the entity does
+    // not exist yet — a reference to an existing entity whose change is held does not need to wait)
+    const pending = new Map<string, string>();
+    const created = new Map<string, string>();
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null));
+      const dep = pending.size ? dependencyIn(raw, pending, created) : null;
+      const r = raw as { operationId?: unknown; entityId?: unknown; op?: unknown };
+      const key = typeof r.entityId === 'string' ? r.entityId.toLowerCase() : null;
+      if (dep) {
+        if (key && !pending.has(key)) pending.set(key, String(r.operationId));
+        if (key && r.op === 'CREATE' && !created.has(key)) created.set(key, String(r.operationId));
+        results.push({
+          operationId: String(r.operationId),
+          status: 'RETRYABLE_FAILURE',
+          error: {
+            code: 'CONFLICT',
+            message: 'Waiting for an earlier change of this batch',
+            details: { reason: 'DEPENDENCY_PENDING', dependsOn: dep },
+          },
+        });
+        continue;
+      }
+      const res = await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null);
+      if ((res.status === 'RETRYABLE_FAILURE' || res.status === 'BLOCKED_BY_POLICY') && key) {
+        pending.set(key, res.operationId);
+        if (r.op === 'CREATE') created.set(key, res.operationId);
+      }
+      results.push(res);
     }
     return results;
   }
