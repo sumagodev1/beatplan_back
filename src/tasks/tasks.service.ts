@@ -29,7 +29,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
-import { conflictWith, reject } from '../sync/sync-outcome.js';
+import { conflictWith, reject, syncDetails } from '../sync/sync-outcome.js';
 import { PullProviders } from '../sync/visit-events.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import type { Candidate } from '../planning/generation-rules.js';
@@ -1126,8 +1126,7 @@ export class TasksService implements OnModuleInit {
       } else throw reject('FORBIDDEN', 'Tasks are created on the web');
       return { ...(await this.records(tx, [saved]))[0]!, deletedAt: null };
     } catch (e) {
-      if (e instanceof AppError && e.code !== 'INTERNAL_ERROR')
-        throw reject(e.code, e.message, (e.details ?? undefined) as never);
+      if (e instanceof AppError && e.code !== 'INTERNAL_ERROR') throw reject(e.code, e.message, syncDetails(e.details));
       throw e;
     }
   }

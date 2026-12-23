@@ -46,8 +46,19 @@ const isPermanent = (details?: Details) =>
 const withPermanent = (details?: Details): Details | undefined =>
   isPermanent(details) ? { ...details, permanent: true } : details;
 
+/**
+ * Details of a business error as the sync contract allows them (an object): validation issues (an array) go under
+ * `issues`, anything else that is not an object is dropped (contract check, Phase 10 test review).
+ */
+export const syncDetails = (raw: unknown): Details | undefined =>
+  Array.isArray(raw)
+    ? { issues: raw as Record<string, unknown>[] }
+    : raw && typeof raw === 'object'
+      ? (raw as Details)
+      : undefined;
+
 export const reject = (code: ErrorCode, message: string, details?: Details) => {
-  const d = withPermanent(details);
+  const d = withPermanent(syncDetails(details));
   return new OpOutcome({ status: 'REJECTED', error: { code, message, ...(d ? { details: d } : {}) } });
 };
 
