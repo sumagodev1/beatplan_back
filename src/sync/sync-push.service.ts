@@ -94,9 +94,9 @@ export function todayIn(timezone: string, at: Date): string {
 /** The operation id of a not-applied earlier operation this raw operation builds on, if any. */
 function dependencyIn(raw: unknown, pending: Map<string, string>, created: Map<string, string>): string | null {
   if (!raw || typeof raw !== 'object') return null;
-  const r = raw as { entityId?: unknown; payload?: unknown };
+  const r = raw as { entity?: unknown; entityId?: unknown; payload?: unknown };
   if (typeof r.entityId === 'string') {
-    const hit = pending.get(r.entityId.toLowerCase());
+    const hit = pending.get(`${String(r.entity)}:${r.entityId.toLowerCase()}`);
     if (hit) return hit;
   }
   if (!created.size) return null;
@@ -137,17 +137,18 @@ export class SyncPushService {
     // applied for a passing reason (RETRYABLE_FAILURE / BLOCKED_BY_POLICY) is not applied either — it would end in a
     // final NOT_FOUND and be lost. It is answered RETRYABLE_FAILURE (reason DEPENDENCY_PENDING) and sent again later.
     // "Builds on" = same entityId, or the id appears in its payload (the wire carries no dependsOn).
-    // same entity: any not-applied earlier op (order); payload reference: only a not-applied CREATE (the entity does
+    // same entity (type + id): any not-applied earlier op (order); payload reference: only a not-applied CREATE (the entity does
     // not exist yet — a reference to an existing entity whose change is held does not need to wait)
     const pending = new Map<string, string>();
     const created = new Map<string, string>();
     for (const raw of operations) {
       const dep = pending.size ? dependencyIn(raw, pending, created) : null;
-      const r = raw as { operationId?: unknown; entityId?: unknown; op?: unknown };
-      const key = typeof r.entityId === 'string' ? r.entityId.toLowerCase() : null;
+      const r = raw as { operationId?: unknown; entityId?: unknown; op?: unknown; entity?: unknown };
+      const id = typeof r.entityId === 'string' ? r.entityId.toLowerCase() : null;
+      const key = id ? `${String(r.entity)}:${id}` : null;
       if (dep) {
         if (key && !pending.has(key)) pending.set(key, String(r.operationId));
-        if (key && r.op === 'CREATE' && !created.has(key)) created.set(key, String(r.operationId));
+        if (id && r.op === 'CREATE' && !created.has(id)) created.set(id, String(r.operationId));
         results.push({
           operationId: String(r.operationId),
           status: 'RETRYABLE_FAILURE',
@@ -162,7 +163,7 @@ export class SyncPushService {
       const res = await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null);
       if ((res.status === 'RETRYABLE_FAILURE' || res.status === 'BLOCKED_BY_POLICY') && key) {
         pending.set(key, res.operationId);
-        if (r.op === 'CREATE') created.set(key, res.operationId);
+        if (r.op === 'CREATE' && id) created.set(id, res.operationId);
       }
       results.push(res);
     }

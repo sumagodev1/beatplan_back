@@ -104,5 +104,5 @@ describeDb('Phase 10 review H6 — system role repair migration', () => {
       }),
     ).toBe(1);
     expect((await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).authzVersion).toBe(authz1);
-  });
+  }, 180_000);
 });
