@@ -66038,6 +66038,10 @@
             "type": "object",
             "additionalProperties": {}
           },
+          "customerName": {
+            "nullable": true,
+            "type": "string"
+          },
           "role": {
             "type": "string",
             "enum": [

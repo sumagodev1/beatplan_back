@@ -693,7 +693,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   async enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]> {
     if (!rows.length) return rows;
     const ids = rows.map((r) => r.id);
-    const [outcomes, files, parts] = await Promise.all([
+    const [outcomes, files, parts, customers] = await Promise.all([
       tx.visitOutcome.findMany({ where: { visitId: { in: ids } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
       tx.fileMetadata.findMany({
         where: { parentType: 'visit', parentId: { in: ids }, deletedAt: null, status: { not: 'DELETED' } },
@@ -701,7 +701,13 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
       tx.visitParticipant.findMany({ where: { visitId: { in: ids }, leftAt: null }, orderBy: { joinedAt: 'asc' } }),
+      // P10-BF64: the customer's name only (a manager's phone may not hold the team's customers), one query per page
+      tx.customer.findMany({
+        where: { id: { in: uniq(rows.map((r) => r.customerId)) } },
+        select: { id: true, name: true },
+      }),
     ]);
+    const customerNames = new Map(customers.map((c) => [c.id, c.name] as const));
     const names = new Map(
       (
         await tx.user.findMany({
@@ -714,6 +720,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       const fs = files.filter((f) => f.parentId === r.id);
       return {
         ...r,
+        customerName: customerNames.get(r.customerId) ?? null,
         outcomes: outcomes
           .filter((o) => o.visitId === r.id)
           .map((o) => ({ code: o.code, value: o.value === null ? null : Number(o.value), note: o.note })),

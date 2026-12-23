@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { addDays } from '../../src/common/dates.js';
+import { APP_CONFIG } from '../../src/config/config.module.js';
+import type { AppConfig } from '../../src/config/config.schema.js';
+import { encodeCursor } from '../../src/sync/cursor.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { VisitExecutionService } from '../../src/visits/visit-execution.service.js';
 import { plainJpeg, sha256 } from '../support/files.js';
@@ -410,6 +413,81 @@ describeDb('Phase 10 — simulator run 2 server fixes', () => {
         }),
       ]);
       expect(ok!.status, JSON.stringify(ok)).toBe('ACCEPTED');
+    });
+  });
+
+  describe('visit customer name (P10-BF64)', () => {
+    type Change = { entity: string; id: string; version: number; record?: Record<string, unknown> };
+    const pullAll = async (s: Session, start?: string) => {
+      const out: Change[] = [];
+      let cursor = start;
+      for (let i = 0; i < 50; i++) {
+        const b = (
+          await h
+            .http()
+            .get(`${api}/mobile/sync/pull`)
+            .query({ dataset: 'visits', ...(cursor ? { cursor } : {}) })
+            .set(s.headers)
+            .expect(200)
+        ).body.data as { changes: Change[]; nextCursor: string; hasMore: boolean; resetRequired: boolean };
+        if (b.resetRequired) return { out, cursor: '', reset: true };
+        out.push(...b.changes);
+        cursor = b.nextCursor;
+        if (!b.hasMore) break;
+      }
+      return { out, cursor: cursor!, reset: false };
+    };
+    const nameOf = async (visitId: string) => {
+      const v = await h.owner.visit.findUniqueOrThrow({ where: { id: visitId } });
+      return (await h.owner.customer.findUniqueOrThrow({ where: { id: v.customerId } })).name;
+    };
+
+    it('the pulled visit carries its customer name — for the owner and on a manager’s phone (team visit)', async () => {
+      const v = A.visitIds[0]!;
+      const name = await nameOf(v);
+      for (const s of [field, mgrPhone]) {
+        const { out } = await pullAll(s);
+        expect(out.find((c) => c.id === v)?.record).toMatchObject({ customerName: name });
+        expect(out.filter((c) => c.record).every((c) => typeof c.record!.customerName === 'string')).toBe(true);
+      }
+      // another organization never receives it
+      expect((await pullAll(fieldB)).out.some((c) => c.id === v)).toBe(false);
+    });
+
+    it('the push answer carries it on accepted and conflict paths', async () => {
+      const v = A.visitIds[2]!;
+      const name = await nameOf(v);
+      const base = await visitVersion(v);
+      const [stale] = await push([
+        syncOp({ entity: 'visit', entityId: v, op: 'UPDATE', baseVersion: base + 5, payload: { notes: 'x' } }),
+      ]);
+      expect(stale!.status).toBe('CONFLICT');
+      expect(stale!.serverRecord).toMatchObject({ customerName: name, version: base });
+      const [ok] = await push([
+        syncOp({ entity: 'visit', entityId: v, op: 'UPDATE', baseVersion: base, payload: { notes: 'shelf low' } }),
+      ]);
+      expect(ok!.status, JSON.stringify(ok)).toBe('ACCEPTED');
+      expect(ok!.serverRecord).toMatchObject({ customerName: name });
+    });
+
+    it('visits already on phones get it: an older cursor re-pulls once (resetRequired), no version raised', async () => {
+      const versions = async () =>
+        (await h.owner.visit.findMany({ where: { tenantId: A.tenantId }, select: { id: true, version: true } }))
+          .map((x) => `${x.id}:${x.version}`)
+          .sort();
+      const before = await versions();
+      const { cursor } = await pullAll(mgrPhone);
+      // the same cursor without the record-shape revision = the cursor a phase-09 / earlier server handed out
+      const [body] = cursor.split('.');
+      const payload = JSON.parse(Buffer.from(body!, 'base64url').toString('utf8')) as { d: string };
+      expect(payload.d).toMatch(/\|shape:2$/);
+      const old = encodeCursor(
+        { ...payload, d: payload.d.replace(/\|shape:2$/, '') } as Parameters<typeof encodeCursor>[0],
+        h.app.get<AppConfig>(APP_CONFIG).SYNC_CURSOR_SECRET,
+      );
+      expect((await pullAll(mgrPhone, old)).reset).toBe(true);
+      expect((await pullAll(mgrPhone, cursor)).reset).toBe(false);
+      expect(await versions()).toEqual(before);
     });
   });
 });

@@ -42,6 +42,9 @@ const labels = (j: unknown): Record<string, string> =>
  */
 const SCOPED_DATASETS: ReadonlySet<PullDataset> = new Set(['customers', 'visits', 'attendance']);
 
+/** Record-shape revision per pull dataset (P10-BF64: visits gained `customerName`). Raise it to resend a dataset. */
+export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '2' };
+
 @Injectable()
 export class SyncPullService {
   constructor(
@@ -78,7 +81,11 @@ export class SyncPullService {
               .join('|'),
           )
         : null;
-    const boundDataset: CursorCheck['dataset'] = binding ? `${dataset}|${binding}` : dataset;
+    // P10-BF64: a dataset whose record gained a field the phone needs for rows it already holds names a shape revision;
+    // older cursors then get resetRequired once and the phone re-pulls the dataset (no record version is raised)
+    const shape = RECORD_SHAPE[dataset];
+    const bound = [binding, shape ? `shape:${shape}` : null].filter((b) => !!b).join('|');
+    const boundDataset: CursorCheck['dataset'] = bound ? `${dataset}|${bound}` : dataset;
     const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
     let position: CursorPosition = null;
     if (cursor) {

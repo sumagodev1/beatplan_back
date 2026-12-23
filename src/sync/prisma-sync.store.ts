@@ -382,6 +382,9 @@ export class PrismaSyncStore implements SyncStore {
   }
 
   // visits
+  async customerName(id: string) {
+    return (await this.tx.customer.findUnique({ where: { id }, select: { name: true } }))?.name ?? null;
+  }
   async getVisit(id: string) {
     const v = await this.tx.visit.findUnique({ where: { id } });
     return v ? visitRow(v) : null;

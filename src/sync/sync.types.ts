@@ -106,6 +106,8 @@ export interface SyncStore {
   ): Promise<CustomerRow | null>;
 
   getVisit(id: string): Promise<VisitRow | null>;
+  /** P10-BF64: the name of a visit's customer for the push answer's `serverRecord.customerName` (optional store) */
+  customerName?(id: string): Promise<string | null>;
   createVisit(
     row: Omit<VisitRow, 'version' | 'deletedAt'>,
     workflowVersion: number,

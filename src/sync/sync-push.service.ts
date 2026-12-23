@@ -259,61 +259,9 @@ export class SyncPushService {
     const op = parsed.data;
 
     try {
-      return await this.uow.run(actor.tenantId, actor.userId, async (store) => {
-        // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
-        //    earlier is a duplicate even if its module has been switched off since (review L12).
-        const seen = await store.findProcessed(op.operationId);
-        if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
-        if (seen)
-          return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion, {
-            op,
-            actor,
-            policy,
-          });
-        // 2. Subscription / module (nothing written, nothing recorded).
-        const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
-        if (blocked) return blocked;
-        // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
-        //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
-        await store.lockOperation(op.operationId);
-        const prior = await store.findProcessed(op.operationId);
-        if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-        if (prior)
-          return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
-            op,
-            actor,
-            policy,
-          });
-        // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
-        await store.savepoint?.();
-        try {
-          const row = await this.apply(store, actor, op, now, skewMs);
-          await store.insertProcessed({
-            operationId: op.operationId,
-            entity: op.entity,
-            entityId: op.entityId,
-            serverVersion: row.version,
-            userId: actor.userId,
-            op: op.op,
-            action: op.action ?? null,
-            status: 'ACCEPTED',
-            clientTime: new Date(op.clientTime),
-          });
-          return {
-            operationId: op.operationId,
-            status: 'ACCEPTED' as const,
-            serverVersion: row.version,
-            serverRecord: toClientRecord(row),
-          };
-        } catch (e) {
-          if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
-            await store.rollbackToSavepoint?.();
-            const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
-            return { operationId: op.operationId, ...r };
-          }
-          throw e;
-        }
-      });
+      return await this.uow.run(actor.tenantId, actor.userId, async (store) =>
+        this.withCustomerName(store, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+      );
     } catch (e) {
       if (isUniqueViolation(e)) {
         // Either a concurrent request processed the same operationId, or the entityId / natural key is taken
@@ -347,6 +295,81 @@ export class SyncPushService {
         error: { code: 'INTERNAL_ERROR', message: 'Temporary server error, will retry' },
       };
     }
+  }
+
+  /** One operation inside its transaction (steps 1–5 of `push`). */
+  private async process(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    policy: PushPolicy | null,
+    skewMs: number | null,
+  ): Promise<SyncPushResult> {
+    // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
+    //    earlier is a duplicate even if its module has been switched off since (review L12).
+    const seen = await store.findProcessed(op.operationId);
+    if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
+    if (seen)
+      return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion, {
+        op,
+        actor,
+        policy,
+      });
+    // 2. Subscription / module (nothing written, nothing recorded).
+    const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
+    if (blocked) return blocked;
+    // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
+    //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
+    await store.lockOperation(op.operationId);
+    const prior = await store.findProcessed(op.operationId);
+    if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
+    if (prior)
+      return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
+        op,
+        actor,
+        policy,
+      });
+    // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
+    await store.savepoint?.();
+    try {
+      const row = await this.apply(store, actor, op, now, skewMs);
+      await store.insertProcessed({
+        operationId: op.operationId,
+        entity: op.entity,
+        entityId: op.entityId,
+        serverVersion: row.version,
+        userId: actor.userId,
+        op: op.op,
+        action: op.action ?? null,
+        status: 'ACCEPTED',
+        clientTime: new Date(op.clientTime),
+      });
+      return {
+        operationId: op.operationId,
+        status: 'ACCEPTED' as const,
+        serverVersion: row.version,
+        serverRecord: toClientRecord(row),
+      };
+    } catch (e) {
+      if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
+        await store.rollbackToSavepoint?.();
+        const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
+        return { operationId: op.operationId, ...r };
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * P10-BF64: a visit's `serverRecord` carries its customer's name (as the visits pull does), whatever path built it —
+   * accepted, conflict, duplicate. Only the name, and only on a record the answer already returns.
+   */
+  private async withCustomerName(store: SyncStore, entity: string, res: SyncPushResult): Promise<SyncPushResult> {
+    const rec = res.serverRecord;
+    if (entity !== 'visit' || !rec || !store.customerName || 'customerName' in rec) return res;
+    if (typeof rec.customerId !== 'string') return res;
+    return { ...res, serverRecord: { ...rec, customerName: await store.customerName(rec.customerId) } };
   }
 
   private async duplicate(
