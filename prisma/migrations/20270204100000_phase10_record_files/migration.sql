@@ -1,8 +1,8 @@
 -- Phase 10 (web builder review): files named in custom entity record values (photo / file / signature fields,
 -- repeats included) are linked to their record, so access follows the record's own view permission + data scope.
 -- Back-fill for records written before: a file is linked only when it is unambiguous (named by exactly one live record),
--- not attached elsewhere, usable, of a purpose that may belong to a record, and owned by the record's owner, creator or
--- last writer. Anything else stays as it was (the uploader keeps access; review M5: such files are protected from the
+-- not attached elsewhere, usable, of a purpose that may belong to a record, and uploaded by the record's last writer
+-- (security audit L9: before Phase 10 any file id could be typed into the values). Anything else stays as it was (the uploader keeps access; review M5: such files are protected from the
 -- orphan clean-up by entity_record_files, next migration). Idempotent: linked files have a parent.
 -- Review (lock time): runs organization by organization under the tenant policy — no ALTER TABLE, so no ACCESS
 -- EXCLUSIVE lock on file_metadata / entity_records; only the updated file rows are locked until commit.
@@ -52,7 +52,9 @@ BEGIN
        AND m.parent_id IS NULL AND m.deleted_at IS NULL
        AND m.status NOT IN ('REJECTED', 'QUARANTINED', 'DELETED')
        AND p.key = m.purpose AND 'entity_record' = ANY (p.parent_types)
-       AND m.owner_user_id IN (r.owner_user_id, r.created_by, r.updated_by);
+       -- security audit L9: values were not checked against the writer before Phase 10, so only the record's last
+       -- writer's own files are linked (the person who saved the values last kept that file in them)
+       AND m.owner_user_id = COALESCE(r.updated_by, r.created_by);
   END LOOP;
   PERFORM set_config('app.current_tenant_id', '', true);
 END $$;

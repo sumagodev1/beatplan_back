@@ -247,8 +247,14 @@ describeDb('Phase 10 — record file values follow the record', () => {
     await legacy(r1.id, [own, foreign, visit]);
     await legacy(r2.id, [twice]);
     await legacy(r3.id, [twice]);
+    // security audit L9: the last writer typed the file id of the record's OWNER (another person) → not linked
+    const ownersFile = await upload(other);
+    const r4 = await mk([]);
+    await legacy(r4.id, [ownersFile]);
+    const otherId = (await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ownersFile } })).ownerUserId;
+    await h.owner.entityRecord.update({ where: { id: r4.id }, data: { ownerUserId: otherId } });
     await h.owner.fileMetadata.updateMany({
-      where: { id: { in: [own, twice, visit, foreign] } },
+      where: { id: { in: [own, twice, visit, foreign, ownersFile] } },
       data: { parentType: null, parentId: null },
     });
     // the back-fill is one DO block (organization by organization under the tenant policy, no table lock)
@@ -256,7 +262,7 @@ describeDb('Phase 10 — record file values follow the record', () => {
     for (const run of [1, 2]) {
       for (const st of sql) await h.owner.$executeRawUnsafe(st);
       expect(await parentOf(own), `run ${run}`).toEqual({ parentType: 'entity_record', parentId: r1.id });
-      for (const id of [twice, visit, foreign])
+      for (const id of [twice, visit, foreign, ownersFile])
         expect(await parentOf(id)).toEqual({ parentType: null, parentId: null });
     }
     await req('get', `/files/${own}`, mgr).expect(200);
