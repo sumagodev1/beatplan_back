@@ -226,6 +226,31 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     // expected time counts from field-work start (~20 min), not check-in (~60 min)
     expect(me.expectedMinutes).toBeGreaterThanOrEqual(19);
     expect(me.expectedMinutes).toBeLessThanOrEqual(22);
+    // review M7: the receipt carries the samples' span; a buffer of yesterday uploaded today counts for yesterday
+    expect(row.firstSampleAt!.getTime()).toBeLessThan(row.lastSampleAt!.getTime());
+    const yAt = new Date(Date.now() - 86_400_000);
+    await h.owner.trackingBatchReceipt.create({
+      data: {
+        tenantId: A.tenantId,
+        userId: A.userId,
+        batchId: randomUUID(),
+        received: 1,
+        stored: 0,
+        droppedOnDevice: 5,
+        provider: 'expo',
+        firstSampleAt: yAt,
+        lastSampleAt: yAt,
+      },
+    });
+    const drops = async (date: string) =>
+      (
+        (await get(`/admin/tracking/compliance?date=${date}`, admin).expect(200)).body.data as {
+          userId: string;
+          droppedOnDevice?: number;
+        }[]
+      ).find((i) => i.userId === A.userId)?.droppedOnDevice ?? 0;
+    expect(await drops(A.today)).toBe(7);
+    expect(await drops(new Date(yAt.getTime()).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))).toBe(5);
   });
 
   it('deviceTime required from the platform build: newer build without it → 400 REQUIRED; older build accepted', async () => {
@@ -321,5 +346,101 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     const after = await h.owner.issue.findUniqueOrThrow({ where: { id: issue.id } });
     expect(after.visitId).toBe(visit.id);
     expect(await h.owner.issueComment.count({ where: { issueId: issue.id, kind: 'VISIT_COMPLETED' } })).toBe(1);
+  });
+
+  it('review M2: a day open across midnight still needs the start; corrected / past checked-out days open at check-in', async () => {
+    await setPolicy('attendance', { startFieldWorkStep: true });
+    await setPolicy('visit', { requireAttendance: true });
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const yDay = (await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: dayId } })).date;
+    const prevDate = new Date(yDay.getTime() - 86_400_000);
+    // today's day out of the way; yesterday's day still open (checked in before midnight, never checked out)
+    await h.owner.attendanceDay.update({ where: { id: dayId }, data: { deletedAt: new Date() } });
+    const overnight = await h.owner.attendanceDay.create({
+      data: {
+        id: randomUUID(),
+        tenantId: A.tenantId,
+        userId: A.userId,
+        date: prevDate,
+        checkInAt: new Date(Date.now() - 2 * 3_600_000),
+        statusCode: 'PRESENT',
+        statusCodes: ['PRESENT'],
+      },
+    });
+    try {
+      const v1 = A.visitIds[1]!;
+      const queued = syncOp({
+        entity: 'visit',
+        entityId: v1,
+        op: 'ACTION',
+        action: 'check_in',
+        baseVersion: (await h.owner.visit.findUniqueOrThrow({ where: { id: v1 } })).version,
+        payload: AT,
+        clientTime: new Date().toISOString(),
+      });
+      const [b] = (await push([queued])) as [Res];
+      expect(b.error).toMatchObject({ details: { reason: 'FIELD_WORK_NOT_STARTED', dayId: overnight.id } });
+      // the person starts field work after midnight on the open day → the same queued operation goes through
+      const st = (
+        await push([
+          syncOp({
+            entity: 'attendance',
+            entityId: overnight.id,
+            op: 'ACTION',
+            action: 'start_field_work',
+            baseVersion: overnight.version,
+            payload: { ...AT, accuracyM: 12 },
+          }),
+        ])
+      )[0]!;
+      expect(st.status).toBe('ACCEPTED');
+      const [ok] = (await push([queued])) as [Res];
+      expect(ok.status).toBe('ACCEPTED');
+      expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v1 } })).flags).toContain('BEFORE_FIELD_WORK');
+
+      // a day made by an approved correction (no start can be recorded for it) opens at its check-in
+      await h.owner.attendanceDay.update({ where: { id: overnight.id }, data: { deletedAt: new Date() } });
+      const corrected = await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: A.userId,
+          date: yDay,
+          checkInAt: new Date(Date.now() - 3_600_000),
+          source: 'CORRECTION',
+          flags: ['CORRECTED'],
+          statusCode: 'PRESENT',
+          statusCodes: ['PRESENT'],
+        },
+      });
+      const v2 = A.visitIds[2]!;
+      expect(await visitAct(v2, 'check_in', AT)).toMatchObject({ status: 'ACCEPTED' });
+      await h.owner.attendanceDay.update({ where: { id: corrected.id }, data: { deletedAt: new Date() } });
+
+      // a past day checked out without a start: coverage expects its check-in → check-out time (not 0)
+      const past = await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: A.userId,
+          date: prevDate,
+          checkInAt: new Date(yesterday.getTime() - 60 * 60_000),
+          checkOutAt: yesterday,
+          statusCode: 'PRESENT',
+          statusCodes: ['PRESENT'],
+        },
+      });
+      const prev = prevDate.toISOString().slice(0, 10);
+      const c = (await get(`/admin/tracking/compliance?date=${prev}`, admin).expect(200)).body.data as {
+        userId: string;
+        expectedMinutes: number;
+      }[];
+      expect(c.find((i) => i.userId === A.userId)?.expectedMinutes ?? 0).toBeGreaterThan(0);
+      await h.owner.attendanceDay.update({ where: { id: past.id }, data: { deletedAt: new Date() } });
+    } finally {
+      await h.owner.attendanceDay.update({ where: { id: dayId }, data: { deletedAt: null } });
+      await setPolicy('attendance', { startFieldWorkStep: false });
+      await setPolicy('visit', { requireAttendance: false });
+    }
   });
 });

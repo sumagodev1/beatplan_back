@@ -4084,9 +4084,14 @@ model TrackingBatchReceipt {
   droppedOnDevice Int?     @map("dropped_on_device")
   provider        String?
   receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  /// Phase 10 review M7: time span of the batch's samples (null on rows written before)
+  firstSampleAt   DateTime? @map("first_sample_at") @db.Timestamptz(3)
+  lastSampleAt    DateTime? @map("last_sample_at") @db.Timestamptz(3)
 
   @@unique([tenantId, batchId])
   @@index([tenantId, userId, receivedAt])
+  @@index([tenantId, receivedAt])
+  @@index([tenantId, userId, lastSampleAt])
   @@map("tracking_batches")
 }
 

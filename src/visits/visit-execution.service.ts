@@ -4,6 +4,7 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AttendanceContext } from '../attendance/attendance-context.js';
+import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
@@ -341,18 +342,29 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
           checkInAt: { lte: rt.at },
           OR: [{ checkOutAt: null }, { checkOutAt: { gte: rt.at } }],
         },
-        select: { id: true, fieldWorkStartedAt: true },
+        select: {
+          id: true,
+          date: true,
+          checkInAt: true,
+          checkOutAt: true,
+          fieldWorkStartedAt: true,
+          source: true,
+          flags: true,
+        },
       });
       // Phase 10 (§7.4, review H5): with the start-field-work step, the day must have field work started. The block is
       // liftable: once the person taps Start field work, the SAME queued operation (its recorded time unchanged) goes
       // through; a visit recorded before the start is accepted and flagged BEFORE_FIELD_WORK for review.
+      // Review M2: a past day or a day an approved correction made, without a start, opens at its check-in (the step
+      // can no longer be recorded for it).
       if (covered && pol.requireAttendance && pol.startFieldWorkStep) {
-        if (!covered.fieldWorkStartedAt)
+        const opened = fieldWorkOpenedAt(covered, true, todayIn(await this.ctx.tz(tx, tenantId), new Date()));
+        if (!opened)
           throw blocked('Start field work before starting a visit', {
             reason: 'FIELD_WORK_NOT_STARTED',
             dayId: covered.id,
           });
-        if (covered.fieldWorkStartedAt > rt.at) flags.add('BEFORE_FIELD_WORK');
+        if (opened > rt.at) flags.add('BEFORE_FIELD_WORK');
       }
       if (!covered) {
         if (pol.requireAttendance) {

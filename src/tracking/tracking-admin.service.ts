@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -698,7 +699,8 @@ export class TrackingAdminService implements OnModuleInit {
         let expected = 0;
         let tracked = 0;
         // Phase 10 (§7.4): with the start-field-work step the expected window opens at FIELD_WORK_STARTED
-        const opened = p.fieldWorkStep ? (day?.fieldWorkStartedAt ?? null) : (day?.checkInAt ?? null);
+        // review M2: past / corrected days without a start fall back to check-in; max(check-in, start) otherwise
+        const opened = day ? fieldWorkOpenedAt(day, p.fieldWorkStep, todayIn(tz, now)) : null;
         if (day && opened && p.mode !== 'DISABLED') {
           const start = opened.getTime();
           const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
@@ -733,13 +735,18 @@ export class TrackingAdminService implements OnModuleInit {
     });
   }
 
-  /** Phase 10 (D-9): what the phone itself dropped / which provider it used, from the batch receipts of the day. */
+  /**
+   * Phase 10 (D-9): what the phone itself dropped / which provider it used, from the batch receipts whose samples fall on
+   * the day (a batch spanning midnight counts for both days).
+   */
   private async deviceDrops(tx: Tx, userId: string, from: Date, to: Date) {
     const [r] = await tx.$queryRaw<{ dropped: number; providers: string[] | null }[]>`
       SELECT COALESCE(sum(dropped_on_device), 0)::int AS dropped,
              array_agg(DISTINCT provider ORDER BY provider) FILTER (WHERE provider IS NOT NULL) AS providers
         FROM tracking_batches
-       WHERE user_id = ${userId}::uuid AND received_at >= ${from} AND received_at < ${to}`;
+       WHERE user_id = ${userId}::uuid
+         -- review M7: the day of the samples (rows written before carry no span: the upload time)
+         AND COALESCE(last_sample_at, received_at) >= ${from} AND COALESCE(first_sample_at, received_at) < ${to}`;
     return { droppedOnDevice: r?.dropped ?? 0, providers: r?.providers ?? [] };
   }
 

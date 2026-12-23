@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { computeStatus, geofenceCheck, recordedTime, shiftWindow, type DayFacts } from './attendance-rules.js';
+import {
+  computeStatus,
+  geofenceCheck,
+  recordedTime,
+  shiftWindow,
+  type DayFacts,
+  fieldWorkOpenedAt,
+} from './attendance-rules.js';
 
 const T = (hhmm: string, day = '2027-01-12') => new Date(`${day}T${hhmm}:00+05:30`);
 const base: DayFacts = {
@@ -154,5 +161,31 @@ describe('geofenceCheck', () => {
     expect(out.distanceM).toBeGreaterThan(1000);
     expect(geofenceCheck({ lat: 1, lng: 1 }, [], 'OFFICE').result).toBe('NO_ANCHOR');
     expect(geofenceCheck(null, [a], 'OFFICE').result).toBe('NO_FIX');
+  });
+});
+
+describe('fieldWorkOpenedAt (review M2)', () => {
+  const at = (h: number) => new Date(Date.UTC(2027, 0, 10, h));
+  const day = (o: Partial<Parameters<typeof fieldWorkOpenedAt>[0]> = {}) => ({
+    date: new Date('2027-01-10T00:00:00Z'),
+    checkInAt: at(9),
+    checkOutAt: null,
+    fieldWorkStartedAt: null,
+    ...o,
+  });
+  it('without the step: check-in', () => {
+    expect(fieldWorkOpenedAt(day(), false, '2027-01-10')).toEqual(at(9));
+  });
+  it('with the step: max(check-in, start); a corrected check-in later than the start wins', () => {
+    expect(fieldWorkOpenedAt(day({ fieldWorkStartedAt: at(10) }), true, '2027-01-10')).toEqual(at(10));
+    expect(fieldWorkOpenedAt(day({ fieldWorkStartedAt: at(8) }), true, '2027-01-10')).toEqual(at(9));
+  });
+  it('no start: today / an open day across midnight stays closed; past checked-out or corrected → check-in', () => {
+    expect(fieldWorkOpenedAt(day(), true, '2027-01-10')).toBeNull();
+    expect(fieldWorkOpenedAt(day(), true, '2027-01-11')).toBeNull();
+    expect(fieldWorkOpenedAt(day({ checkOutAt: at(18) }), true, '2027-01-11')).toEqual(at(9));
+    expect(fieldWorkOpenedAt(day({ source: 'CORRECTION' }), true, '2027-01-10')).toEqual(at(9));
+    expect(fieldWorkOpenedAt(day({ flags: ['CORRECTED'] }), true, '2027-01-10')).toEqual(at(9));
+    expect(fieldWorkOpenedAt(day({ checkInAt: null }), true, '2027-01-10')).toBeNull();
   });
 });

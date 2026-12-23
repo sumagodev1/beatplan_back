@@ -2,7 +2,7 @@
  * Attendance rules (PHASE9_CONTRACT §3.2) as pure functions: status computation, clock-skew correction, geofence
  * check, local shift times. Every number comes from policy / calendar data passed in by the service.
  */
-import { addDays, localTimeIn, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, localTimeIn, type IsoDay } from '../common/dates.js';
 import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
 
 export const STATUS_KINDS = [
@@ -172,4 +172,33 @@ export const isOvernight = (start: string, end: string) => hm(end) <= hm(start);
 /** The instant of a local clock time on `day` (organization time zone, DST-correct). */
 export function localInstant(day: IsoDay, hhmm: string, tz: string): Date {
   return localTimeIn(day, hhmm, tz);
+}
+
+/** A day an approved correction created or changed (no start-field-work step can ever be recorded for it). */
+export const correctedDay = (d: { source?: string | null; flags?: readonly string[] | null }) =>
+  d.source === 'CORRECTION' || !!d.flags?.includes('CORRECTED');
+
+/**
+ * Review M2: when a day's field-work window opens. Without the start-field-work step: at check-in. With it: at
+ * max(check-in, start) — a corrected check-in can be later than the start. Without a start: a day still open (also
+ * one that crossed midnight) stays closed until the person taps Start field work; a past day already checked out or a
+ * corrected day falls back to its check-in, because the step can no longer be recorded for it (the policy may also
+ * have been switched on after that day).
+ */
+export function fieldWorkOpenedAt(
+  d: {
+    date: Date;
+    checkInAt: Date | null;
+    checkOutAt?: Date | null;
+    fieldWorkStartedAt: Date | null;
+    source?: string | null;
+    flags?: readonly string[] | null;
+  },
+  step: boolean,
+  today: IsoDay,
+): Date | null {
+  if (!d.checkInAt) return null;
+  if (!step) return d.checkInAt;
+  if (d.fieldWorkStartedAt) return d.fieldWorkStartedAt > d.checkInAt ? d.fieldWorkStartedAt : d.checkInAt;
+  return (dateToDay(d.date) < today && !!d.checkOutAt) || correctedDay(d) ? d.checkInAt : null;
 }
