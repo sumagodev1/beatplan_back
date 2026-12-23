@@ -71870,6 +71870,14 @@
                 "exceptionId": {
                   "type": "string"
                 },
+                "customerId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "customerName": {
+                  "nullable": true,
+                  "type": "string"
+                },
                 "userId": {
                   "type": "string"
                 },

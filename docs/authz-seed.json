@@ -6069,6 +6069,28 @@
         "hi": "चेक-इन के बाद \"फ़ील्ड काम शुरू करें\" चरण",
         "mr": "चेक-इननंतर \"फील्ड काम सुरू करा\" पायरी"
       }
+    },
+    {
+      "path": "visit.noLocationAction",
+      "section": "visit",
+      "type": "select",
+      "options": [
+        "BLOCK",
+        "FLAG"
+      ],
+      "min": null,
+      "max": null,
+      "integer": false,
+      "unit": null,
+      "default": "FLAG",
+      "legacyKey": null,
+      "orgOnly": false,
+      "future": false,
+      "labels": {
+        "en": "Visit check-in without location",
+        "hi": "बिना लोकेशन के विज़िट चेक-इन",
+        "mr": "लोकेशनशिवाय भेट चेक-इन"
+      }
     }
   ],
   "roleTemplates": [
