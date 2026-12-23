@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { inject } from 'vitest';
 import { FilesService } from '../../src/files/files.service.js';
 import { FileParents } from '../../src/files/file-parents.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -223,5 +226,61 @@ describeDb('Phase 10 — code review 3 C: concurrent flag writers', () => {
     expect(await flagsOf('visit', pendingVisit)).toEqual([PENDING]);
     expect(await flagsOf('attendance', day.id)).not.toContain(PENDING);
     expect(await run()).toBe(0);
+  });
+
+  describe('migration 20270206600000: plan_daily_own of a database that ran the older migration text', () => {
+    const sql = readFileSync(
+      'prisma/migrations/20270206600000_phase10_own_day_plan_rule_priority/migration.sql',
+      'utf8',
+    );
+    const old = JSON.parse(/INSERT INTO "_p10_old" VALUES \('(.*)'::jsonb\);/.exec(sql)![1]!) as Record<
+      string,
+      unknown
+    >;
+    const run = async () => {
+      const c = new pg.Client({ connectionString: inject('ownerUrl') });
+      await c.connect();
+      try {
+        await c.query(sql);
+      } finally {
+        await c.end();
+      }
+    };
+    const rule = async (tenantId: string) => {
+      const r = await h.owner.approvalRule.findFirstOrThrow({ where: { tenantId, key: 'plan_daily_own' } });
+      const v1 = await h.owner.approvalRuleVersion.findFirstOrThrow({
+        where: { tenantId, ruleKey: 'plan_daily_own', version: 1 },
+      });
+      return { r, v1 };
+    };
+    const asOld = async (tenantId: string, extra: { createdBy?: string } = {}) => {
+      const { r } = await rule(tenantId);
+      await h.owner.approvalRule.update({
+        where: { id: r.id },
+        data: { draft: old as never, draftDirty: false, version: 1, publishedVersion: 1, createdBy: null, ...extra },
+      });
+      await h.owner.approvalRuleVersion.updateMany({
+        where: { tenantId, ruleKey: 'plan_daily_own', version: 1 },
+        data: { definition: old as never, publishedBy: null },
+      });
+    };
+
+    it('the untouched old default goes to -1000 (draft and version 1); a saved rule stays; a second run changes nothing', async () => {
+      expect(old.priority).toBe(0);
+      const Z = await seedTestTenant(h, 'P10Z');
+      await asOld(A.tenantId);
+      await asOld(Z.tenantId, { createdBy: A.userId }); // saved by the organization
+      await run();
+      const a = await rule(A.tenantId);
+      expect((a.r.draft as { priority: number }).priority).toBe(-1000);
+      expect((a.v1.definition as { priority: number }).priority).toBe(-1000);
+      expect({ ...(a.r.draft as object), priority: 0 }).toEqual(old);
+      const z = await rule(Z.tenantId);
+      expect((z.r.draft as { priority: number }).priority).toBe(0);
+      expect((z.v1.definition as { priority: number }).priority).toBe(0);
+      await run();
+      expect(((await rule(A.tenantId)).r.draft as { priority: number }).priority).toBe(-1000);
+      expect(((await rule(Z.tenantId)).r.draft as { priority: number }).priority).toBe(0);
+    });
   });
 });
