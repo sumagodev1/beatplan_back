@@ -403,6 +403,24 @@ export class FormsService {
     return { form: f, v };
   }
 
+  /**
+   * Simulator run 2 H2: the published schema of a work form (purpose visit / task / claim) for the person doing that
+   * work — the caller (controller) already checked the purpose's module and gate; no form.submission.create needed
+   * (the answers go in with the visit / task / claim). Another purpose answers like a missing form.
+   */
+  async publishedForWork(
+    auth: AuthContext,
+    key: string,
+    purposes: (purpose: string) => Promise<boolean>,
+    version?: number,
+  ) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const { form, v } = await this.publishedIn(tx, key, version);
+      if (!(await purposes(form.purpose))) throw new FormNotVisible();
+      return this.publishedView(form, v);
+    });
+  }
+
   async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const { form, v } = await this.publishedIn(tx, key, version);
@@ -524,7 +542,13 @@ export class FormsService {
           clientTime: input.clientTime ? new Date(input.clientTime) : null,
         },
       });
-      if (fileIds.length) await this.files!.attach(tx, fileIds, { type: 'form_submission', id: s.id });
+      if (fileIds.length)
+        await this.files!.attach(
+          tx,
+          fileIds,
+          { type: 'form_submission', id: s.id },
+          bound ? { type: bound.entityKey === 'visit' ? 'visit' : 'entity_record', id: bound.recordId } : undefined,
+        );
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,

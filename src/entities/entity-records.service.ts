@@ -482,6 +482,15 @@ export class EntityRecordsService implements OnModuleInit {
         SELECT u.id FROM users u WHERE u.id = ${list} AND ${this.scope.sql(v, Prisma.raw('u.id'))}`;
       return new Set(rows.map((r) => r.id));
     }
+    if (target === 'visit') {
+      // Simulator run 2 C1: a visit purpose form's submission is readable by whoever sees the visit (visit.record.view
+      // + scope on the visit's owner), and by the owner
+      const v = authz.permissions.has(PERM.visitView) ? this.scope.visible(auth, PERM.visitView) : null;
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT x.id FROM visits x WHERE x.id = ${list} AND x.deleted_at IS NULL
+           AND (x.user_id = ${auth.userId}::uuid OR ${v ? this.scope.sql(v, Prisma.raw('x.user_id')) : Prisma.sql`FALSE`})`;
+      return new Set(rows.map((r) => r.id));
+    }
     if (!(await this.can(auth, authz, target, 'view'))) return new Set();
     let p: Published;
     try {

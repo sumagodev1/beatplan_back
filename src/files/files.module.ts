@@ -87,7 +87,8 @@ export class FilesModule implements OnModuleInit {
         return c?.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
       },
     });
-    // Form submissions: the submitter, or form.submission.view in scope of the submitter.
+    // Form submissions: the submitter, or form.submission.view in scope of the submitter; the form of a visit also for
+    // whoever sees that visit (visit.record.view in scope of its owner — simulator run 2 C1: the web visit's files).
     this.parents.register({
       type: 'form_submission',
       visible: async (tx, auth, list) =>
@@ -95,7 +96,10 @@ export class FilesModule implements OnModuleInit {
           await tx.$queryRaw<{ id: string }[]>`
             SELECT s.id::text FROM form_submissions s WHERE s.id = ANY(${list}::uuid[])
                AND (s.submitted_by = ${auth.userId}::uuid
-                 OR ${this.scope.sql(this.scope.visible(auth, PERM.formSubmissionView), Prisma.sql`s.submitted_by`)})`,
+                 OR ${this.scope.sql(this.scope.visible(auth, PERM.formSubmissionView), Prisma.sql`s.submitted_by`)}
+                 OR (s.entity_key = 'visit' AND EXISTS (
+                      SELECT 1 FROM visits x WHERE x.id = s.record_id AND x.deleted_at IS NULL
+                         AND ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`x.user_id`)})))`,
         ),
     });
     // Dynamic entity records: registered by EntityRecordsService (record view permission + scope, Phase 10).

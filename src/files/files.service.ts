@@ -125,6 +125,23 @@ export class FilesService {
     if (!ok) throw new AppError('NOT_FOUND', 'Record not found', { path: 'parent.id' });
   }
 
+  /**
+   * Simulator run 2 C1: a file of a form answered inside a visit completion or a record transition is reserved for the
+   * form submission, while the phone uploads it with the visit / record as parent. The upload is accepted (the file
+   * keeps its submission parent) when the submission was made by the same person (this organization: RLS) and is bound
+   * to exactly that visit / record.
+   */
+  private async submissionOf(tx: Tx, userId: string, f: FileMetadata, parent: FileParentRef): Promise<boolean> {
+    if (f.parentType !== 'form_submission' || !f.parentId) return false;
+    if (parent.type !== 'visit' && parent.type !== 'entity_record') return false;
+    const s = await tx.formSubmission.findUnique({
+      where: { id: f.parentId },
+      select: { submittedBy: true, entityKey: true, recordId: true },
+    });
+    if (!s || s.submittedBy !== userId || s.recordId !== parent.id || !s.entityKey) return false;
+    return parent.type === 'visit' ? s.entityKey === 'visit' : s.entityKey !== 'visit';
+  }
+
   // ───────────────────────────── upload ─────────────────────────────
 
   async presignUpload(auth: AuthContext, input: FilePresignUploadRequest) {
@@ -151,7 +168,12 @@ export class FilesService {
             status: f.status,
           });
         if (f.purpose !== purpose.key) throw invalid('purpose', 'MISMATCH', { expected: f.purpose });
-        if (input.parent && f.parentId && (f.parentType !== input.parent.type || f.parentId !== input.parent.id))
+        if (
+          input.parent &&
+          f.parentId &&
+          (f.parentType !== input.parent.type || f.parentId !== input.parent.id) &&
+          !(await this.submissionOf(tx, auth.userId, f, input.parent))
+        )
           throw invalid('parent', 'MISMATCH');
         await this.assertQuota(tx, auth.tenantId, Math.max(0, input.sizeBytes - Number(f.sizeBytes ?? 0)));
         f = await tx.fileMetadata.update({
@@ -536,10 +558,14 @@ export class FilesService {
   }
 
   /** Attaches already-checked references (parent null) to the record created after the check. */
-  async attach(tx: Tx, ids: readonly string[], parent: FileParentRef): Promise<void> {
+  async attach(tx: Tx, ids: readonly string[], parent: FileParentRef, from?: FileParentRef): Promise<void> {
     if (!ids.length) return;
     await tx.fileMetadata.updateMany({
-      where: { id: { in: [...ids] }, parentId: null },
+      where: {
+        id: { in: [...ids] },
+        // C1: a form file the phone uploaded earlier with the visit / record as parent moves to the submission
+        OR: [{ parentId: null }, ...(from ? [{ parentType: from.type, parentId: from.id }] : [])],
+      },
       data: { parentType: parent.type, parentId: parent.id },
     });
   }
