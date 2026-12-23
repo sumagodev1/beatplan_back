@@ -53,16 +53,22 @@ export function subjectUsersManySql(subjects: Subject[], from: IsoDay, to: IsoDa
  * the week the item was planned in. Daily copies (`source_item_id`) are never a follow-up: they are not counted.
  * Callers count weekly items and own daily-plan items without `source_item_id` (`countedItemSql`).
  */
-export function plannedOnceSql(i: Prisma.Sql): Prisma.Sql {
+export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql): Prisma.Sql {
+  // same plan: the follow-up of a move inside a plan; only an own daily plan's item (`p.kind = 'DAY'`) also looks in
+  // the worker's weekly plan of its week — weekly items keep the cheap same-plan check (planning perf)
   return Prisma.sql`(${i}.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
-    OR (${i}.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED') AND NOT EXISTS (
+    OR (${i}.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED')
+        AND NOT EXISTS (
          SELECT 1 FROM plan_items f WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id)
-            AND f.id <> ${i}.id AND f.deleted_at IS NULL AND f.source_item_id IS NULL
-            AND f.created_at >= ${i}.created_at
-            AND (f.plan_id = ${i}.plan_id OR EXISTS (
-                 SELECT 1 FROM plans fw JOIN planning_periods fwp ON fwp.id = fw.period_id
-                  WHERE fw.id = f.plan_id AND fw.kind = 'WEEK' AND fw.owner_user_id = ${i}.user_id
-                    AND fwp.start_date <= ${i}.date AND fwp.end_date >= ${i}.date)))))`;
+            AND f.plan_id = ${i}.plan_id AND f.id <> ${i}.id AND f.deleted_at IS NULL
+            AND f.created_at >= ${i}.created_at)
+        AND NOT (${p}.kind = 'DAY' AND EXISTS (
+         SELECT 1 FROM plan_items f
+           JOIN plans fw ON fw.id = f.plan_id AND fw.kind = 'WEEK' AND fw.owner_user_id = ${i}.user_id
+           JOIN planning_periods fwp ON fwp.id = fw.period_id
+                AND fwp.start_date <= ${i}.date AND fwp.end_date >= ${i}.date
+          WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id) AND f.id <> ${i}.id
+            AND f.deleted_at IS NULL AND f.source_item_id IS NULL AND f.created_at >= ${i}.created_at))))`;
 }
 
 /**
@@ -158,7 +164,7 @@ export class KpiEngine {
       await tx.$queryRaw<Record<string, unknown>[]>`
       WITH su AS (${su}),
       ii AS (
-        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`)} AS once
+        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`)} AS once
           FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                -- SEC10-2 M2 / P10-T1: weekly items + items of own daily plans (never the daily copies of weekly items)
                AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}

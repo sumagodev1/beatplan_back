@@ -388,7 +388,7 @@ export class WeekClosureService implements OnModuleInit {
       items AS (
         SELECT i.user_id,
                -- planned work once: the KPI engine's definition (P10-T1 / T2)
-               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`)}) AS planned,
+               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`p`)}) AS planned,
                count(*) FILTER (WHERE i.state = 'EXECUTED') AS completed_planned,
                count(*) FILTER (WHERE i.state = 'MISSED') AS missed,
                count(*) FILTER (WHERE i.state = 'PENDING') AS pending,
