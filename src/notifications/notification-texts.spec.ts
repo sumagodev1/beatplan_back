@@ -132,6 +132,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   'plan.submitted': { planId: 'p', date: DAY, ownerName: 'Rahul Patil' },
   'plan.approved': { planId: 'p', date: DAY },
   'plan.rejected': { planId: 'p', date: DAY },
+  'plan.cancelled': { planId: 'p', date: DAY },
   'assignment.new': { kind: 'CUSTOMER', count: 3, name: assignmentName(['Shree Traders', 'A', 'B']) },
   'target.shortfall': { metric: 'Sales', achieved: 40, target: 100 },
   'subscription.expiring': { daysLeft: 7, periodEnd: '2027-01-01' },

@@ -17,6 +17,7 @@ import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
+import { PLAN_ORIGIN_OWN } from './plans.service.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
 import { targetInForceSql } from './target-workflow.js';
@@ -365,6 +366,14 @@ export class WeekClosureService implements OnModuleInit {
         -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
         SELECT p.id, p.owner_user_id FROM plans p
          WHERE p.tenant_id = ${tenantId}::uuid AND p.period_id = ${period.id}::uuid AND p.kind = 'WEEK'
+           AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
+           AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
+           ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}
+        UNION ALL
+        -- SEC10-2 M2: own daily plans of the week's days that went into force (their items are in no weekly plan)
+        SELECT p.id, p.owner_user_id FROM plans p JOIN planning_periods dp ON dp.id = p.period_id
+         WHERE p.tenant_id = ${tenantId}::uuid AND p.kind = 'DAY' AND p.origin = ${PLAN_ORIGIN_OWN}
+           AND dp.kind = 'DAY' AND dp.start_date BETWEEN ${from}::date AND ${to}::date
            AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
            AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
            ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}),

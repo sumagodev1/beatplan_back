@@ -2215,6 +2215,7 @@ model FormSubmission {
   @@unique([tenantId, operationId])
   @@index([tenantId, formKey, createdAt])
   @@index([tenantId, recordId])
+  @@index([tenantId, submittedBy, createdAt(sort: Desc), id(sort: Desc)])
   @@map("form_submissions")
 }
 
@@ -3041,6 +3042,8 @@ model Plan {
   publishedBy       String?   @map("published_by") @db.Uuid
   publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
   approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  /// Phase 10 (§11.9.7): OWN = made by its owner through the own-plan route (plan.own.create); null = any other way
+  origin            String?
   createdBy         String?   @map("created_by") @db.Uuid
   updatedBy         String?   @map("updated_by") @db.Uuid
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

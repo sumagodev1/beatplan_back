@@ -89,9 +89,9 @@ export class PlansController {
   @ApiOperation({ summary: 'Plans in the caller’s scope (owner / node visible), by kind, period, status, owner, node' })
   @ApiZodQuery(PlansQuery)
   @ApiEnvelope('WorkPlanList', { paginated: true })
-  async list(@Auth() auth: AuthContext, @Query() query: unknown) {
+  async list(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     const q = parseOrThrow(PlansQuery, query);
-    const r = await this.s.list(auth, q);
+    const r = await this.s.list(auth, q, authzOf(req));
     return paged(r.items, q.page, q.pageSize, r.total);
   }
 

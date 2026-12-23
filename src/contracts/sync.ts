@@ -185,6 +185,26 @@ export const PullChange = z
     version: z.number().int(),
     deleted: z.boolean(),
     record: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §11.9.7), dataset `plans` only: why this plan left the pull — set on the tombstone of
+     * a plan that was cancelled / rejected (a cancelled-category state), absent for a deleted one and on older servers.
+     */
+    cancellation: z
+      .object({
+        /** state code it ended in (plan workflow, e.g. CANCELLED, REJECTED) */
+        status: z.string(),
+        /**
+         * Reason code of the system (WEEK_PLAN_COVERS | NON_WORKING_DAY | NO_VALID_ITEMS | DAY_PASSED), or the comment
+         * a person gave; null without one
+         */
+        reason: z.string().nullable(),
+        kind: z.string(),
+        /** first day of the plan's period (YYYY-MM-DD) */
+        date: z.string(),
+        /** WEEK_PLAN_COVERS: my weekly plan that covers the day (null otherwise) */
+        weekPlanId: z.uuid().nullable(),
+      })
+      .optional(),
   })
   .meta({ id: 'PullChange' });
 export type PullChange = z.infer<typeof PullChange>;

@@ -151,7 +151,22 @@ export class PlanStore {
       OR (${p}.node_id IS NOT NULL AND ${this.scope.nodeSql(v, REPORTING_TREE, Prisma.sql`${p}.node_id`)}))`;
   }
 
+  /**
+   * SEC10-2 H1: one owner's weekly / daily plan creation, own-plan submit and approval, and a weekly plan's approval run
+   * one at a time (transaction advisory lock per organization + owner).
+   */
+  async lockOwner(tx: Tx, tenantId: string, ownerUserId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`plan:owner:${tenantId}:${ownerUserId}`}, 0))`;
+  }
+
   async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<PlanWithPeriod> {
+    // SEC10-2 L7: one lock order with the approval engine (request, then plan) — a decision and a withdraw / cancel of
+    // the same plan never deadlock
+    if (lock) {
+      const [w] = await tx.$queryRaw<{ rid: string | null }[]>`
+        SELECT approval_request_id::text AS rid FROM plans WHERE id = ${id}::uuid`;
+      if (w?.rid) await tx.$queryRaw`SELECT id FROM approval_requests WHERE id = ${w.rid}::uuid FOR UPDATE`;
+    }
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT p.id::text FROM plans p WHERE p.id = ${id}::uuid AND p.deleted_at IS NULL AND ${this.planSql(c)}
       ${lock ? Prisma.sql`FOR UPDATE` : Prisma.empty}`;

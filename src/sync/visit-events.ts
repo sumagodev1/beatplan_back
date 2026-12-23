@@ -1,3 +1,4 @@
+import type { PullChange } from '../contracts/sync.js';
 import type { VisitRules } from './visit-hooks.js';
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -50,7 +51,15 @@ export type PullProvider = (
   pos: { x: string; id: string } | null,
   take: number,
 ) => Promise<
-  { entity: string; id: string; version: number; deleted: boolean; x: string; record?: Record<string, unknown> }[]
+  {
+    entity: string;
+    id: string;
+    version: number;
+    deleted: boolean;
+    x: string;
+    record?: Record<string, unknown>;
+    cancellation?: PullChange['cancellation'];
+  }[]
 >;
 
 /** Registry of pull datasets owned by other modules (planning registers `plans`; avoids a sync → planning import). */

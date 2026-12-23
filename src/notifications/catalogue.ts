@@ -744,6 +744,18 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     { link: planLink, hint: 'plan owner when someone else submitted it' },
   ),
   e(
+    'plan.cancelled',
+    'WORKFLOW_UPDATE',
+    ['date'],
+    ['date'],
+    L('Plan cancelled', 'प्लान रद्द', 'प्लॅन रद्द'),
+    L('Your plan from {{date}} was cancelled', '{{date}} से आपका प्लान रद्द हुआ', '{{date}} पासूनचा तुमचा प्लॅन रद्द झाला'),
+    {
+      link: planLink,
+      hint: 'owner of an own daily plan the system cancelled (week covers, non-working day, nothing left to visit)',
+    },
+  ),
+  e(
     'assignment.new',
     'ASSIGNMENT_NEW',
     ['kind', 'name', 'count', 'from'],

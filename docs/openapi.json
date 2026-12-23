@@ -68161,6 +68161,9 @@
           },
           "ownPlan": {
             "type": "boolean"
+          },
+          "canDecide": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -68586,6 +68589,9 @@
             "type": "string"
           },
           "ownPlan": {
+            "type": "boolean"
+          },
+          "canDecide": {
             "type": "boolean"
           },
           "policy": {
@@ -75981,6 +75987,37 @@
           "record": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "cancellation": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              },
+              "weekPlanId": {
+                "nullable": true,
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "status",
+              "reason",
+              "kind",
+              "date",
+              "weekPlanId"
+            ]
           }
         },
         "required": [

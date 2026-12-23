@@ -144,7 +144,9 @@ export class KpiEngine {
       WITH su AS (${su}),
       ii AS (
         SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`)} AS once
-          FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND pl.kind = 'WEEK'
+          FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
+               -- SEC10-2 M2: weekly items + items of own daily plans (never the daily copies of weekly items)
+               AND (pl.kind = 'WEEK' OR (pl.kind = 'DAY' AND pl.origin = 'OWN' AND i.source_item_id IS NULL))
          WHERE i.deleted_at IS NULL AND i.user_id IN (SELECT user_id FROM su)
            AND i.date BETWEEN ${from}::date AND ${to}::date
            AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s

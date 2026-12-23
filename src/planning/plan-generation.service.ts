@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { DailyGenerateRequest, DailyPublishRequest, PlanGenerateRequest } from '../contracts/planning.js';
@@ -34,7 +34,7 @@ import {
   policyView,
   versionConflict,
 } from './plan-store.js';
-import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
+import { LIVE_ITEM_STATES, PLAN_ORIGIN_OWN, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -74,6 +74,12 @@ export type PendingLeaveProvider = (tx: Tx, userId: string, from: IsoDay, to: Is
 @Injectable()
 export class PlanGenerationService implements OnModuleInit {
   private readonly inputs: WeekInputProvider[] = [];
+  private readonly beforeDailyHooks: ((
+    tx: Tx,
+    tenantId: string,
+    day: IsoDay,
+    ownerIds: string[] | null,
+  ) => Promise<void>)[] = [];
   private readonly unavailable: {
     one: UnavailableProvider;
     many: UnavailableManyProvider;
@@ -105,29 +111,21 @@ export class PlanGenerationService implements OnModuleInit {
         return;
       }
       if (plan.kind !== 'DAY') return;
-      // Phase 10 (§11.9.1): an approved OWN daily plan (made on the phone by its owner) is in force at once — the system
-      // publishes it while its day has not passed, which creates its visits. Daily plans made by a manager keep the
-      // manager's publish step (unchanged).
-      if (action === 'approve') {
-        if (!plan.ownerUserId || plan.createdBy !== plan.ownerUserId) return;
-        const { spec } = await this.store.spec(tx, plan.tenantId, plan.workflowVersion);
-        const today = c?.today ?? todayIn((await this.orgSetup.settingsOf(tx, plan.tenantId)).timezone);
-        if (
-          dateToDay(plan.period.startDate) >= today &&
-          spec.transitions.some((t) => t.from === plan.status && t.action === 'publish')
-        ) {
-          const ctx = c ?? (await this.plans.systemCtx(tx, plan.tenantId, null));
-          const fresh = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period: plan.period };
-          await this.plans.transitionIn(tx, ctx, null, fresh, 'publish', null);
-        }
-        return;
-      }
+      // (an approved own daily plan is published by OwnDayPlansService, after its rules are checked again)
       if (action === 'publish') await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
       if (action === 'change_applied' && plan.publishedAt) {
         await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
         await this.cancelVisitsOfRemoved(tx, plan.id, c?.actorId ?? null);
       }
     });
+  }
+
+  /**
+   * SEC10-2 H1: runs inside the daily generation of `day`, after weekly plans started and before the daily plans are
+   * created (own daily plans a running weekly plan now covers give way to it).
+   */
+  beforeDaily(h: (tx: Tx, tenantId: string, day: IsoDay, ownerIds: string[] | null) => Promise<void>): void {
+    this.beforeDailyHooks.push(h);
   }
 
   registerInputs(p: WeekInputProvider): void {
@@ -766,6 +764,7 @@ export class PlanGenerationService implements OnModuleInit {
                                   'ownerUserId', p.owner_user_id, 'periodId', p.period_id)
           FROM plans p WHERE p.id = ANY(${startedIds}::uuid[])`;
     }
+    for (const h of this.beforeDailyHooks) await h(tx, tenantId, day, ownerIds);
     const created = await tx.$queryRaw<{ id: string; owner_user_id: string; parent: string }[]>`
       INSERT INTO plans (id, tenant_id, period_id, kind, owner_user_id, parent_plan_id, title, status, workflow_version,
                          created_by, updated_by)
@@ -854,6 +853,8 @@ export class PlanGenerationService implements OnModuleInit {
       Prisma.sql`p.kind = 'DAY'`,
       Prisma.sql`p.deleted_at IS NULL`,
       Prisma.sql`p.approval_request_id IS NULL`,
+      // SEC10-2 M1 / H1: an own daily plan is published only after its approval (never a draft nobody submitted)
+      Prisma.sql`(p.origin IS DISTINCT FROM ${PLAN_ORIGIN_OWN} OR p.approved_at IS NOT NULL)`,
       Prisma.sql`p.period_id IN (SELECT pp.id FROM planning_periods pp WHERE pp.kind = 'DAY' AND pp.start_date = ${day}::date)`,
     ];
     if (filter.planIds) conds.push(Prisma.sql`p.id = ANY(${filter.planIds}::uuid[])`);

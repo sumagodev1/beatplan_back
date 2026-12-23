@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
+import { PlansService } from '../../src/planning/plans.service.js';
+import { PullChange } from '../../src/contracts/sync.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -16,8 +19,9 @@ import {
 
 /**
  * Second Phase 10 security audit (docs/generated/PHASE10_SECURITY_AUDIT2.md): the §11.9 code (own daily plans, team
- * summary, customer photos, my submissions, phone comments). `it.fails` = an open finding (turn into a plain `it` with
- * the fix); the setup of every finding is asserted in a normal test before it.
+ * summary, customer photos, my submissions, phone comments). Every finding (SEC10-2 …) was an `it.fails`; all are fixed
+ * on phase-10-back-gaps and run as plain tests (PHASE10_CONTRACT §11.9.7); the setup of every finding is asserted in a
+ * normal test before it.
  */
 const api = '/api/v1';
 const shift = (day: string, n: number) => {
@@ -267,7 +271,11 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
 
     it('only submit / withdraw run on plan.own.create: approve, reject, publish, cancel of my own plan → 403', async () => {
       const p = await makeOwn(field, day(0, 2), A.customerIds[0]!);
-      for (const a of ['publish', 'cancel']) expect((await step(field, p, a)).status, a).toBe(403);
+      // publish of an unapproved own plan is refused before any permission check (SEC10-2 M1: 409 APPROVAL_REQUIRED)
+      const pub = await step(field, p, 'publish');
+      expect(pub.status).toBe(409);
+      expect(pub.body.error.details.reason).toBe('APPROVAL_REQUIRED');
+      expect((await step(field, p, 'cancel')).status).toBe(403);
       const s = (await step(field, p, 'submit')).body.data as Plan;
       expect(s.status).toBe('SUBMITTED');
       for (const a of ['approve', 'reject', 'cancel']) expect((await step(field, s, a)).status, a).toBe(403);
@@ -548,7 +556,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
     });
   });
 
-  // ───────────── findings (it.fails = open) ─────────────
+  // ───────────── findings (were it.fails; fixed — §11.9.7) ─────────────
 
   describe('SEC10-2 H1: an own draft and a later weekly plan of the same day', () => {
     let d = '';
@@ -564,32 +572,30 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       expect(r.weeksStarted).toBe(1);
       await req('post', '/admin/planning/daily/publish', mgrWeb, { date: d, ownerUserIds: [A.userId] }).expect(200);
     });
-    it.fails('the visit of the approved week reaches the employee on that day', async () => {
+    it('the visit of the approved week reaches the employee on that day', async () => {
       const v = await h.owner.visit.findMany({ where: { userId: A.userId, plannedDate: utc(d), deletedAt: null } });
       expect(v.map((x) => x.customerId)).toContain(weekCustomer);
     });
-    it.fails('the never submitted, never approved own draft is not what gets published instead', async () => {
+    it('the never submitted, never approved own draft is not what gets published instead', async () => {
       expect((await planRow(own.id)).publishedAt).toBeNull();
     });
-    it.fails(
-      'submitting an own draft is refused once a weekly plan covers the day (409 WEEK_PLAN_COVERS)',
-      async () => {
-        const d2 = day(7, 1);
-        const p = await makeOwn(field, d2, A.customerIds[0]!);
-        await approvedWeek(d2, weekCustomer);
-        expect((await step(field, p, 'submit')).status).toBe(409);
-      },
-    );
+    it('submitting an own draft is refused once a weekly plan covers the day (409 WEEK_PLAN_COVERS)', async () => {
+      const d2 = day(7, 1);
+      const p = await makeOwn(field, d2, A.customerIds[0]!);
+      await approvedWeek(d2, weekCustomer);
+      expect((await step(field, p, 'submit')).status).toBe(409);
+    });
   });
 
   describe('SEC10-2 M1: a manager publishes their own daily plan without approval', () => {
-    it.fails('phone: publish of my own unapproved draft is refused', async () => {
-      const p = await makeOwn(mgrPhone, day(1, 2), A.customerIds[0]!);
+    // SEC10-2 L6: an own plan holds only my customers — the manager plans a customer assigned to them
+    it('phone: publish of my own unapproved draft is refused', async () => {
+      const p = await makeOwn(mgrPhone, day(1, 2), await mgrCustomer());
       expect((await step(mgrPhone, p, 'publish')).status).toBeGreaterThanOrEqual(400);
     });
-    it.fails('web: the daily publish leaves my own unapproved draft alone', async () => {
+    it('web: the daily publish leaves my own unapproved draft alone', async () => {
       const d = day(1, 3);
-      const p = await makeOwn(mgrPhone, d, A.customerIds[0]!);
+      const p = await makeOwn(mgrPhone, d, await mgrCustomer());
       await req('post', '/admin/planning/daily/publish', mgrWeb, { date: d, ownerUserIds: [A.managerId] });
       expect((await planRow(p.id)).publishedAt).toBeNull();
     });
@@ -604,13 +610,13 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       expect(await visitsOn(A.userId, d)).toBe(1);
       expect((await job().runTenant(A.tenantId, shift(d, 1), '00:30')).stepsFailed ?? 0).toBe(0);
     });
-    it.fails('the undone visit becomes a PENDING exception for the manager', async () => {
+    it('the undone visit becomes a PENDING exception for the manager', async () => {
       expect(await h.owner.exceptionEvent.count({ where: { userId: A.userId, date: utc(d) } })).toBe(1);
     });
   });
 
   describe('SEC10-2 M3: the seeded rule and an organization’s own daily-plan rule', () => {
-    it.fails('an organization’s own active DAY rule of equal priority still decides', async () => {
+    it('an organization’s own active DAY rule of equal priority still decides', async () => {
       const def = {
         triggerActions: ['submit'],
         condition: { '==': [{ var: 'kind' }, 'DAY'] },
@@ -645,7 +651,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
   });
 
   describe('SEC10-2 M4: rules checked at create are not checked again', () => {
-    it.fails('customer reassigned after the draft: submit is refused, no visit for a customer I lost', async () => {
+    it('customer reassigned after the draft: submit is refused, no visit for a customer I lost', async () => {
       const cust = A.customerIds[2]!;
       const d = day(8, 4);
       const p = await makeOwn(field, d, cust);
@@ -655,11 +661,13 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
         const s = await step(field, p, 'submit');
         if (s.status === 200) await decide(mgrPhone, s.body.data.approvalRequestId);
         expect(await visitsOn(A.userId, d)).toBe(0);
+        expect(s.status).toBe(400);
+        expect(s.body.error.details).toEqual([{ path: `items.${p.items[0]!.id}.customerId`, code: 'NOT_FOUND' }]);
       } finally {
         await h.owner.customer.update({ where: { id: cust }, data: { assignedUserId: A.userId } });
       }
     });
-    it.fails('the day became a holiday after the draft: submit is refused (NON_WORKING_DAY)', async () => {
+    it('the day became a holiday after the draft: submit is refused (NON_WORKING_DAY)', async () => {
       const d = day(8, 3);
       const p = await makeOwn(field, d, A.customerIds[0]!);
       const cal = await h.owner.calendar.findFirstOrThrow({ where: { tenantId: A.tenantId, isDefault: true } });
@@ -672,9 +680,10 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
           date: d,
           items: [{ customerId: await mateCustomer() }],
         });
-        if (fresh.status !== 400) return;
+        expect(fresh.status).toBe(400);
         const s = await step(field, p, 'submit');
         expect(s.status).toBe(400);
+        expect(s.body.error.details[0]).toMatchObject({ path: 'date', code: 'NON_WORKING_DAY' });
       } finally {
         await h.owner.holiday.delete({ where: { id: hol.id } });
       }
@@ -682,7 +691,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
   });
 
   describe('SEC10-2 M5: one plan that cannot be cancelled stops the expiry of its organization', () => {
-    it.fails('other own plans are still expired and the step does not fail', async () => {
+    it('other own plans are still expired and the step does not fail', async () => {
       const wf = await h.owner.workflowDefinition.findFirstOrThrow({
         where: { tenantId: B.tenantId, key: 'plan', isPublished: true },
       });
@@ -713,7 +722,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
   });
 
   describe('SEC10-2 low findings', () => {
-    it.fails('L1 edit: another organization’s customer in an update patch → 400, not 500', async () => {
+    it('L1 edit: another organization’s customer in an update patch → 400, not 500', async () => {
       const p = await makeOwn(field, day(9, 1), A.customerIds[0]!);
       const r = await req('post', `/mobile/plans/${p.id}/edit`, field, {
         version: p.version,
@@ -722,7 +731,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       });
       expect(r.status).toBe(400);
     });
-    it.fails('L1 create: an unknown beat id → 400, not 500', async () => {
+    it('L1 create: an unknown beat id → 400, not 500', async () => {
       const r = await req('post', '/mobile/plans/day', field, {
         date: day(9, 2),
         submit: false,
@@ -735,55 +744,47 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       ['cursor with a date PostgreSQL cannot hold', `cursor=${cursorOf(-8.64e15, randomUUID())}`],
       ['formKey with a NUL character', 'formKey=a%00b'],
     ] as const)
-      it.fails(`L2 my submissions: ${what} → 400, not 500`, async () => {
+      it(`L2 my submissions: ${what} → 400, not 500`, async () => {
         expect((await req('get', `/mobile/forms/submissions?${q}`, field)).status).toBe(400);
       });
-    it.fails('L3 a past date answers 400 date PAST_PERIOD, not "locked today"', async () => {
+    it('L3 a past date answers 400 date PAST_PERIOD, not "locked today"', async () => {
       const r = await req('post', '/mobile/plans/day', field, {
         date: shift(A.today, -1),
         items: [{ customerId: A.customerIds[0] }],
       });
       expect(r.status).toBe(400);
     });
-    it.fails(
-      'L4 the expiry records the system (null) as actor of the cancelled request, not a made-up user id',
-      async () => {
-        const d = day(5, 4);
-        const p = await makeOwn(field, d, A.customerIds[0]!, true);
-        await job().runTenant(A.tenantId, shift(d, 1), '00:30');
-        const a = await h.owner.approvalAction.findFirst({
-          where: { requestId: p.approvalRequestId!, action: 'CANCEL' },
-        });
-        expect(a?.actorUserId ?? null).toBeNull();
-      },
-    );
-    it.fails(
-      'L5 a daily plan generated from my approved week is not an "own plan" I can edit on the phone',
-      async () => {
-        const d = day(9, 1);
-        const w = await req('post', '/admin/plans', mgrWeb, {
-          kind: 'WEEK',
-          date: d,
-          ownerUserId: A.managerId,
-          items: [{ customerId: A.customerIds[0], date: d }],
-        }).expect(200);
-        await h.owner.plan.update({
-          where: { id: w.body.data.id },
-          data: { status: 'APPROVED', approvedAt: new Date() },
-        });
-        await req('post', '/admin/planning/daily/generate', mgrWeb, { date: d, ownerUserIds: [A.managerId] }).expect(
-          200,
-        );
-        const mine = (await req('get', `/mobile/plans?date=${d}`, mgrPhone).expect(200)).body.data.day as Plan;
-        const e = await req('post', `/mobile/plans/${mine.id}/edit`, mgrPhone, {
-          version: mine.version,
-          reason: 'x',
-          remove: [mine.items[0]!.id],
-        });
-        expect(e.status).toBe(404);
-      },
-    );
-    it.fails('L6 on the phone I plan only customers that are mine, not a team member’s', async () => {
+    it('L4 the expiry records the system (null) as actor of the cancelled request, not a made-up user id', async () => {
+      const d = day(5, 4);
+      const p = await makeOwn(field, d, A.customerIds[0]!, true);
+      await job().runTenant(A.tenantId, shift(d, 1), '00:30');
+      const a = await h.owner.approvalAction.findFirst({
+        where: { requestId: p.approvalRequestId!, action: 'CANCEL' },
+      });
+      expect(a?.actorUserId ?? null).toBeNull();
+    });
+    it('L5 a daily plan generated from my approved week is not an "own plan" I can edit on the phone', async () => {
+      const d = day(9, 1);
+      const w = await req('post', '/admin/plans', mgrWeb, {
+        kind: 'WEEK',
+        date: d,
+        ownerUserId: A.managerId,
+        items: [{ customerId: A.customerIds[0], date: d }],
+      }).expect(200);
+      await h.owner.plan.update({
+        where: { id: w.body.data.id },
+        data: { status: 'APPROVED', approvedAt: new Date() },
+      });
+      await req('post', '/admin/planning/daily/generate', mgrWeb, { date: d, ownerUserIds: [A.managerId] }).expect(200);
+      const mine = (await req('get', `/mobile/plans?date=${d}`, mgrPhone).expect(200)).body.data.day as Plan;
+      const e = await req('post', `/mobile/plans/${mine.id}/edit`, mgrPhone, {
+        version: mine.version,
+        reason: 'x',
+        remove: [mine.items[0]!.id],
+      });
+      expect(e.status).toBe(404);
+    });
+    it('L6 on the phone I plan only customers that are mine, not a team member’s', async () => {
       const r = await req('post', '/mobile/plans/day', mgrPhone, {
         date: day(5, 2),
         submit: false,
@@ -792,6 +793,264 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       expect(r.status).toBe(400);
     });
   });
+
+  // ───────────── the fixes, beyond the audit's cases (§11.9.7) ─────────────
+
+  /** A weekly plan of the field user approved by the system through the workflow (state listeners run). */
+  const approveWeekBySystem = async (d: string) => {
+    const w = await req('post', '/admin/plans', mgrWeb, {
+      kind: 'WEEK',
+      date: d,
+      ownerUserId: A.userId,
+      items: [{ customerId: A.customerIds[2], date: d }],
+    });
+    expect(w.status, JSON.stringify(w.body)).toBe(200);
+    const id = w.body.data.id as string;
+    await h.owner.plan.update({ where: { id }, data: { status: 'SUBMITTED', submittedAt: new Date() } });
+    const plans = h.app.get(PlansService);
+    await h.app.get(PrismaService).withTenant(A.tenantId, async (tx) => {
+      const c = await plans.systemCtx(tx, A.tenantId, null);
+      const [p] = await plans.withPeriods(tx, [id]);
+      await plans.transitionIn(tx, c, null, p!, 'approve', null);
+    });
+    return id;
+  };
+  const trailHas = async (planId: string, action: string, reason: string) =>
+    (await h.owner.planVersion.findMany({ where: { planId, action } })).some((v) => v.reason === reason);
+  const outboxOf = (aggregateId: string, eventType: string) =>
+    h.owner.outboxEvent.findMany({ where: { aggregateId, eventType } });
+
+  describe('SEC10-2 fixes: an approved week wins, never losing what is in force (H1)', () => {
+    it('week approved → own draft and own waiting plan of its days cancelled (WEEK_PLAN_COVERS); published one kept', async () => {
+      const draft = await makeOwn(field, day(2, 0), A.customerIds[0]!);
+      const waiting = await makeOwn(field, day(2, 1), A.customerIds[0]!, true);
+      const live = await makeOwn(field, day(2, 4), A.customerIds[0]!, true);
+      expect((await decide(mgrPhone, live.approvalRequestId!)).status).toBe(201);
+      expect((await planRow(live.id)).publishedAt).not.toBeNull();
+      expect(await visitsOn(A.userId, day(2, 4))).toBe(1);
+
+      const week = await approveWeekBySystem(day(2, 0));
+
+      for (const p of [draft, waiting]) {
+        const row = await planRow(p.id);
+        expect(row.status).toBe('CANCELLED');
+        expect(row.updatedBy).toBeNull();
+        expect(await trailHas(p.id, 'CANCEL', 'WEEK_PLAN_COVERS')).toBe(true);
+      }
+      // the waiting request: cancelled with the reason (approver's inbox), requester told, audited
+      const rq = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: waiting.approvalRequestId! } });
+      expect(rq.status).toBe('CANCELLED');
+      const act = await h.owner.approvalAction.findFirstOrThrow({ where: { requestId: rq.id, action: 'CANCEL' } });
+      expect(act).toMatchObject({ comment: 'WEEK_PLAN_COVERS', actorUserId: null });
+      expect(await outboxOf(rq.id, 'approval.decided')).toHaveLength(1);
+      expect(
+        await h.owner.auditLog.count({ where: { entityId: rq.id, action: 'approval.cancelled', actorUserId: null } }),
+      ).toBe(1);
+      // the draft had no request: its owner hears plan.cancelled with the reason
+      const n = await outboxOf(draft.id, 'notification.requested');
+      expect(n.map((e) => (e.payload as { templateKey: string }).templateKey)).toContain('plan.cancelled');
+      expect(
+        n.find((e) => (e.payload as { templateKey: string }).templateKey === 'plan.cancelled')!.payload,
+      ).toMatchObject({
+        recipients: [A.userId],
+        data: { planId: draft.id, date: day(2, 0), reason: 'WEEK_PLAN_COVERS' },
+      });
+      // published + visits untouched
+      expect((await planRow(live.id)).status).toBe('IN_PROGRESS');
+      expect(await visitsOn(A.userId, day(2, 4))).toBe(1);
+      // the phone learns why the plans left its pull: tombstone + cancellation (code, day, the covering week)
+      const changes: PullChange[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 30; i++) {
+        const pr = (
+          await h
+            .http()
+            .get(`${api}/mobile/sync/pull`)
+            .query({ dataset: 'plans', ...(cursor ? { cursor } : {}) })
+            .set(field.headers)
+            .expect(200)
+        ).body.data as { changes: PullChange[]; nextCursor: string; hasMore: boolean };
+        changes.push(...pr.changes);
+        cursor = pr.nextCursor;
+        if (!pr.hasMore) break;
+      }
+      for (const c of changes) expect(PullChange.safeParse(c).success).toBe(true);
+      const tomb = changes.filter((c) => c.id === draft.id).at(-1)!;
+      expect(tomb).toMatchObject({
+        deleted: true,
+        cancellation: {
+          status: 'CANCELLED',
+          reason: 'WEEK_PLAN_COVERS',
+          kind: 'DAY',
+          date: day(2, 0),
+          weekPlanId: week,
+        },
+      });
+      expect(tomb.record).toBeUndefined();
+      expect(changes.filter((c) => c.id === waiting.id).at(-1)!.cancellation?.reason).toBe('WEEK_PLAN_COVERS');
+      // a phase-09 phone reads the same answer: the change has exactly its old keys plus one optional extra
+      expect(Object.keys(tomb).sort()).toEqual(['cancellation', 'deleted', 'entity', 'id', 'version']);
+    });
+
+    it('a new own plan for a day of the approved week → 409 WEEK_PLAN_COVERS', async () => {
+      const r = await req('post', '/mobile/plans/day', field, {
+        date: day(2, 0),
+        items: [{ customerId: A.customerIds[0] }],
+      });
+      expect(r.status).toBe(409);
+      expect(r.body.error.details.reason).toBe('WEEK_PLAN_COVERS');
+    });
+  });
+
+  describe('SEC10-2 fixes: rules checked again when the approved plan goes into force (M4)', () => {
+    const lose = (id: string) => h.owner.customer.update({ where: { id }, data: { assignedUserId: mateId } });
+    const back = (id: string) => h.owner.customer.update({ where: { id }, data: { assignedUserId: A.userId } });
+    it('the only customer lost while waiting → approved, then cancelled NO_VALID_ITEMS, no visit', async () => {
+      const cust = A.customerIds[1]!;
+      const p = await makeOwn(field, day(1, 2), cust, true);
+      await lose(cust);
+      try {
+        expect((await decide(mgrPhone, p.approvalRequestId!)).status).toBe(201);
+      } finally {
+        await back(cust);
+      }
+      const row = await planRow(p.id);
+      expect(row.status).toBe('CANCELLED');
+      expect(row.approvedAt).not.toBeNull();
+      expect(await trailHas(p.id, 'CANCEL', 'NO_VALID_ITEMS')).toBe(true);
+      expect(await visitsOn(A.userId, day(1, 2))).toBe(0);
+      const n = await outboxOf(p.id, 'notification.requested');
+      expect(n.some((e) => (e.payload as { templateKey: string }).templateKey === 'plan.cancelled')).toBe(true);
+    });
+    it('one of two customers lost → published without it (item CANCELLED, publish comment ITEMS_LEFT_OUT)', async () => {
+      const [keep, gone] = [A.customerIds[0]!, A.customerIds[1]!];
+      const r = await req('post', '/mobile/plans/day', field, {
+        date: day(1, 3),
+        submit: true,
+        items: [{ customerId: keep }, { customerId: gone }],
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const p = r.body.data as Plan;
+      await lose(gone);
+      try {
+        expect((await decide(mgrPhone, p.approvalRequestId!)).status).toBe(201);
+      } finally {
+        await back(gone);
+      }
+      expect((await planRow(p.id)).status).toBe('IN_PROGRESS');
+      expect(await trailHas(p.id, 'PUBLISH', 'ITEMS_LEFT_OUT')).toBe(true);
+      const items = await h.owner.planItem.findMany({ where: { planId: p.id } });
+      expect(items.find((i) => i.customerId === gone)!.state).toBe('CANCELLED');
+      const v = await h.owner.visit.findMany({
+        where: { userId: A.userId, plannedDate: utc(day(1, 3)), deletedAt: null },
+      });
+      expect(v.map((x) => x.customerId)).toEqual([keep]);
+    });
+  });
+
+  describe('SEC10-2 fixes: approval floor, rule, lock order, index', () => {
+    it('M1: actions of my own unapproved draft never offer publish / start', async () => {
+      const p = await makeOwn(mgrPhone, day(3, 3), await mgrCustomer());
+      const d = (await req('get', `/mobile/plans?date=${day(3, 3)}`, mgrPhone).expect(200)).body.data.day as Plan;
+      expect(d.id).toBe(p.id);
+      expect(d.actions.map((a) => a.action)).not.toContain('publish');
+      expect(d.actions.map((a) => a.action)).not.toContain('start');
+      const w = (await req('get', `/admin/plans/${p.id}`, mgrWeb).expect(200)).body.data as Plan;
+      expect(w.actions.map((a) => a.action)).not.toContain('publish');
+    });
+    it('M3: a new organization gets plan_daily_own at the floor priority (-1000)', async () => {
+      const v = await h.owner.approvalRuleVersion.findFirstOrThrow({
+        where: { tenantId: A.tenantId, ruleKey: 'plan_daily_own' },
+      });
+      expect((v.definition as { priority: number }).priority).toBe(-1000);
+    });
+    it('L7: approve and withdraw of the same plan at once — one wins, no deadlock, no 500', async () => {
+      const p = await makeOwn(field, day(1, 4), A.customerIds[0]!, true);
+      const [a, w] = await Promise.all([decide(mgrPhone, p.approvalRequestId!), step(field, p, 'withdraw')]);
+      expect([a.status, w.status].filter((x) => x >= 500)).toEqual([]);
+      const row = await planRow(p.id);
+      expect(['IN_PROGRESS', 'DRAFT']).toContain(row.status);
+      const rq = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: p.approvalRequestId! } });
+      expect(rq.status).toBe(row.status === 'DRAFT' ? 'CANCELLED' : 'APPROVED');
+    });
+    it('L8: my submissions read by an index on (tenant, submitter, created_at, id)', async () => {
+      const r = await h.owner.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_indexes
+         WHERE indexname = 'form_submissions_tenant_id_submitted_by_created_at_id_idx'`;
+      expect(r[0]!.n).toBe(1);
+    });
+  });
+
+  describe('canDecide on plan rows and details (§11.9.7)', () => {
+    const rowOf = async (s: S, id: string) =>
+      (
+        (await req('get', `/admin/plans?ownerUserId=${A.userId}&kind=DAY&pageSize=100`, s).expect(200)).body
+          .data as (Plan & {
+          canDecide?: boolean;
+        })[]
+      ).find((r) => r.id === id);
+    const detailOf = async (s: S, id: string) =>
+      (await req('get', `/admin/plans/${id}`, s).expect(200)).body.data as Plan & { canDecide?: boolean };
+    it('waiting request: the approver yes; a non-approver admin, the owner no; after delegation the delegate yes', async () => {
+      const p = await makeOwn(field, day(3, 0), A.customerIds[0]!, true);
+      expect((await rowOf(mgrWeb, p.id))?.canDecide).toBe(true);
+      expect((await detailOf(mgrWeb, p.id)).canDecide).toBe(true);
+      expect((await rowOf(admin, p.id))?.canDecide).toBe(false);
+      expect((await detailOf(admin, p.id)).canDecide).toBe(false);
+      const mine = (await req('get', `/mobile/plans?date=${day(3, 0)}`, field).expect(200)).body.data.day as Plan & {
+        canDecide?: boolean;
+      };
+      expect(mine.canDecide).toBe(false);
+      // the flag agrees with the engine: the admin is refused, then the delegate decides
+      expect((await decide(admin, p.approvalRequestId!)).status).toBe(403);
+      const rq = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: p.approvalRequestId! } });
+      const dg = await req('post', `/approvals/requests/${rq.id}/actions`, mgrPhone, {
+        action: 'DELEGATE',
+        operationId: randomUUID(),
+        version: rq.version,
+        delegateToUserId: A.adminId,
+        comment: 'away',
+      });
+      expect(dg.status, JSON.stringify(dg.body)).toBe(201);
+      expect((await rowOf(admin, p.id))?.canDecide).toBe(true);
+      expect((await decide(admin, p.approvalRequestId!)).status).toBe(201);
+      expect((await detailOf(admin, p.id)).canDecide).toBe(false);
+    });
+    it('no request: the approve permission holder in scope yes, the owner / submitter no', async () => {
+      const w = await req('post', '/admin/plans', mgrWeb, {
+        kind: 'DAY',
+        date: day(3, 4),
+        ownerUserId: A.userId,
+        items: [{ customerId: A.customerIds[0], date: day(3, 4) }],
+      });
+      expect(w.status, JSON.stringify(w.body)).toBe(200);
+      const id = w.body.data.id as string;
+      await h.owner.plan.update({
+        where: { id },
+        data: { status: 'SUBMITTED', submittedAt: new Date(), submittedBy: A.userId },
+      });
+      expect((await rowOf(mgrWeb, id))?.canDecide).toBe(true);
+      expect((await detailOf(admin, id)).canDecide).toBe(true);
+      const mine = (await req('get', `/mobile/plans?date=${day(3, 4)}`, field).expect(200)).body.data.day as Plan & {
+        canDecide?: boolean;
+      };
+      expect(mine.canDecide).toBe(false);
+    });
+  });
+
+  /** A customer assigned to the manager (a copy of a seeded one, created once). */
+  let mgrCust = '';
+  async function mgrCustomer(): Promise<string> {
+    if (!mgrCust) {
+      const src = await h.owner.customer.findUniqueOrThrow({ where: { id: A.customerIds[0]! } });
+      const id = randomUUID();
+      await h.owner.customer.create({
+        data: { ...src, id, code: `MGR-${id.slice(0, 6)}`, assignedUserId: A.managerId } as never,
+      });
+      mgrCust = id;
+    }
+    return mgrCust;
+  }
 
   /** A customer assigned to the team mate (created once). */
   let mateCust = '';

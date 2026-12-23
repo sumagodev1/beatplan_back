@@ -199,8 +199,19 @@ export const WorkPlanRow = z
     version: z.number().int(),
     createdAt: z.string(),
     updatedAt: z.string(),
-    /** Phase 10 (PHASE10_CONTRACT §11.9.1): a plan I made for myself (owner = creator = me) */
+    /**
+     * Phase 10 (PHASE10_CONTRACT §11.9.1 / §11.9.7): a plan its owner made through the own-plan route
+     * (`POST /mobile/plans/day`) and I am that owner
+     */
     ownPlan: z.boolean().optional(),
+    /**
+     * Phase 10 (§11.9.7): I may approve / reject this plan NOW. With a waiting approval request: I am a pending approver
+     * of its current step (routed, delegated to me, escalated, fallback), not the requester / owner, and the plan is in
+     * my approval scope — decide through `/approvals/requests/:requestId/actions`. Without a request: the plan's state
+     * has an `approve` transition I hold the permission for (scope included), and it is not my own plan — decide through
+     * the plan transition. Absent where it is not computed (sync pull).
+     */
+    canDecide: z.boolean().optional(),
   })
   .meta({ id: 'WorkPlanRow' });
 export const WorkPlanList = z.array(WorkPlanRow).meta({ id: 'WorkPlanList' });

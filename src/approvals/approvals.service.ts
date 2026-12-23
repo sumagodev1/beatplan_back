@@ -221,6 +221,53 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */
+  /**
+   * Which of these pending requests may `userId` decide NOW (APPROVE / REJECT would not answer NOT_APPROVER /
+   * SELF_APPROVAL_FORBIDDEN): a PENDING approver of the current step (routed, delegated to, escalated to or fallback —
+   * all are approver rows), not the requester / the person the record is about when the rule forbids self-approval,
+   * holding approval.request.act (`canAct`) with the record in that grant's scope. Batch: three statements for any
+   * number of requests (plan rows, §11.9.7).
+   */
+  async decidableRequests(
+    tx: Tx,
+    userId: string,
+    canAct: boolean,
+    requestIds: readonly string[],
+  ): Promise<Set<string>> {
+    const ok = new Set<string>();
+    if (!canAct || !requestIds.length) return ok;
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        requester: string;
+        owner: string | null;
+        node: string | null;
+        tree: string | null;
+        entity: string;
+        self: string | null;
+      }[]
+    >`
+      SELECT DISTINCT r.id::text, r.requester_user_id::text AS requester, r.owner_user_id::text AS owner,
+             r.node_id::text AS node, r.node_tree_key AS tree, r.entity_key AS entity,
+             rv.definition ->> 'selfApproval' AS self
+        FROM approval_requests r
+        JOIN approval_steps s ON s.request_id = r.id AND s.step_index = r.current_step AND s.status = 'PENDING'
+        JOIN approval_step_approvers a ON a.step_id = s.id AND a.user_id = ${userId}::uuid AND a.status = 'PENDING'
+        LEFT JOIN approval_rule_versions rv ON rv.rule_key = r.rule_key AND rv.version = r.rule_version
+       WHERE r.id = ANY(${[...requestIds]}::uuid[]) AND r.status = 'PENDING'`;
+    const mine = rows.filter((r) => {
+      if ((r.self ?? 'FORBIDDEN') !== 'FORBIDDEN') return true;
+      return r.requester !== userId && !(CORE_SELF_KEYS.has(r.entity) && r.owner === userId);
+    });
+    const inScope = await this.routing.decidableTargets(
+      tx,
+      userId,
+      mine.map((r) => ({ ownerUserId: r.owner ?? r.requester, nodeId: r.node, nodeTreeKey: r.tree })),
+    );
+    mine.forEach((r, i) => inScope[i] && ok.add(r.id));
+    return ok;
+  }
+
   async cancelCore(tx: Tx, requestId: string, actorUserId: string | null, comment: string | null): Promise<void> {
     const req = await tx.approvalRequest.findFirst({ where: { id: requestId, status: 'PENDING' } });
     if (!req) return;

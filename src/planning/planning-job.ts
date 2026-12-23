@@ -17,6 +17,11 @@ export type PlanningStep = {
   order: number;
   modules?: string[];
   run: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string) => Promise<Record<string, number>>;
+  /**
+   * Instead of `run`: the step opens its own transactions (one per record, SEC10-2 M5) — its failures stay its own and
+   * it reports them in its counts.
+   */
+  runAlone?: (tenantId: string, day: IsoDay, nowHhMm: string) => Promise<Record<string, number>>;
 };
 
 /** Step order (lower first): the week closure runs before the daily plans so carried work reaches them (H2). */
@@ -107,9 +112,11 @@ export class PlanningMaintenanceJob implements ScheduledJob {
         continue;
       }
       try {
-        const r = await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), {
-          timeoutMs: 600_000,
-        });
+        const r = s.runAlone
+          ? await s.runAlone(tenantId, localDay, now)
+          : await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), {
+              timeoutMs: 600_000,
+            });
         for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
       } catch (err) {
         totals.stepsFailed = (totals.stepsFailed ?? 0) + 1;
