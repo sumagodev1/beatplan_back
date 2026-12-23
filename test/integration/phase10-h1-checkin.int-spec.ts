@@ -178,10 +178,7 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
   it('half-day leave: then breaks, check-out (also from an old base version) and tracking points are accepted', async () => {
     const p = await person();
     const ph = await placeholder(p.id, 'HALF', A.today, 'AFTERNOON');
-    const [ci] = await push(p.s, [checkIn(A.today, ph.id)]);
-    expect(ci!.status).toBe('ACCEPTED');
-    const v = ci!.serverVersion ?? (ci!.serverRecord!.version as number);
-    // tracking: consent, then points after the check-in are stored
+    // tracking: consent; points sent while the day has no check-in are not stored — what the phone is told
     const cfg = (await h.http().get(`${api}/mobile/tracking/config`).set(p.s.headers).expect(200)).body.data;
     await h
       .http()
@@ -189,6 +186,34 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
       .set({ ...p.s.headers, 'Idempotency-Key': randomUUID() })
       .send({ disclosureVersion: cfg.consent.disclosureVersion, policyHash: cfg.consent.policyHash })
       .expect(200);
+    const early = randomUUID();
+    const none = (
+      await h
+        .http()
+        .post(`${api}/mobile/tracking/batches`)
+        .set({ ...p.s.headers, 'Idempotency-Key': early })
+        .send({
+          batchId: early,
+          deviceTime: new Date().toISOString(),
+          samples: [5, 4, 3, 2, 1].map((i) => ({
+            recordedAt: new Date(Date.now() - i * 1000).toISOString(),
+            lat: 19.99,
+            lng: 73.78 + i / 10_000,
+            accuracyM: 10,
+          })),
+        })
+        .expect(200)
+    ).body.data;
+    expect(none).toMatchObject({
+      received: 5,
+      stored: 0,
+      dropped: { outsideWorkWindow: 5, modeDisabled: 0, inaccurate: 0, duplicate: 0, future: 0, tooOld: 0 },
+      active: false,
+      inactiveReason: 'NOT_CHECKED_IN',
+    });
+    const [ci] = await push(p.s, [checkIn(A.today, ph.id)]);
+    expect(ci!.status).toBe('ACCEPTED');
+    const v = ci!.serverVersion ?? (ci!.serverRecord!.version as number);
     const batchId = randomUUID();
     const t0 = Date.parse(ci!.serverRecord!.checkInAt as string);
     // five points taken after the check-in
