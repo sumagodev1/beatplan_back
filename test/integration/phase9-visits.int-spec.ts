@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { addDays } from '../../src/common/dates.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -421,6 +422,75 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     const kinds = (await h.owner.visitEvent.findMany({ where: { visitId: v2 } })).map((e) => e.kind);
     expect(kinds).toEqual(expect.arrayContaining(['JOINED', 'LEFT']));
     expect(mgrId).toBeTruthy();
+  });
+
+  it('Phase 10 §11.8: a joint visit reaches the joiner through sync while joined and leaves it (tombstone) after', async () => {
+    // a peer field user who sees only own visits (FIELD_EMPLOYEE, OWN) but may join any visit of the organization
+    const fieldRole = await h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key: 'FIELD_EMPLOYEE' } });
+    const joiner = await h.owner.role.create({
+      data: {
+        tenantId: A.tenantId,
+        key: `JOINER_${randomUUID().slice(0, 6)}`,
+        name: 'Joiner',
+        permissionKeys: ['mobile.access', 'visit.joint.create'],
+        status: 'ACTIVE',
+        dataScope: 'ORG',
+        calculatedChannel: 'MOBILE',
+        confirmedChannel: 'MOBILE',
+      },
+    });
+    const u = await h.owner.user.create({
+      data: {
+        tenantId: A.tenantId,
+        employeeCode: `PEER-${randomUUID().slice(0, 6)}`,
+        name: 'Peer',
+        mobile: '9876500088',
+        status: 'ACTIVE',
+        locationDisclosureAcceptedAt: new Date(),
+        locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+      },
+    });
+    for (const roleId of [fieldRole.id, joiner.id])
+      await h.owner.userRole.create({ data: { tenantId: A.tenantId, userId: u.id, roleId } });
+    const peer = await login(h, A.code, '9876500088');
+    type Pull = { changes: { id: string; deleted: boolean; record?: Record<string, unknown> }[]; nextCursor: string };
+    const pull = async (cursor?: string) =>
+      (
+        await get(
+          `/mobile/sync/pull?dataset=visits${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+          peer,
+        ).expect(200)
+      ).body.data as Pull;
+    const v2 = A.visitIds[2]!;
+    const first = await pull();
+    expect(first.changes.find((c) => c.id === v2)).toBeUndefined();
+    // accepted join: the push result and the next pull carry the visit with role JOINT
+    const j = await act(v2, 'join', { lat: AT.lat, lng: AT.lng }, peer);
+    expect(j.status, JSON.stringify(j.error)).toBe('ACCEPTED');
+    expect(j.serverRecord).toMatchObject({ id: v2, role: 'JOINT' });
+    const joined = await pull(first.nextCursor);
+    const got = joined.changes.find((c) => c.id === v2);
+    expect(got).toMatchObject({ deleted: false, record: { role: 'JOINT', userId: A.userId } });
+    expect(
+      (got!.record!.participants as { userId: string; role: string }[]).find((p) => p.userId === u.id),
+    ).toMatchObject({ role: 'JOINT' });
+    // a full pull (fresh phone) has it too
+    expect((await pull()).changes.find((c) => c.id === v2)?.record).toMatchObject({ role: 'JOINT' });
+    // leave: the next incremental pull sends a tombstone; a full pull no longer has it
+    expect((await act(v2, 'leave_joint', {}, peer)).status).toBe('ACCEPTED');
+    const after = await pull(joined.nextCursor);
+    expect(after.changes.find((c) => c.id === v2)).toMatchObject({ deleted: true });
+    expect(after.changes.find((c) => c.id === v2)?.record).toBeUndefined();
+    expect((await pull()).changes.find((c) => c.id === v2)).toBeUndefined();
+    // the owner still has it, without the peer among the participants
+    const own = (await get('/mobile/sync/pull?dataset=visits', field).expect(200)).body.data as Pull;
+    const mine = own.changes.find((c) => c.id === v2)!;
+    expect(mine.record).toMatchObject({ role: 'OWNER' });
+    expect((mine.record!.participants as { userId: string }[]).some((p) => p.userId === u.id)).toBe(false);
+    // joining again brings it back
+    expect((await act(v2, 'join', {}, peer)).status).toBe('ACCEPTED');
+    expect((await pull(after.nextCursor)).changes.find((c) => c.id === v2)).toMatchObject({ deleted: false });
+    expect((await act(v2, 'leave_joint', {}, peer)).status).toBe('ACCEPTED');
   });
 
   it('web reads: list, summary, detail (trail, form, evidence, follow-up, access audit), scope, channel, module off', async () => {
