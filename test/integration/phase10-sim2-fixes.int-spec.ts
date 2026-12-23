@@ -209,6 +209,27 @@ describeDb('Phase 10 — simulator run 2 server fixes', () => {
       }
     });
 
+    it('simulator part 2 N2: the list shows the visit form submission to whoever reads it alone, and hides it alike', async () => {
+      const ids = async (s: WebSession) =>
+        ((await get(`/forms/outlet_proof/submissions`, s).expect(200)).body.data as { id: string }[]).map((r) => r.id);
+      // the Org Admin (form.submission.view, organization scope) — empty before the fix while the detail read worked
+      expect(await ids(admin)).toContain(submissionId);
+      await get(`/forms/submissions/${submissionId}`, admin).expect(200);
+      // filtered by the visit: the same row
+      const byRecord = (await get(`/forms/outlet_proof/submissions?recordId=${v0}`, admin).expect(200)).body.data as {
+        id: string;
+      }[];
+      expect(byRecord.map((r) => r.id)).toEqual([submissionId]);
+      // the other way: once the visit is gone, neither the list nor the single read shows it
+      await h.owner.visit.update({ where: { id: v0 }, data: { deletedAt: new Date() } });
+      try {
+        expect(await ids(admin)).not.toContain(submissionId);
+        await get(`/forms/submissions/${submissionId}`, admin).expect(404);
+      } finally {
+        await h.owner.visit.update({ where: { id: v0 }, data: { deletedAt: null } });
+      }
+    });
+
     it('another person, another organization and a wrong visit stay refused; an unknown id gains nothing', async () => {
       const Q = randomUUID();
       const done = await act(A.visitIds[1]!, 'check_in', AT);

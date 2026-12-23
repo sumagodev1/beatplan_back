@@ -485,10 +485,8 @@ export class EntityRecordsService implements OnModuleInit {
     if (target === 'visit') {
       // Simulator run 2 C1: a visit purpose form's submission is readable by whoever sees the visit (visit.record.view
       // + scope on the visit's owner), and by the owner
-      const v = authz.permissions.has(PERM.visitView) ? this.scope.visible(auth, PERM.visitView) : null;
       const rows = await tx.$queryRaw<{ id: string }[]>`
-        SELECT x.id FROM visits x WHERE x.id = ${list} AND x.deleted_at IS NULL
-           AND (x.user_id = ${auth.userId}::uuid OR ${v ? this.scope.sql(v, Prisma.raw('x.user_id')) : Prisma.sql`FALSE`})`;
+        SELECT x.id FROM visits x WHERE x.id = ${list} AND ${this.visitSeenSql(auth, authz, 'x')}`;
       return new Set(rows.map((r) => r.id));
     }
     if (!(await this.can(auth, authz, target, 'view'))) return new Set();
@@ -516,6 +514,9 @@ export class EntityRecordsService implements OnModuleInit {
     key: string,
     column: Prisma.Sql,
   ): Promise<Prisma.Sql | null> {
+    // Simulator part 2 N2: the list of a visit form's submissions follows the same rule as one submission
+    if (key === 'visit')
+      return Prisma.sql`${column} IN (SELECT x.id FROM visits x WHERE ${this.visitSeenSql(auth, authz, 'x')})`;
     if (!(await this.can(auth, authz, key, 'view'))) return null;
     let p: Published;
     try {
@@ -526,6 +527,14 @@ export class EntityRecordsService implements OnModuleInit {
     const v = this.scope.visible(auth, entityPermissionKey(key, 'view'));
     return Prisma.sql`${column} IN (SELECT r.id FROM entity_records r
       WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${this.visibleSql(v, p.def)})`;
+  }
+
+  /** A visit the caller sees: its owner, or visit.record.view in scope of the owner (one rule for list and detail). */
+  private visitSeenSql(auth: AuthContext, authz: Authz, alias: string): Prisma.Sql {
+    const x = Prisma.raw(alias);
+    const v = authz.permissions.has(PERM.visitView) ? this.scope.visible(auth, PERM.visitView) : null;
+    return Prisma.sql`(${x}.deleted_at IS NULL AND (${x}.user_id = ${auth.userId}::uuid
+      OR ${v ? this.scope.sql(v, Prisma.sql`${x}.user_id`) : Prisma.sql`FALSE`}))`;
   }
 
   /** Lookup check of the form runtime bound to the caller. */
