@@ -115,7 +115,19 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     await setPolicy('attendance', { startFieldWorkStep: true });
     await setPolicy('visit', { requireAttendance: true });
     const v0 = A.visitIds[0]!;
-    const blocked = await visitAct(v0, 'check_in', AT);
+    // review H5: the queued operation recorded BEFORE the start is replayed unchanged (same operationId / clientTime)
+    const before = await h.owner.visit.findUniqueOrThrow({ where: { id: v0 } });
+    const queued = syncOp({
+      entity: 'visit',
+      entityId: v0,
+      op: 'ACTION',
+      action: 'check_in',
+      baseVersion: before.version,
+      payload: AT,
+      // recorded now: after the check-in, before the start below
+      clientTime: new Date().toISOString(),
+    });
+    const [blocked] = (await push([queued])) as [Res];
     expect(blocked.status).toBe('BLOCKED_BY_POLICY');
     expect(blocked.error).toMatchObject({ code: 'FORBIDDEN', details: { reason: 'FIELD_WORK_NOT_STARTED' } });
     expect(blocked.error!.details!.permanent).not.toBe(true);
@@ -129,8 +141,10 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     // once per day
     expect((await startFieldWork()).status).toBe('REJECTED');
 
-    const ok = await visitAct(v0, 'check_in', AT);
+    const [ok] = (await push([queued])) as [Res];
     expect(ok.status).toBe('ACCEPTED');
+    // recorded before the start: accepted, flagged for review (never blocked forever)
+    expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v0 } })).flags).toContain('BEFORE_FIELD_WORK');
 
     // day detail (web) shows the event + the day field; the register shows the time
     const d = (await get(`/admin/attendance/days/${dayId}`, mgr).expect(200)).body.data as {

@@ -343,18 +343,17 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         },
         select: { id: true, fieldWorkStartedAt: true },
       });
-      // Phase 10 (§7.4): with the start-field-work step, the day must also have field work started before the visit
-      // (liftable block: the person taps Start field work, the queued visit then goes through)
-      if (
-        covered &&
-        pol.requireAttendance &&
-        pol.startFieldWorkStep &&
-        (!covered.fieldWorkStartedAt || covered.fieldWorkStartedAt > rt.at)
-      )
-        throw blocked('Start field work before starting a visit', {
-          reason: 'FIELD_WORK_NOT_STARTED',
-          dayId: covered.id,
-        });
+      // Phase 10 (§7.4, review H5): with the start-field-work step, the day must have field work started. The block is
+      // liftable: once the person taps Start field work, the SAME queued operation (its recorded time unchanged) goes
+      // through; a visit recorded before the start is accepted and flagged BEFORE_FIELD_WORK for review.
+      if (covered && pol.requireAttendance && pol.startFieldWorkStep) {
+        if (!covered.fieldWorkStartedAt)
+          throw blocked('Start field work before starting a visit', {
+            reason: 'FIELD_WORK_NOT_STARTED',
+            dayId: covered.id,
+          });
+        if (covered.fieldWorkStartedAt > rt.at) flags.add('BEFORE_FIELD_WORK');
+      }
       if (!covered) {
         if (pol.requireAttendance) {
           // simulator re-test: "the day is already closed" is its own reason (the phone says so instead of "check in")
