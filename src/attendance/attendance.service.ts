@@ -33,6 +33,7 @@ import {
   type DayClass,
 } from './attendance-context.js';
 import {
+  correctedDay,
   geofenceCheck,
   isOvernight,
   localInstant,
@@ -62,8 +63,14 @@ export type CheckInListener = (
  * check-out into a conflict. Real conflicts stay: a day closed (checked out, also automatically), corrected or written
  * by someone else (updatedBy), or a base newer than the server's.
  */
+/** Phone events within an open day that a check-out may not precede (security audit 3 A2). */
+const DAY_PHONE_EVENTS = ['BREAK_START', 'BREAK_END', 'FIELD_WORK_STARTED'] as const;
+
 export function ownStaleBaseOk(
-  row: Pick<AttendanceDay, 'version' | 'checkOutAt' | 'autoCheckedOut' | 'updatedBy' | 'source' | 'checkInAt'>,
+  row: Pick<
+    AttendanceDay,
+    'version' | 'checkOutAt' | 'autoCheckedOut' | 'updatedBy' | 'source' | 'checkInAt' | 'flags'
+  >,
   baseVersion: number | null | undefined,
   actorId: string,
 ): boolean {
@@ -74,7 +81,8 @@ export function ownStaleBaseOk(
     !!row.checkInAt &&
     !row.checkOutAt &&
     !row.autoCheckedOut &&
-    row.source !== 'CORRECTION' &&
+    // security audit 3 A1: a day a manager corrected stays a conflict for an older base, even after own actions since
+    !correctedDay(row) &&
     (row.updatedBy === null || row.updatedBy === actorId)
   );
 }
@@ -449,6 +457,23 @@ export class AttendanceService implements OnModuleInit {
       previous: row.onBreakSince ?? row.checkInAt,
     });
     flags.push(...t.flags);
+    // security audit 3 A2: a check-out never ends the day before an event the server already recorded for it (a break,
+    // field work) — refused with the time of that event, so the phone can show it; the day stays open
+    const last = await tx.attendanceEvent.findFirst({
+      where: { dayId: row.id, kind: { in: [...DAY_PHONE_EVENTS] } },
+      orderBy: { at: 'desc' },
+      select: { at: true, kind: true },
+    });
+    if (last && t.at < last.at)
+      throw reject('VALIDATION_FAILED', 'The check-out is earlier than an event already recorded for the day', {
+        issues: [
+          {
+            path: 'clientTime',
+            code: 'BEFORE_LAST_EVENT',
+            params: { lastEventAt: last.at.toISOString(), lastEventKind: last.kind, checkOutAt: t.at.toISOString() },
+          },
+        ],
+      });
     const day = dateToDay(row.date);
     const cls = (await this.ctx.classify(tx, day, [actor.userId])).get(actor.userId);
     const lat = p.checkOutLat ?? null;
