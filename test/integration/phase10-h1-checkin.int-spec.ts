@@ -165,13 +165,18 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
       expect(rows.map((x) => x.id)).toEqual([r!.serverRecord!.id]);
       expect(rows[0]!.leaveTypeCode).toBe(kind === 'HALF' || kind === 'FULL' ? 'CASUAL' : null);
       expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: ph.id } })).deletedAt).not.toBeNull();
-      // the removed placeholder's id is refused like any existing id
+      // the removed placeholder's id (review H1 #4: an own removed placeholder could take a check-in again): the day has
+      // its check-in now → the date answer, with the live row
       const [dup] = await push(p.s, [checkIn(A.today, ph.id)]);
       expect(dup!).toMatchObject({
         status: 'REJECTED',
-        error: { code: 'DUPLICATE', message: 'Record already exists' },
+        error: {
+          code: 'DUPLICATE',
+          message: 'Attendance already marked for this date',
+          details: { reason: 'ALREADY_CHECKED_IN', date: A.today, dayId: r!.serverRecord!.id },
+        },
       });
-      expect(dup!.error!.details ?? null).toBeNull();
+      expect(await live(p.id, A.today)).toHaveLength(1);
     });
   });
 
@@ -297,13 +302,29 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
         flags: ['CORRECTED'],
       },
     });
-    const [s1] = await push(p.s, [checkIn(A.today, corr.id)]);
-    expect(s1!).toMatchObject({ status: 'REJECTED', error: { code: 'DUPLICATE', message: 'Record already exists' } });
-    const [s2] = await push(p.s, [checkIn(A.today)]);
-    expect(s2!).toMatchObject({
-      status: 'REJECTED',
-      error: { code: 'DUPLICATE', details: { reason: 'ALREADY_CHECKED_IN', date: A.today, dayId: corr.id } },
-    });
+    // review H1 #5: marked present by a correction without times → its own reason, with its own id or a new one
+    for (const id of [corr.id, randomUUID()]) {
+      const [s1] = await push(p.s, [checkIn(A.today, id)]);
+      expect(s1!).toMatchObject({
+        status: 'REJECTED',
+        error: {
+          code: 'DUPLICATE',
+          message: 'Attendance for this date was marked by a correction. Request a correction with your times instead.',
+          details: { reason: 'MARKED_BY_CORRECTION', date: A.today, dayId: corr.id },
+        },
+      });
+    }
+    // a correction WITH a check-in time stays ALREADY_CHECKED_IN
+    const corrIn = new Date(Date.now() - 3_600_000);
+    await h.owner.attendanceDay.update({ where: { id: corr.id }, data: { checkInAt: corrIn } });
+    for (const id of [corr.id, randomUUID()]) {
+      const [s2] = await push(p.s, [checkIn(A.today, id)]);
+      expect(s2!).toMatchObject({
+        status: 'REJECTED',
+        error: { code: 'DUPLICATE', details: { reason: 'ALREADY_CHECKED_IN', date: A.today, dayId: corr.id } },
+      });
+    }
+    expect(await h.owner.attendanceEvent.count({ where: { dayId: corr.id, kind: 'CHECK_IN' } })).toBe(0);
     // a past day closed ABSENT: an offline check-in of that day, with its id or a new one → DAY_CLOSED
     const day = addDays(A.today, -2);
     const closed = await placeholder(p.id, 'ABSENT', day);
@@ -316,7 +337,7 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
       });
     }
     expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: closed.id } })).checkInAt).toBeNull();
-    expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: corr.id } })).checkInAt).toBeNull();
+    expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: corr.id } })).checkInAt).toEqual(corrIn);
   });
 
   it('a check-in over a real check-in names the day (ALREADY_CHECKED_IN)', async () => {

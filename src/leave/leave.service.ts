@@ -15,7 +15,7 @@ import {
   type LeaveRequestRow,
 } from '../contracts/leave.js';
 import { FilesService } from '../files/files.service.js';
-import type { LeaveRequest } from '../generated/prisma/client.js';
+import type { AttendanceDay, LeaveRequest } from '../generated/prisma/client.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PolicyService } from '../policy/policy.service.js';
@@ -642,7 +642,12 @@ export class LeaveService implements OnModuleInit {
     return tx.leaveRequest.findUniqueOrThrow({ where: { id: row.id } });
   }
 
-  /** Attendance rows LEAVE (source LEAVE) for the leave days without a check-in (a worked day keeps its record). */
+  /**
+   * Attendance of the leave days after an approval: a day without a check-in gets a LEAVE row (source LEAVE; a
+   * placeholder of the day close is replaced); a day already worked keeps its record and is recomputed with the
+   * leave (review H1 #3: status, late / early, leaveTypeCode — the same as when the leave came first), audited, version
+   * bumped so the phone pulls it. A day marked by a correction without times keeps its status.
+   */
   private async markDays(tx: Tx, row: LeaveRequest, actor: string | null) {
     const tz = await this.att.tz(tx, row.tenantId);
     const policy = await this.att.policyOf(tx, row.tenantId, row.userId);
@@ -650,15 +655,17 @@ export class LeaveService implements OnModuleInit {
     const leaveCode = masters.codeOfKind.get('LEAVE') ?? 'LEAVE';
     const now = new Date();
     for (const d of this.dayList(row.dayList)) {
+      // review H1 #4: serialized with a check-in of the same day; the reads below see its committed row
+      await this.att.lockDay(tx, row.userId, d.date);
       const existing = await tx.attendanceDay.findFirst({
         where: { userId: row.userId, date: dayToDate(d.date), deletedAt: null },
       });
-      if (existing?.checkInAt || existing?.source === 'CORRECTION') continue;
-      if (existing)
-        await tx.attendanceDay.update({
-          where: { id: existing.id },
-          data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
-        });
+      if (existing?.checkInAt) {
+        await this.recomputeWorked(tx, row, existing, d.date, actor, now, 'LEAVE_APPLIED');
+        continue;
+      }
+      if (existing?.source === 'CORRECTION') continue;
+      if (existing) await this.guardedRemove(tx, existing, actor, now);
       const day = await tx.attendanceDay.create({
         data: {
           id: randomUUID(),
@@ -690,13 +697,26 @@ export class LeaveService implements OnModuleInit {
     }
   }
 
+  /**
+   * After an approved leave is cancelled: its LEAVE rows without a check-in are removed (tombstone for the phone; the
+   * day close fills a past day again), worked days are recomputed without it (review H1 #3).
+   */
   private async unmarkDays(tx: Tx, row: LeaveRequest, actor: string | null) {
     const now = new Date();
     for (const d of this.dayList(row.dayList)) {
+      await this.att.lockDay(tx, row.userId, d.date);
       const day = await tx.attendanceDay.findFirst({
-        where: { userId: row.userId, date: dayToDate(d.date), source: 'LEAVE', checkInAt: null },
+        where: { userId: row.userId, date: dayToDate(d.date), deletedAt: null },
       });
       if (!day) continue;
+      if (day.checkInAt) {
+        await this.recomputeWorked(tx, row, day, d.date, actor, now, 'LEAVE_REMOVED');
+        continue;
+      }
+      if (day.source !== 'LEAVE') continue;
+      // another approved request still covers the day (two halves): its LEAVE row stays
+      const still = (await this.att.leaveParts(tx, [row.userId], d.date, d.date)).get(`${row.userId}|${d.date}`);
+      if (still) continue;
       await this.att.event(tx, {
         tenantId: row.tenantId,
         day,
@@ -706,12 +726,73 @@ export class LeaveService implements OnModuleInit {
         actorUserId: actor,
         data: { leaveRequestId: row.id },
       });
-      // soft delete: the phone's attendance pull gets a tombstone; the day close fills the day again if it passed
-      await tx.attendanceDay.update({
-        where: { id: day.id },
-        data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
-      });
+      await this.guardedRemove(tx, day, actor, now);
     }
+  }
+
+  /** Soft delete of a row without a check-in, only as it was read (review H1 #4; under the day lock it always is). */
+  private async guardedRemove(tx: Tx, day: AttendanceDay, actor: string | null, now: Date) {
+    const n = await tx.attendanceDay.updateMany({
+      where: { id: day.id, version: day.version, checkInAt: null, deletedAt: null },
+      data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
+    });
+    if (n.count !== 1) throw stale(day.version);
+  }
+
+  /** A worked day of a leave decided now: status with the leave as it stands, leaveTypeCode, event, audit, version. */
+  private async recomputeWorked(
+    tx: Tx,
+    row: LeaveRequest,
+    day: AttendanceDay,
+    date: IsoDay,
+    actor: string | null,
+    now: Date,
+    kind: 'LEAVE_APPLIED' | 'LEAVE_REMOVED',
+  ) {
+    const tz = await this.att.tz(tx, row.tenantId);
+    const policy = await this.att.policyOf(tx, row.tenantId, row.userId);
+    const masters = await this.att.masters(tx);
+    const cls = (await this.att.classify(tx, date, [row.userId])).get(row.userId);
+    const leaveTypeCode = cls?.leave?.typeCode ?? null;
+    const n = await tx.attendanceDay.updateMany({
+      where: { id: day.id, version: day.version, deletedAt: null },
+      data: { leaveTypeCode, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
+    });
+    if (n.count !== 1) throw stale(day.version);
+    const fresh = await tx.attendanceDay.findUniqueOrThrow({ where: { id: day.id } });
+    const closed = fresh.checkOutAt !== null || date < todayIn(tz, now);
+    const done = await this.att.recompute(tx, fresh, { tz, policy, masters, cls, closed, now });
+    await this.att.event(tx, {
+      tenantId: row.tenantId,
+      day: done,
+      kind,
+      at: now,
+      source: 'LEAVE',
+      actorUserId: actor,
+      data: { leaveRequestId: row.id, typeCode: row.typeCode, worked: true },
+    });
+    await this.audit.record(tx, {
+      tenantId: row.tenantId,
+      actorUserId: actor,
+      action: 'attendance.leave_recomputed',
+      entity: 'attendance',
+      entityId: day.id,
+      before: {
+        statusCode: day.statusCode,
+        statusCodes: day.statusCodes,
+        lateMinutes: day.lateMinutes,
+        earlyExitMinutes: day.earlyExitMinutes,
+        leaveTypeCode: day.leaveTypeCode,
+      },
+      after: {
+        statusCode: done.statusCode,
+        statusCodes: done.statusCodes,
+        lateMinutes: done.lateMinutes,
+        earlyExitMinutes: done.earlyExitMinutes,
+        leaveTypeCode: done.leaveTypeCode,
+        leaveRequestId: row.id,
+      },
+    });
   }
 
   private async notify(

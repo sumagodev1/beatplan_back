@@ -192,36 +192,7 @@ export class AttendanceContext {
                LIMIT 1) AS node_id
         FROM users u WHERE u.id = ANY(${[...userIds]}::uuid[])`;
     const calIds = [...new Set([fallback, ...people.map((p) => p.calendar_id)].filter((x): x is string => !!x))];
-    const leaves = await tx.$queryRaw<
-      {
-        user_id: string;
-        from_date: Date;
-        to_date: Date;
-        from_half: string | null;
-        to_half: string | null;
-        type_code: string;
-      }[]
-    >`
-      SELECT r.user_id::text, r.from_date, r.to_date, r.from_half, r.to_half, r.type_code FROM leave_requests r
-       WHERE r.user_id = ANY(${[...userIds]}::uuid[]) AND r.status = 'APPROVED'
-         AND r.from_date <= ${d}::date AND r.to_date >= ${d}::date
-       ORDER BY r.created_at, r.id`;
-    // every approved request of the day counts (two half days of the same date — morning and afternoon, possibly of
-    // different types — make a FULL day); typeCode = the earliest request's (created_at, id): stable
-    const leaveOf = (userId: string): DayClass['leave'] => {
-      const mine = leaves.filter((x) => x.user_id === userId);
-      if (!mine.length) return null;
-      let morningOff = false;
-      let afternoonOff = false;
-      for (const r of mine) {
-        morningOff ||= !(dateToDay(r.from_date) === day && r.from_half === 'SECOND');
-        afternoonOff ||= !(dateToDay(r.to_date) === day && r.to_half === 'FIRST');
-      }
-      return {
-        part: morningOff && afternoonOff ? 'FULL' : morningOff ? 'MORNING' : 'AFTERNOON',
-        typeCode: mine[0]!.type_code,
-      };
-    };
+    const leaveParts = await this.leaveParts(tx, userIds, day, day);
     const [offs, shifts, hols] = await Promise.all([
       tx.weeklyOff.findMany({ where: { calendarId: { in: calIds } } }),
       tx.shift.findMany({
@@ -264,10 +235,91 @@ export class AttendanceContext {
         shift: sh
           ? { id: sh.id, code: sh.code, start: sh.startTime, end: sh.endTime, graceMinutes: sh.graceMinutes }
           : null,
-        leave: leaveOf(p.user_id),
+        leave: leaveParts.get(`${p.user_id}|${day}`) ?? null,
       });
     }
     return out;
+  }
+
+  /**
+   * Approved leave per (user, day) in [from, to], key `${userId}|${day}`. Only the days a request CHARGES count (its
+   * day list: a weekly off or holiday inside the period that the request does not charge is not leave — review H1
+   * #8). Every approved request of a day counts: the morning off and the afternoon off are OR'd across requests (a
+   * FIRST-half and a SECOND-half request make a FULL day); typeCode = the earliest request's (created_at, id).
+   * A half day (amount < 1) is the morning (toHalf FIRST on its last day) or the afternoon (fromHalf SECOND on its
+   * first day). A request without a day list (an empty one: rows written without it) counts every day of its range.
+   */
+  async leaveParts(
+    tx: Tx,
+    userIds: readonly string[],
+    from: IsoDay,
+    to: IsoDay,
+  ): Promise<Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string }>> {
+    const out = new Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string }>();
+    if (!userIds.length) return out;
+    const rows = await tx.$queryRaw<
+      {
+        user_id: string;
+        from_date: Date;
+        to_date: Date;
+        from_half: string | null;
+        to_half: string | null;
+        type_code: string;
+        day_list: unknown;
+      }[]
+    >`
+      SELECT r.user_id::text, r.from_date, r.to_date, r.from_half, r.to_half, r.type_code, r.day_list
+        FROM leave_requests r
+       WHERE r.user_id = ANY(${[...userIds]}::uuid[]) AND r.status = 'APPROVED'
+         AND r.from_date <= ${to}::date AND r.to_date >= ${from}::date
+       ORDER BY r.created_at, r.id`;
+    const acc = new Map<string, { morning: boolean; afternoon: boolean; typeCode: string }>();
+    for (const r of rows) {
+      const first = dateToDay(r.from_date);
+      const last = dateToDay(r.to_date);
+      const charged = Array.isArray(r.day_list)
+        ? (r.day_list as unknown[])
+            .map((x) => (x && typeof x === 'object' ? (x as { date?: unknown; amount?: unknown }) : {}))
+            .filter(
+              (x): x is { date: IsoDay; amount: number } => typeof x.date === 'string' && typeof x.amount === 'number',
+            )
+            .filter((x) => x.amount > 0)
+        : null;
+      const days: { date: IsoDay; amount: number }[] = charged ?? [];
+      // no day list (rows written without one): every day of the range
+      if (!charged?.length)
+        for (let d = first; d <= last; d = addDays(d, 1))
+          days.push({
+            date: d,
+            amount: (d === first && r.from_half === 'SECOND') || (d === last && r.to_half === 'FIRST') ? 0.5 : 1,
+          });
+      for (const { date, amount } of days) {
+        if (date < from || date > to) continue;
+        const afternoonOnly = date === first && r.from_half === 'SECOND';
+        const morningOnly = date === last && r.to_half === 'FIRST';
+        const morning = amount >= 1 || !afternoonOnly || morningOnly;
+        const afternoon = amount >= 1 || !morningOnly || afternoonOnly;
+        const k = `${r.user_id}|${date}`;
+        const a = acc.get(k) ?? { morning: false, afternoon: false, typeCode: r.type_code };
+        a.morning ||= morning;
+        a.afternoon ||= afternoon;
+        acc.set(k, a);
+      }
+    }
+    for (const [k, a] of acc)
+      out.set(k, {
+        part: a.morning && a.afternoon ? 'FULL' : a.morning ? 'MORNING' : 'AFTERNOON',
+        typeCode: a.typeCode,
+      });
+    return out;
+  }
+
+  /**
+   * Serializes every write of one person's attendance day (check-in, leave approve / cancel) — review H1 #4. A
+   * transaction lock: the second writer waits, then reads the committed row and decides again.
+   */
+  async lockDay(tx: Tx, userId: string, day: IsoDay): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`attendance-day:${userId}:${day}`}, 0))`;
   }
 
   /** Expected work window: the shift, else the policy tracking hours (organization working hours). */
