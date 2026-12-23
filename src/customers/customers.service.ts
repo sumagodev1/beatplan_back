@@ -4,7 +4,7 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import type { IsoDay } from '../common/dates.js';
+import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type {
   CustomerCreateRequest,
@@ -656,7 +656,9 @@ export class CustomersService implements OnModuleInit {
         })),
         ...[...recent, ...upcoming].map((v) => ({
           id: `v:${v.id}`,
-          at: (v.completedAt ?? v.checkInAt ?? v.plannedDate).toISOString(),
+          // a visit not started yet: the start of its day in the organization's timezone (the date as UTC midnight put
+          // today's plan above what just happened between 00:00 and 05:30 IST)
+          at: (v.completedAt ?? v.checkInAt ?? startOfDayIn(dateToDay(v.plannedDate), ctx.timezone)).toISOString(),
           kind: 'VISIT' as const,
           title: v.status,
           actorName: uname.get(v.userId) ?? null,
@@ -713,6 +715,10 @@ export class CustomersService implements OnModuleInit {
     const after = q.cursor ? decodeTimelineCursor(q.cursor) : null;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await this.load(tx, auth, id, PERM.customerView);
+      const { timezone: tz } = await tx.tenant.findUniqueOrThrow({
+        where: { id: auth.tenantId },
+        select: { timezone: true },
+      });
       const held = (keys: string[]) => keys.some((k) => authz.permissions.has(k));
       // security audit L7: visits like tasks / issues — the caller's own visits, plus (with visit.record.view, which
       // implies the visits module) the visits of people in that permission's data scope
@@ -720,7 +726,9 @@ export class CustomersService implements OnModuleInit {
         ? Prisma.sql`OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)}`
         : Prisma.empty;
       const parts: Prisma.Sql[] = [
-        Prisma.sql`SELECT 'VISIT' AS kind, COALESCE(v.completed_at, v.check_in_at, v.planned_date::timestamptz) AS at,
+        // a visit not started yet sorts at the start of its day in the organization's timezone (date::timestamptz
+        // took the session's timezone)
+        Prisma.sql`SELECT 'VISIT' AS kind, COALESCE(v.completed_at, v.check_in_at, v.planned_date::timestamp AT TIME ZONE ${tz}) AS at,
                 COALESCE(v.purpose_code, v.status) AS title, v.status AS status_code, v.user_id AS actor_id, v.id AS ref_id,
                 (v.completed_at IS NULL AND v.check_in_at IS NULL) AS date_only, v.planned_date AS day
            FROM visits v WHERE v.customer_id = ${id}::uuid AND v.deleted_at IS NULL
