@@ -146,7 +146,7 @@ export class RecordsSyncService implements OnModuleInit {
         pub,
         this.scope.visible(auth, perm),
         { data: p.data, nodeId: p.nodeId ?? null, ownerUserId: p.ownerUserId ?? null },
-        { id: op.entityId },
+        { id: op.entityId, offline: true },
       );
       return this.row(r);
     }
@@ -159,12 +159,21 @@ export class RecordsSyncService implements OnModuleInit {
       const perm = await this.need(auth, authz, cur.entityKey, 'update');
       const pub = await this.records.published(tx, cur.entityKey);
       try {
-        const r = await this.records.updateIn(tx, auth, authz, pub, this.scope.visible(auth, perm), op.entityId, {
-          data: p.data,
-          ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
-          ...(p.ownerUserId !== undefined ? { ownerUserId: p.ownerUserId } : {}),
-          version: op.baseVersion,
-        });
+        const r = await this.records.updateIn(
+          tx,
+          auth,
+          authz,
+          pub,
+          this.scope.visible(auth, perm),
+          op.entityId,
+          {
+            data: p.data,
+            ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+            ...(p.ownerUserId !== undefined ? { ownerUserId: p.ownerUserId } : {}),
+            version: op.baseVersion,
+          },
+          { offline: true },
+        );
         return this.row(r);
       } catch (e) {
         // stale copy or a record waiting for an approval: the server copy wins, visibly (Conflict Manager)

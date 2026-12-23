@@ -98,16 +98,7 @@ export class FilesModule implements OnModuleInit {
                  OR ${this.scope.sql(this.scope.visible(auth, PERM.formSubmissionView), Prisma.sql`s.submitted_by`)})`,
         ),
     });
-    // Dynamic entity records: owner / creator (other readers go through the record's own screens).
-    this.parents.register({
-      type: 'entity_record',
-      visible: async (tx, auth, list) =>
-        ids(
-          await tx.$queryRaw<{ id: string }[]>`
-            SELECT r.id::text FROM entity_records r WHERE r.id = ANY(${list}::uuid[]) AND r.deleted_at IS NULL
-               AND (r.owner_user_id = ${auth.userId}::uuid OR r.created_by = ${auth.userId}::uuid)`,
-        ),
-    });
+    // Dynamic entity records: registered by EntityRecordsService (record view permission + scope, Phase 10).
     // Exports: the person who asked for them.
     this.parents.register({
       type: 'export_job',

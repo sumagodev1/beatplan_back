@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -25,6 +26,8 @@ import {
   tenantToday,
 } from '../forms-runtime/form-runtime.service.js';
 import { type EntityRecord, Prisma } from '../generated/prisma/client.js';
+import { fileIdsInValues } from '../files/content.js';
+import { FilesService } from '../files/files.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
@@ -168,7 +171,7 @@ export function sortAfter(s: SortSpec, c: SortCursor): Prisma.Sql {
  * then AJV; unique fields are enforced by entity_record_unique_keys (DB). Audit + outbox on every write.
  */
 @Injectable()
-export class EntityRecordsService {
+export class EntityRecordsService implements OnModuleInit {
   private workflow: RecordWorkflowHook | null = null;
 
   constructor(
@@ -180,7 +183,97 @@ export class EntityRecordsService {
     private readonly catalogue: PermissionCatalogueService,
     private readonly gates: GatesService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Optional() private readonly files?: FilesService,
   ) {}
+
+  /**
+   * Phase 10: files of a record (photo / file / signature values, workflow evidence) follow the record — the owner /
+   * creator, or entity.<key>.view (attach: entity.<key>.update) with its login channel and data scope.
+   */
+  onModuleInit(): void {
+    this.files?.parents.register({
+      type: 'entity_record',
+      visible: (tx, auth, list) => this.recordsFor(tx, auth, list, 'view'),
+      canAttach: async (tx, auth, id) => (await this.recordsFor(tx, auth, [id], 'update')).has(id),
+    });
+  }
+
+  /** Records among `list` the caller reaches for `action` (file access). Outside a request: owner / creator only. */
+  private async recordsFor(tx: Tx, auth: AuthContext, list: string[], action: EntityAction): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!list.length) return out;
+    const rows = await tx.entityRecord.findMany({
+      where: { id: { in: list }, deletedAt: null },
+      select: { id: true, entityKey: true, ownerUserId: true, createdBy: true },
+    });
+    const rest = new Map<string, string[]>();
+    for (const r of rows) {
+      if (r.ownerUserId === auth.userId || r.createdBy === auth.userId) out.add(r.id);
+      else rest.set(r.entityKey, [...(rest.get(r.entityKey) ?? []), r.id]);
+    }
+    const scopes = RequestContext.get()?.scopes;
+    if (!scopes || !rest.size) return out;
+    // the request's permissions = the keys of its per-permission scopes (TenantGuard, from the database)
+    const authz: Authz = { permissions: new Set(scopes.keys()) };
+    for (const [key, ids] of rest) {
+      if (!(await this.can(auth, authz, key, action))) continue;
+      let p: Published;
+      try {
+        p = await this.published(tx, key);
+      } catch {
+        continue;
+      }
+      const v = this.scope.visible(auth, entityPermissionKey(key, action));
+      const seen = await tx.$queryRaw<{ id: string }[]>`
+        SELECT r.id::text FROM entity_records r
+         WHERE r.id = ANY(${ids}::uuid[]) AND r.entity_key = ${key} AND r.deleted_at IS NULL
+           AND ${this.visibleSql(v, p.def)}`;
+      for (const r of seen) out.add(r.id);
+    }
+    return out;
+  }
+
+  /**
+   * Phase 10: file ids in the record's photo / file / signature values are linked to the record (access then follows
+   * the record). Each newly named file must be of this organization, owned by the writer (or already on this record),
+   * of a purpose that may belong to a record, and — online — finished (READY); offline (phone sync) an id not uploaded
+   * yet becomes a PENDING_UPLOAD reference of the writer, as for form submissions.
+   */
+  private async linkFiles(tx: Tx, auth: AuthContext, recordId: string, ids: string[], offline: boolean) {
+    if (!this.files || !ids.length) return;
+    const rows = await tx.fileMetadata.findMany({ where: { id: { in: ids } } });
+    const by = new Map(rows.map((f) => [f.id, f]));
+    for (const id of ids) {
+      const f = by.get(id);
+      if (!f) {
+        // unknown here (or another organization's, invisible under RLS): online it was never uploaded
+        if (!offline)
+          throw new AppError('FORBIDDEN', 'This file belongs to someone else', {
+            reason: 'FILE_NOT_OWNED',
+            fileId: id,
+          });
+        continue;
+      }
+      if (f.parentType === 'entity_record' && f.parentId === recordId) continue;
+      if (f.ownerUserId !== auth.userId)
+        throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED', fileId: id });
+      const purpose = await this.files.purpose(f.purpose);
+      if (!purpose?.parentTypes.includes('entity_record'))
+        throw invalid('This file cannot be attached here', [
+          { path: 'data', code: 'NOT_ALLOWED', params: { fileId: id, purpose: f.purpose } },
+        ]);
+      if (!offline && (f.status !== 'READY' || f.deletedAt))
+        throw new AppError('CONFLICT', 'This file cannot be used', {
+          reason: 'FILE_NOT_USABLE',
+          fileId: id,
+          status: f.status,
+        });
+    }
+    await this.files.reference(tx, auth.tenantId, auth.userId, ids, 'FORM_FILE', {
+      type: 'entity_record',
+      id: recordId,
+    });
+  }
 
   /** Workflow engine registers itself (avoids a module cycle). */
   setWorkflowHook(hook: RecordWorkflowHook): void {
@@ -640,7 +733,7 @@ export class EntityRecordsService {
     p: Published,
     v: Visible,
     input: In<typeof RecordCreateRequest>,
-    opts: { audit?: boolean; prepared?: Record<string, unknown>; id?: string } = {},
+    opts: { audit?: boolean; prepared?: Record<string, unknown>; id?: string; offline?: boolean } = {},
   ) {
     await this.checkNode(tx, p, v, input.nodeId);
     await this.checkOwner(tx, p, v, auth, input.ownerUserId);
@@ -660,7 +753,7 @@ export class EntityRecordsService {
     const r = await tx.entityRecord.create({
       data: {
         // Phase 10: the phone names its record (sync entity_record CREATE: entityId)
-        ...(opts.id ? { id: opts.id } : {}),
+        id: opts.id ?? randomUUID(),
         tenantId: auth.tenantId,
         entityKey: p.key,
         entityVersion: p.version,
@@ -678,6 +771,7 @@ export class EntityRecordsService {
     });
     await this.writeUnique(tx, auth.tenantId, p, r.id, data);
     await this.index(tx, p, r.id, title, data);
+    await this.linkFiles(tx, auth, r.id, fileIdsInValues(p.def.schema.fields, data), !!opts.offline);
     if (opts.audit !== false) {
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -726,6 +820,7 @@ export class EntityRecordsService {
     v: Visible,
     id: string,
     input: In<typeof RecordUpdateRequest>,
+    opts: { offline?: boolean } = {},
   ): Promise<EntityRecord> {
     const key = p.key;
     {
@@ -780,6 +875,23 @@ export class EntityRecordsService {
       });
       await this.writeUnique(tx, auth.tenantId, p, id, data);
       await this.index(tx, p, id, title, data);
+      // files: newly named ones are linked; ones no longer in the values are detached (as expense receipts) — the
+      // audit keeps the old values, the orphan clean-up removes the file after files.orphanDays
+      const was = new Set(fileIdsInValues(p.def.schema.fields, before));
+      const now = fileIdsInValues(p.def.schema.fields, data);
+      const gone = [...was].filter((f) => !now.includes(f));
+      if (gone.length)
+        await tx.fileMetadata.updateMany({
+          where: { id: { in: gone }, parentType: 'entity_record', parentId: id },
+          data: { parentType: null, parentId: null },
+        });
+      await this.linkFiles(
+        tx,
+        auth,
+        id,
+        now.filter((f) => !was.has(f)),
+        !!opts.offline,
+      );
       const changedKeys = [...new Set([...Object.keys(before), ...Object.keys(data)])].filter(
         (k) => JSON.stringify(before[k]) !== JSON.stringify(data[k]),
       );
