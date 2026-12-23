@@ -93,6 +93,9 @@ export class FileBlobController {
     const f = await this.files.blobGet(token);
     res.setHeader('Content-Type', f.mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Phase 10: the admin web shows images with <img src=signed link> from its own origin; access here is the signed
+    // token, so this route alone allows cross-origin reads (helmet keeps same-origin on every other response)
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (f.fileName)
       res.setHeader('Content-Disposition', `attachment; filename="${f.fileName.replace(/["\\\r\n]/g, '_')}"`);
     res.status(200).send(f.body);

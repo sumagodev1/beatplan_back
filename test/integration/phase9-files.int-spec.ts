@@ -108,6 +108,12 @@ describeDb('Phase 9 module 1 — files service (§1 / §11.1)', () => {
         res.on('end', () => cb(null, Buffer.concat(c)));
       });
     expect(bytes.status).toBe(200);
+    // Phase 10: the signed link is read cross-origin by <img> on the admin web (access = the signed token)
+    expect(bytes.headers['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(bytes.headers['x-content-type-options']).toBe('nosniff');
+    // every other route keeps helmet's same-origin
+    const plain = await h.http().get(`${api}/files/${meta.id}`).set(field.headers).expect(200);
+    expect(plain.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(Buffer.compare(bytes.body as Buffer, body)).toBe(0);
     // complete again (same hash) is idempotent
     await complete(field, meta.id, sha256(body)).expect(200);
