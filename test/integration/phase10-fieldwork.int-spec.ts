@@ -471,6 +471,16 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
       const row = await h.owner.visit.findUniqueOrThrow({ where: { id: v2 } });
       expect(row.flags).toContain('NO_LOCATION');
       expect(row.radiusResult).toBe('NO_FIX');
+      // completed without a location: the check-out time is still recorded (manager day showed "Out —")
+      await setPolicy('visit', {
+        photoRequired: false,
+        evidenceMissingAction: 'FLAG',
+        shortDurationAction: 'FLAG',
+        minDurationMin: 0,
+      });
+      const done = await visitAct(v2, 'complete', { outcome: null });
+      expect(done, JSON.stringify(done.error)).toMatchObject({ status: 'ACCEPTED' });
+      expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v2 } })).checkOutAt).toBeInstanceOf(Date);
     } finally {
       await setPolicy('visit', { noLocationAction: 'FLAG' });
     }

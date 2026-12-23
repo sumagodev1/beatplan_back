@@ -421,7 +421,9 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         radiusResult: rr,
       });
     } else {
-      if (hasFix) patch.checkOutAt = rt.at.toISOString();
+      // simulator report (low): a visit that was checked in gets its check-out time even without a location (the time
+      // is not location evidence; "Out —" on the manager's day otherwise)
+      if (hasFix || before.checkInAt) patch.checkOutAt = rt.at.toISOString();
       patch.clientCheckOutAt = new Date(c.op.clientTime);
     }
 
