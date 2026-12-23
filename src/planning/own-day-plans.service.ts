@@ -323,7 +323,7 @@ export class OwnDayPlansService implements OnModuleInit {
   private async cancelBySystem(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, reason: string): Promise<boolean> {
     const { spec } = await this.store.spec(tx, plan.tenantId, plan.workflowVersion);
     const t = spec.transitions.find((x) => x.from === plan.status && x.action === 'cancel');
-    if (!t || !this.plans.guardPasses(t, plan)) {
+    if (!t || !this.plans.guardPasses(t, plan, c.today)) {
       logger.warn(
         { tenantId: plan.tenantId, planId: plan.id, status: plan.status, reason },
         'own plan not cancellable',

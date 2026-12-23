@@ -305,7 +305,7 @@ export class PlansService implements OnModuleInit {
       if (p.approvalRequestId || p.submittedBy === me || (await this.isOwnPlan(null, c, p))) continue;
       const { spec } = await this.store.spec(tx, c.tenantId, p.workflowVersion);
       const t = spec.transitions.find((x) => x.from === p.status && x.action === 'approve');
-      if (!t || this.skipsApproval(p, t.action) || !this.guardPasses(t, p)) continue;
+      if (!t || this.skipsApproval(p, t.action) || !this.guardPasses(t, p, c.today)) continue;
       const perms = t.permissions?.length ? await this.store.passing(c.auth, authz, t.permissions) : null;
       if (perms && !perms.length) continue;
       const key = perms ? perms.join(',') : '';
@@ -465,7 +465,7 @@ export class PlansService implements OnModuleInit {
       (await this.store.passing(c.auth, authz, [PERM.planOwnCreate])).length > 0;
     for (const t of spec.transitions.filter((x) => x.from === plan.status)) {
       if (plan.approvalRequestId && (t.action === 'approve' || t.action === 'reject')) continue;
-      if (this.skipsApproval(plan, t.action) || !this.guardPasses(t, plan)) continue;
+      if (this.skipsApproval(plan, t.action) || !this.guardPasses(t, plan, c.today)) continue;
       if ((t.action === 'approve' || t.action === 'reject') && (await this.isOwnPlan(null, c, plan))) continue;
       const own = ownDay && OWN_PLAN_ACTIONS.includes(t.action);
       if (own && t.action === 'submit' && this.timeLockedNow(c, plan)) continue;
@@ -1338,12 +1338,14 @@ export class PlansService implements OnModuleInit {
         allowed: spec.transitions.filter((x) => x.from === plan.status).map((x) => x.action),
       });
     // SEC8-H1: weekly / monthly plans never reach a running state without approval (floor under the workflow guard)
-    if (this.skipsApproval(plan, action) || !this.guardPasses(t, plan))
+    if (this.skipsApproval(plan, action) || !this.guardPasses(t, plan, c.today))
       throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
         from: plan.status,
         action,
         allowed: spec.transitions
-          .filter((x) => x.from === plan.status && !this.skipsApproval(plan, x.action) && this.guardPasses(x, plan))
+          .filter(
+            (x) => x.from === plan.status && !this.skipsApproval(plan, x.action) && this.guardPasses(x, plan, c.today),
+          )
           .map((x) => x.action),
         reason: 'APPROVAL_REQUIRED',
       });
@@ -1564,8 +1566,11 @@ export class PlansService implements OnModuleInit {
     );
   }
 
-  /** JSONLogic guard of a plan transition (organization data), evaluated on the plan's facts. */
-  guardPasses(t: { guard?: unknown }, plan: PlanWithPeriod | Plan): boolean {
+  /**
+   * JSONLogic guard of a plan transition (organization data), evaluated on the plan's facts. `today` = the
+   * organization's day ({"today": []} defaulted to the UTC date, a day behind from 00:00 to 05:30 IST).
+   */
+  guardPasses(t: { guard?: unknown }, plan: PlanWithPeriod | Plan, today: IsoDay): boolean {
     if (t.guard === undefined || t.guard === null) return true;
     const facts = {
       kind: plan.kind,
@@ -1579,7 +1584,7 @@ export class PlansService implements OnModuleInit {
       periodEnd: 'period' in plan ? dateToDay(plan.period.endDate) : null,
     };
     try {
-      const v = applyLogic(t.guard, { ...facts, record: facts, state: plan.status });
+      const v = applyLogic(t.guard, { ...facts, record: facts, state: plan.status, today }, { today });
       return !!v && !(Array.isArray(v) && v.length === 0);
     } catch {
       return false;
@@ -1597,7 +1602,7 @@ export class PlansService implements OnModuleInit {
       SELECT EXISTS (SELECT 1 FROM node_user_assignments a WHERE a.user_id = ${c.actorId}::uuid
                         AND a.node_id = ${plan.nodeId}::uuid AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
                         AND a.effective_to IS DISTINCT FROM a.effective_from - 1
-                        AND (a.effective_to IS NULL OR a.effective_to >= CURRENT_DATE)) AS ok`;
+                        AND (a.effective_to IS NULL OR a.effective_to >= hierarchy_today())) AS ok`;
     return !!r?.ok;
   }
 
