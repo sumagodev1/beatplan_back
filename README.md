@@ -3,14 +3,35 @@
 NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-level security**.
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
-Status: Phases 0–8 done (tag `phase-08`, 2026-12-21). Phase 9 (field execution and web monitoring) is done on branch
-`phase-09-fieldwork` (2026-12-22); merge to `main` and tag `phase-09` pending. Next: Phase 10 (mobile application).
+Status: Phases 0–9 are done, merged to `main` and tagged. Phase 10 (the phone app and the server parts it needs) is built
+on branch `phase-10-mobile`; final result, merge and tag: <<P10-FINAL>>. Next: Phase 11 (Insights). A new developer
+starts with [docs/HANDOVER.md](docs/HANDOVER.md).
 See `../PROGRESS.md`, `../docs/GAPS.md`, the plain-language field-work guide `../docs/generated/FIELD_EXECUTION_GUIDE.md`,
 the document index
 `../docs/generated/README.md`, the plain-language engine descriptions `../docs/generated/HIERARCHY_ENGINE.md`,
 `../docs/generated/FORM_ENGINE.md` and `../docs/generated/ORG_SETUP_ENGINE.md`, and the contracts
-`../docs/generated/PHASE2_CONTRACT.md` … `PHASE9_CONTRACT.md` (plan / target / issue / exception / visit / attendance /
+`../docs/generated/PHASE2_CONTRACT.md` … `PHASE10_CONTRACT.md` (plan / target / issue / exception / visit / attendance /
 leave / task / claim states: `../docs/generated/PLAN_AND_VISIT_STATE_MACHINES.md`).
+
+## What Phase 10 added (in plain words)
+
+The server parts of the phone app. Details: `../docs/generated/PHASE10_CONTRACT.md` (§11 = as built; later parts of §11
+replace earlier ones).
+
+* **Offline records and forms**: the phone sends custom records and form answers through the same sync as visits.
+  An organization decides per record type if it works offline. Files in records belong to the record.
+* **Own daily plan** (`/mobile/plans/day`): a person with `plan.own.create` plans a day. The request goes to the approval
+  inbox (rule `plan_daily_own`). An approved weekly plan wins. Plans nobody decided close when their day has passed.
+* **Manager on the phone**: team summary, one person's day, live positions, team tasks, replanning, bulk approval.
+* **Field work rules**: optional "Start field work" step after check-in, phone clock required from a chosen build, issues
+  that become visits, check-in without a position is flagged or refused, never silent.
+* **Work forms** (`GET /mobile/work-forms/:key`): the form of a visit, task or claim opens with the right to do that work.
+* **Push**: adapters for Expo, Firebase and Apple behind one port, `mock` by default. Pushes are sent outside database
+  transactions, silent hints on their own worker. A message about a decision opens the person's own item.
+* **Clear figures**: every "done / planned" pair now also says how many planned and how many unplanned visits were done.
+* **Migrations**: `20270201100000_phase10_policy_labels` … `20270206700000_phase10_decided_texts` (23), checked on a
+  `phase-09` database with data (`npm run test:upgrade`).
+* **New environment variables**: `PUSH_PROVIDER` and the keys of the real push services (see "Environment variables").
 
 ## What Phase 9 added (in plain words)
 
@@ -226,6 +247,7 @@ npm run db:embedded             # keep running in its own terminal
 npm run prisma:migrate          # migrations (incl. RLS) + creates the restricted API login role
 npm run prisma:seed             # demo tenant DEMO, field employee 9876543210, masters, visits, app_versions
 npm run dev                     # http://localhost:3000/api/v1  (Swagger UI: /api/v1/docs)
+                                # or, as in production: npm run build && npm start
 ```
 
 Dev logins (seed data, development only):
@@ -234,6 +256,7 @@ Dev logins (seed data, development only):
 |---|---|---|
 | Field employee | MOBILE | org `DEMO`, mobile `9876543210`, OTP `123456` or password `Demo@1234` |
 | Manager | WEB + MOBILE | org `DEMO`, `9876543211` / `Demo@1234` |
+| Two more field employees of the manager's team (Phase 10) | MOBILE | org `DEMO`, `9876543213` and `9876543214` / `Demo@1234` (a person the organization already added with the same code or number is kept instead) |
 | Org admin | WEB + MOBILE (no mobile menu until `portal.mobile.access` is added) | org `DEMO` (or discover by e-mail domain `demo.local`), `admin@demo.local` / `Demo@1234` |
 | Super Admin (platform) | WEB only | `superadmin@beatplan.local` / `ChangeMe!2026` (`SEED_SUPERADMIN_PASSWORD`) |
 
@@ -257,6 +280,7 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Platform (Super Admin) | `PLATFORM_JWT_ACCESS_SECRET` (must differ from the tenant secret), `PLATFORM_REFRESH_TOKEN_TTL_DAYS`, `PLATFORM_RESET_TOKEN_TTL_MINUTES`, `PLATFORM_INVITE_TTL_HOURS` (platform-user invitation link, default 72), `EXPORT_MAX_ROWS` (CSV export cap, default 10 000), `PLATFORM_WEB_URL`, `EMAIL_PROVIDER`, `EMAIL_FROM`, `SEED_SUPERADMIN_PASSWORD` (dev seed only) |
 | Jobs (Phase 3, widened Phase 9) | `JOBS_ENABLED` switches every background worker of this instance — the job scheduler, the outbox dispatcher (notifications, workflow side effects) and the import runner; unset = on, except `NODE_ENV=test` (off); set it on **one** instance only until BullMQ. `OUTBOX_POLL_MS` (dispatcher poll, default 2000), `JOBS_TIMEZONE`, `JOBS_TICK_SECONDS`, `JOBS_ALLOW_FUTURE_AS_OF` (test / demo only, refused in production) |
 | Files (Phase 9) | `STORAGE_DRIVER` = `local` (default; objects in `STORAGE_LOCAL_DIR`, links served by the API) or `s3` (needs `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`); `FILES_SIGNING_SECRET` (optional, derived from the JWT secret when unset); `FILES_PUBLIC_BASE_URL` (absolute URL used as is, or a path — default `/api/v1` — joined to `API_PUBLIC_URL`); `API_PUBLIC_URL` (the address phones and browsers use to reach the API, e.g. a LAN IP for a real phone or `http://10.0.2.2:3000` for the Android emulator; unset outside production = the request's origin; **required in production with `STORAGE_DRIVER=local`**). Upload / download links handed to clients are always absolute |
+| Push (Phase 10) | `PUSH_PROVIDER` = `mock` (default; nothing leaves the server; refused in production), `expo` or `native` (Firebase and Apple). Settings of the real services: `EXPO_ACCESS_TOKEN` (Expo), or `FCM_SERVICE_ACCOUNT_FILE` and `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC`, `APNS_HOST`. The owner provides them; never commit them |
 | Custom domains (Phase 3) | `DOMAIN_VERIFIER` = `mock` (dev / test default) or `dns` (TXT lookup; **production must set `dns`**) |
 | Sync | `SYNC_CURSOR_SECRET`, `SYNC_CURSOR_TTL_DAYS`, `SYNC_PULL_PAGE_SIZE`, `SYNC_OFFLINE_THRESHOLD_SECONDS`, `SYNC_PULL_SAFETY_LAG_MS` |
 | HTTP / security | `CORS_ORIGINS`, `RATE_LIMIT_*`, `AUTH_RATE_LIMIT_TTL_SECONDS` + `AUTH_RATE_LIMIT_MAX` (per IP + organization + identifier, default 20) + `AUTH_IP_RATE_LIMIT_MAX` (per-IP ceiling, default 200; new in Phase 4), `REFRESH_RATE_LIMIT_*`, `TRUST_PROXY`, `SWAGGER_ENABLED`, `SWAGGER_ALLOW_IN_PRODUCTION`, `APP_VERSION_CACHE_SECONDS` |
@@ -270,9 +294,9 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
-npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day)
+npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day, Asset record from the phone)
 npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports, Phase 8 planning and Phase 9 field work at 10k employees (needs PostgreSQL)
-npm run test:upgrade            # upgrade regression: the phase-08 release + its DEMO data → current migrations → seed twice (default and customized scenarios; needs git + PostgreSQL)
+npm run test:upgrade            # upgrade regression: the phase-09 release + its DEMO data → current migrations → seed twice (default and customized scenarios; needs git + PostgreSQL)
 npm run openapi:breaking        # fails when docs/openapi.json breaks the previous phase tag (removed paths / enum values, new required request fields)
 npm run test:cov                # unit tests with coverage
 npm run gen:engine              # copy packages/form-engine/src/index.ts into src/form-engine/ (also run by `npm run openapi`)
@@ -281,7 +305,22 @@ npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.
                                 # then run `npm run gen:api` in beatplan_front and beatplan_mobileapp
 ```
 
-Status at the end of Phase 9 (2026-12-22, `f013158`; full report `../docs/generated/PHASE9_TEST_REPORT.md`): lint and
+Before you run them:
+
+* Run **one database suite at a time**. `test:int`, `test:e2e` and `test:perf` empty the same test database at the start.
+* If PostgreSQL is off, database tests are **skipped**, not failed. Check the number of passed tests.
+* `test:perf` needs quiet time on the computer. Stop other test runs and builds first.
+* `test:upgrade` needs `TEST_DATABASE_URL` and `DATABASE_URL` in `.env` and a running PostgreSQL. It uses its own database
+  (`<test db>_upgrade`) and a temporary git working copy; after an aborted run use `git worktree prune`.
+
+Status at the end of Phase 10 (2026-12-23, `1b71746`): **874 unit**, **1003 integration** (125 files) and **17 e2e** tests
+pass; `test:upgrade` from `phase-09` OK in both scenarios; `openapi:breaking` vs `phase-09`: 0 findings. Of the
+performance suite, only the planning part (5 tests) was run in Phase 10. `docs/openapi.json` has 451 paths and
+`docs/authz-seed.json` 131 permission keys. Phase 10 suites: `test/integration/phase10-*.int-spec.ts` and
+`test/e2e/asset-entity-mobile.e2e-spec.ts`. The integration test app also checks every JSON answer against its documented
+shape (`test/support/contract-check.ts`).
+
+End of Phase 9 (2026-12-22, `f013158`; full report `../docs/generated/PHASE9_TEST_REPORT.md`): lint and
 typecheck clean; **817 unit** (69 files), **761 integration** (98 files, run twice), **16 e2e** (incl.
 `test/e2e/field-day.e2e-spec.ts`: attendance → GPS → visit with photo → task → claim → leave → manager approvals →
 team live → check-out) and **perf 12/12** (`test/perf/phase9-field.perf-spec.ts` at 10,000 employees: GPS ingest of
@@ -319,8 +358,8 @@ attack regressions, security audit 2, RLS of every Phase 7 table, route auth mat
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day) |
-| `test:upgrade` | upgrade regression (`scripts/upgrade-check.mjs`): builds the `phase-08` release with its own DEMO data in a temporary database (`<test db>_upgrade`), applies the current migrations and seeds twice; checks one published workflow version each, customized workflows kept, row counts stable. Never touches the test or dev database |
-| `openapi:breaking` | `scripts/openapi-breaking.mjs`: compares `docs/openapi.json` with the previous phase tag (`phase-08`); deliberate breaks need `docs/openapi-breaking-allow.json` + a DECISIONS row. Move the base tag at each phase merge |
+| `test:upgrade` | upgrade regression (`scripts/upgrade-check.mjs`): builds the `phase-09` release with its own DEMO data in a temporary database (`<test db>_upgrade`), applies the current migrations and seeds twice; checks one published workflow version each, customized workflows kept, row counts stable. Never touches the test or dev database |
+| `openapi:breaking` | `scripts/openapi-breaking.mjs`: compares `docs/openapi.json` with the previous phase tag (`phase-09`); deliberate breaks need `docs/openapi-breaking-allow.json` + a DECISIONS row. Move the base tag in `package.json` with the first commit of the next phase, for `test:upgrade` too. Moving it to `phase-10` also needs a change in `scripts/upgrade-check.mjs`: its test people and its rule `plan_daily_own` already exist in the Phase 10 demo data |
 | `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`), Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) Phase 8 planning (`phase8-planning.perf-spec.ts`: daily generation and publish, week closure, KPI, reads at scale) and Phase 9 field work (`phase9-field.perf-spec.ts`: GPS ingest, live map, team live, register, offline alerts, summaries, automatic check-out, day close, accrual; ceilings overridable with `PERF_<NAME>_CEILING_MS`); `PERF_N` sets the employee count, default 10,000 |
 | `gen:engine` | copies the shared form engine (`packages/form-engine/src/index.ts`) into `src/form-engine/index.ts`; a unit test fails when the copy is stale |
 | `prisma:migrate`, `prisma:migrate:dev`, `prisma:seed` | migrations + API role, dev migrations, demo seed |
@@ -485,6 +524,10 @@ validation, tenant transaction: business change + audit + outbox) → `ResponseI
   `/admin/expense-exports`, `/admin/notifications/{events,templates,channels,deliveries,test}`,
   `POST /admin/carry-forwards/:id/reassign`; phone `/mobile/attendance/*`, `/mobile/leave*`, `/mobile/tracking/*`,
   `/mobile/expense-claims*`, `/mobile/expenses/{policy,distance}`, `/mobile/team/live`; WebSocket `/ws`
+* Phase 10 (phone): `/mobile/plans/day`, `/mobile/plans/:id/edit`, `/mobile/work-forms/:key`, `/mobile/forms/submissions`,
+  `/mobile/customers/:id/{photos,timeline}`, `/mobile/team/summary`, `/mobile/team/members/:userId/day`,
+  `/mobile/tracking/{live,timeline}`, `/mobile/tasks` (+ `/:id`, `comments`, `reassign`, `transitions`),
+  `/mobile/replanning-events` (+ `/:id`, `transitions`), `GET /me/notifications/:id`
 * Menus: `GET /me/navigation?surface=`
 * Platform (web only; writes `SUPER_ADMIN`, reads also `PLATFORM_VIEWER`, aggregates for `PLATFORM_SUPPORT`):
   auth (`/platform/auth/*`), organizations (`/platform/tenants` incl. wizard, status + history, export.csv, users /
