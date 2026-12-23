@@ -64,6 +64,12 @@ export const TrackingConfig = z
     uploadEveryMinutes: z.number().int(),
     batchMaxSamples: z.number().int(),
     serverTime: z.string(),
+    rawRetentionDays: z
+      .number()
+      .int()
+      .describe(
+        "Review H1 #6 (additive): a sample recorded more than this many days before the upload is dropped as tooOld (organization policy gps.rawRetentionDays, default 90). A sample is stored only if it lies inside a check-in → check-out interval of a live attendance day at upload time (a day corrected later included): hold a day's points while its check-in or correction is pending.",
+      ),
   })
   .meta({ id: 'TrackingConfig' });
 

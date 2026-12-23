@@ -194,16 +194,46 @@ export const AttendanceRegisterRow = z
       }),
     ),
     totals: z.object({
-      present: z.number().int(),
+      present: z
+        .number()
+        .int()
+        .describe(
+          'Days whose status kinds include PRESENT (not late, early exit or half day). Not the number of days attended: see `attended`.',
+        ),
       absent: z.number().int(),
       late: z.number().int(),
       earlyExit: z.number().int(),
       halfDay: z.number().int(),
-      leave: z.number().int(),
-      weeklyOff: z.number().int(),
-      holiday: z.number().int(),
+      leave: z
+        .number()
+        .int()
+        .describe(
+          'Leave days WITHOUT a check-in (a worked leave day is in `attended`, `halfDayLeave` / `workedOnOffDay`).',
+        ),
+      weeklyOff: z.number().int().describe('Weekly off days without a check-in.'),
+      holiday: z.number().int().describe('Holidays without a check-in.'),
       onDuty: z.number().int(),
       workedMinutes: z.number().int(),
+      /**
+       * Review H1 #2 (additive). Every day with a final status is in exactly one of attended / absent / leave /
+       * weeklyOff / holiday; a day without a status yet is in none.
+       */
+      attended: z
+        .number()
+        .int()
+        .describe(
+          'Days worked: a check-in (or marked present by a correction) whose primary status is not ABSENT — late, early exit, half day, on duty and worked leave / off days included. Use this for "days present"; `present` counts only days whose status kind is PRESENT (a late day is not).',
+        ),
+      halfDayLeave: z
+        .number()
+        .int()
+        .describe('Days worked with an approved half-day leave (also in `attended`; never in `leave`).'),
+      workedOnOffDay: z
+        .number()
+        .int()
+        .describe(
+          'Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`).',
+        ),
     }),
   })
   .meta({ id: 'AttendanceRegisterRow' });

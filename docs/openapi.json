@@ -47160,6 +47160,12 @@
           },
           "serverTime": {
             "type": "string"
+          },
+          "rawRetentionDays": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Review H1 #6 (additive): a sample recorded more than this many days before the upload is dropped as tooOld (organization policy gps.rawRetentionDays, default 90). A sample is stored only if it lies inside a check-in → check-out interval of a live attendance day at upload time (a day corrected later included): hold a day's points while its check-in or correction is pending."
           }
         },
         "required": [
@@ -47177,7 +47183,8 @@
           "consent",
           "uploadEveryMinutes",
           "batchMaxSamples",
-          "serverTime"
+          "serverTime",
+          "rawRetentionDays"
         ]
       },
       "TrackingConsentRequest": {
@@ -67259,7 +67266,8 @@
               "present": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Days whose status kinds include PRESENT (not late, early exit or half day). Not the number of days attended: see `attended`."
               },
               "absent": {
                 "type": "integer",
@@ -67284,17 +67292,20 @@
               "leave": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Leave days WITHOUT a check-in (a worked leave day is in `attended`, `halfDayLeave` / `workedOnOffDay`)."
               },
               "weeklyOff": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Weekly off days without a check-in."
               },
               "holiday": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Holidays without a check-in."
               },
               "onDuty": {
                 "type": "integer",
@@ -67305,6 +67316,24 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "attended": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked: a check-in (or marked present by a correction) whose primary status is not ABSENT — late, early exit, half day, on duty and worked leave / off days included. Use this for \"days present\"; `present` counts only days whose status kind is PRESENT (a late day is not)."
+              },
+              "halfDayLeave": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked with an approved half-day leave (also in `attended`; never in `leave`)."
+              },
+              "workedOnOffDay": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
               }
             },
             "required": [
@@ -67317,7 +67346,10 @@
               "weeklyOff",
               "holiday",
               "onDuty",
-              "workedMinutes"
+              "workedMinutes",
+              "attended",
+              "halfDayLeave",
+              "workedOnOffDay"
             ]
           }
         },
@@ -67486,7 +67518,8 @@
               "present": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Days whose status kinds include PRESENT (not late, early exit or half day). Not the number of days attended: see `attended`."
               },
               "absent": {
                 "type": "integer",
@@ -67511,17 +67544,20 @@
               "leave": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Leave days WITHOUT a check-in (a worked leave day is in `attended`, `halfDayLeave` / `workedOnOffDay`)."
               },
               "weeklyOff": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Weekly off days without a check-in."
               },
               "holiday": {
                 "type": "integer",
                 "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Holidays without a check-in."
               },
               "onDuty": {
                 "type": "integer",
@@ -67532,6 +67568,24 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "attended": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked: a check-in (or marked present by a correction) whose primary status is not ABSENT — late, early exit, half day, on duty and worked leave / off days included. Use this for \"days present\"; `present` counts only days whose status kind is PRESENT (a late day is not)."
+              },
+              "halfDayLeave": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked with an approved half-day leave (also in `attended`; never in `leave`)."
+              },
+              "workedOnOffDay": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
               }
             },
             "required": [
@@ -67544,7 +67598,10 @@
               "weeklyOff",
               "holiday",
               "onDuty",
-              "workedMinutes"
+              "workedMinutes",
+              "attended",
+              "halfDayLeave",
+              "workedOnOffDay"
             ]
           }
         },

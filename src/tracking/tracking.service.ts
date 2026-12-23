@@ -258,6 +258,7 @@ export class TrackingService {
       uploadEveryMinutes: uploadEveryMinutes(p),
       batchMaxSamples: BATCH_MAX,
       serverTime: now.toISOString(),
+      rawRetentionDays: p.rawRetentionDays,
     };
   }
 
