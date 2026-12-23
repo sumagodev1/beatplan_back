@@ -389,7 +389,8 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
   it('jobs: auto check-out at the policy time, day close fills absent / off days', async () => {
     const job = h.app.get(FieldMaintenanceJob);
     const d3 = addDays(A.today, -3);
-    const [r] = await push(field, [checkIn(d3, {}, new Date(Date.now() - 3 * 86_400_000).toISOString())]);
+    // a fixed morning time (now − 3 days fell after the 22:00 auto check-out when the suite ran between 22:00 and 24:00)
+    const [r] = await push(field, [checkIn(d3, {}, new Date(`${d3}T10:00:00+05:30`).toISOString())]);
     expect(r!.status).toBe('ACCEPTED');
     // people joined before the closed days (no rows are made for days before an employee existed)
     await h.owner.user.updateMany({

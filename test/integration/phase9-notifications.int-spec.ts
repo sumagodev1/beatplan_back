@@ -165,10 +165,10 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
       }
     ).data;
     const leave = items.find((n) => n.templateKey === 'leave.decided')!;
-    expect(leave.body).toMatch(/^तुमची रजा \(नैमित्तिक\) 29 \S+ 2026: मंजूर$/);
+    expect(leave.body).toMatch(/^तुमची रजा \(नैमित्तिक\) 29 \S+ 2026: मंजूर\.$/); // round 3: `. {{comment}}` (no reason given here)
     expect(leave.title).toBe('रजेवर निर्णय');
-    expect(leave.bodyLabels).toMatchObject({ en: 'Your leave (Casual) 29 Dec 2026: Approved' });
-    expect(leave.bodyLabels.hi).toMatch(/^आपकी छुट्टी \(आकस्मिक\) 29 \S+ 2026: स्वीकृत$/);
+    expect(leave.bodyLabels).toMatchObject({ en: 'Your leave (Casual) 29 Dec 2026: Approved.' });
+    expect(leave.bodyLabels.hi).toMatch(/^आपकी छुट्टी \(आकस्मिक\) 29 \S+ 2026: स्वीकृत।$/);
     expect(leave.titleLabels).toMatchObject({ en: 'Leave decided', hi: 'छुट्टी पर निर्णय', mr: 'रजेवर निर्णय' });
     const replan = items.find((n) => n.templateKey === 'planning.absence_replanning')!;
     expect(replan.bodyLabels.en).toBe('Planned work from 29 Dec 2026 to 31 Dec 2026 was replanned during your absence');
