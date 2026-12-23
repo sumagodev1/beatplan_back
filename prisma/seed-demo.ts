@@ -259,6 +259,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       deletedAt: null,
       isSystem: true,
     };
+    // a system role the organization edited (version > 1) is kept as it is: a re-run never undoes an Org Admin's edit
+    const was = await prisma.role.findUnique({ where: { id }, select: { version: true, deletedAt: true } });
+    if (was && !was.deletedAt && was.version > 1) continue;
     await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
   }
 

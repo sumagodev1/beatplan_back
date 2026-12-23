@@ -112,5 +112,23 @@ describeDb('Phase 10 DEMO seed', () => {
     expect(manager.name).toBe('Sneha Kulkarni');
     const fieldRole = await h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'FIELD_EMPLOYEE' } });
     expect(fieldRole.permissionKeys).toEqual(expect.arrayContaining(['entity.shelf_check.create']));
+    // web review H5: the DEMO Org Admin holds the demo entities' keys (the web Records screens open for them)
+    const adminRole = () =>
+      h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'ORG_ADMIN', deletedAt: null } });
+    for (const e of ['asset', 'shelf_check'])
+      expect((await adminRole()).permissionKeys).toEqual(
+        expect.arrayContaining(
+          ['view', 'create', 'update', 'delete', 'export', 'import'].map((a) => `entity.${e}.${a}`),
+        ),
+      );
+    // an edit by the organization (version > 1, a key removed) is never undone by a later run
+    const ar = await adminRole();
+    await h.owner.role.update({
+      where: { id: ar.id },
+      data: { permissionKeys: ar.permissionKeys.filter((x) => x !== 'entity.asset.delete'), version: { increment: 1 } },
+    });
+    const edited = await adminRole();
+    await seedDemo(h.owner);
+    expect(await adminRole()).toMatchObject({ permissionKeys: edited.permissionKeys, version: edited.version });
   });
 });

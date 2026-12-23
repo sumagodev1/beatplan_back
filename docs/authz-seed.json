@@ -3476,6 +3476,25 @@
       "pinned": false
     },
     {
+      "key": "mgr-records",
+      "surface": "WEB_MANAGER",
+      "parentKey": "mgr.work",
+      "labels": {
+        "en": "Records",
+        "hi": "रिकॉर्ड",
+        "mr": "नोंदी"
+      },
+      "icon": "Database",
+      "route": "/mgr/records",
+      "order": 120,
+      "permissionKeys": [
+        "entity.*.view"
+      ],
+      "gateKey": null,
+      "moduleKey": "dynamic_entities",
+      "pinned": false
+    },
+    {
       "key": "mgr.performance",
       "surface": "WEB_MANAGER",
       "parentKey": null,

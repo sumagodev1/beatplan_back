@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   ANDROID,
   createHarness,
@@ -67,6 +68,50 @@ describeDb('Phase 10 N.1 — navigation, policy labels, deviceTime setting, role
     // the same menu through /auth/me (GET /me/navigation is the web surface reader)
     const web = (await get('/me/navigation?surface=MOBILE_TAB', mgrPhone).expect(200)).body.data as Nav[];
     expect(web.map((t) => t.key)).toEqual(expect.arrayContaining(['home', 'team', 'approvals', 'today', 'sync']));
+  });
+
+  it('web Manager portal: "Records" (mgr-records, /mgr/records) only with entity.*.view and the entity module', async () => {
+    const L3 = (en: string) => ({ en, hi: en, mr: en });
+    const mgrWeb = await webLogin(h, A.code, '9876543211');
+    type WebNav = { key: string; route: string | null; children?: WebNav[] };
+    const flat = (items: WebNav[]): WebNav[] => items.flatMap((i) => [i, ...flat(i.children ?? [])]);
+    const keys = async () =>
+      flat((await get('/me/navigation?surface=WEB_MANAGER', mgrWeb).expect(200)).body.data as WebNav[]);
+    expect((await keys()).map((i) => i.key)).not.toContain('mgr-records');
+    const post = (path: string, body: object) =>
+      h
+        .http()
+        .post(`${api}${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    await post('/admin/studio/entities', {
+      key: 'navkit',
+      labels: L3('Kit'),
+      pluralLabels: L3('Kits'),
+      definition: {
+        schema: { schemaVersion: 1, fields: [{ key: 'tag', type: 'text', labels: L3('Tag'), required: true }] },
+        titleTemplate: '{tag}',
+        searchFields: ['tag'],
+        ownerMode: 'CREATOR',
+      },
+      reason: 'r',
+    }).expect(201);
+    await post('/admin/studio/entities/navkit/publish', { version: 1, reason: 'go' }).expect(201);
+    const roles = (await get('/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    const id = roles.find((r) => r.key === 'MANAGER')!.id;
+    const role = (await get(`/admin/roles/${id}`, admin).expect(200)).body.data;
+    await h
+      .http()
+      .patch(`${api}/admin/roles/${id}`)
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({
+        permissionKeys: [...role.permissionKeys, 'entity.navkit.view'],
+        reason: 'records',
+        version: role.version,
+      })
+      .expect(200);
+    const item = (await keys()).find((i) => i.key === 'mgr-records');
+    expect(item).toMatchObject({ route: '/mgr/records' });
   });
 
   it('policy field attendance.startFieldWorkStep (default false) with en / hi / mr labels; every field has hi / mr', async () => {

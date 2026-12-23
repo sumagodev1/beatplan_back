@@ -1981,6 +1981,14 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['exp.claim.view', 'exp.claim.approve'],
     module: 'expenses',
   }),
+  // Phase 10 (web review H5): the team's custom records — same gate as the phone's Records hub (`*` = any entity)
+  N('WEB_MANAGER', 'mgr-records', L('Records', 'रिकॉर्ड', 'नोंदी'), {
+    parent: 'mgr.work',
+    icon: 'Database',
+    route: '/mgr/records',
+    perms: ['entity.*.view'],
+    module: 'dynamic_entities',
+  }),
   N('WEB_MANAGER', 'mgr.performance', L('Performance', 'प्रदर्शन', 'कामगिरी')),
   N('WEB_MANAGER', 'mgr-perf', L('Employee performance', 'कर्मचारी प्रदर्शन', 'कर्मचारी कामगिरी'), {
     parent: 'mgr.performance',

@@ -95,8 +95,16 @@ export const DEMO_ENTITIES = [
   },
 ] as const;
 
-/** Role grants of the DEMO entities (system role key → permission keys). */
+const ALL_ACTIONS = (e: string) =>
+  ['view', 'create', 'update', 'delete', 'export', 'import'].map((a) => `entity.${e}.${a}`);
+
+/**
+ * Role grants of the DEMO entities (system role key → permission keys). Generated keys are granted to no role by the
+ * product (DECISIONS 2026-12-15, least privilege); this is DEMO data, as if the DEMO Org Admin had granted them —
+ * including to their own role so the DEMO web users can open the records (web review H5).
+ */
 const ENTITY_GRANTS: Record<string, string[]> = {
+  ORG_ADMIN: [...ALL_ACTIONS('asset'), ...ALL_ACTIONS('shelf_check')],
   FIELD_EMPLOYEE: ['entity.shelf_check.view', 'entity.shelf_check.create', 'entity.shelf_check.update'],
   MANAGER: [
     'entity.shelf_check.view',
@@ -164,7 +172,7 @@ export async function seedDemoEntities(prisma: PrismaClient, d: DemoCtx, k: (s: 
       }
       created.push(e.key);
     }
-    // grants on the DEMO system roles (seedTenant rewrites their keys every run, so they are re-added every run)
+    // grants on the DEMO system roles nobody edited (seedTenant rewrites those every run, so they are re-added)
     const live = new Set(
       (
         await tx.tenantPermission.findMany({ where: { tenantId: d.tenantId, isActive: true }, select: { key: true } })
@@ -173,7 +181,8 @@ export async function seedDemoEntities(prisma: PrismaClient, d: DemoCtx, k: (s: 
     let changed = created.length > 0;
     for (const [roleKey, keys] of Object.entries(ENTITY_GRANTS)) {
       const role = await tx.role.findFirst({ where: { tenantId: d.tenantId, key: roleKey, deletedAt: null } });
-      if (!role) continue;
+      // additive and only on a role nobody edited (version 1): a key the organization removed stays removed
+      if (!role || role.version > 1) continue;
       const add = keys.filter((x) => live.has(x) && !role.permissionKeys.includes(x));
       if (!add.length) continue;
       await tx.role.update({
