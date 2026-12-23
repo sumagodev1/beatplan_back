@@ -108,7 +108,17 @@ export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = treeLe
   };
 }
 
-/** Usage figure that a LIMIT key is compared with. */
+/**
+ * Usage figure as the answers show it (P10-T5): an integer, as every quota contract says. Counts are exact; storage is
+ * whole GB rounded UP (a started GB counts, so a shown figure never hides an overrun). Limits are always compared with
+ * the exact figure (`usedFor`, bytes for uploads) — never with this one.
+ */
+export function shownUsed(key: string, u: TenantUsage): number | null {
+  const v = usedFor(key, u);
+  return v === null ? null : Math.ceil(v);
+}
+
+/** Usage figure that a LIMIT key is compared with (exact; storage in fractional GB). */
 export function usedFor(key: string, u: TenantUsage): number | null {
   switch (key) {
     case LIMIT_KEYS.maxUsers:

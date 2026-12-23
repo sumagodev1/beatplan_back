@@ -89,8 +89,10 @@ export class QuotaAlertsService {
       for (const m of METRICS) {
         const limit = snap.entitlements.limits[m.key];
         if (limit === null || limit === undefined || limit <= 0) continue; // unlimited / not granted
-        const used = Math.round(m.used(usage));
-        const pct = (used * 100) / limit;
+        // P10-T5: the threshold is crossed on the exact figure (fractional GB for storage); the stored / shown usage is an
+        // integer, rounded up (a started GB counts)
+        const pct = (m.used(usage) * 100) / limit;
+        const used = Math.ceil(m.used(usage));
         for (const t of thresholds) {
           if (pct < t) {
             await tx.quotaAlert.updateMany({

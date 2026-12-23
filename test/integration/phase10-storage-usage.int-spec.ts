@@ -49,9 +49,11 @@ describeDb('Phase 10 — entitlements answer with stored files', () => {
     expect((await answer()).usage.storageGb).toBeCloseTo(5000 / 1024 ** 3, 12);
   });
 
-  // PRODUCT BUG P10-T5 (src/saas/usage.ts, storage_gb): `used` is a fraction of a GB, the contract says integer. The web
-  // refuses the whole answer: /org/subscription shows an error, and the menu no longer hides modules that are off.
-  it.fails('with that photo the answer still matches the contract', async () => {
+  // Was PRODUCT BUG P10-T5 (src/saas/usage.ts, storage_gb): `used` was a fraction of a GB, the contract says integer.
+  // Fixed: `used` of storage_gb is whole GB rounded up (a started GB counts); usage.storageGb stays exact.
+  it('with that photo the answer still matches the contract', async () => {
     expect(await issues()).toEqual([]);
+    const a = (await answer()) as unknown as { items: { key: string; used: number | null }[] };
+    expect(a.items.find((i) => i.key === 'storage_gb')?.used).toBe(1);
   });
 });
