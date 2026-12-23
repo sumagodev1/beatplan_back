@@ -87,7 +87,8 @@ describeDb('Phase 6 — approval routing matches a reference on random trees', (
         await h.owner.user.update({ where: { id: pick(people) }, data: { status: 'INACTIVE' } });
       }
 
-      // Reference data, read straight from the tables.
+      // Reference data, read straight from the tables. Placements valid on the organization day (the routing reads
+      // hierarchy_today(); CURRENT_DATE is the UTC day of the session, a day behind from 00:00 to 05:30 IST).
       const parent = new Map(
         (
           await h.owner.hierarchyNode.findMany({
@@ -98,8 +99,8 @@ describeDb('Phase 6 — approval routing matches a reference on random trees', (
       );
       const assignments = await h.owner.$queryRaw<{ user_id: string; node_id: string; is_primary: boolean }[]>`
         SELECT user_id::text, node_id::text, is_primary FROM node_user_assignments
-         WHERE tenant_id = ${T.tenantId}::uuid AND tree_key = ${TREE} AND effective_from <= CURRENT_DATE
-           AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)`;
+         WHERE tenant_id = ${T.tenantId}::uuid AND tree_key = ${TREE} AND effective_from <= ${T.today}::date
+           AND (effective_to IS NULL OR effective_to >= ${T.today}::date)`;
       const grants = await h.owner.$queryRaw<{ user_id: string; status: string; scope: string; keys: string[] }[]>`
         SELECT u.id::text AS user_id, u.status::text AS status, r.data_scope::text AS scope, r.permission_keys AS keys
           FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id

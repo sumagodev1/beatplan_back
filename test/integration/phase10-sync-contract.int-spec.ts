@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { z } from 'zod';
-import { DEMO, seedDemo } from '../../prisma/seed-demo.js';
+import { DEMO, seedDemo, todayInTz } from '../../prisma/seed-demo.js';
 import { PULL_DATASETS } from '../../src/contracts/sync.js';
 import { BeatRecord } from '../../src/contracts/beats.js';
 import { EntityRecord } from '../../src/contracts/entities.js';
@@ -95,6 +96,26 @@ describeDb('Phase 10 — pull records match their contract schemas (simulator re
         ],
       })
       .expect(200);
+    // the DEMO writes Rahul's day only once its 09:05 check-in has passed (it never seeds a time later than now): from
+    // 00:00 to 09:05 in the organization's timezone there is none yet, so the contract test writes one for the
+    // organization day, as the check-in does
+    const today = todayInTz(t.timezone);
+    if (!(await h.owner.attendanceDay.findFirst({ where: { tenantId: t.id, userId: me.id, deletedAt: null } })))
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: t.id,
+          userId: me.id,
+          date: new Date(`${today}T00:00:00.000Z`),
+          checkInAt: new Date(Date.now() - 60_000),
+          checkInLat: 19.9975,
+          checkInLng: 73.7898,
+          checkInAccuracyM: 12,
+          source: 'SYNC',
+          createdBy: me.id,
+          updatedBy: me.id,
+        },
+      });
     await h.owner.attendanceDay.updateMany({
       where: { tenantId: t.id, userId: me.id, deletedAt: null, checkInAt: { not: null } },
       data: { fieldWorkStartedAt: new Date() },

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { FormsService } from '../../src/forms/forms.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { addDays } from '../../src/common/dates.js';
+import { todayInTz } from '../../prisma/seed-demo.js';
 import { plainJpeg, sha256 } from '../support/files.js';
 import {
   createHarness,
@@ -390,6 +392,7 @@ describeDb('Phase 10 security audit 3', () => {
     const op = (o: Record<string, unknown>) => syncOp({ entity: 'attendance', entityId: dayId, op: 'ACTION', ...o });
     const day = () => h.owner.attendanceDay.findUniqueOrThrow({ where: { id: dayId } });
     const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    let dayOfFixture = '';
     /** A checked-in day (version 1) 240 minutes ago of `userId`. */
     const freshDay = async (userId: string, dateShift: number) => {
       await h.owner.attendanceDay.updateMany({
@@ -398,8 +401,10 @@ describeDb('Phase 10 security audit 3', () => {
       });
       const base = Date.now() - 240 * 60_000;
       dayId = randomUUID();
-      const d = new Date(`${A.today}T00:00:00Z`);
-      d.setUTCDate(d.getUTCDate() - dateShift);
+      // the organization day of the check-in (between 00:00 and 04:00 IST that is yesterday: a check-in 4 hours ago
+      // under today's date would be a day whose check-in lies outside it)
+      dayOfFixture = addDays(todayInTz('Asia/Kolkata', new Date(base)), -dateShift);
+      const d = new Date(`${dayOfFixture}T00:00:00Z`);
       await h.owner.attendanceDay.create({
         data: {
           id: dayId,
@@ -435,7 +440,7 @@ describeDb('Phase 10 security audit 3', () => {
     /** The field user asks for a later / earlier check-in; the manager approves it in the approvals inbox. */
     const correctedByManager = async () => {
       const c = await post('/mobile/attendance/corrections', field, {
-        date: A.today,
+        date: dayOfFixture,
         kind: 'WRONG_TIME',
         requestedCheckInAt: ago(100),
         reasonCode: 'FORGOT_CHECK_IN',
