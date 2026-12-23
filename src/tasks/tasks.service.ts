@@ -507,8 +507,10 @@ export class TasksService implements OnModuleInit {
         );
       if (q.customerId) conds.push(Prisma.sql`t.customer_id = ${q.customerId}::uuid`);
       if (q.batchId) conds.push(Prisma.sql`t.batch_id = ${q.batchId}::uuid`);
-      if (q.dueFrom) conds.push(Prisma.sql`t.due_at >= ${q.dueFrom}::date`);
-      if (q.dueTo) conds.push(Prisma.sql`t.due_at < (${q.dueTo}::date + 1)`);
+      // review re-check S4: due days are the organization's days (a session runs in UTC)
+      const orgTz = Prisma.sql`(SELECT tz.timezone FROM tenants tz WHERE tz.id = t.tenant_id)`;
+      if (q.dueFrom) conds.push(Prisma.sql`t.due_at >= (${q.dueFrom}::date::timestamp AT TIME ZONE ${orgTz})`);
+      if (q.dueTo) conds.push(Prisma.sql`t.due_at < ((${q.dueTo}::date + 1)::timestamp AT TIME ZONE ${orgTz})`);
       if (q.q) {
         const like = `%${q.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
         conds.push(Prisma.sql`t.title ILIKE ${like}`);
