@@ -65184,6 +65184,10 @@
             "nullable": true,
             "type": "string"
           },
+          "noFixReason": {
+            "nullable": true,
+            "type": "string"
+          },
           "checkInDistanceM": {
             "nullable": true,
             "type": "number"
@@ -74624,6 +74628,15 @@
             "nullable": true,
             "type": "boolean"
           },
+          "noFixReason": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "PERMISSION_DENIED",
+              "UNAVAILABLE",
+              "SKIPPED"
+            ]
+          },
           "outcomes": {
             "maxItems": 20,
             "type": "array",
@@ -80838,6 +80851,10 @@
             "nullable": true,
             "type": "string"
           },
+          "noFixReason": {
+            "nullable": true,
+            "type": "string"
+          },
           "checkInDistanceM": {
             "nullable": true,
             "type": "number"
@@ -81332,6 +81349,10 @@
             "type": "boolean"
           },
           "radiusResult": {
+            "nullable": true,
+            "type": "string"
+          },
+          "noFixReason": {
             "nullable": true,
             "type": "string"
           },
