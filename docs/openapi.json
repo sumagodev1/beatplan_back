@@ -5269,6 +5269,36 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "state",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          },
+          {
+            "name": "order",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "schema": {}
           }
         ],
         "responses": {
@@ -5281,7 +5311,7 @@
             "bearer": []
           }
         ],
-        "summary": "CSV of the records in scope (entity.<key>.export + view; ≤ EXPORT_MAX_ROWS)",
+        "summary": "CSV of the records in scope (entity.<key>.export + view; ≤ EXPORT_MAX_ROWS). Phase 10: accepts the list query (state, ownerUserId, nodeId, ids, near me, search, f.<searchField>, sort, order) with the same validation, so the file holds what the list shows, in its order; cursor / limit are ignored (every matching row)",
         "tags": [
           "entities"
         ]
@@ -47085,6 +47115,10 @@
                 "type": "string"
               },
               "statusCode": {
+                "nullable": true,
+                "type": "string"
+              },
+              "fieldWorkStartedAt": {
                 "nullable": true,
                 "type": "string"
               }

@@ -113,7 +113,7 @@ Columns: tenant templates (T), system roles (S), A2.4 demo roles (D). `x` = the 
 | `approval.inbox.view` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x | x | x | x |  |  |  |  | x |
 | `approval.request.act` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x | x | x | x |  |  |  |  | x |
 | `approval.delegation.manage` | BOTH |  | x |  |  |  |  |  |  |  |  |  |  | x |  |  |  |  |  |  |  |  |
-| `approval.request.bulk_act` | WEB |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
+| `approval.request.bulk_act` | BOTH |  | x | x | x | x |  |  |  |  |  |  | x | x |  |  |  |  |  |  |  |  |
 | `dashboard.org.view` | BOTH |  | x | x |  |  |  |  |  |  |  |  |  | x | x | x |  |  |  |  | x |  |
 | `dashboard.team.view` | BOTH |  | x | x | x | x | x |  |  |  |  |  | x | x | x | x | x |  |  |  |  |  |
 | `report.standard.view` | WEB |  | x | x | x | x |  |  |  | x |  |  | x | x | x | x | x |  |  |  | x |  |

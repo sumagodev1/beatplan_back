@@ -917,7 +917,7 @@
       "key": "approval.request.bulk_act",
       "groupKey": "approval",
       "moduleKey": "approvals",
-      "channel": "WEB",
+      "channel": "BOTH",
       "sensitive": false,
       "labels": {
         "en": "Bulk approve / reject",
