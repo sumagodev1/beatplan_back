@@ -46,9 +46,13 @@ const conflict = (current: number) =>
 const encodeCursor = (d: Date, id: string) => Buffer.from(JSON.stringify([d.toISOString(), id])).toString('base64url');
 function decodeCursor(c: string): { d: Date; id: string } {
   try {
-    const [d, id] = JSON.parse(Buffer.from(c, 'base64url').toString('utf8')) as [string, string];
+    const [d, id] = JSON.parse(Buffer.from(c, 'base64url').toString('utf8')) as [unknown, unknown];
+    // SEC10-2 L2: an ISO time PostgreSQL can hold and a real uuid — anything else is a forged cursor (400, not 500)
+    if (typeof d !== 'string' || typeof id !== 'string') throw new Error('bad');
     const at = new Date(d);
-    if (Number.isNaN(at.getTime()) || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('bad');
+    const y = at.getUTCFullYear();
+    if (Number.isNaN(at.getTime()) || y < 2000 || y > 9999) throw new Error('bad');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('bad');
     return { d: at, id };
   } catch {
     throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);

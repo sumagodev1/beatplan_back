@@ -154,7 +154,13 @@ export const FormSubmissionList = z.array(FormSubmission).meta({ id: 'FormSubmis
 /** Phase 10 (PHASE10_CONTRACT §11.9.3): GET /mobile/forms/submissions — my own submissions, newest first. */
 export const MyFormSubmissionQuery = z
   .object({
-    formKey: z.string().min(1).max(100).optional(),
+    /** SEC10-2 L2: printable text (no control characters) */
+    formKey: z
+      .string()
+      .min(1)
+      .max(100)
+      .refine((v) => ![...v].some((ch) => ch.charCodeAt(0) < 32), { message: 'Control characters are not allowed' })
+      .optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(50).default(20),
   })
