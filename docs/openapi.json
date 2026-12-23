@@ -28970,7 +28970,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/FilePurposeView"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FilePurposeView"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"

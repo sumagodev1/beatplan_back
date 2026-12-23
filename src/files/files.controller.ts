@@ -22,7 +22,8 @@ export class FilesController {
 
   @Get('purposes')
   @ApiOperation({ summary: 'Upload purposes (allowed types, size limit, parent record types)' })
-  @ApiEnvelope('FilePurposeView')
+  // the server answers a list (Phase 10 review: the document described one object)
+  @ApiEnvelope('FilePurposeView', { array: true })
   purposes() {
     return this.files.listPurposes();
   }
