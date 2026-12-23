@@ -47,15 +47,30 @@ export function subjectUsersManySql(subjects: Subject[], from: IsoDay, to: IsoDa
 }
 
 /**
- * SQL "planned work counted once" for a VISIT item `i` (one definition for the closure and the KPI engine, review M6):
- * live states count; a moved item (carried / rescheduled / reassigned) counts unless its follow-up is in the same plan.
+ * SQL "planned work counted once" for a VISIT item `i` (one definition for the week summary / closure and the KPI
+ * engine, review M6, P10-T1 / T2): live states count; a moved item (carried / rescheduled / reassigned) counts unless
+ * its follow-up is counted too — in the same plan, or (an own daily plan's work, P10-T2) in the worker's weekly plan of
+ * the week the item was planned in. Daily copies (`source_item_id`) are never a follow-up: they are not counted.
+ * Callers count weekly items and own daily-plan items without `source_item_id` (`countedItemSql`).
  */
 export function plannedOnceSql(i: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`(${i}.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
     OR (${i}.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED') AND NOT EXISTS (
          SELECT 1 FROM plan_items f WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id)
-            AND f.plan_id = ${i}.plan_id AND f.id <> ${i}.id AND f.deleted_at IS NULL
-            AND f.created_at >= ${i}.created_at)))`;
+            AND f.id <> ${i}.id AND f.deleted_at IS NULL AND f.source_item_id IS NULL
+            AND f.created_at >= ${i}.created_at
+            AND (f.plan_id = ${i}.plan_id OR EXISTS (
+                 SELECT 1 FROM plans fw JOIN planning_periods fwp ON fwp.id = fw.period_id
+                  WHERE fw.id = f.plan_id AND fw.kind = 'WEEK' AND fw.owner_user_id = ${i}.user_id
+                    AND fwp.start_date <= ${i}.date AND fwp.end_date >= ${i}.date)))))`;
+}
+
+/**
+ * SQL "item `i` of plan `p` is planned work of its own" (P10-T1): every weekly item, and items of own daily plans that
+ * are not daily copies of a weekly item (`source_item_id`). One definition for the week summary and the KPI base.
+ */
+export function countedItemSql(i: Prisma.Sql, p: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`(${p}.kind = 'WEEK' OR (${p}.kind = 'DAY' AND ${p}.origin = 'OWN' AND ${i}.source_item_id IS NULL))`;
 }
 
 /**
@@ -145,8 +160,8 @@ export class KpiEngine {
       ii AS (
         SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`)} AS once
           FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
-               -- SEC10-2 M2: weekly items + items of own daily plans (never the daily copies of weekly items)
-               AND (pl.kind = 'WEEK' OR (pl.kind = 'DAY' AND pl.origin = 'OWN' AND i.source_item_id IS NULL))
+               -- SEC10-2 M2 / P10-T1: weekly items + items of own daily plans (never the daily copies of weekly items)
+               AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
          WHERE i.deleted_at IS NULL AND i.user_id IN (SELECT user_id FROM su)
            AND i.date BETWEEN ${from}::date AND ${to}::date
            AND EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s

@@ -227,9 +227,9 @@ describeDb('Phase 10 — own daily plans in the week closure, the week summary a
     it('… the KPI base counts the moved visit once', async () => {
       expect((await kpi(W)).planned_visits).toBe(4);
     });
-    // Product bug P10-T1: `freeze` counts every VISIT item of an own plan; kpi-engine.ts and flagPendingBulk leave out
-    // items with `source_item_id` (week-closure.service.ts, CTE `items`). Closing the week freezes the wrong number.
-    it.fails('P10-T1 … the week summary counts the moved visit once', async () => {
+    // Was product bug P10-T1 (fixed): `freeze` counted the daily copy in the own plan; the summary, the KPI base and the
+    // pending step now share one definition (kpi-engine.ts countedItemSql / plannedOnceSql).
+    it('P10-T1 … the week summary counts the moved visit once', async () => {
       expect((await summary(day(W, 0))).totals.planned).toBe(4);
     });
   });
@@ -245,12 +245,12 @@ describeDb('Phase 10 — own daily plans in the week closure, the week summary a
       await move(await exceptionOf(c()[0]!, day(W, 0)), 'CARRY_FORWARD', day(W, 3));
       expect((await itemsOn(c()[0]!, day(W, 3))).map((i) => i.kind)).toEqual(['WEEK']);
     });
-    // Product bug P10-T2: "its follow-up is in the same plan" was written for weekly plans only; an own daily plan's
-    // follow-up is in the weekly plan of the same week, so the work counts twice (plannedOnceSql + `freeze`).
-    it.fails('P10-T2 the week summary counts that work once (as a move inside a weekly plan)', async () => {
+    // Was product bug P10-T2 (fixed): a moved item no longer counts when its follow-up is in the same plan OR in the
+    // worker's weekly plan of the item's week (one plannedOnceSql for summary and KPI).
+    it('P10-T2 the week summary counts that work once (as a move inside a weekly plan)', async () => {
       expect((await summary(day(W, 0))).totals.planned).toBe(2);
     });
-    it.fails('P10-T2 the KPI base counts that work once', async () => {
+    it('P10-T2 the KPI base counts that work once', async () => {
       expect((await kpi(W)).planned_visits).toBe(2);
     });
   });
@@ -362,16 +362,33 @@ describeDb('Phase 10 — own daily plans in the week closure, the week summary a
       expect(p.status).toBe('IN_PROGRESS');
       const r = await job(day(W, 6), '23:30');
       expect(r.stepsFailed ?? 0).toBe(0);
-      // not lost: it waits for the manager as an open exception
-      expect((await exceptionOf(A.customerIds[0]!, day(W, 0))).status).toBe('OPEN');
+      // not lost: flagged, then carried forward by the closure of that week (P10-T3)
+      expect(
+        await h.owner.exceptionEvent.count({
+          where: { tenantId: A.tenantId, userId: A.userId, customerId: A.customerIds[0]!, date: utc(day(W, 0)) },
+        }),
+      ).toBe(1);
+      expect(
+        await h.owner.carryForwardRecord.count({
+          where: { tenantId: A.tenantId, customerId: A.customerIds[0]!, originalDate: utc(day(W, 0)) },
+        }),
+      ).toBe(1);
     });
-    // Product bug P10-T3: `dueClosures` closes only periods that hold a WEEKLY plan (`p.period_id = pp.id`), so a week
-    // of people who plan their own days is never closed by the job: no frozen summary, no automatic carry-forward.
-    it.fails('P10-T3 the job closes that week too, so its open work is carried forward', async () => {
+    // Was product bug P10-T3 (fixed): `dueClosures` closed only periods holding a WEEKLY plan; a week where people only
+    // planned their own days (in force) is now closed too. A week without any plan still gets no closure.
+    it('P10-T3 the job closes that week too, so its open work is carried forward', async () => {
       const list = (await get('/admin/planning/week-closures', admin).expect(200)).body.data as {
         periodStart: string;
       }[];
       expect(list.map((x) => x.periodStart)).toContain(day(W, 0));
+    });
+    it('P10-T3 a week without any plan (not even a draft-only own plan) gets no closure', async () => {
+      await own(day(W + 1, 1), [A.customerIds[1]!], false); // a draft only: never in force
+      expect((await job(day(W + 1, 6), '23:30')).stepsFailed ?? 0).toBe(0);
+      const list = (await get('/admin/planning/week-closures', admin).expect(200)).body.data as {
+        periodStart: string;
+      }[];
+      expect(list.map((x) => x.periodStart)).not.toContain(day(W + 1, 0));
     });
   });
 });

@@ -43,6 +43,7 @@ import {
   versionConflict,
 } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
+import { countedItemSql } from './kpi-engine.js';
 import { masterValues } from './planning-masters.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
 
@@ -400,7 +401,7 @@ export class ExceptionsService implements OnModuleInit {
           FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
                -- SEC10-2 M2: weekly items, and items of own daily plans (in no weekly plan; daily copies of weekly items
                -- are never counted twice)
-               AND (p.kind = 'WEEK' OR (p.kind = 'DAY' AND p.origin = 'OWN' AND i.source_item_id IS NULL))
+               AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`p`)}
          WHERE i.tenant_id = ${tenantId}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
            AND i.state = 'PLANNED' AND i.user_id IS NOT NULL
            AND i.date BETWEEN ${from}::date AND ${to}::date
