@@ -247,5 +247,31 @@ describeDb('Phase 10 — manager mobile mirrors (§7.2)', () => {
     // the field role holds no customer.record.view (it works its customers through the pull dataset)
     const f = await get(`/mobile/customers/${cid}/timeline`, field).expect(403);
     expect(f.body.error.details.permission).toBe('customer.record.view');
+
+    // security audit L7: other people's visits only with visit.record.view (in its scope)
+    const visit = await h.owner.visit.findFirstOrThrow({ where: { tenantId: A.tenantId, userId: A.userId } });
+    const cv = visit.customerId;
+    const visitIds = async (s: Session) =>
+      (
+        (await get(`/mobile/customers/${cv}/timeline?limit=100`, s).expect(200)).body.data as {
+          items: { kind: string; refId: string }[];
+        }
+      ).items
+        .filter((i) => i.kind === 'VISIT')
+        .map((i) => i.refId);
+    expect(await visitIds(mgrPhone)).toContain(visit.id);
+    const role = await h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key: 'MANAGER' } });
+    await h.owner.role.update({
+      where: { id: role.id },
+      data: { permissionKeys: role.permissionKeys.filter((k) => k !== 'visit.record.view') },
+    });
+    await h.owner.tenant.update({ where: { id: A.tenantId }, data: { authzVersion: { increment: 1 } } });
+    try {
+      const m2 = await login(h, A.code, '9876543211');
+      expect(await visitIds(m2)).not.toContain(visit.id);
+    } finally {
+      await h.owner.role.update({ where: { id: role.id }, data: { permissionKeys: role.permissionKeys } });
+      await h.owner.tenant.update({ where: { id: A.tenantId }, data: { authzVersion: { increment: 1 } } });
+    }
   });
 });

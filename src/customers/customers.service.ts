@@ -700,8 +700,9 @@ export class CustomersService implements OnModuleInit {
 
   /**
    * Phase 10 (PHASE10_CONTRACT §7.2): the customer's history for the phone, newest first, keyset (at, kind, refId):
-   * visits (as the 360), tasks I see, notes, coordination issues I see, verification decisions. Tasks / issues appear
-   * only with their permission (which already implies the module). Orders / collections come with Phase 13.
+   * my visits and the visits I see (visit.record.view scope, SEC10-L7), tasks I see, notes, coordination issues I see,
+   * verification decisions. Visits of others / tasks / issues appear only with their permission (which already implies
+   * the module). Orders / collections come with Phase 13.
    */
   async timeline(
     auth: AuthContext,
@@ -713,10 +714,16 @@ export class CustomersService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await this.load(tx, auth, id, PERM.customerView);
       const held = (keys: string[]) => keys.some((k) => authz.permissions.has(k));
+      // security audit L7: visits like tasks / issues — the caller's own visits, plus (with visit.record.view, which
+      // implies the visits module) the visits of people in that permission's data scope
+      const visitScope = held([PERM.visitView])
+        ? Prisma.sql`OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)}`
+        : Prisma.empty;
       const parts: Prisma.Sql[] = [
         Prisma.sql`SELECT 'VISIT' AS kind, COALESCE(v.completed_at, v.check_in_at, v.planned_date::timestamptz) AS at,
                 COALESCE(v.purpose_code, v.status) AS title, v.status AS status_code, v.user_id AS actor_id, v.id AS ref_id
-           FROM visits v WHERE v.customer_id = ${id}::uuid AND v.deleted_at IS NULL`,
+           FROM visits v WHERE v.customer_id = ${id}::uuid AND v.deleted_at IS NULL
+            AND (v.user_id = ${auth.userId}::uuid ${visitScope})`,
         Prisma.sql`SELECT 'NOTE', n.created_at, left(n.text, 200), NULL, n.author_user_id, n.id
            FROM customer_notes n WHERE n.customer_id = ${id}::uuid`,
         Prisma.sql`SELECT 'VERIFICATION', h.created_at, h.action, h.action, h.actor_user_id, h.id
