@@ -1,11 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import type { IsoDay } from '../common/dates.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type { MobileDayPlanCreateRequest } from '../contracts/planning.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { PlanGenerationService } from './plan-generation.service.js';
+import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { type Authz, PlanStore } from './plan-store.js';
 import { PlansService } from './plans.service.js';
 
@@ -23,13 +25,52 @@ type In<T extends z.ZodType> = z.output<T>;
  * daily plan is published at once (PlanGenerationService).
  */
 @Injectable()
-export class OwnDayPlansService {
+export class OwnDayPlansService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly plans: PlansService,
     private readonly store: PlanStore,
     private readonly generation: PlanGenerationService,
+    private readonly job: PlanningMaintenanceJob,
   ) {}
+
+  onModuleInit(): void {
+    this.job.addStep({
+      key: 'ownPlanExpiry',
+      order: STEP_ORDER.ownPlanExpiry,
+      modules: ['beat_planning'],
+      run: async (tx, tenantId, day) => ({ ownPlansExpired: await this.expire(tx, tenantId, day) }),
+    });
+  }
+
+  /**
+   * Phase 10 (§11.9.6): an own daily plan whose day has passed and that never went into force (draft, waiting for
+   * approval, approved late) is cancelled by the system with reason DAY_PASSED — through the workflow's `cancel`
+   * transition, which also cancels a waiting approval request. No visits are created for a past day.
+   */
+  async expire(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
+    const { spec } = await this.store.spec(tx, tenantId);
+    const open = spec.states.filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS').map((s) => s.code);
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+       WHERE p.kind = 'DAY' AND p.deleted_at IS NULL AND p.published_at IS NULL
+         AND p.owner_user_id IS NOT NULL AND p.created_by = p.owner_user_id
+         AND p.status = ANY(${open}::text[]) AND pp.start_date < ${day}::date
+       ORDER BY pp.start_date, p.id LIMIT 500`;
+    if (!rows.length) return 0;
+    const c = await this.plans.systemCtx(tx, tenantId, null);
+    let n = 0;
+    for (const plan of await this.plans.withPeriods(
+      tx,
+      rows.map((r) => r.id),
+    )) {
+      const { spec: ps } = await this.store.spec(tx, tenantId, plan.workflowVersion);
+      if (!ps.transitions.some((t) => t.from === plan.status && t.action === 'cancel')) continue;
+      await this.plans.transitionIn(tx, c, null, plan, 'cancel', 'DAY_PASSED');
+      n++;
+    }
+    return n;
+  }
 
   async create(auth: AuthContext, authz: Authz, input: In<typeof MobileDayPlanCreateRequest>) {
     return this.prisma.withTenant(

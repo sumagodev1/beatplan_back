@@ -303,7 +303,7 @@ export class MobilePlansController {
   @ApiEnvelope('MobilePlans')
   async mine(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.plans));
-    return this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date);
+    return this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date, authzOf(req));
   }
 
   @Post(':id/transitions')

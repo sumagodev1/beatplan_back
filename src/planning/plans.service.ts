@@ -347,11 +347,18 @@ export class PlansService implements OnModuleInit {
   /** Workflow actions from the current state the caller holds a permission for (approve / reject only without a request). */
   private async actionsFor(c: PlanCtx, authz: Authz, plan: Plan, spec: Spec) {
     const out = [];
+    // Phase 10 (§11.9.6): my own daily plan — submit / withdraw on plan.own.create (submit not after today's lock time)
+    const ownDay =
+      plan.kind === 'DAY' &&
+      isOwnMade(plan, c.auth.userId) &&
+      (await this.store.passing(c.auth, authz, [PERM.planOwnCreate])).length > 0;
     for (const t of spec.transitions.filter((x) => x.from === plan.status)) {
       if (plan.approvalRequestId && (t.action === 'approve' || t.action === 'reject')) continue;
       if (this.skipsApproval(plan, t.action) || !this.guardPasses(t, plan)) continue;
       if ((t.action === 'approve' || t.action === 'reject') && (await this.isOwnPlan(null, c, plan))) continue;
-      if (t.permissions?.length && !(await this.store.passing(c.auth, authz, t.permissions)).length) continue;
+      const own = ownDay && OWN_PLAN_ACTIONS.includes(t.action);
+      if (own && t.action === 'submit' && this.timeLockedNow(c, plan)) continue;
+      if (!own && t.permissions?.length && !(await this.store.passing(c.auth, authz, t.permissions)).length) continue;
       out.push({ action: t.action, to: t.to, labels: lab(t.labels), reasonRequired: !!t.reasonRequired });
     }
     return out;
@@ -424,8 +431,11 @@ export class PlansService implements OnModuleInit {
   /** Change requests (rows) of a plan / the caller's scope — implemented in PlanChangesService (registered). */
   changeRows: (tx: Tx, f: { planId?: string; planIds?: string[] }) => Promise<unknown[]> = () => Promise.resolve([]);
 
-  /** GET /mobile/plans — the caller's weekly and daily plan covering `date` (default today), items with history. */
-  async mine(auth: AuthContext, date?: IsoDay) {
+  /**
+   * GET /mobile/plans — the caller's weekly and daily plan covering `date` (default today), items with history.
+   * Phase 10 (§11.9.6): `actions` are the caller's (with `authz`), so the phone knows e.g. whether it may withdraw.
+   */
+  async mine(auth: AuthContext, date?: IsoDay, authz: Authz | null = null) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = {
         ...(await this.store.ctx(tx, auth, PERM.planView)),
@@ -438,8 +448,8 @@ export class PlansService implements OnModuleInit {
       ]);
       return {
         date: d,
-        week: week ? await this.detailOf(tx, c, null, week) : null,
-        day: dayPlan ? await this.detailOf(tx, c, null, dayPlan) : null,
+        week: week ? await this.detailOf(tx, c, authz, week) : null,
+        day: dayPlan ? await this.detailOf(tx, c, authz, dayPlan) : null,
       };
     });
   }
@@ -612,6 +622,16 @@ export class PlansService implements OnModuleInit {
       });
       return this.detailOf(tx, c, authz, { ...saved, period: plan.period });
     });
+  }
+
+  private timeLockedNow(c: PlanCtx, plan: { kind: string; period?: { startDate: Date; endDate: Date } }): boolean {
+    if (!plan.period) return false;
+    try {
+      this.assertNotTimeLocked(c, plan as { kind: string; period: { startDate: Date; endDate: Date } });
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   /** Phase 10 (§11.9.1): today's daily plan after the organization's lock time → 409 PLAN_LOCKED / LOCK_TIME. */
@@ -1347,6 +1367,8 @@ export class PlansService implements OnModuleInit {
         itemCount: days.reduce((a, d) => a + d.items, 0),
         visitCount: days.reduce((a, d) => a + d.visits, 0),
         days: days.filter((d) => d.date && d.visits).map((d) => ({ date: dateToDay(d.date!), count: d.visits })),
+        // Phase 10 (§11.9.6): a plan the owner made for themselves — approval rules may route it (plan_daily_own)
+        ownPlan: !!plan.ownerUserId && plan.createdBy === plan.ownerUserId,
       },
       ownerUserId: plan.ownerUserId,
       nodeId: plan.nodeId,

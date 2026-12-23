@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { MobilePlans, WorkPlanDetail } from '../../src/contracts/planning.js';
+import { VisitDetail } from '../../src/contracts/visits.js';
+import { type Prisma } from '../../src/generated/prisma/client.js';
+import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -7,6 +12,7 @@ import {
   login,
   type Session,
   seedTestTenant,
+  syncOp,
   webLogin,
   type WebSession,
 } from '../support/harness.js';
@@ -27,6 +33,8 @@ type Plan = {
   ownPlan?: boolean;
   ownerUserId: string;
   approvalRequestId: string | null;
+  pendingApproval?: boolean;
+  actions: { action: string }[];
   items: { id: string; customerId: string | null; date: string }[];
 };
 
@@ -48,6 +56,27 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
   let d2 = '';
   let d3 = '';
   let sunday = '';
+  let weekId = '';
+  let selfRoleId = '';
+  let delegatedPlanDay = '';
+  let admin: WebSession;
+  const dateOnly = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+  /** Runs `fn` with the organization's lock time set to `hhmm`, restoring the saved planning settings after. */
+  const withLockTime = async <T>(hhmm: string, fn: () => Promise<T>): Promise<T> => {
+    const os = await h.owner.orgSettings.findUniqueOrThrow({ where: { tenantId: A.tenantId } });
+    const saved = os.planning as Prisma.InputJsonValue;
+    await h.owner.orgSettings.update({
+      where: { tenantId: A.tenantId },
+      data: {
+        planning: { ...((os.planning ?? {}) as Record<string, unknown>), lockTime: hhmm },
+      },
+    });
+    try {
+      return await fn();
+    } finally {
+      await h.owner.orgSettings.update({ where: { tenantId: A.tenantId }, data: { planning: saved } });
+    }
+  };
 
   const get = (path: string, s: S) => h.http().get(`${api}${path}`).set(s.headers);
   const post = (path: string, body: object, s: S, key: string = randomUUID()) =>
@@ -75,10 +104,12 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
       },
     });
     await h.owner.userRole.create({ data: { tenantId: A.tenantId, userId: A.userId, roleId: self.id } });
+    selfRoleId = self.id;
     field = await login(h, A.code);
     mgrPhone = await login(h, A.code, '9876543211');
     mgrWeb = await webLogin(h, A.code, '9876543211');
     adminB = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);
+    admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgrId = A.managerId;
     const monday = shift(A.today, 21 - ((dow(A.today) + 6) % 7));
     d1 = shift(monday, 1);
@@ -205,13 +236,14 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
       );
     });
 
-    it('submit (actor recorded) → my manager approves (no DAY rule by default) → published at once with visits', async () => {
+    it('submit (actor recorded) → approval request to my manager (rule plan_daily_own) → approve in the inbox → published with visits', async () => {
       const s = await post(`/mobile/plans/${plan.id}/transitions`, { action: 'submit', version: plan.version }, field);
       expect(s.status, JSON.stringify(s.body)).toBe(200);
       plan = s.body.data;
-      expect(plan.status).toBe('SUBMITTED');
-      // the seeded approval rules cover weekly / monthly plans; a daily plan waits for the owner's manager
-      expect(plan.approvalRequestId).toBeNull();
+      expect(plan).toMatchObject({ status: 'SUBMITTED', pendingApproval: true, ownPlan: true });
+      expect(plan.approvalRequestId).toBeTruthy();
+      // the phone is told what it may do: withdraw (on plan.own.create), not submit / approve
+      expect(plan.actions.map((a) => a.action)).toEqual(['withdraw']);
       const row = await h.owner.plan.findUniqueOrThrow({ where: { id: plan.id } });
       expect(row.submittedBy).toBe(A.userId);
       const trail = await h.owner.planVersion.findFirst({
@@ -219,6 +251,8 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
         orderBy: { createdAt: 'desc' },
       });
       expect(trail?.actorUserId).toBe(A.userId);
+      const req = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: plan.approvalRequestId! } });
+      expect(req).toMatchObject({ entityKey: 'plan', ruleKey: 'plan_daily_own', requesterUserId: A.userId });
       // waiting for approval: no edit
       const locked = await post(
         `/mobile/plans/${plan.id}/edit`,
@@ -226,19 +260,38 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
         field,
       );
       expect(locked.status, JSON.stringify(locked.body)).toBe(409);
-      // the field user cannot approve own plan
+      // the field user cannot approve own plan; the manager cannot bypass the inbox
       const self = await post(
         `/mobile/plans/${plan.id}/transitions`,
         { action: 'approve', version: plan.version },
         field,
       );
       expect([403, 409], JSON.stringify(self.body)).toContain(self.status);
-      const ap = await post(
+      const bypass = await post(
         `/admin/plans/${plan.id}/transitions`,
         { action: 'approve', version: plan.version },
         mgrWeb,
-      );
-      expect(ap.status, JSON.stringify(ap.body)).toBe(200);
+      ).expect(409);
+      expect(bypass.body.error.details.reason).toBe('APPROVAL_PENDING');
+      // the manager is told and sees it waiting on web and phone (inbox + count)
+      expect(
+        (await h.owner.outboxEvent.findMany({ where: { tenantId: A.tenantId, aggregateId: req.id } })).map(
+          (e) => e.eventType,
+        ),
+      ).toContain('approval.requested');
+      const count = (await get('/approvals/inbox/count', mgrPhone).expect(200)).body.data;
+      expect(JSON.stringify(count)).toMatch(/[1-9]/);
+      const inbox = (await get('/approvals/inbox', mgrPhone).expect(200)).body.data as {
+        id: string;
+        version: number;
+      }[];
+      const item = inbox.find((r) => r.id === req.id)!;
+      expect(item).toBeTruthy();
+      await post(
+        `/approvals/requests/${req.id}/actions`,
+        { action: 'APPROVE', operationId: randomUUID(), version: item.version },
+        mgrPhone,
+      ).expect(201);
       const after = await h.owner.plan.findUniqueOrThrow({ where: { id: plan.id } });
       expect(after.publishedAt).not.toBeNull();
       expect(after.approvedBy).toBe(mgrId);
@@ -248,14 +301,29 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
       expect(visits).toBe(2);
     });
 
-    it('submit=true in one call; withdraw returns it to the draft side, editable again', async () => {
+    it('a daily plan a manager makes is not routed by plan_daily_own (no request; manager publish unchanged)', async () => {
+      const made = await h.owner.plan.findFirstOrThrow({
+        where: { tenantId: A.tenantId, ownerUserId: A.userId, kind: 'DAY', createdBy: mgrId },
+      });
+      const s = await post(`/admin/plans/${made.id}/transitions`, { action: 'submit', version: made.version }, mgrWeb);
+      expect(s.status, JSON.stringify(s.body)).toBe(200);
+      expect(s.body.data.status).toBe('SUBMITTED');
+      expect(s.body.data.approvalRequestId).toBeNull();
+      expect(s.body.data.ownPlan).toBe(false);
+    });
+
+    it('submit=true in one call; withdraw cancels the approval request and returns it to the draft side', async () => {
       const r = await post('/mobile/plans/day', { date: d3, items: [{ customerId: A.customerIds[1] }] }, field);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       const p = r.body.data as Plan;
       expect(p.status).toBe('SUBMITTED');
+      expect(p.approvalRequestId).toBeTruthy();
       const w = await post(`/mobile/plans/${p.id}/transitions`, { action: 'withdraw', version: p.version }, field);
       expect(w.status, JSON.stringify(w.body)).toBe(200);
-      expect(w.body.data.status).toBe('DRAFT');
+      expect(w.body.data).toMatchObject({ status: 'DRAFT', approvalRequestId: null, pendingApproval: false });
+      expect(w.body.data.actions.map((a: { action: string }) => a.action)).toEqual(['submit']);
+      const ar = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: p.approvalRequestId! } });
+      expect(ar.status).toBe('CANCELLED');
       await post(
         `/mobile/plans/${p.id}/edit`,
         { version: w.body.data.version, reason: 'More', add: [{ customerId: A.customerIds[0] }] },
@@ -275,19 +343,14 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
         },
         mgrWeb,
       ).expect(200);
+      weekId = week.body.data.id;
       const c = await post(
         '/mobile/plans/day',
         { date: shift(nextMonday, 2), items: [{ customerId: A.customerIds[0] }] },
         field,
       ).expect(409);
       expect(c.body.error.details).toMatchObject({ reason: 'WEEK_PLAN_COVERS', weekPlanId: week.body.data.id });
-      const os = await h.owner.orgSettings.findUniqueOrThrow({ where: { tenantId: A.tenantId } });
-      const planning = (os.planning ?? {}) as Record<string, unknown>;
-      await h.owner.orgSettings.update({
-        where: { tenantId: A.tenantId },
-        data: { planning: { ...planning, lockTime: '00:00' } },
-      });
-      try {
+      await withLockTime('00:00', async () => {
         const l = await post('/mobile/plans/day', { date: A.today, items: [{ customerId: A.customerIds[0] }] }, field);
         expect(l.status, JSON.stringify(l.body)).toBe(409);
         expect(l.body.error.details).toMatchObject({
@@ -295,9 +358,217 @@ describeDb('Phase 10 §11.9 — own daily plan, Home cards, customer photos, my 
           lockedReason: 'LOCK_TIME',
           lockTime: '00:00',
         });
-      } finally {
-        await h.owner.orgSettings.update({ where: { tenantId: A.tenantId }, data: { planning: planning } });
+      });
+    });
+
+    it("after today's lock time a submitted plan still reads as submitted and can be taken back (not resubmitted)", async () => {
+      // created and submitted before the lock time (23:59), read after it (00:00)
+      const r = await withLockTime('23:59', () =>
+        post('/mobile/plans/day', { date: A.today, items: [{ customerId: A.customerIds[2] }] }, field),
+      );
+      if (r.status === 400) {
+        // today is not a working day for the seeded calendar: the rule is covered on the other days
+        expect(r.body.error.details[0]).toMatchObject({ path: 'date', code: 'NON_WORKING_DAY' });
+        return;
       }
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      await withLockTime('00:00', async () => {
+        const mine = (await get(`/mobile/plans?date=${A.today}`, field).expect(200)).body.data;
+        expect(mine.day).toMatchObject({
+          id: r.body.data.id,
+          status: 'SUBMITTED',
+          statusCategory: 'OPEN',
+          pendingApproval: true,
+          ownPlan: true,
+          locked: true,
+        });
+        expect(mine.day.actions.map((a: { action: string }) => a.action)).toEqual(['withdraw']);
+        const w = await post(
+          `/mobile/plans/${mine.day.id}/transitions`,
+          { action: 'withdraw', version: mine.day.version },
+          field,
+        );
+        expect(w.status, JSON.stringify(w.body)).toBe(200);
+        expect(w.body.data.status).toBe('DRAFT');
+        // after the lock time a draft of today can be neither submitted nor edited
+        expect(w.body.data.actions.map((a: { action: string }) => a.action)).toEqual([]);
+        const again = await post(
+          `/mobile/plans/${mine.day.id}/transitions`,
+          { action: 'submit', version: w.body.data.version },
+          field,
+        ).expect(409);
+        expect(again.body.error.details).toMatchObject({ reason: 'PLAN_LOCKED', lockedReason: 'LOCK_TIME' });
+        await post(
+          `/mobile/plans/${mine.day.id}/edit`,
+          { version: w.body.data.version, reason: 'x', add: [{ customerId: A.customerIds[0] }] },
+          field,
+        ).expect(409);
+      });
+    });
+
+    it('no manager above me → the request goes to the fallback approvers (Org Admin)', async () => {
+      const u = await h.owner.user.create({
+        data: {
+          tenantId: A.tenantId,
+          employeeCode: `TOP-${randomUUID().slice(0, 6)}`,
+          name: 'No manager',
+          mobile: '9876500077',
+          status: 'ACTIVE',
+          reportsToUserId: null,
+          locationDisclosureAcceptedAt: new Date(),
+          locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+        },
+      });
+      const fieldRole = await h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key: 'FIELD_EMPLOYEE' } });
+      for (const roleId of [fieldRole.id, selfRoleId])
+        await h.owner.userRole.create({ data: { tenantId: A.tenantId, userId: u.id, roleId } });
+      const cust = A.customerIds[3] ?? A.customerIds[0]!;
+      await h.owner.customer.update({ where: { id: cust }, data: { assignedUserId: u.id } });
+      const top = await login(h, A.code, '9876500077');
+      const r = await post('/mobile/plans/day', { date: d2, items: [{ customerId: cust }] }, top);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body.data.approvalRequestId).toBeTruthy();
+      const inbox = (await get('/approvals/inbox', admin).expect(200)).body.data as { id: string }[];
+      expect(inbox.map((x) => x.id)).toContain(r.body.data.approvalRequestId);
+      await h.owner.customer.update({ where: { id: cust }, data: { assignedUserId: A.userId } });
+    });
+
+    it('manager on delegation → the delegate gets the request and may decide it', async () => {
+      // the Org Admin records the manager's leave: the manager's approvals go to the admin meanwhile
+      const dg = await post(
+        '/approvals/delegations',
+        { fromUserId: mgrId, toUserId: A.adminId, startsOn: A.today, endsOn: shift(A.today, 30), reason: 'On leave' },
+        admin,
+      );
+      expect(dg.status, JSON.stringify(dg.body)).toBe(201);
+      const day = shift(d1, 7 + 7 + 1); // Tuesday two weeks after d1's week: no weekly plan there
+      const r = await post('/mobile/plans/day', { date: day, items: [{ customerId: A.customerIds[0] }] }, field);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const reqId = r.body.data.approvalRequestId as string;
+      expect(reqId).toBeTruthy();
+      const inbox = (await get('/approvals/inbox', admin).expect(200)).body.data as { id: string; version: number }[];
+      const item = inbox.find((x) => x.id === reqId)!;
+      expect(item).toBeTruthy();
+      await post(
+        `/approvals/requests/${reqId}/actions`,
+        { action: 'APPROVE', operationId: randomUUID(), version: item.version },
+        admin,
+      ).expect(201);
+      const after = await h.owner.plan.findUniqueOrThrow({ where: { id: r.body.data.id } });
+      expect(after.publishedAt).not.toBeNull();
+      delegatedPlanDay = day;
+    });
+
+    it('a completed visit with a VISIT follow-up: source FOLLOW_UP passes the response contracts (web, phone, pull, visit)', async () => {
+      const followDate = shift(d1, 6 + 3); // Thursday of the week with the weekly plan
+      const v0 = A.visitIds[0]!;
+      const version = async () => (await h.owner.visit.findUniqueOrThrow({ where: { id: v0 } })).version;
+      const act = async (action: string, payload: Record<string, unknown>) =>
+        (
+          await post(
+            '/mobile/sync/push',
+            {
+              operations: [
+                syncOp({ entity: 'visit', entityId: v0, op: 'ACTION', action, baseVersion: await version(), payload }),
+              ],
+            },
+            field,
+          ).expect(200)
+        ).body.data.results[0] as { status: string; error?: unknown };
+      const ci = await act('check_in', { lat: 19.9975, lng: 73.7898 });
+      expect(ci.status, JSON.stringify(ci)).toBe('ACCEPTED');
+      const done = await act('complete', {
+        outcome: 'ORDER',
+        followUp: { kind: 'VISIT', date: followDate, note: 'Bring the scheme' },
+      });
+      expect(done.status, JSON.stringify(done)).toBe('ACCEPTED');
+      const item = await h.owner.planItem.findFirstOrThrow({ where: { planId: weekId, source: 'FOLLOW_UP' } });
+      expect(dateOnly(item.date)).toBe(followDate);
+      // web plan detail
+      const web = (await get(`/admin/plans/${weekId}`, mgrWeb).expect(200)).body.data;
+      const wp = WorkPlanDetail.safeParse(web);
+      expect(wp.success, JSON.stringify(wp.error?.issues)).toBe(true);
+      expect(web.items.map((i: { source: string }) => i.source)).toContain('FOLLOW_UP');
+      // phone plans of that day
+      const phone = (await get(`/mobile/plans?date=${followDate}`, field).expect(200)).body.data;
+      const mp = MobilePlans.safeParse(phone);
+      expect(mp.success, JSON.stringify(mp.error?.issues)).toBe(true);
+      expect(phone.week.items.map((i: { source: string }) => i.source)).toContain('FOLLOW_UP');
+      // plans pull
+      const records: Record<string, unknown>[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 20; i++) {
+        const pr = (
+          await h
+            .http()
+            .get(`${api}/mobile/sync/pull`)
+            .query({ dataset: 'plans', ...(cursor ? { cursor } : {}) })
+            .set(field.headers)
+            .expect(200)
+        ).body.data as { changes: { record?: Record<string, unknown> }[]; nextCursor: string; hasMore: boolean };
+        records.push(...pr.changes.flatMap((c) => (c.record ? [c.record] : [])));
+        cursor = pr.nextCursor;
+        if (!pr.hasMore) break;
+      }
+      const pulled = records.find((r) => r.id === weekId)!;
+      expect(pulled).toBeTruthy();
+      const pp = WorkPlanDetail.safeParse(pulled);
+      expect(pp.success, JSON.stringify(pp.error?.issues)).toBe(true);
+      // visit detail (web) names the follow-up and its plan item source
+      const vd = (await get(`/admin/visits/${v0}`, mgrWeb).expect(200)).body.data;
+      const vp = VisitDetail.safeParse(vd);
+      expect(vp.success, JSON.stringify(vp.error?.issues)).toBe(true);
+      expect(vd.followUps).toEqual([expect.objectContaining({ kind: 'VISIT', date: followDate })]);
+    });
+
+    it('a plan whose day passes while waiting is cancelled by the system (DAY_PASSED): request closed, no visits', async () => {
+      const day = shift(d1, 7 + 7 + 2); // Wednesday two weeks after d1's week
+      const r = await post('/mobile/plans/day', { date: day, items: [{ customerId: A.customerIds[1] }] }, field);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const reqId = r.body.data.approvalRequestId as string;
+      const draft = await post(
+        '/mobile/plans/day',
+        { date: shift(day, 1), submit: false, items: [{ customerId: A.customerIds[1] }] },
+        field,
+      ).expect(200);
+      const made = await h.owner.plan.findFirstOrThrow({
+        where: { tenantId: A.tenantId, ownerUserId: A.userId, kind: 'DAY', createdBy: mgrId },
+      });
+      const job = h.app.get(PlanningMaintenanceJob);
+      // on its own day the plan still waits
+      await job.runTenant(A.tenantId, day, '12:00');
+      expect((await h.owner.plan.findUniqueOrThrow({ where: { id: r.body.data.id } })).status).toBe('SUBMITTED');
+      const res = await job.runTenant(A.tenantId, shift(day, 2), '00:30');
+      expect(res.stepsFailed ?? 0).toBe(0);
+      expect(res.ownPlansExpired).toBeGreaterThanOrEqual(2);
+      for (const id of [r.body.data.id, draft.body.data.id]) {
+        const p = await h.owner.plan.findUniqueOrThrow({ where: { id } });
+        expect(p).toMatchObject({ status: 'CANCELLED', publishedAt: null, approvalRequestId: null });
+      }
+      expect((await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: reqId } })).status).toBe('CANCELLED');
+      const trail = await h.owner.planVersion.findFirst({ where: { planId: r.body.data.id, action: 'CANCEL' } });
+      expect(trail).toMatchObject({ actorUserId: null });
+      expect(
+        await h.owner.visit.count({
+          where: { tenantId: A.tenantId, userId: A.userId, plannedDate: new Date(`${day}T00:00:00Z`), deletedAt: null },
+        }),
+      ).toBe(0);
+      // published own plans and plans a manager made are left alone
+      expect(
+        (
+          await h.owner.plan.findFirstOrThrow({
+            where: {
+              tenantId: A.tenantId,
+              ownerUserId: A.userId,
+              kind: 'DAY',
+              createdBy: A.userId,
+              publishedAt: { not: null },
+            },
+          })
+        ).status,
+      ).not.toBe('CANCELLED');
+      expect((await h.owner.plan.findUniqueOrThrow({ where: { id: made.id } })).status).toBe(made.status);
+      void delegatedPlanDay;
     });
   });
 

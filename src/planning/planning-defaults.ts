@@ -104,6 +104,34 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
     },
   },
   {
+    // Phase 10 (§11.9.6): a daily plan a person made for themselves on the phone; daily plans a manager makes are
+    // published by the manager and never reach this rule (ownPlan false)
+    key: 'plan_daily_own',
+    labels: L(
+      'Own daily plan — reporting manager approves',
+      'अपना दैनिक प्लान — रिपोर्टिंग मैनेजर स्वीकृत करें',
+      'स्वतःचा दैनंदिन प्लॅन — रिपोर्टिंग व्यवस्थापक मंजूर करतात',
+    ),
+    entityKey: 'plan',
+    definition: {
+      triggerActions: ['submit'],
+      condition: { and: [{ '==': [{ var: 'kind' }, 'DAY'] }, { '==': [{ var: 'ownPlan' }, true] }] },
+      priority: 0,
+      treeKey: 'ORG_REPORTING',
+      steps: [
+        {
+          route: { type: 'LEVELS_UP', levels: 1 },
+          mode: 'ANY',
+          slaHours: 4,
+          reminderHours: [2],
+          escalation: 'NEXT_LEVEL',
+        },
+      ],
+      delegationAllowed: true,
+      selfApproval: 'FORBIDDEN',
+    },
+  },
+  {
     key: 'plan_change_manager',
     labels: L(
       'Plan change — reporting manager approves',

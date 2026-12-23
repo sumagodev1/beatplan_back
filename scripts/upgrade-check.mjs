@@ -137,6 +137,25 @@ try {
        AND NOT EXISTS (SELECT 1 FROM tenant_terminology x WHERE x.tenant_id = t.id AND x.term_key = 'attendance')
     RETURNING id::text`);
   log(`organization term for attendance saved: ${ownTerm ? 'yes' : 'already there'}`);
+  // Phase 10 §11.9.6: in the customized scenario the organization already saved its own `plan_daily_own` rule (inactive,
+  // two levels up) — the migration and the seed must keep it; otherwise the default arrives
+  let ownRule = null;
+  if (customized) {
+    [ownRule] = await query(`
+      WITH r AS (
+        INSERT INTO approval_rules (id, tenant_id, key, labels, entity_key, status, published_version, draft, draft_dirty, updated_at)
+        SELECT gen_random_uuid(), t.id, 'plan_daily_own', '{"en":"Our own daily plan rule"}'::jsonb, 'plan', 'INACTIVE', 1,
+               '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
+               false, now()
+          FROM tenants t WHERE t.tenant_code = 'DEMO'
+        RETURNING id, tenant_id, key)
+      INSERT INTO approval_rule_versions (id, tenant_id, rule_id, rule_key, version, definition, reason)
+      SELECT gen_random_uuid(), r.tenant_id, r.id, r.key, 1,
+             '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
+             'organization rule'
+        FROM r RETURNING rule_id::text AS id`);
+    log('scenario customized: organization rule plan_daily_own saved before the upgrade');
+  }
   let own = null;
   let ownClaim = null;
   let claimRunnable = false;
@@ -232,6 +251,18 @@ try {
     const [kept] = await query(`SELECT labels ->> 'mr' AS mr FROM tenant_terminology WHERE id = $1::uuid`, [ownTerm.id]);
     if (kept?.mr !== 'उपस्थिती') problems.push(`organization term for attendance changed: ${kept?.mr}`);
   }
+  const dailyRules = await query(`
+    SELECT r.id::text, r.status, r.labels ->> 'en' AS en, v.definition -> 'steps' -> 0 -> 'route' ->> 'levels' AS levels
+      FROM approval_rules r JOIN tenants t ON t.id = r.tenant_id
+      LEFT JOIN approval_rule_versions v ON v.rule_id = r.id AND v.version = r.published_version
+     WHERE t.tenant_code = 'DEMO' AND r.key = 'plan_daily_own'`);
+  if (dailyRules.length !== 1) problems.push(`plan_daily_own rules on DEMO: ${dailyRules.length}`);
+  else if (ownRule) {
+    const r = dailyRules[0];
+    if (r.id !== ownRule.id || r.status !== 'INACTIVE' || r.levels !== '2')
+      problems.push(`organization rule plan_daily_own changed: ${JSON.stringify(r)}`);
+  } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1')
+    problems.push(`default rule plan_daily_own missing or wrong: ${JSON.stringify(dailyRules[0])}`);
   // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
   // once and left as the organization saved it (also by the seed)
   const [repaired] = await query(

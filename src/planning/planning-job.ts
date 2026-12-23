@@ -23,6 +23,8 @@ export type PlanningStep = {
 export const STEP_ORDER = {
   periods: 10,
   weekClose: 20,
+  /** Phase 10 (§11.9.6): own daily plans whose day passed unpublished are cancelled (before the daily plans) */
+  ownPlanExpiry: 25,
   daily: 30,
   exceptions: 40,
   presentNoVisit: 50,
