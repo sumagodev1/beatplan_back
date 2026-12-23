@@ -80,6 +80,20 @@ describeDb('Phase 10 — push transport + notification open (§7.5)', () => {
     h = await createHarness({ EXPO_PUSH_URL: `http://127.0.0.1:${(stub.address() as AddressInfo).port}` });
     A = await seedTestTenant(h, 'P10N');
     B = await seedTestTenant(h, 'P10O');
+    // push must not depend on the time of day (default quiet hours 21:00–07:00 hold non-urgent push back)
+    for (const t of [A, B]) {
+      const row = await h.owner.tenant.findUniqueOrThrow({ where: { id: t.tenantId } });
+      const pd = (row.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: {
+          policyDefaults: {
+            ...pd,
+            notification: { ...(pd.notification ?? {}), quietHoursStart: '00:00', quietHoursEnd: '00:00' },
+          } as never,
+        },
+      });
+    }
     field = await login(h, A.code);
     mgrPhone = await login(h, A.code, '9876543211');
     mgrWeb = await webLogin(h, A.code, '9876543211');

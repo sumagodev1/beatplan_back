@@ -485,7 +485,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       try {
         const s = (await req('get', '/mobile/team/summary?depth=6', mgrPhone).expect(200)).body.data;
         expect(s.attendance).toBeNull();
-        expect(s.visits).toEqual({ planned: 0, done: 0, missed: 0, inProgress: 0 });
+        expect(s.visits).toEqual({ planned: 0, done: 0, plannedDone: 0, unplannedDone: 0, missed: 0, inProgress: 0 });
         expect(s.tasks).toEqual({ overdue: 0 });
         expect(Object.keys(s).sort()).toEqual([
           'attendance',
