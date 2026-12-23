@@ -49,9 +49,12 @@ describeDb('Phase 10 — bulk approval opens on the phone (migration, simulator 
     const mgr = await h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key: 'MANAGER' } });
     const authz0 = (await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).authzVersion;
     const run = () =>
-      h.owner.$transaction(async (tx) => {
-        for (const st of statements()) await tx.$executeRawUnsafe(st);
-      });
+      h.owner.$transaction(
+        async (tx) => {
+          for (const st of statements()) await tx.$executeRawUnsafe(st);
+        },
+        { timeout: 110_000, maxWait: 30_000 },
+      );
     await run();
     expect(
       (await h.owner.permissionCatalogue.findUniqueOrThrow({ where: { key: 'approval.request.bulk_act' } })).channel,

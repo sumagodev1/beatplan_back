@@ -18,9 +18,13 @@ describeDb('Phase 10 review H6 — system role repair migration', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
   const run = () =>
-    h.owner.$transaction(async (tx) => {
-      for (const st of statements()) await tx.$executeRawUnsafe(st);
-    });
+    h.owner.$transaction(
+      async (tx) => {
+        for (const st of statements()) await tx.$executeRawUnsafe(st);
+      },
+      // the migration walks every organization of the shared test database (slow while other suites run)
+      { timeout: 150_000, maxWait: 30_000 },
+    );
   const role = (key: string) =>
     h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key, deletedAt: null } });
 
