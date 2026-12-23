@@ -4,6 +4,8 @@ import { recordedTime as sharedRecordedTime } from '../attendance/attendance-rul
 export type VisitPolicy = {
   radiusM: number;
   outOfRadiusAction: 'BLOCK' | 'FLAG';
+  /** Phase 10 (simulator H8): check-in without a usable location */
+  noLocationAction: 'BLOCK' | 'FLAG';
   allowUnplanned: boolean;
   unplannedNeedsApproval: boolean;
   minDurationMin: number;
@@ -41,6 +43,7 @@ export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
   return {
     radiusM: n(v.radiusM, 200),
     outOfRadiusAction: s(v.outOfRadiusAction, BF, 'FLAG'),
+    noLocationAction: s(v.noLocationAction, BF, 'FLAG'),
     allowUnplanned: b(v.allowUnplanned, true),
     unplannedNeedsApproval: b(v.unplannedNeedsApproval, false),
     minDurationMin: n(v.minDurationMin, 5),

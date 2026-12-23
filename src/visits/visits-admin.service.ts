@@ -57,7 +57,7 @@ export class VisitsAdminService {
         return {
           code: s.code,
           category: s.category,
-          labels: (s.labels ?? {}),
+          labels: s.labels ?? {},
           color: s.color ?? null,
           initial: !!s.initial,
           terminal: !!s.terminal,

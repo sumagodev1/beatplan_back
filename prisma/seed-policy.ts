@@ -693,6 +693,16 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     default: false,
     label: 'Start field work step after check-in',
   },
+  // Phase 10 (simulator report H8): a visit check-in without a usable location (permission refused, no fix) can never
+  // pass the radius check silently: FLAG = accepted with flag NO_LOCATION for review (older builds keep working);
+  // BLOCK = refused (reason LOCATION_REQUIRED) when the customer has a location to check against.
+  {
+    path: 'visit.noLocationAction',
+    kind: 'select',
+    default: 'FLAG',
+    label: 'Visit check-in without location',
+    options: ['BLOCK', 'FLAG'],
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

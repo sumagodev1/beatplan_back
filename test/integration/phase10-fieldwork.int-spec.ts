@@ -403,7 +403,7 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
       )[0]!;
       expect(st.status).toBe('ACCEPTED');
       const [ok] = (await push([queued])) as [Res];
-      expect(ok.status).toBe('ACCEPTED');
+      expect(ok, JSON.stringify(ok.error)).toMatchObject({ status: 'ACCEPTED' });
       expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v1 } })).flags).toContain('BEFORE_FIELD_WORK');
 
       // a day made by an approved correction (no start can be recorded for it) opens at its check-in
@@ -449,6 +449,30 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
       await h.owner.attendanceDay.update({ where: { id: dayId }, data: { deletedAt: null } });
       await setPolicy('attendance', { startFieldWorkStep: false });
       await setPolicy('visit', { requireAttendance: false });
+    }
+  });
+
+  it('simulator H8: check-in without a location is never silent — BLOCK refuses (permanent), FLAG flags NO_LOCATION', async () => {
+    const f = await h.owner.policyField.findUnique({ where: { path: 'visit.noLocationAction' } });
+    expect(f).toMatchObject({ kind: 'select', defaultValue: 'FLAG', options: ['BLOCK', 'FLAG'] });
+    await setPolicy('visit', { requireAttendance: false, noLocationAction: 'BLOCK' });
+    try {
+      const v = A.visitIds[3]!;
+      const refused = await visitAct(v, 'check_in', {});
+      expect(refused).toMatchObject({
+        status: 'REJECTED',
+        error: { code: 'FORBIDDEN', details: { reason: 'LOCATION_REQUIRED', permanent: true } },
+      });
+      // FLAG (the default; older builds): the same visit is accepted, flagged for review, radius result NO_FIX
+      await setPolicy('visit', { noLocationAction: 'FLAG' });
+      const v2 = v;
+      const ok = await visitAct(v2, 'check_in', { accuracyM: null });
+      expect(ok, JSON.stringify(ok.error)).toMatchObject({ status: 'ACCEPTED' });
+      const row = await h.owner.visit.findUniqueOrThrow({ where: { id: v2 } });
+      expect(row.flags).toContain('NO_LOCATION');
+      expect(row.radiusResult).toBe('NO_FIX');
+    } finally {
+      await setPolicy('visit', { noLocationAction: 'FLAG' });
     }
   });
 });

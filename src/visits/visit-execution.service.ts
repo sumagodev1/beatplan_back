@@ -402,6 +402,17 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         flags.add('OUT_OF_RADIUS');
       }
       if (rr === 'NO_CUSTOMER_LOCATION') flags.add('NO_CUSTOMER_LOCATION');
+      // Phase 10 (simulator report H8): no usable location of the person (permission refused, no fix) never skips the
+      // radius check silently — refused when the policy says BLOCK and there is a customer location to check against,
+      // otherwise accepted with flag NO_LOCATION for review
+      if (rr === 'NO_FIX') {
+        if (pol.noLocationAction === 'BLOCK')
+          throw blocked('Your location is needed to check in at this customer', {
+            reason: 'LOCATION_REQUIRED',
+            radiusM: pol.radiusM,
+          });
+        flags.add('NO_LOCATION');
+      } else if (!hasFix) flags.add('NO_LOCATION');
       Object.assign(patch, {
         checkInAt: rt.at.toISOString(),
         clientCheckInAt: new Date(c.op.clientTime),
