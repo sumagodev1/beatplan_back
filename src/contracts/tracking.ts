@@ -172,6 +172,8 @@ export const TrackingTimeline = z
         checkInAt: z.string().nullable(),
         checkOutAt: z.string().nullable(),
         statusCode: z.string().nullable(),
+        /** Phase 10 (§11.8): when the person tapped Start field work that day (null = not started / step off) */
+        fieldWorkStartedAt: z.string().nullable().optional(),
       })
       .nullable(),
     points: z.array(

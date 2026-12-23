@@ -226,6 +226,14 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     // expected time counts from field-work start (~20 min), not check-in (~60 min)
     expect(me.expectedMinutes).toBeGreaterThanOrEqual(19);
     expect(me.expectedMinutes).toBeLessThanOrEqual(22);
+    // web ask: the tracking timeline (web + phone mirror) carries attendance.fieldWorkStartedAt
+    const started = (await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: dayId } })).fieldWorkStartedAt!;
+    const tl = (await get(`/admin/tracking/timeline?userId=${A.userId}&date=${A.today}`, admin).expect(200)).body.data;
+    expect(tl.attendance.fieldWorkStartedAt).toBe(started.toISOString());
+    const mgrPhone = await login(h, A.code, '9876543211');
+    const tlm = (await get(`/mobile/tracking/timeline?userId=${A.userId}&date=${A.today}`, mgrPhone).expect(200)).body
+      .data;
+    expect(tlm.attendance.fieldWorkStartedAt).toBe(started.toISOString());
     // review M7: the receipt carries the samples' span; a buffer of yesterday uploaded today counts for yesterday
     expect(row.firstSampleAt!.getTime()).toBeLessThan(row.lastSampleAt!.getTime());
     const yAt = new Date(Date.now() - 86_400_000);

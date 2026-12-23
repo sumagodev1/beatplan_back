@@ -462,7 +462,12 @@ export class TrackingAdminService implements OnModuleInit {
         userName: user.name,
         date: q.date,
         attendance: day
-          ? { checkInAt: iso(day.checkInAt), checkOutAt: iso(day.checkOutAt), statusCode: day.statusCode ?? null }
+          ? {
+              checkInAt: iso(day.checkInAt),
+              checkOutAt: iso(day.checkOutAt),
+              statusCode: day.statusCode ?? null,
+              fieldWorkStartedAt: iso(day.fieldWorkStartedAt),
+            }
           : null,
         points: downsample(f.kept, 2000).map((k) => ({
           t: new Date(k.t).toISOString(),
