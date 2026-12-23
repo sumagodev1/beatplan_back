@@ -12,7 +12,7 @@ import {
 } from '../contracts/sync-payloads.js';
 import { EntityRecordsService } from '../entities/entity-records.service.js';
 import { entityPermissionKey } from '../entities/entity-permissions.js';
-import { FormsService } from '../forms/forms.service.js';
+import { FormNotVisible, FormsService } from '../forms/forms.service.js';
 import { type EntityRecord, Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
@@ -265,8 +265,16 @@ export class RecordsSyncService implements OnModuleInit {
         { id: op.entityId },
       );
     } catch (e) {
-      // the form (or the version filled offline) was withdrawn: sending again can never succeed
-      if (e instanceof AppError && e.code === 'NOT_FOUND' && /^Form/.test(e.message))
+      // review M6: the form (or the version filled offline) was withdrawn → sending again can never succeed; a form
+      // the person cannot open right now (view permission of its entity missing) stays queued, it may come back
+      if (e instanceof FormNotVisible)
+        throw blocked('You cannot open this form right now', { reason: 'FORM_NOT_VISIBLE' });
+      const reason = e instanceof AppError ? (e.details as { reason?: string } | undefined)?.reason : undefined;
+      if (
+        e instanceof AppError &&
+        e.code === 'NOT_FOUND' &&
+        (reason === 'FORM_WITHDRAWN' || reason === 'FORM_VERSION_GONE')
+      )
         throw reject('CONFLICT', 'This form is no longer available', { reason: 'STALE_VERSION' });
       throw e;
     }
@@ -274,8 +282,9 @@ export class RecordsSyncService implements OnModuleInit {
   }
 
   /**
-   * Pull dataset `entity_records` (commit-ordered cursor on sync_xid): every record the caller owns or created; live
-   * when its entity is ACTIVE with `mobileOffline`, the caller holds entity.<key>.view, it is not deleted, changed in
+   * Pull dataset `entity_records` (commit-ordered cursor on sync_xid): every record the caller owns, created or owned
+   * before (departures); live when its entity is ACTIVE with `mobileOffline`, the caller holds entity.<key>.view and
+   * the record is visible under its data scope (the web rule, SEC L3), it is not deleted, changed in
    * the last 90 days and among the newest 5 000 of that entity — anything else is a tombstone (scope / setting
    * change, deletion, ageing out).
    */

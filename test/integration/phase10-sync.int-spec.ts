@@ -413,6 +413,53 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect((boot.forms as { key: string }[]).map((x) => x.key)).not.toContain('shelf_check');
   });
 
+  it('review M6: a form whose entity the person cannot view right now stays queued (BLOCKED), then goes through', async () => {
+    await req('post', '/admin/studio/forms', admin, {
+      key: 'asset_note',
+      labels: L('Asset note'),
+      purpose: 'entity',
+      entityKey: 'asset',
+      schema: { schemaVersion: 1, fields: [{ key: 'note', type: 'text', required: true }] },
+      reason: 'notes',
+    }).expect(201);
+    await req('post', '/admin/studio/forms/asset_note/publish', admin, { version: 1, reason: 'go' }).expect(201);
+    const rec = assetOp(7);
+    expect((await push(field, [rec]))[0]!.status).toBe('ACCEPTED');
+    const op = syncOp({
+      entity: 'form_submission',
+      op: 'CREATE',
+      payload: {
+        formKey: 'asset_note',
+        formVersion: 1,
+        values: { note: 'scratched' },
+        context: { recordId: rec.entityId },
+      },
+    });
+    const roles = (await req('get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    const fe = roles.find((r) => r.key === 'FIELD_EMPLOYEE')!.id;
+    const setView = async (on: boolean) => {
+      const role = (await req('get', `/admin/roles/${fe}`, admin).expect(200)).body.data;
+      const keys = (role.permissionKeys as string[]).filter((k) => k !== 'entity.asset.view');
+      await req('patch', `/admin/roles/${fe}`, admin, {
+        permissionKeys: on ? [...keys, 'entity.asset.view'] : keys,
+        reason: 'view',
+        version: role.version,
+      }).expect(200);
+    };
+    await setView(false);
+    try {
+      const [held] = await push(field, [op]);
+      expect(held).toMatchObject({ status: 'BLOCKED_BY_POLICY', error: { details: { reason: 'FORM_NOT_VISIBLE' } } });
+      // on the web the hidden form answers exactly like an unknown one (no existence signal)
+      const hidden = await req('get', '/forms/asset_note/published', field).expect(404);
+      const unknown = await req('get', '/forms/no_such_form/published', field).expect(404);
+      expect(hidden.body.error).toEqual({ ...unknown.body.error, requestId: hidden.body.error.requestId });
+    } finally {
+      await setView(true);
+    }
+    expect((await push(field, [op]))[0]!.status).toBe('ACCEPTED');
+  });
+
   it('records sort (§7.2): by field asc / desc with keyset pages, empty values last, NOT_SORTABLE', async () => {
     for (const amount of [300, 100, 200]) await push(field, [assetOp(amount)]);
     const page = async (q: string) =>

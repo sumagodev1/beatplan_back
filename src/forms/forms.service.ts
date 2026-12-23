@@ -58,6 +58,17 @@ function decodeCursor(c: string): { d: Date; id: string } {
  * with the shared engine; submissions are validated by the same engine + AJV against the version the client filled
  * and keep form key + version. Submissions are append-only and idempotent on operationId.
  */
+/**
+ * The form exists but its entity's view permission is missing (L2). On the wire exactly the 404 of an unknown form
+ * (same message and details: no existence signal); the phone's sync keeps such a submission queued instead of refusing
+ * it (review M6).
+ */
+export class FormNotVisible extends AppError {
+  constructor() {
+    super('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+  }
+}
+
 @Injectable()
 export class FormsService {
   constructor(
@@ -379,16 +390,17 @@ export class FormsService {
   /** Current (or a given older) published version; unknown / draft / inactive form → 404. */
   private async publishedIn(tx: Tx, key: string, version?: number) {
     const f = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
-    if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found');
+    // review M6: structured reasons (the phone's sync maps withdrawn / gone to STALE_VERSION, never by message text)
+    if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
     const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion } });
-    if (!v) throw new AppError('NOT_FOUND', 'Form version not found', { version });
+    if (!v) throw new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
     return { form: f, v };
   }
 
   async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const { form, v } = await this.publishedIn(tx, key, version);
-      if (!(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
+      if (!(await this.canSee(auth, authz, form))) throw new FormNotVisible();
       return this.publishedView(form, v);
     });
   }
@@ -457,7 +469,7 @@ export class FormsService {
         return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
       }
       const { form, v } = await this.publishedIn(tx, key, input.formVersion);
-      if (!bound && !(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
+      if (!bound && !(await this.canSee(auth, authz, form))) throw new FormNotVisible();
       let entityKey: string | null = bound?.entityKey ?? null;
       if (bound) {
         input = { ...input, recordId: bound.recordId };
