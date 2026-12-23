@@ -25,7 +25,9 @@ import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js'
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { FormsService } from './forms.service.js';
+import { WORK_FORM_PURPOSES } from './work-forms.js';
 
 const key = (k: string) => {
   const r = FormKey.safeParse(k);
@@ -186,5 +188,42 @@ export class MobileFormsController {
   async mine(@Auth() auth: AuthContext, @Req() req: Request, @Query() q: unknown) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.forms));
     return this.forms.mySubmissions(auth, authzOf(req), parseOrThrow(MyFormSubmissionQuery, q));
+  }
+}
+
+/**
+ * Simulator run 2 H2 (PHASE10_CONTRACT §11.10): a work form (visit purpose form, task / claim form) loads with the
+ * permission of that work — least privilege: field staff need no form.submission.create (and the organization no
+ * dynamic-entities module) to answer the form of their own visit. Module + gate per purpose (WORK_FORM_PURPOSES).
+ */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/work-forms')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+export class MobileWorkFormsController {
+  constructor(
+    private readonly forms: FormsService,
+    private readonly gates: GatesService,
+    private readonly entitlements: EntitlementService,
+  ) {}
+
+  @Get(':key')
+  @ApiOperation({
+    summary:
+      'Published schema of a work form (purpose visit / task / claim; current or ?version=) for the person doing that work: ' +
+      "the purpose's module on + its sync gate (visit edit / task execute / claim submit); other purposes 404",
+  })
+  @ApiQuery({ name: 'version', required: false })
+  @ApiEnvelope('PublishedForm')
+  async published(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Query() q: unknown) {
+    const held = authzOf(req).permissions;
+    const modules = await this.entitlements.enabledModules(auth.tenantId);
+    const allowed = async (purpose: string) => {
+      const w = WORK_FORM_PURPOSES[purpose];
+      if (!w || !modules.includes(w.module)) return false;
+      return (await this.gates.anyOf(w.gate)).some((p) => held.has(p));
+    };
+    return this.forms.publishedForWork(auth, key(k), allowed, parseOrThrow(PublishedFormQuery, q).version);
   }
 }

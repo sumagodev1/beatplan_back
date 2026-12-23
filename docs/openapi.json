@@ -6981,6 +6981,77 @@
         ]
       }
     },
+    "/api/v1/mobile/work-forms/{key}": {
+      "get": {
+        "operationId": "MobileWorkFormsController_published",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "required": false,
+            "in": "query",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PublishedForm"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Published schema of a work form (purpose visit / task / claim; current or ?version=) for the person doing that work: the purpose's module on + its sync gate (visit edit / task execute / claim submit); other purposes 404",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
     "/api/v1/admin/studio/workflows": {
       "get": {
         "operationId": "WorkflowStudioController_list",

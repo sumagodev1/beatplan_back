@@ -1,3 +1,4 @@
+import { WORK_FORM_PURPOSES } from '../forms/work-forms.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
@@ -120,7 +121,9 @@ export class BootstrapService {
     held: ReadonlySet<string>,
   ): Promise<NonNullable<BootstrapResponse['forms']>> {
     // purpose → the module that uses it (data: form_definitions.purpose; FORM_PURPOSES contract enum)
-    const purposeModule: Record<string, string> = { visit: 'visits', task: 'tasks', claim: 'expenses' };
+    const purposeModule: Record<string, string> = Object.fromEntries(
+      Object.entries(WORK_FORM_PURPOSES).map(([p, w]) => [p, w.module]),
+    );
     const rows = await tx.formDefinition.findMany({
       where: { status: 'ACTIVE', publishedVersion: { not: null } },
       select: { key: true, purpose: true, entityKey: true, publishedVersion: true, updatedAt: true },
