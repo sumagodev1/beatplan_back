@@ -372,6 +372,18 @@ export class FormsService {
     return !f.entityKey || this.records.can(auth, authz, f.entityKey, 'view');
   }
 
+  /** A submission of form `key` at `version` that the caller may read (the rules of GET /forms/:key/submissions). */
+  private async readsSubmissionOf(tx: Tx, auth: AuthContext, authz: Authz, key: string, version: number) {
+    if (!authz.permissions.has(PERM.formSubmissionView)) return false;
+    const v = this.scope.visible(auth, PERM.formSubmissionView);
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM form_submissions s
+        WHERE s.form_key = ${key} AND s.form_version = ${version}
+          AND ${this.scope.sql(v, Prisma.raw('s.submitted_by'))}
+          AND ${await this.aboutVisibleRecord(tx, auth, authz, key)}) AS ok`;
+    return r?.ok === true;
+  }
+
   /** ACTIVE published forms (current versions), optionally of one purpose. */
   async publishedList(auth: AuthContext, authz: Authz, purpose?: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -403,13 +415,18 @@ export class FormsService {
     key: string,
     version: number | undefined,
     visible: (form: FormDefinition) => Promise<boolean>,
+    /** may the caller read this older version? (viewers only; answered like a missing version) */
+    olderAllowed?: (version: number) => Promise<boolean>,
   ) {
     const f = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
     // review M6: structured reasons (the phone's sync maps withdrawn / gone to STALE_VERSION, never by message text)
     if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
     if (!(await visible(f))) throw new FormNotVisible();
+    const gone = () => new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
+    if (version !== undefined && version !== f.publishedVersion && olderAllowed && !(await olderAllowed(version)))
+      throw gone();
     const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion } });
-    if (!v) throw new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
+    if (!v) throw gone();
     return { form: f, v };
   }
 
@@ -432,7 +449,16 @@ export class FormsService {
 
   async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { form, v } = await this.publishedIn(tx, key, version, (f) => this.canSee(auth, authz, f));
+      // GAPS (web): form.submission.view alone reads the current version, and an older one only when a submission
+      // it may read (scope on the submitter + the record it is about) was made with it
+      const viewerOnly = !authz.permissions.has(PERM.formSubmissionCreate);
+      const { form, v } = await this.publishedIn(
+        tx,
+        key,
+        version,
+        (f) => this.canSee(auth, authz, f),
+        viewerOnly ? (n) => this.readsSubmissionOf(tx, auth, authz, key, n) : undefined,
+      );
       return this.publishedView(form, v);
     });
   }

@@ -6599,7 +6599,7 @@
             "bearer": []
           }
         ],
-        "summary": "Active published forms (current versions), optionally of one purpose",
+        "summary": "Active published forms (current versions), optionally of one purpose (form.submission.create or form.submission.view)",
         "tags": [
           "forms"
         ]
@@ -6735,7 +6735,7 @@
             "bearer": []
           }
         ],
-        "summary": "Published schema of a form (current, or ?version= an older published one)",
+        "summary": "Published schema of a form (current, or ?version= an older published one). form.submission.view alone: the current version, or an older one only when a submission I may read was made with it",
         "tags": [
           "forms"
         ]

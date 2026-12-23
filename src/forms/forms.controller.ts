@@ -115,8 +115,12 @@ export class FormsController {
   constructor(private readonly forms: FormsService) {}
 
   @Get()
-  @RequirePermissions(PERM.formSubmissionCreate)
-  @ApiOperation({ summary: 'Active published forms (current versions), optionally of one purpose' })
+  // GAPS (web): a submissions viewer needs the labels too — either permission (published versions only)
+  @RequireAnyPermission(PERM.formSubmissionCreate, PERM.formSubmissionView)
+  @ApiOperation({
+    summary:
+      'Active published forms (current versions), optionally of one purpose (form.submission.create or form.submission.view)',
+  })
   @ApiQuery({ name: 'purpose', required: false })
   @ApiEnvelope('PublishedFormList')
   list(@Auth() auth: AuthContext, @Req() req: Request, @Query() q: unknown) {
@@ -132,8 +136,12 @@ export class FormsController {
   }
 
   @Get(':key/published')
-  @RequirePermissions(PERM.formSubmissionCreate)
-  @ApiOperation({ summary: 'Published schema of a form (current, or ?version= an older published one)' })
+  @RequireAnyPermission(PERM.formSubmissionCreate, PERM.formSubmissionView)
+  @ApiOperation({
+    summary:
+      'Published schema of a form (current, or ?version= an older published one). form.submission.view alone: the ' +
+      'current version, or an older one only when a submission I may read was made with it',
+  })
   @ApiQuery({ name: 'version', required: false })
   @ApiEnvelope('PublishedForm')
   published(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Query() q: unknown) {
