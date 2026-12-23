@@ -548,17 +548,19 @@ export class LeaveService implements OnModuleInit {
     outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
     actor: string | null,
     comment: string | null,
-  ): Promise<void> {
+  ): Promise<{ notice: string | null } | void> {
     const row = await tx.leaveRequest.findUnique({ where: { id } });
     if (!row || row.status !== 'PENDING') return;
     // RETURNED: nothing to edit on a leave request — it ends like a rejection (the employee applies again)
-    await this.finish(
-      tx,
-      row,
-      outcome === 'APPROVED' ? 'APPROVED' : outcome === 'CANCELLED' ? 'CANCELLED' : 'REJECTED',
-      actor,
-      comment,
-    );
+    const status = outcome === 'APPROVED' ? 'APPROVED' : outcome === 'CANCELLED' ? 'CANCELLED' : 'REJECTED';
+    await this.finish(tx, row, status, actor, comment);
+    // simulator round 3: leave.decided is the requester's one decision notice (approval.decided stays silent)
+    return { notice: this.decidedNotice(row, status, actor) ? 'leave.decided' : null };
+  }
+
+  /** Does deciding a PENDING request send the requester leave.decided? (not when they cancel it themselves) */
+  private decidedNotice(row: LeaveRequest, status: 'APPROVED' | 'REJECTED' | 'CANCELLED', actor: string | null) {
+    return row.status === 'PENDING' && (status !== 'CANCELLED' || actor !== row.userId);
   }
 
   /** Final state + its effects (balance, attendance rows, replanning, notifications, audit) in one transaction. */
@@ -611,8 +613,9 @@ export class LeaveService implements OnModuleInit {
           actorId: actor,
         });
       }
-      if (status !== 'CANCELLED' || actor !== row.userId)
-        await this.notify(tx, row, 'leave.decided', [row.userId], { status });
+      if (this.decidedNotice(row, status, actor))
+        // simulator round 3: the decider's reason with the decision
+        await this.notify(tx, row, 'leave.decided', [row.userId], { status, comment: comment ?? '' });
     } else {
       // approved → cancelled
       await post('RESTORE', 'Approved leave cancelled');

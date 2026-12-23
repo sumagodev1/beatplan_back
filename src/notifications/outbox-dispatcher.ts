@@ -10,9 +10,9 @@ import { APP_CONFIG } from '../config/config.module.js';
 import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
+import { CATALOGUE_BY_KEY, resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
 import { deviceLabel } from './notification-format.js';
-import { NotificationPipeline } from './notification-pipeline.js';
+import { eventMetas, NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
 import { PushHints } from './push/push-hints.js';
 import { approvalOwnLink, approvalPeriod } from '../approvals/approval-own-link.js';
@@ -281,6 +281,15 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           requesterUserId: req.requesterUserId,
           status: scalar(p.status ?? req.status),
         };
+        // simulator round 3: one notice per decision — the core object's specific notice (leave / claim) replaces this
+        // one while its event is on; switched off (or unknown) → this one is sent, so the requester hears exactly once
+        if (row.eventType === 'approval.decided' && typeof p.notice === 'string' && p.notice) {
+          const specific = CATALOGUE_BY_KEY.get(p.notice);
+          if (specific) {
+            const meta = (await eventMetas(tx)).get(specific.event);
+            if (!meta || meta.enabled || specific.mandatory) return [];
+          }
+        }
         if (row.eventType === 'approval.decided' || row.eventType === 'approval.stuck') {
           // simulator part 2 N3: what was asked (type, its days), the decision and the decider's reason; the link opens
           // the requester's own item (leave, claim, correction, plan, visit …), not the approval inbox

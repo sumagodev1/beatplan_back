@@ -400,13 +400,14 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'leave.decided',
     'LEAVE_REQUEST',
-    ['leaveType', 'period', 'from', 'to', 'status'],
+    ['leaveType', 'period', 'from', 'to', 'status', 'comment'],
     ['period', 'status'],
     L('Leave decided', 'छुट्टी पर निर्णय', 'रजेवर निर्णय'),
+    // simulator round 3: the one decision notice of a leave request (approval.decided is not sent beside it)
     L(
-      'Your leave ({{leaveType}}) {{period}}: {{status}}',
-      'आपकी छुट्टी ({{leaveType}}) {{period}}: {{status}}',
-      'तुमची रजा ({{leaveType}}) {{period}}: {{status}}',
+      'Your leave ({{leaveType}}) {{period}}: {{status}}. {{comment}}',
+      'आपकी छुट्टी ({{leaveType}}) {{period}}: {{status}}। {{comment}}',
+      'तुमची रजा ({{leaveType}}) {{period}}: {{status}}. {{comment}}',
     ),
     { link: leaveLink, hint: 'requester' },
   ),
@@ -583,10 +584,15 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'expense.decided',
     'EXPENSE',
-    ['number', 'status'],
+    ['number', 'period', 'status', 'comment'],
     ['number', 'status'],
     L('Expense claim decided', 'खर्च दावे पर निर्णय', 'खर्च दाव्यावर निर्णय'),
-    L('Claim {{number}}: {{status}}', 'दावा {{number}}: {{status}}', 'दावा {{number}}: {{status}}'),
+    // simulator round 3: the one decision notice of a claim (approval.decided is not sent beside it)
+    L(
+      'Claim {{number}} ({{period}}): {{status}}. {{comment}}',
+      'दावा {{number}} ({{period}}): {{status}}। {{comment}}',
+      'दावा {{number}} ({{period}}): {{status}}. {{comment}}',
+    ),
     { link: expLink, hint: 'claimant' },
   ),
   e(

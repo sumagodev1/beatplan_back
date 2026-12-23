@@ -798,7 +798,7 @@ export class ExpensesService implements OnModuleInit {
     outcome: 'APPROVED' | 'REJECTED' | 'RETURNED' | 'CANCELLED',
     actor: string | null,
     comment: string | null,
-  ) {
+  ): Promise<{ notice: string | null } | void> {
     if (outcome === 'CANCELLED') return;
     const c = await this.lock(tx, id);
     if (!c) return;
@@ -830,7 +830,8 @@ export class ExpensesService implements OnModuleInit {
       source: 'SYSTEM',
       data: { via: 'approval_engine' },
     });
-    await this.notifyOwner(tx, saved, action, comment);
+    // simulator round 3: the claim's own notice is the claimant's one decision notice (approval.decided stays silent)
+    return { notice: await this.notifyOwner(tx, saved, action, comment) };
   }
 
   private async notifyOwner(tx: Tx, c: ExpenseClaim, action: string, comment: string | null) {
@@ -842,7 +843,7 @@ export class ExpensesService implements OnModuleInit {
           : ['approve', 'reject'].includes(action)
             ? 'expense.decided'
             : null;
-    if (!template) return;
+    if (!template) return null;
     await this.outbox.enqueue(tx, {
       tenantId: c.tenantId,
       aggregateType: 'expense_claim',
@@ -851,10 +852,18 @@ export class ExpensesService implements OnModuleInit {
       payload: {
         templateKey: template,
         recipients: [c.userId],
-        data: { number: c.number, status: c.status, comment: comment ?? '', workflowKey: 'expense_claim' },
+        data: {
+          number: c.number,
+          // simulator round 3: the claim's days with the decision and the reason
+          period: { from: dateToDay(c.periodFrom), to: dateToDay(c.periodTo) },
+          status: c.status,
+          comment: comment ?? '',
+          workflowKey: 'expense_claim',
+        },
         link: { route: 'expenses', params: { id: c.id } },
       },
     });
+    return template;
   }
 
   /** Without an approval rule: the reporting managers one level up hear about the claim. */
@@ -1113,11 +1122,27 @@ export class ExpensesService implements OnModuleInit {
         })
       ).map((g) => [g.claimId, g._count._all]),
     );
+    // simulator round 3: the reason given with the claim's current state by someone else (reject / return / approve
+    // comment) — the transition into the current status not made by the claimant; one query per page
+    const decisions = new Map(
+      (
+        await tx.$queryRaw<{ claim_id: string; comment: string | null; name: string | null }[]>`
+          SELECT DISTINCT ON (h.claim_id) h.claim_id::text, h.comment, u.full_name AS name
+            FROM expense_claim_history h
+            JOIN expense_claims c ON c.id = h.claim_id
+            LEFT JOIN users u ON u.id = h.actor_user_id
+           WHERE h.claim_id = ANY(${list.map((c) => c.id)}::uuid[]) AND h.kind = 'TRANSITION'
+             AND h.to_state = c.status AND h.actor_user_id IS DISTINCT FROM c.user_id
+           ORDER BY h.claim_id, h.at DESC, h.id DESC`
+      ).map((r) => [r.claim_id, r]),
+    );
     return list.map((c) => ({
       id: c.id,
       number: c.number,
       userId: c.userId,
       userName: users.get(c.userId) ?? null,
+      decisionComment: decisions.get(c.id)?.comment ?? null,
+      decidedByName: decisions.get(c.id)?.name ?? null,
       periodFrom: dateToDay(c.periodFrom),
       periodTo: dateToDay(c.periodTo),
       title: c.title,

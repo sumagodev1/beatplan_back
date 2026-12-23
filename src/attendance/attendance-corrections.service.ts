@@ -484,7 +484,8 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         templateKey: 'attendance.correction_decided',
         recipients: [c.userId],
         data: { date: dateToDay(c.date), status: c.status, workflowKey: 'attendance_correction' },
-        link: { route: 'attendance', params: { id: c.id } },
+        // simulator round 3: the link opens the corrected day (the correction's id stays as a param)
+        link: { route: 'attendance', params: { date: dateToDay(c.date), id: c.id } },
       },
     });
   }

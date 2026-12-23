@@ -112,6 +112,12 @@ export const ExpenseClaimRow = z
     number: z.string(),
     userId: z.uuid(),
     userName: z.string().nullable(),
+    /**
+     * Simulator round 3: the reason given with the current status by someone other than the claimant (reject / return
+     * / approve comment; null without one) and who gave it
+     */
+    decisionComment: z.string().nullable(),
+    decidedByName: z.string().nullable(),
     periodFrom: IsoDate,
     periodTo: IsoDate,
     title: z.string().nullable(),

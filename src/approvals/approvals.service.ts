@@ -153,7 +153,12 @@ export type CoreApprovalHandler = {
     outcome: Decision,
     actorUserId: string | null,
     comment: string | null,
-  ): Promise<void>;
+    /**
+     * simulator round 3: `notice` = the template key of the requester's own decision notice this handler sent (leave
+     * decided, claim decided / returned). approval.decided then stays silent while that notice's event is on — one
+     * notification per decision.
+     */
+  ): Promise<void | { notice?: string | null }>;
   /**
    * Phase 9 (§8): per-item adjustments sent with an APPROVE (expense claims). Runs before the decision is logged; throw
    * an AppError to refuse. Returns what is stored with the approval action.
@@ -744,8 +749,9 @@ export class ApprovalsService implements OnModuleInit {
       data: { status, decidedAt: now, version: { increment: 1 }, updatedAt: now },
     });
     const core = this.core.get(req.entityKey);
+    let notice: string | null = null;
     if (core) {
-      if (!quiet) await core.decided(tx, saved, status, actor, comment);
+      if (!quiet) notice = (await core.decided(tx, saved, status, actor, comment))?.notice ?? null;
     } else await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
     await this.audit.record(tx, {
       tenantId: req.tenantId,
@@ -770,6 +776,8 @@ export class ApprovalsService implements OnModuleInit {
         requesterUserId: req.requesterUserId,
         // simulator part 2 N3: the decider's reason goes into the requester's notification
         comment,
+        // simulator round 3: the specific notice the core object sent (null = approval.decided is the notice)
+        notice,
       },
     });
     return saved;
