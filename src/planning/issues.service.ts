@@ -580,7 +580,8 @@ export class IssuesService implements OnModuleInit {
            SELECT 1 FROM plan_items y JOIN plans p ON p.id = y.plan_id AND p.deleted_at IS NULL
             WHERE y.user_id = i.owner_user_id AND y.customer_id = i.customer_id AND y.item_type = 'VISIT'
               AND y.deleted_at IS NULL AND y.state = ANY(${['PLANNED', 'PENDING']}::text[])
-              AND y.date >= (i.created_at AT TIME ZONE 'UTC')::date)
+              -- the issue's day in the organization's timezone (the UTC date was a day behind 00:00-05:30 IST)
+              AND y.date >= (i.created_at AT TIME ZONE (SELECT t.timezone FROM tenants t WHERE t.id = i.tenant_id))::date)
        ORDER BY i.created_at, i.id`;
     const seen = new Set<string>();
     return rows

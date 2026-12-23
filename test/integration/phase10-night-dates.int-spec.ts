@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, vi } from 'vitest';
 import { addDays, dayToDate, localTimeIn, startOfDayIn, todayIn } from '../../src/common/dates.js';
+import { IssuesService } from '../../src/planning/issues.service.js';
 import { PlansService } from '../../src/planning/plans.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
@@ -114,6 +115,61 @@ describeDb('Phase 10 — organization day after midnight (fixed clock 00:30 IST)
     expect(plans.guardPasses({ guard: { '==': [{ today: [] }, addDays(day, -1)] } }, plan, c.today)).toBe(false);
     // the `today` fact is there too
     expect(plans.guardPasses({ guard: { '==': [{ var: 'today' }, day] } }, plan, c.today)).toBe(true);
+  });
+
+  it("issue planning (review L3): an open visit covers an issue from the issue's day in IST — an issue of 00:30 IST is not covered by the day before", async () => {
+    const issueDay = addDays(A.today, -2);
+    const cid = A.customerIds[1]!;
+    const r = await h
+      .http()
+      .post(`${api}/admin/issues`)
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ title: 'Night display check', typeCode: 'INSTRUCTION', toUserId: A.userId, customerId: cid });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const issueId = r.body.data.id as string;
+    await h.owner.issue.update({ where: { id: issueId }, data: { createdAt: localTimeIn(issueDay, '00:30', TZ) } });
+    // an unfinished visit item of the day before (still PLANNED) for the same person and customer
+    const before = addDays(issueDay, -1);
+    const period = await h.owner.planningPeriod.upsert({
+      where: { tenantId_kind_startDate: { tenantId: A.tenantId, kind: 'DAY', startDate: dayToDate(before) } },
+      update: {},
+      create: { tenantId: A.tenantId, kind: 'DAY', startDate: dayToDate(before), endDate: dayToDate(before) },
+    });
+    const plan = await h.owner.plan.create({
+      data: {
+        tenantId: A.tenantId,
+        periodId: period.id,
+        kind: 'DAY',
+        ownerUserId: A.userId,
+        status: 'PUBLISHED',
+        workflowVersion: 1,
+      },
+    });
+    const item = await h.owner.planItem.create({
+      data: {
+        tenantId: A.tenantId,
+        planId: plan.id,
+        itemType: 'VISIT',
+        userId: A.userId,
+        customerId: cid,
+        date: dayToDate(before),
+        sequence: 1,
+        state: 'PLANNED',
+        source: 'MANUAL',
+      },
+    });
+    const svc = h.app.get(IssuesService);
+    const inputs = () =>
+      h.app
+        .get(PrismaService)
+        .withTenant(A.tenantId, (tx) => svc['planInputs'](tx, A.userId, A.today, addDays(A.today, 6)));
+    // before the fix: the UTC date of 00:30 IST is the day before → the old item "covered" it, nothing planned
+    expect((await inputs()).filter((x) => x.customerId === cid)).toEqual([
+      expect.objectContaining({ customerId: cid, originIssueId: issueId, source: 'ISSUE' }),
+    ]);
+    // control: an open item on the issue's own day does cover it
+    await h.owner.planItem.update({ where: { id: item.id }, data: { date: dayToDate(issueDay) } });
+    expect((await inputs()).filter((x) => x.customerId === cid)).toEqual([]);
   });
 
   it('SEC8-M1 own node plan: a placement is current on the organization day (hierarchy_today), not CURRENT_DATE (UTC)', async () => {
