@@ -82,6 +82,8 @@ export const VisitRecord = z
     planItemId: z.uuid().nullable().optional(),
     /** INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX */
     radiusResult: z.string().nullable().optional(),
+    /** Phase 10 (§11.8): why the phone had no position at check-in, as it sent it (null: had one / older build) */
+    noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable().optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     durationMin: z.number().int().nullable().optional(),
@@ -286,6 +288,11 @@ export const VisitActionPayload = z.object({
   // Phase 9 (§6.3)
   accuracyM: z.number().min(0).max(100_000).nullish(),
   isMock: z.boolean().nullish(),
+  /**
+   * Phase 10 (§11.8): sent by builds that know the no-position rule when a check-in has no position. Its presence
+   * means "the phone applied visit.outOfRadiusAction itself"; without it (older builds) the server never refuses.
+   */
+  noFixReason: z.enum(['PERMISSION_DENIED', 'UNAVAILABLE', 'SKIPPED']).nullish(),
   outcomes: z
     .array(
       z

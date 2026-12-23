@@ -38,8 +38,8 @@ export const PERMANENT_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   'RECORD_LOCKED',
   'NOT_FROM_STATE',
   'GUARD_FAILED',
-  // Phase 10 (simulator H8): the same check-in without a location can never pass; the phone checks in again with one
-  'LOCATION_REQUIRED',
+  // Phase 10 (simulator H8, §11.8): the same check-in without a position can never pass; the phone checks in again
+  'NO_FIX',
 ]);
 const isPermanent = (details?: Details) =>
   typeof details?.reason === 'string' && PERMANENT_REFUSAL_REASONS.has(details.reason);

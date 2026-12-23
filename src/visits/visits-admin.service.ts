@@ -200,6 +200,7 @@ export class VisitsAdminService {
         outcomeCodes: [...new Set(outcomes.filter((o) => o.visitId === v.id).map((o) => o.code))],
         productive: v.productive,
         radiusResult: v.radiusResult,
+        noFixReason: v.noFixReason,
         checkInDistanceM: v.checkInDistanceM,
         flags: v.flags,
         participantCount: pn.get(v.id) ?? 0,

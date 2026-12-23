@@ -26,7 +26,6 @@ export const POLICY_LABELS_HI_MR: Record<string, { hi: string; mr: string }> = {
   },
   'visit.radiusM': { hi: 'चेक-इन त्रिज्या', mr: 'चेक-इन त्रिज्या' },
   'visit.outOfRadiusAction': { hi: 'त्रिज्या से बाहर', mr: 'त्रिज्येबाहेर' },
-  'visit.noLocationAction': { hi: 'बिना लोकेशन के विज़िट चेक-इन', mr: 'लोकेशनशिवाय भेट चेक-इन' },
   'visit.allowUnplanned': { hi: 'बिना योजना की विज़िट की अनुमति', mr: 'नियोजनाबाहेरील भेटींना परवानगी' },
   'visit.unplannedNeedsApproval': {
     hi: 'बिना योजना की विज़िट को अनुमोदन चाहिए',

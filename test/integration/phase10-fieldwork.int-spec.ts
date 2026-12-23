@@ -452,25 +452,61 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     }
   });
 
-  it('simulator H8: check-in without a location is never silent — BLOCK refuses (permanent), FLAG flags NO_LOCATION', async () => {
-    const f = await h.owner.policyField.findUnique({ where: { path: 'visit.noLocationAction' } });
-    expect(f).toMatchObject({ kind: 'select', defaultValue: 'FLAG', options: ['BLOCK', 'FLAG'] });
-    await setPolicy('visit', { requireAttendance: false, noLocationAction: 'BLOCK' });
+  it('simulator H8 (§11.8): check-in without a position follows outOfRadiusAction — never silent, old builds never lose work', async () => {
+    // the interim policy field is withdrawn: the rule is visit.outOfRadiusAction
+    expect(await h.owner.policyField.findUnique({ where: { path: 'visit.noLocationAction' } })).toBeNull();
+    const v = A.visitIds[3]!;
+    const initial = await h.owner.visit.findUniqueOrThrow({ where: { id: v } });
+    const reset = () =>
+      h.owner.visit.update({
+        where: { id: v },
+        data: {
+          status: initial.status,
+          checkInAt: null,
+          radiusResult: null,
+          noFixReason: null,
+          flags: [],
+          version: { increment: 1 },
+        },
+      });
+    await setPolicy('visit', { requireAttendance: false, outOfRadiusAction: 'BLOCK' });
     try {
-      const v = A.visitIds[3]!;
-      const refused = await visitAct(v, 'check_in', {});
+      // BLOCK + noFixReason (a new build that blocks on the phone too): refused for good, reason NO_FIX + radiusM
+      const refused = await visitAct(v, 'check_in', { noFixReason: 'PERMISSION_DENIED' });
       expect(refused).toMatchObject({
         status: 'REJECTED',
-        error: { code: 'FORBIDDEN', details: { reason: 'LOCATION_REQUIRED', permanent: true } },
+        error: { code: 'FORBIDDEN', details: { reason: 'NO_FIX', permanent: true, noFixReason: 'PERMISSION_DENIED' } },
       });
-      // FLAG (the default; older builds): the same visit is accepted, flagged for review, radius result NO_FIX
-      await setPolicy('visit', { noLocationAction: 'FLAG' });
-      const v2 = v;
-      const ok = await visitAct(v2, 'check_in', { accuracyM: null });
-      expect(ok, JSON.stringify(ok.error)).toMatchObject({ status: 'ACCEPTED' });
-      const row = await h.owner.visit.findUniqueOrThrow({ where: { id: v2 } });
-      expect(row.flags).toContain('NO_LOCATION');
-      expect(row.radiusResult).toBe('NO_FIX');
+      expect(refused.error!.details!.radiusM).toEqual(expect.any(Number));
+      // an unknown reason value is a validation error, not a silent pass
+      expect((await visitAct(v, 'check_in', { noFixReason: 'NOPE' })).status).toBe('REJECTED');
+      // BLOCK without the field (an older build, maybe an offline visit made hours ago): accepted, flagged for review
+      const old = await visitAct(v, 'check_in', {});
+      expect(old, JSON.stringify(old.error)).toMatchObject({ status: 'ACCEPTED' });
+      let row = await h.owner.visit.findUniqueOrThrow({ where: { id: v } });
+      expect(row.flags).toContain('NO_FIX');
+      expect(row).toMatchObject({ radiusResult: 'NO_FIX', noFixReason: null });
+      expect(old.serverRecord).toMatchObject({ radiusResult: 'NO_FIX', noFixReason: null });
+      // visible in visit monitoring (flag filter + the row)
+      const mon = (await get(`/admin/visits?date=${A.today}&flag=NO_FIX`, admin).expect(200)).body.data as {
+        id: string;
+        noFixReason: string | null;
+      }[];
+      expect(mon.map((r) => r.id)).toContain(v);
+      // FLAG + reason: accepted, flag NO_FIX, the reason kept and shown
+      await reset();
+      await setPolicy('visit', { outOfRadiusAction: 'FLAG' });
+      const ok = await visitAct(v, 'check_in', { noFixReason: 'UNAVAILABLE', accuracyM: null });
+      expect(ok, JSON.stringify(ok.error)).toMatchObject({
+        status: 'ACCEPTED',
+        serverRecord: { noFixReason: 'UNAVAILABLE' },
+      });
+      row = await h.owner.visit.findUniqueOrThrow({ where: { id: v } });
+      expect(row.flags).toContain('NO_FIX');
+      expect(row.noFixReason).toBe('UNAVAILABLE');
+      const detail = (await get(`/admin/visits/${v}`, admin).expect(200)).body.data;
+      expect(detail).toMatchObject({ noFixReason: 'UNAVAILABLE', radiusResult: 'NO_FIX' });
+      expect(detail.flags).toContain('NO_FIX');
       // completed without a location: the check-out time is still recorded (manager day showed "Out —")
       await setPolicy('visit', {
         photoRequired: false,
@@ -478,11 +514,11 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
         shortDurationAction: 'FLAG',
         minDurationMin: 0,
       });
-      const done = await visitAct(v2, 'complete', { outcome: null });
+      const done = await visitAct(v, 'complete', { outcome: null });
       expect(done, JSON.stringify(done.error)).toMatchObject({ status: 'ACCEPTED' });
-      expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v2 } })).checkOutAt).toBeInstanceOf(Date);
+      expect((await h.owner.visit.findUniqueOrThrow({ where: { id: v } })).checkOutAt).toBeInstanceOf(Date);
     } finally {
-      await setPolicy('visit', { noLocationAction: 'FLAG' });
+      await setPolicy('visit', { outOfRadiusAction: 'FLAG' });
     }
   });
 });

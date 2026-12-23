@@ -1332,6 +1332,8 @@ model Visit {
   checkInDistanceM           Float?    @map("check_in_distance_m")
   /// INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX
   radiusResult               String?   @map("radius_result")
+  /// Phase 10: why the phone had no position at check-in (PERMISSION_DENIED | UNAVAILABLE | SKIPPED), as sent
+  noFixReason                String?   @map("no_fix_reason")
   clientCheckInAt            DateTime? @map("client_check_in_at") @db.Timestamptz(3)
   clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
   durationMin                Int?      @map("duration_min")

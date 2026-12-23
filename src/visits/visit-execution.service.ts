@@ -402,23 +402,26 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         flags.add('OUT_OF_RADIUS');
       }
       if (rr === 'NO_CUSTOMER_LOCATION') flags.add('NO_CUSTOMER_LOCATION');
-      // Phase 10 (simulator report H8): no usable location of the person (permission refused, no fix) never skips the
-      // radius check silently — refused when the policy says BLOCK and there is a customer location to check against,
-      // otherwise accepted with flag NO_LOCATION for review
-      if (rr === 'NO_FIX') {
-        if (pol.noLocationAction === 'BLOCK')
+      // Phase 10 (simulator H8, §11.8): a check-in without a position never passes the radius check silently. With a
+      // customer location and a radius, visit.outOfRadiusAction applies: BLOCK refuses (reason NO_FIX) only when the
+      // phone sent noFixReason (a build that knows the rule and blocks on the phone too); an older build's check-in —
+      // possibly made offline long ago — is accepted and flagged for review, so finished field work is never lost.
+      if (!hasFix) {
+        if (rr === 'NO_FIX' && pol.radiusM > 0 && pol.outOfRadiusAction === 'BLOCK' && p.noFixReason)
           throw blocked('Your location is needed to check in at this customer', {
-            reason: 'LOCATION_REQUIRED',
+            reason: 'NO_FIX',
             radiusM: pol.radiusM,
+            noFixReason: p.noFixReason,
           });
-        flags.add('NO_LOCATION');
-      } else if (!hasFix) flags.add('NO_LOCATION');
+        flags.add('NO_FIX');
+      }
       Object.assign(patch, {
         checkInAt: rt.at.toISOString(),
         clientCheckInAt: new Date(c.op.clientTime),
         checkInAccuracyM: p.accuracyM ?? null,
         checkInDistanceM: dist,
         radiusResult: rr,
+        noFixReason: hasFix ? null : (p.noFixReason ?? null),
       });
     } else {
       // simulator report (low): a visit that was checked in gets its check-out time even without a location (the time

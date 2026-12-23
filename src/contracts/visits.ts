@@ -56,6 +56,8 @@ export const VisitRow = z
     outcomeCodes: z.array(z.string()),
     productive: z.boolean(),
     radiusResult: z.string().nullable(),
+    /** Phase 10 (§11.8): PERMISSION_DENIED | UNAVAILABLE | SKIPPED when the check-in had no position (flag NO_FIX) */
+    noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable(),
     flags: z.array(z.string()),
     participantCount: z.number().int(),

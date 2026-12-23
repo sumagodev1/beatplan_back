@@ -119,6 +119,7 @@ export const visitRow = (v: Visit): VisitRow => ({
   source: v.source,
   planItemId: v.planItemId,
   radiusResult: v.radiusResult,
+  noFixReason: v.noFixReason,
   checkInDistanceM: v.checkInDistanceM,
   checkInAccuracyM: v.checkInAccuracyM,
   durationMin: v.durationMin,
