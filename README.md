@@ -4,7 +4,7 @@ NestJS 12 (ESM, TypeScript strict) + Prisma 7 + PostgreSQL 16 with **FORCE row-l
 Single source of truth for API contracts: `src/contracts/` (Zod) and `docs/openapi.json`.
 
 Status: Phases 0–9 are done, merged to `main` and tagged. Phase 10 (the phone app and the server parts it needs) is built
-on branch `phase-10-mobile`; final result, merge and tag: <<P10-FINAL>>. Next: Phase 11 (Insights). A new developer
+and reviewed; the tag `phase-10` marks its final version. Next: Phase 11 (Insights). A new developer
 starts with [docs/HANDOVER.md](docs/HANDOVER.md).
 See `../PROGRESS.md`, `../docs/GAPS.md`, the plain-language field-work guide `../docs/generated/FIELD_EXECUTION_GUIDE.md`,
 the document index
@@ -29,8 +29,12 @@ replace earlier ones).
 * **Push**: adapters for Expo, Firebase and Apple behind one port, `mock` by default. Pushes are sent outside database
   transactions, silent hints on their own worker. A message about a decision opens the person's own item.
 * **Clear figures**: every "done / planned" pair now also says how many planned and how many unplanned visits were done.
-* **Migrations**: `20270201100000_phase10_policy_labels` … `20270206700000_phase10_decided_texts` (23), checked on a
-  `phase-09` database with data (`npm run test:upgrade`).
+* **Attendance on special days**: a check-in is accepted on a day of today that already says leave, absent, weekly off or
+  holiday. Half-day leave expects only the other half. Every day counts once in the totals. Leave approved or cancelled
+  after the work: the day is calculated again. One writer at a time per person and day (§11.13, §11.15, §11.16).
+* **"Today" is the organization's day** everywhere, never the UTC date (§11.14).
+* **Migrations**: `20270201100000_phase10_policy_labels` … `20270206800000_phase10_sim3_fixes` (24). Check them on a
+  `phase-09` database with data with `npm run test:upgrade`.
 * **New environment variables**: `PUSH_PROVIDER` and the keys of the real push services (see "Environment variables").
 
 ## What Phase 9 added (in plain words)
@@ -295,6 +299,7 @@ npm run lint && npm run typecheck
 npm test                        # unit tests (no database)
 npm run test:int                # integration tests (needs PostgreSQL: Docker or `npm run db:embedded`)
 npm run test:e2e                # HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day, Asset record from the phone)
+npm run test:night              # unit tests at 00:30 and 23:30 India time, then the after-midnight database tests (needs PostgreSQL)
 npm run test:perf               # 50k-node hierarchy, 100k records / approval routing, 10k employee + 50k customer imports, Phase 8 planning and Phase 9 field work at 10k employees (needs PostgreSQL)
 npm run test:upgrade            # upgrade regression: the phase-09 release + its DEMO data → current migrations → seed twice (default and customized scenarios; needs git + PostgreSQL)
 npm run openapi:breaking        # fails when docs/openapi.json breaks the previous phase tag (removed paths / enum values, new required request fields)
@@ -307,15 +312,17 @@ npm run openapi                 # regenerate docs/openapi.json, docs/authz-seed.
 
 Before you run them:
 
-* Run **one database suite at a time**. `test:int`, `test:e2e` and `test:perf` empty the same test database at the start.
+* Run **one database suite at a time**. `test:int`, `test:e2e`, `test:perf` and the last part of `test:night`
+  empty the same test database at the start.
 * If PostgreSQL is off, database tests are **skipped**, not failed. Check the number of passed tests.
 * `test:perf` needs quiet time on the computer. Stop other test runs and builds first.
 * `test:upgrade` needs `TEST_DATABASE_URL` and `DATABASE_URL` in `.env` and a running PostgreSQL. It uses its own database
   (`<test db>_upgrade`) and a temporary git working copy; after an aborted run use `git worktree prune`.
 
-Status at the end of Phase 10 (2026-12-23, `1b71746`): **874 unit**, **1003 integration** (125 files) and **17 e2e** tests
-pass; `test:upgrade` from `phase-09` OK in both scenarios; `openapi:breaking` vs `phase-09`: 0 findings. Of the
-performance suite, only the planning part (5 tests) was run in Phase 10. `docs/openapi.json` has 451 paths and
+Status at the end of Phase 10 (2026-12-24, `db668e0`): **875 unit**, **1057 integration** (130 files) and **17 e2e** tests
+pass, and `test:night` passes; `test:upgrade` from `phase-09` OK in both scenarios; `openapi:breaking` vs `phase-09`:
+0 findings. The performance suite passed 12 of 12 on 2026-12-23 at `1b71746`; the later attendance changes were not
+measured. `docs/openapi.json` has 451 paths and
 `docs/authz-seed.json` 131 permission keys. Phase 10 suites: `test/integration/phase10-*.int-spec.ts` and
 `test/e2e/asset-entity-mobile.e2e-spec.ts`. The integration test app also checks every JSON answer against its documented
 shape (`test/support/contract-check.ts`).
@@ -358,6 +365,7 @@ attack regressions, security audit 2, RLS of every Phase 7 table, route auth mat
 | `test` | unit tests (Vitest, no database) |
 | `test:int` | integration tests against real PostgreSQL (`TEST_DATABASE_URL`; schema is reset + migrated). Skipped with a clear message when the database is unreachable |
 | `test:e2e` | HTTP journeys against real PostgreSQL (mobile journey, Asset approval, Phase 7 org, P.2 business example, Phase 9 field day) |
+| `test:night` | the unit suite with the clock at 00:30 and at 23:30 (`BP_CLOCK=HH:MM`, zone `BP_CLOCK_TZ`, default Asia/Kolkata), then `phase10-night-dates.int-spec.ts`. The database clock cannot be moved |
 | `test:upgrade` | upgrade regression (`scripts/upgrade-check.mjs`): builds the `phase-09` release with its own DEMO data in a temporary database (`<test db>_upgrade`), applies the current migrations and seeds twice; checks one published workflow version each, customized workflows kept, row counts stable. Never touches the test or dev database |
 | `openapi:breaking` | `scripts/openapi-breaking.mjs`: compares `docs/openapi.json` with the previous phase tag (`phase-09`); deliberate breaks need `docs/openapi-breaking-allow.json` + a DECISIONS row. Move the base tag in `package.json` with the first commit of the next phase, for `test:upgrade` too. Moving it to `phase-10` also needs a change in `scripts/upgrade-check.mjs`: its test people and its rule `plan_daily_own` already exist in the Phase 10 demo data |
 | `test:perf` | stress tests: 50,000-node hierarchy restructures (`hierarchy-50k.perf-spec.ts`, fails above 30 s), Phase 6 records / approval routing (`phase6-records-approvals.perf-spec.ts`), Phase 7 imports (`phase7-imports.perf-spec.ts`: 10,000 employees, 50,000 customers, re-imports, error reports, 50k list) Phase 8 planning (`phase8-planning.perf-spec.ts`: daily generation and publish, week closure, KPI, reads at scale) and Phase 9 field work (`phase9-field.perf-spec.ts`: GPS ingest, live map, team live, register, offline alerts, summaries, automatic check-out, day close, accrual; ceilings overridable with `PERF_<NAME>_CEILING_MS`); `PERF_N` sets the employee count, default 10,000 |
