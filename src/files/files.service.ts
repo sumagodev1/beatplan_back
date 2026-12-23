@@ -698,6 +698,13 @@ export class FilesService {
     return rows.length;
   }
 
+  /** P10-BF65: every parent type's repair of EVIDENCE_PENDING_UPLOAD left behind (code review 3 C). */
+  async repairPendingFlags(tx: Tx): Promise<number> {
+    let n = 0;
+    for (const p of this.parents.all()) if (p.repairPending) n += await p.repairPending(tx);
+    return n;
+  }
+
   /**
    * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
    * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.

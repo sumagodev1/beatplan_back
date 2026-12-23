@@ -1,3 +1,4 @@
+import { applyFlagChange, flagChange } from '../common/flag-set.js';
 import { legacyView } from '../policy/policy-engine.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { Injectable, Optional } from '@nestjs/common';
@@ -432,6 +433,9 @@ export class PrismaSyncStore implements SyncStore {
       participants: _pa,
       role: _r,
       customData,
+      flags,
+      flagsBase,
+      flagsAsserted,
       ...fields
     } = patch;
     const n = await this.tx.visit.updateMany({
@@ -449,7 +453,14 @@ export class PrismaSyncStore implements SyncStore {
         updatedAt: new Date(),
       },
     });
-    return n.count === 1 ? this.getVisit(id) : null;
+    if (n.count !== 1) return null;
+    if (flags !== undefined) {
+      // P10-BF65: a change against what the writer read; without `flagsBase` the list read now (this row is locked by
+      // the update above) — i.e. the whole list is replaced
+      const base = flagsBase ?? (await this.tx.visit.findUnique({ where: { id }, select: { flags: true } }))?.flags;
+      await applyFlagChange(this.tx, 'visits', id, flagChange(base, flags, flagsAsserted ?? []));
+    }
+    return this.getVisit(id);
   }
 
   // attendance

@@ -111,7 +111,8 @@ export class MemoryStore implements SyncStore {
     return Promise.resolve(r);
   }
   updateVisit(id: string, v: number, p: Patch) {
-    return Promise.resolve(patchRow(this.s.visits, id, v, p));
+    const { flagsBase: _b, flagsAsserted: _a, ...rest } = p as Patch & { flagsBase?: unknown; flagsAsserted?: unknown };
+    return Promise.resolve(patchRow(this.s.visits, id, v, rest));
   }
   getAttendance(id: string) {
     return Promise.resolve(this.s.attendance.get(id) ?? null);

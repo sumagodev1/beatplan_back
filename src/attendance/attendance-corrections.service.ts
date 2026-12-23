@@ -1,3 +1,4 @@
+import { applyFlagChange } from '../common/flag-set.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -406,9 +407,7 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     const cls = (await this.ctx.classify(tx, day, [c.userId])).get(c.userId);
     const now = new Date();
     let row = await tx.attendanceDay.findFirst({ where: { userId: c.userId, date: c.date, deletedAt: null } });
-    const patch: Prisma.AttendanceDayUpdateInput = {
-      flags: { set: [...new Set([...(row?.flags ?? []), 'CORRECTED'])] },
-    };
+    const patch: Prisma.AttendanceDayUpdateInput = {};
     if (c.requestedCheckInAt) patch.checkInAt = c.requestedCheckInAt;
     if (c.requestedCheckOutAt) patch.checkOutAt = c.requestedCheckOutAt;
     if (c.requestedWorkTypeCode) patch.workTypeCode = c.requestedWorkTypeCode;
@@ -441,6 +440,9 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         where: { id: row.id },
         data: { ...patch, version: { increment: 1 }, updatedBy: actor, updatedAt: now },
       });
+      // P10-BF65: CORRECTED added to the current list (never the whole list written back)
+      const flags = await applyFlagChange(tx, 'attendance_days', row.id, { add: ['CORRECTED'], remove: [] });
+      if (flags) row = { ...row, flags };
     }
     const closed = row.checkOutAt !== null || day < todayIn(tz);
     const done = await this.ctx.recompute(tx, row, { tz, policy, masters, cls, closed, now });

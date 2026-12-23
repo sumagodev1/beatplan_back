@@ -1,3 +1,4 @@
+import { applyFlagChange, flagChange } from '../common/flag-set.js';
 import { Injectable } from '@nestjs/common';
 import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
@@ -319,10 +320,14 @@ export class AttendanceContext {
       row.expectedStart?.getTime() === data.expectedStart.getTime() &&
       row.shiftId === data.shiftId;
     if (same && !o.bump) return row;
-    return tx.attendanceDay.update({
+    // P10-BF65: flags as a change of the list read (`row.flags`), applied to the current list after the update locked it
+    const { flags, ...rest } = data;
+    const out = await tx.attendanceDay.update({
       where: { id: row.id },
-      data: { ...data, ...(o.bump || !same ? { version: { increment: 1 }, updatedAt: o.now ?? new Date() } : {}) },
+      data: { ...rest, ...(o.bump || !same ? { version: { increment: 1 }, updatedAt: o.now ?? new Date() } : {}) },
     });
+    const now = await applyFlagChange(tx, 'attendance_days', row.id, flagChange(row.flags, flags));
+    return now ? { ...out, flags: now } : out;
   }
 
   /** Client / web view of a day (AttendanceRecord + owner / deletedAt for the sync engine). */

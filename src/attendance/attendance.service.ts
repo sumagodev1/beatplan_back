@@ -1,3 +1,4 @@
+import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
@@ -97,6 +98,12 @@ export class AttendanceService implements OnModuleInit {
     @Optional() private readonly files?: FilesService,
   ) {}
 
+  /** P10-BF65: the day row under a row lock (FOR UPDATE), so file states read afterwards are not older than its flags. */
+  private async lockedDay(tx: Tx, id: string): Promise<AttendanceDay | null> {
+    await tx.$queryRaw`SELECT 1 FROM attendance_days WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.attendanceDay.findUnique({ where: { id } });
+  }
+
   onModuleInit(): void {
     // Files (§1): a selfie follows its attendance day; correction evidence follows the correction.
     const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
@@ -113,7 +120,8 @@ export class AttendanceService implements OnModuleInit {
       canAttach: async (tx, auth, id) =>
         !!(await tx.attendanceDay.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
       onReady: async (tx, id) => {
-        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        // P10-BF65: lock the day first, then judge the files (a writer references files before it writes the day)
+        const d = await this.lockedDay(tx, id);
         if (!d) return;
         // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
         const drop = [
@@ -125,23 +133,22 @@ export class AttendanceService implements OnModuleInit {
             ? ['EVIDENCE_MISSING']
             : []),
         ];
+        // C2: evidence bookkeeping is not an edit of the day — the version stays, updatedAt moves (pulled).
+        // P10-BF65: single flags removed from the current list, never the whole list written back
         if (drop.length)
-          await tx.attendanceDay.update({
-            where: { id },
-            // C2: evidence bookkeeping is not an edit of the day — the version stays, updatedAt moves (pulled)
-            data: { flags: d.flags.filter((f) => !drop.includes(f)), updatedAt: new Date() },
-          });
+          await applyFlagChange(tx, 'attendance_days', id, { add: [], remove: drop }, { touch: new Date() });
       },
+      repairPending: (tx) => repairPendingFlag(tx, 'attendance_days', 'attendance_day'),
       onMissing: async (tx, id) => {
-        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        const d = await this.lockedDay(tx, id);
         if (d && !d.flags.includes('EVIDENCE_MISSING'))
-          await tx.attendanceDay.update({
-            where: { id },
-            data: {
-              flags: [...d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
-              updatedAt: new Date(),
-            },
-          });
+          await applyFlagChange(
+            tx,
+            'attendance_days',
+            id,
+            { add: ['EVIDENCE_MISSING'], remove: ['EVIDENCE_PENDING_UPLOAD'] },
+            { touch: new Date() },
+          );
       },
     });
     this.files?.parents.register({
@@ -469,7 +476,6 @@ export class AttendanceService implements OnModuleInit {
         breakMinutes: row.breakMinutes + breakAdd,
         onBreakSince: null,
         ...(p.note ? { note: p.note } : {}),
-        flags: [...new Set([...row.flags, ...flags])],
         version: { increment: 1 },
         updatedBy: actor.userId,
         updatedAt: now,
@@ -479,6 +485,8 @@ export class AttendanceService implements OnModuleInit {
       const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
       throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
     }
+    // P10-BF65: the check-out's flags are added to the current list (the row is locked by the update above)
+    await applyFlagChange(tx, 'attendance_days', row.id, flagChange(row.flags, [...row.flags, ...flags]));
     const updated = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
     const done = await this.ctx.recompute(tx, updated, {
       tz: b.tz,
@@ -849,12 +857,14 @@ export class AttendanceService implements OnModuleInit {
         cls: cls.get(`${dateToDay(row.date)}|${row.userId}`),
         closed: true,
       });
-      return { row, at, next, st };
+      // P10-BF65: written as a change of the list read (evidence hooks may have changed it meanwhile)
+      return { row, at, next, st, fc: flagChange(row.flags, st?.flags ?? next.flags) };
     });
     const updated = await tx.$queryRaw<{ id: string }[]>`
       UPDATE attendance_days a SET
         check_out_at = v.at, auto_checked_out = true, on_break_since = NULL, break_minutes = v.brk,
-        flags = v.flags, status_code = COALESCE(v.st, a.status_code),
+        flags = ${flagMergeSql(Prisma.sql`a.flags`, Prisma.sql`v.fadd`, Prisma.sql`v.frem`)},
+        status_code = COALESCE(v.st, a.status_code),
         status_codes = CASE WHEN v.keep THEN a.status_codes ELSE v.sts END,
         late_minutes = CASE WHEN v.keep THEN a.late_minutes ELSE v.late END,
         early_exit_minutes = CASE WHEN v.keep THEN a.early_exit_minutes ELSE v.early END,
@@ -864,14 +874,14 @@ export class AttendanceService implements OnModuleInit {
         version = a.version + 1, updated_at = ${now}
         FROM (VALUES ${Prisma.join(
           values.map(
-            ({ row, at, next, st }) =>
+            ({ row, at, next, st, fc }) =>
               Prisma.sql`(${row.id}::uuid, ${row.version}::int, ${at}::timestamptz, ${next.breakMinutes}::int,
-                ${st?.flags ?? next.flags}::text[], ${st?.statusCode ?? null}::text, ${st?.statusCodes ?? []}::text[],
+                ${fc.add}::text[], ${fc.remove}::text[], ${st?.statusCode ?? null}::text, ${st?.statusCodes ?? []}::text[],
                 ${st?.lateMinutes ?? null}::int, ${st?.earlyExitMinutes ?? null}::int, ${st?.workedMinutes ?? null}::int,
                 ${st?.expectedStart ?? null}::timestamptz, ${st?.expectedEnd ?? null}::timestamptz,
                 ${st?.shiftId ?? null}::uuid, ${!st}::boolean)`,
           ),
-        )}) AS v(id, ver, at, brk, flags, st, sts, late, early, worked, es, ee, shift, keep)
+        )}) AS v(id, ver, at, brk, fadd, frem, st, sts, late, early, worked, es, ee, shift, keep)
        WHERE a.id = v.id AND a.version = v.ver AND a.check_out_at IS NULL
        RETURNING a.id::text`;
     const ok = new Set(updated.map((u) => u.id));

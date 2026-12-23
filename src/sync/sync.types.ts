@@ -38,7 +38,16 @@ export type TenantSyncSettings = { policies: TenantPolicies; timezone: string };
 
 /** Mutable columns per entity (server-owned fields — id, version, owner, deletedAt — are handled by the store). */
 export type CustomerPatch = Partial<Omit<CustomerRecord, 'id' | 'version'>> & { deleted?: boolean };
-export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & { deleted?: boolean };
+export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & {
+  deleted?: boolean;
+  /**
+   * P10-BF65 (review 3 C): `flags` is written as a change against the list the writer read (`flagsBase`); flags the
+   * writer established itself (`flagsAsserted`, e.g. EVIDENCE_PENDING_UPLOAD for its own pending file) are always set.
+   * Never columns.
+   */
+  flagsBase?: readonly string[];
+  flagsAsserted?: readonly string[];
+};
 export type AttendancePatch = Partial<
   Pick<
     AttendanceRecord,

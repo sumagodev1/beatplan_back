@@ -120,6 +120,7 @@ export class FilesModule implements OnModuleInit {
       everyMinutes: 60,
       run: async (tx, tenantId, _d, _h, now) => ({
         filesMissing: await this.files.markMissing(tx, await pendingUploadHours(tx, tenantId), now),
+        evidenceFlagsRepaired: await this.files.repairPendingFlags(tx),
       }),
     });
     this.maintenance.addStep({

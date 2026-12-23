@@ -21,6 +21,7 @@ import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { ExceptionsService } from '../planning/exceptions.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { applyFlagChange, flagChange, repairPendingFlag } from '../common/flag-set.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { grantFor } from '../rbac/scope.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
@@ -100,7 +101,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         return c?.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
       },
       onReady: async (tx, id) => {
-        const v = await tx.visit.findUnique({ where: { id } });
+        // P10-BF65: lock the visit first, then judge the files (a writer references files before it updates the visit)
+        const v = await this.locked(tx, id);
         if (!v) return;
         // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
         const drop = [
@@ -119,8 +121,9 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
             false,
           );
       },
+      repairPending: (tx) => repairPendingFlag(tx, 'visits', 'visit'),
       onMissing: async (tx, id) => {
-        const v = await tx.visit.findUnique({ where: { id } });
+        const v = await this.locked(tx, id);
         if (v && !v.flags.includes('EVIDENCE_MISSING'))
           await this.setFlags(
             tx,
@@ -164,10 +167,11 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         purposeCode,
         source: unplanned ? 'UNPLANNED' : 'PLANNED',
         customData: customData as Prisma.InputJsonObject,
-        flags,
         unplannedApprovalRequestId: requestId,
       },
     });
+    // P10-BF65: added to what the create wrote (never a whole list)
+    await applyFlagChange(tx, 'visits', row.id, flagChange([], flags));
     await this.event(tx, c, row.id, 'CREATED', {
       toState: row.status,
       data: { source: unplanned ? 'UNPLANNED' : 'PLANNED' },
@@ -315,6 +319,12 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     const p = VisitActionPayload.parse(raw);
     const pol = await this.policyOf(tx, tenantId, before.userId);
     const flags = new Set(before.flags ?? []);
+    // P10-BF65: evidence flags this transition established itself (always set, see flagChange)
+    const asserted = new Set<string>();
+    const mark = (f: string) => {
+      flags.add(f);
+      asserted.add(f);
+    };
     const lat = p.lat ?? p.checkInLat ?? null;
     const lng = p.lng ?? p.checkInLng ?? null;
     const hasFix = lat != null && lng != null;
@@ -459,8 +469,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         ...(pol.evidenceMissingAction === 'BLOCK' ? soft : []),
       ];
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      if (soft.length) flags.add('EVIDENCE_MISSING');
-      if (pendingUpload) flags.add('EVIDENCE_PENDING_UPLOAD');
+      if (soft.length) mark('EVIDENCE_MISSING');
+      if (pendingUpload) mark('EVIDENCE_PENDING_UPLOAD');
       if (formSubmissionId !== (before.formSubmissionId ?? null)) patch.formSubmissionId = formSubmissionId;
     }
 
@@ -494,7 +504,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       // visit.evidenceMissingAction (BLOCK → refused, FLAG → completed with EVIDENCE_MISSING)
       const missing = [...miss.hard, ...(pol.evidenceMissingAction === 'BLOCK' ? miss.soft : [])];
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      if (miss.soft.length) flags.add('EVIDENCE_MISSING');
+      if (miss.soft.length) mark('EVIDENCE_MISSING');
       // duration (server-corrected times); visit.shortDurationAction BLOCK → refused, FLAG → SHORT_DURATION
       const minDur = purpose.minDurationMin ?? pol.minDurationMin;
       const durationMin = before.checkInAt
@@ -516,7 +526,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       }
       const codes = uniq([...(p.outcome ? [p.outcome] : []), ...outcomes.map((o) => o.code)]);
       const productive = await this.productive(tx, pol, codes, !!formSubmissionId, before.id);
-      if (pending) flags.add('EVIDENCE_PENDING_UPLOAD');
+      if (pending) mark('EVIDENCE_PENDING_UPLOAD');
       Object.assign(patch, {
         completedAt: rt.at.toISOString(),
         outcome: p.outcome ?? before.outcome ?? codes[0] ?? null,
@@ -526,6 +536,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       });
     }
     patch.flags = [...flags];
+    patch.flagsBase = before.flags ?? [];
+    patch.flagsAsserted = [...asserted];
     return patch;
   }
 
@@ -861,11 +873,15 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
    * `bump` false (simulator run 2 C2): evidence bookkeeping of a file upload / give-up is not an edit of the visit — the
    * version (the optimistic lock of the phone's queued actions) stays; `updatedAt` moves so the change is pulled.
    */
+  /** P10-BF65: a change of `v.flags` (as read) applied to the current list; `bump` false = bookkeeping, not an edit. */
   private async setFlags(tx: Tx, v: Visit, flags: string[], bump = true): Promise<void> {
-    await tx.visit.update({
-      where: { id: v.id },
-      data: { flags: uniq(flags), ...(bump ? { version: { increment: 1 } } : {}), updatedAt: new Date() },
-    });
+    await applyFlagChange(tx, 'visits', v.id, flagChange(v.flags, flags), { touch: new Date(), bump });
+  }
+
+  /** The visit row under a row lock (FOR UPDATE), so file states read afterwards are not older than its flags. */
+  private async locked(tx: Tx, id: string): Promise<Visit | null> {
+    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.visit.findUnique({ where: { id } });
   }
 
   private async event(
