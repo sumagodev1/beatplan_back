@@ -334,6 +334,45 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
     });
   });
 
+  it('two approved half days of the same date (morning + afternoon, different types) make a FULL day; stable type', async () => {
+    const ctx = h.app.get(AttendanceContext);
+    const prisma = h.app.get(PrismaService);
+    const u = await person();
+    const d = addDays(A.today, 20);
+    const half = async (typeCode: string, part: 'MORNING' | 'AFTERNOON', createdAt: Date) =>
+      h.owner.leaveRequest.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: u.id,
+          typeCode,
+          fromDate: dayToDate(d),
+          toDate: dayToDate(d),
+          fromHalf: part === 'AFTERNOON' ? 'SECOND' : null,
+          toHalf: part === 'MORNING' ? 'FIRST' : null,
+          days: 0.5,
+          status: 'APPROVED',
+          reason: 'two halves',
+          createdAt,
+        },
+      });
+    // the later-created request first in insertion order: the answer must not depend on the row order
+    await half('SICK', 'AFTERNOON', new Date(Date.now() - 1000));
+    await half('CASUAL', 'MORNING', new Date(Date.now() - 60_000));
+    for (let i = 0; i < 3; i++) {
+      const leave = await prisma.withTenant(
+        A.tenantId,
+        async (tx) => (await ctx.classify(tx, d, [u.id])).get(u.id)!.leave,
+      );
+      // before the fix: the first row only → MORNING or AFTERNOON
+      expect(leave).toEqual({ part: 'FULL', typeCode: 'CASUAL' });
+    }
+    // one half alone stays a half
+    await h.owner.leaveRequest.updateMany({ where: { userId: u.id, typeCode: 'SICK' }, data: { status: 'CANCELLED' } });
+    const one = await prisma.withTenant(A.tenantId, async (tx) => (await ctx.classify(tx, d, [u.id])).get(u.id)!.leave);
+    expect(one).toEqual({ part: 'MORNING', typeCode: 'CASUAL' });
+  });
+
   it('P10-BF87 status rules: half-day leave, full-day leave worked, weekly off / holiday, late check-in on a closed day', async () => {
     const ctx = h.app.get(AttendanceContext);
     const att = h.app.get(AttendanceService);

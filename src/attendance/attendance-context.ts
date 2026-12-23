@@ -204,15 +204,22 @@ export class AttendanceContext {
     >`
       SELECT r.user_id::text, r.from_date, r.to_date, r.from_half, r.to_half, r.type_code FROM leave_requests r
        WHERE r.user_id = ANY(${[...userIds]}::uuid[]) AND r.status = 'APPROVED'
-         AND r.from_date <= ${d}::date AND r.to_date >= ${d}::date`;
+         AND r.from_date <= ${d}::date AND r.to_date >= ${d}::date
+       ORDER BY r.created_at, r.id`;
+    // every approved request of the day counts (two half days of the same date — morning and afternoon, possibly of
+    // different types — make a FULL day); typeCode = the earliest request's (created_at, id): stable
     const leaveOf = (userId: string): DayClass['leave'] => {
-      const r = leaves.find((x) => x.user_id === userId);
-      if (!r) return null;
-      const morningOff = !(dateToDay(r.from_date) === day && r.from_half === 'SECOND');
-      const afternoonOff = !(dateToDay(r.to_date) === day && r.to_half === 'FIRST');
+      const mine = leaves.filter((x) => x.user_id === userId);
+      if (!mine.length) return null;
+      let morningOff = false;
+      let afternoonOff = false;
+      for (const r of mine) {
+        morningOff ||= !(dateToDay(r.from_date) === day && r.from_half === 'SECOND');
+        afternoonOff ||= !(dateToDay(r.to_date) === day && r.to_half === 'FIRST');
+      }
       return {
         part: morningOff && afternoonOff ? 'FULL' : morningOff ? 'MORNING' : 'AFTERNOON',
-        typeCode: r.type_code,
+        typeCode: mine[0]!.type_code,
       };
     };
     const [offs, shifts, hols] = await Promise.all([
