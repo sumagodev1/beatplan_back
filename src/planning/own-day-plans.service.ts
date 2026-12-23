@@ -228,14 +228,24 @@ export class OwnDayPlansService implements OnModuleInit {
   /** SEC10-2 H1: a weekly plan was approved — the owner's own daily plans of its days that are not in force give way. */
   private async yieldToWeek(tx: Tx, week: PlanWithPeriod): Promise<void> {
     const owner = week.ownerUserId!;
-    await this.store.lockOwner(tx, week.tenantId, owner);
-    const rows = await tx.$queryRaw<{ id: string }[]>`
+    const find = () => tx.$queryRaw<{ id: string }[]>`
       SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
        WHERE p.owner_user_id = ${owner}::uuid AND p.kind = 'DAY' AND p.origin = ${PLAN_ORIGIN_OWN} AND p.live
          AND p.deleted_at IS NULL AND p.published_at IS NULL
          AND pp.start_date BETWEEN ${dateToDay(week.period.startDate)}::date AND ${dateToDay(week.period.endDate)}::date
-       ORDER BY pp.start_date, p.id`;
-    await this.cancelAll(tx, week.tenantId, rows, OWN_PLAN_CANCEL_REASONS.weekCovers);
+       ORDER BY p.id`;
+    // security audit 3 R1: one lock order everywhere — the plans' requests and plans first (the approval engine's
+    // order, as an own plan's approval holds them), then the owner lock; then read again (new plans need the owner lock)
+    await this.lockPlans(tx, week.tenantId, await find());
+    await this.store.lockOwner(tx, week.tenantId, owner);
+    await this.cancelAll(tx, week.tenantId, await find(), OWN_PLAN_CANCEL_REASONS.weekCovers);
+  }
+
+  /** R1: request + plan locks (plan-store `load` order) of `rows`, sorted by id, before any owner lock. */
+  private async lockPlans(tx: Tx, tenantId: string, rows: { id: string }[]): Promise<void> {
+    if (!rows.length) return;
+    const c = await this.plans.systemCtx(tx, tenantId, null);
+    for (const id of [...new Set(rows.map((r) => r.id))].sort()) await this.store.load(tx, c, id, true);
   }
 
   /**
@@ -243,7 +253,7 @@ export class OwnDayPlansService implements OnModuleInit {
    * running weekly plan covering it, give way so the week's daily plan is created.
    */
   private async yieldToRunningWeeks(tx: Tx, tenantId: string, day: IsoDay, ownerIds: string[] | null): Promise<void> {
-    const rows = await tx.$queryRaw<{ id: string; owner: string }[]>`
+    const find = () => tx.$queryRaw<{ id: string; owner: string }[]>`
       SELECT p.id::text, p.owner_user_id::text AS owner FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
        WHERE p.tenant_id = ${tenantId}::uuid AND p.kind = 'DAY' AND p.origin = ${PLAN_ORIGIN_OWN} AND p.live
          AND p.deleted_at IS NULL AND p.published_at IS NULL AND pp.kind = 'DAY' AND pp.start_date = ${day}::date
@@ -251,9 +261,12 @@ export class OwnDayPlansService implements OnModuleInit {
          AND EXISTS (SELECT 1 FROM plans w JOIN planning_periods wp ON wp.id = w.period_id
                       WHERE w.owner_user_id = p.owner_user_id AND w.kind = 'WEEK' AND w.deleted_at IS NULL AND w.live
                         AND w.approved_at IS NOT NULL AND wp.start_date <= ${day}::date AND wp.end_date >= ${day}::date)
-       ORDER BY p.owner_user_id, p.id`;
-    for (const owner of [...new Set(rows.map((r) => r.owner))].sort()) await this.store.lockOwner(tx, tenantId, owner);
-    await this.cancelAll(tx, tenantId, rows, OWN_PLAN_CANCEL_REASONS.weekCovers);
+       ORDER BY p.id`;
+    // security audit 3 R1: plans (with their requests) first, then the owners (sorted), then read again
+    const first = await find();
+    await this.lockPlans(tx, tenantId, first);
+    for (const owner of [...new Set(first.map((r) => r.owner))].sort()) await this.store.lockOwner(tx, tenantId, owner);
+    await this.cancelAll(tx, tenantId, await find(), OWN_PLAN_CANCEL_REASONS.weekCovers);
   }
 
   private async cancelAll(tx: Tx, tenantId: string, rows: { id: string }[], reason: string): Promise<void> {
