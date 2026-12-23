@@ -231,9 +231,14 @@ export class AttendanceService implements OnModuleInit {
       throw blocked('Offline attendance is not allowed by your organization policy', { reason: 'OFFLINE_NOT_ALLOWED' });
     const base = { tz, policy, masters, threshold };
     if (op.op === 'CREATE') return this.checkIn(tx, c, base);
-    const row = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    const found = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    if (!found || found.deletedAt) throw reject('NOT_FOUND', 'Record not found');
+    if (found.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
+    // review re-check S5: the day lock (a leave decision or correction of this day finishes first, then this action
+    // reads its committed row and decides with it), then the row lock
+    await this.ctx.lockDay(tx, found.userId, dateToDay(found.date));
+    const row = await this.lockedDay(tx, found.id);
     if (!row || row.deletedAt) throw reject('NOT_FOUND', 'Record not found');
-    if (row.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
     if (op.baseVersion !== row.version && !ownStaleBaseOk(row, op.baseVersion, actor.userId))
       throw conflictWith(row.version, this.client(row, masters));
     if (op.op === 'UPDATE') return this.checkOut(tx, c, row, base);
@@ -1089,11 +1094,24 @@ export class AttendanceService implements OnModuleInit {
              NOT EXISTS (SELECT 1 FROM attendance_days a
                           WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL) AS missing
         FROM users u
-       WHERE u.status = 'ACTIVE' AND u.created_at < ${dayToDate(addDays(day, 1))} AND u.id > ${after}::uuid
+       WHERE u.status = 'ACTIVE' AND u.created_at < ${startOfDayIn(addDays(day, 1), tz)} AND u.id > ${after}::uuid
          AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}
        ORDER BY u.id LIMIT ${STEP_CHUNK}`;
     const last = people.length === STEP_CHUNK ? people[people.length - 1]!.id : null;
-    const ids = people.filter((p) => p.missing).map((p) => p.id);
+    const candidates = people.filter((p) => p.missing).map((p) => p.id);
+    if (!candidates.length) return { created: 0, last };
+    // review re-check S2: under the day lock of each candidate (a check-in / leave decision of the day waits or has
+    // committed), people who have a live row by now are skipped; one person never fails the chunk
+    await this.ctx.lockDays(tx, candidates, day);
+    const live = new Set(
+      (
+        await tx.attendanceDay.findMany({
+          where: { userId: { in: candidates }, date: dayToDate(day), deletedAt: null },
+          select: { userId: true },
+        })
+      ).map((r) => r.userId),
+    );
+    const ids = candidates.filter((u) => !live.has(u));
     if (!ids.length) return { created: 0, last };
     const [cls, policies, masters, gone] = await Promise.all([
       this.ctx.classify(tx, day, ids),
@@ -1125,9 +1143,11 @@ export class AttendanceService implements OnModuleInit {
       const st = this.ctx.statusFields(base, { tz, policy: policies.get(userId)!, masters, cls: c, closed: true })!;
       return { base, st, prev };
     });
+    const written = new Set<string>();
     const fresh = rows.filter((r) => !r.prev);
     if (fresh.length)
-      await tx.attendanceDay.createMany({
+      for (const r of await tx.attendanceDay.createManyAndReturn({
+        select: { id: true },
         data: fresh.map(({ base, st }) => ({
           id: base.id,
           tenantId,
@@ -1140,10 +1160,12 @@ export class AttendanceService implements OnModuleInit {
           updatedAt: now,
         })),
         skipDuplicates: true,
-      });
-    for (const { base, st, prev } of rows.filter((r) => r.prev))
-      await tx.attendanceDay.update({
-        where: { id: prev!.id },
+      }))
+        written.add(r.id);
+    // a removed row comes back only as it was read: still removed, same version, no check-in
+    for (const { base, st, prev } of rows.filter((r) => r.prev)) {
+      const n = await tx.attendanceDay.updateMany({
+        where: { id: prev!.id, version: prev!.version, deletedAt: { not: null }, checkInAt: null },
         data: {
           deletedAt: null,
           source: base.source,
@@ -1156,18 +1178,22 @@ export class AttendanceService implements OnModuleInit {
           updatedAt: now,
         },
       });
+      if (n.count === 1) written.add(base.id);
+    }
     await this.ctx.events(
       tx,
-      rows.map(({ base, st }) => ({
-        tenantId,
-        day: base,
-        kind: 'DAY_CLOSED',
-        at: now,
-        source: 'JOB',
-        data: { statusCode: st.statusCode },
-      })),
+      rows
+        .filter(({ base }) => written.has(base.id))
+        .map(({ base, st }) => ({
+          tenantId,
+          day: base,
+          kind: 'DAY_CLOSED',
+          at: now,
+          source: 'JOB',
+          data: { statusCode: st.statusCode },
+        })),
     );
-    return { created: rows.length, last };
+    return { created: written.size, last };
   }
 
   // ───────────────────────────── phone reads ─────────────────────────────

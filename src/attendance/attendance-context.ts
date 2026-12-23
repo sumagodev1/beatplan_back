@@ -322,6 +322,26 @@ export class AttendanceContext {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`attendance-day:${userId}:${day}`}, 0))`;
   }
 
+  /** {@link lockDay} for many people of one day (day close), in a fixed order so two chunks never wait on each other. */
+  async lockDays(tx: Tx, userIds: readonly string[], day: IsoDay): Promise<void> {
+    if (!userIds.length) return;
+    const keys = [...userIds].sort().map((u) => `attendance-day:${u}:${day}`);
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM (SELECT unnest(${keys}::text[]) AS k ORDER BY 1) s`;
+  }
+
+  /**
+   * The person's live row of the day under a row lock (review re-check S5): taken after {@link lockDay}, it also waits
+   * for writers that do not take the day lock (auto check-out, evidence hooks), so a guarded write after it cannot miss.
+   */
+  async liveDay(tx: Tx, userId: string, day: IsoDay): Promise<AttendanceDay | null> {
+    const [r] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM attendance_days
+       WHERE user_id = ${userId}::uuid AND date = ${day}::date AND deleted_at IS NULL
+       FOR UPDATE`;
+    return r ? tx.attendanceDay.findUnique({ where: { id: r.id } }) : null;
+  }
+
   /** Expected work window: the shift, else the policy tracking hours (organization working hours). */
   window(day: IsoDay, cls: DayClass | undefined, tz: string, p: AttPolicy) {
     return cls?.shift

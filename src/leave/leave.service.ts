@@ -657,15 +657,16 @@ export class LeaveService implements OnModuleInit {
     for (const d of this.dayList(row.dayList)) {
       // review H1 #4: serialized with a check-in of the same day; the reads below see its committed row
       await this.att.lockDay(tx, row.userId, d.date);
-      const existing = await tx.attendanceDay.findFirst({
-        where: { userId: row.userId, date: dayToDate(d.date), deletedAt: null },
-      });
+      const existing = await this.att.liveDay(tx, row.userId, d.date);
       if (existing?.checkInAt) {
         await this.recomputeWorked(tx, row, existing, d.date, actor, now, 'LEAVE_APPLIED');
         continue;
       }
       if (existing?.source === 'CORRECTION') continue;
       if (existing) await this.guardedRemove(tx, existing, actor, now);
+      // the leave of the day as it stands (P10-BF90: every approved request; type = the earliest request's) — the same
+      // type and part the check-in and the cancel of one of two halves (S6) use
+      const cls = (await this.att.classify(tx, d.date, [row.userId])).get(row.userId);
       const day = await tx.attendanceDay.create({
         data: {
           id: randomUUID(),
@@ -673,17 +674,16 @@ export class LeaveService implements OnModuleInit {
           userId: row.userId,
           date: dayToDate(d.date),
           source: 'LEAVE',
-          leaveTypeCode: row.typeCode,
+          leaveTypeCode: cls?.leave?.typeCode ?? row.typeCode,
           statusCode: leaveCode,
           statusCodes: [leaveCode],
-          note: d.amount < 1 ? 'HALF_DAY' : null,
+          note: (cls?.leave ? cls.leave.part !== 'FULL' : d.amount < 1) ? 'HALF_DAY' : null,
           createdBy: actor,
           updatedBy: actor,
           createdAt: now,
           updatedAt: now,
         },
       });
-      const cls = (await this.att.classify(tx, d.date, [row.userId])).get(row.userId);
       const done = await this.att.recompute(tx, day, { tz, policy, masters, cls, closed: false, now });
       await this.att.event(tx, {
         tenantId: row.tenantId,
@@ -705,18 +705,20 @@ export class LeaveService implements OnModuleInit {
     const now = new Date();
     for (const d of this.dayList(row.dayList)) {
       await this.att.lockDay(tx, row.userId, d.date);
-      const day = await tx.attendanceDay.findFirst({
-        where: { userId: row.userId, date: dayToDate(d.date), deletedAt: null },
-      });
+      const day = await this.att.liveDay(tx, row.userId, d.date);
       if (!day) continue;
       if (day.checkInAt) {
         await this.recomputeWorked(tx, row, day, d.date, actor, now, 'LEAVE_REMOVED');
         continue;
       }
       if (day.source !== 'LEAVE') continue;
-      // another approved request still covers the day (two halves): its LEAVE row stays
+      // another approved request still covers the day (two halves): its LEAVE row stays, with the remaining leave's type
+      // and part (review re-check S6), version raised so the phone pulls it
       const still = (await this.att.leaveParts(tx, [row.userId], d.date, d.date)).get(`${row.userId}|${d.date}`);
-      if (still) continue;
+      if (still) {
+        await this.keepRemaining(tx, row, day, d.date, still, actor, now);
+        continue;
+      }
       await this.att.event(tx, {
         tenantId: row.tenantId,
         day,
@@ -739,6 +741,40 @@ export class LeaveService implements OnModuleInit {
     if (n.count !== 1) throw stale(day.version);
   }
 
+  /** A LEAVE row (no check-in) still covered by another approved request after this one was cancelled. */
+  private async keepRemaining(
+    tx: Tx,
+    row: LeaveRequest,
+    day: AttendanceDay,
+    date: IsoDay,
+    still: { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string },
+    actor: string | null,
+    now: Date,
+  ) {
+    const note = still.part === 'FULL' ? null : 'HALF_DAY';
+    if (day.leaveTypeCode === still.typeCode && day.note === note) return;
+    const n = await tx.attendanceDay.updateMany({
+      where: { id: day.id, version: day.version, checkInAt: null, deletedAt: null },
+      data: { leaveTypeCode: still.typeCode, note, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
+    });
+    if (n.count !== 1) throw stale(day.version);
+    const fresh = await tx.attendanceDay.findUniqueOrThrow({ where: { id: day.id } });
+    const tz = await this.att.tz(tx, row.tenantId);
+    const policy = await this.att.policyOf(tx, row.tenantId, row.userId);
+    const masters = await this.att.masters(tx);
+    const cls = (await this.att.classify(tx, date, [row.userId])).get(row.userId);
+    const done = await this.att.recompute(tx, fresh, { tz, policy, masters, cls, closed: false, now });
+    await this.att.event(tx, {
+      tenantId: row.tenantId,
+      day: done,
+      kind: 'LEAVE_REMOVED',
+      at: now,
+      source: 'LEAVE',
+      actorUserId: actor,
+      data: { leaveRequestId: row.id, remainingTypeCode: still.typeCode, remainingPart: still.part },
+    });
+  }
+
   /** A worked day of a leave decided now: status with the leave as it stands, leaveTypeCode, event, audit, version. */
   private async recomputeWorked(
     tx: Tx,
@@ -756,7 +792,9 @@ export class LeaveService implements OnModuleInit {
     const leaveTypeCode = cls?.leave?.typeCode ?? null;
     const n = await tx.attendanceDay.updateMany({
       where: { id: day.id, version: day.version, deletedAt: null },
-      data: { leaveTypeCode, version: { increment: 1 }, updatedAt: now, updatedBy: actor },
+      // review re-check S1: no updatedBy — the server's bookkeeping must not turn the employee's own offline check-out,
+      // break or field work with the older base version into a conflict (ownStaleBaseOk); the actor is in event + audit
+      data: { leaveTypeCode, version: { increment: 1 }, updatedAt: now },
     });
     if (n.count !== 1) throw stale(day.version);
     const fresh = await tx.attendanceDay.findUniqueOrThrow({ where: { id: day.id } });

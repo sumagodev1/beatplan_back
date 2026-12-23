@@ -400,13 +400,16 @@ export class AttendanceCorrectionsService implements OnModuleInit {
   }
 
   private async apply(tx: Tx, c: AttendanceCorrection, actor: string | null): Promise<string> {
+    const day = dateToDay(c.date);
+    // review re-check S3: the day lock first — a check-in replacing a placeholder or a leave decision of the same day
+    // has committed (or waits), so the row read below is the live one and stays it
+    await this.ctx.lockDay(tx, c.userId, day);
     const tz = await this.ctx.tz(tx, c.tenantId);
     const policy = await this.ctx.policyOf(tx, c.tenantId, c.userId);
     const masters = await this.ctx.masters(tx);
-    const day = dateToDay(c.date);
     const cls = (await this.ctx.classify(tx, day, [c.userId])).get(c.userId);
     const now = new Date();
-    let row = await tx.attendanceDay.findFirst({ where: { userId: c.userId, date: c.date, deletedAt: null } });
+    let row = await this.ctx.liveDay(tx, c.userId, day);
     const patch: Prisma.AttendanceDayUpdateInput = {};
     if (c.requestedCheckInAt) patch.checkInAt = c.requestedCheckInAt;
     if (c.requestedCheckOutAt) patch.checkOutAt = c.requestedCheckOutAt;
