@@ -310,8 +310,8 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
     await send(`/admin/plans/${plan.id}/generate`, { version: p2.version }, mgr).expect(200);
     expect(await h.owner.planItem.count({ where: { planId: plan.id, source: 'ISSUE', deletedAt: null } })).toBe(1);
 
-    // the visit of that item completes → the issue gets the visit + a thread entry
-    await h.owner.planItem.update({ where: { id: items[0]!.id }, data: { visitId: visit.id } });
+    // a completed visit of the issue's owner at that customer closes its visit step (review H3 / L3; the full plan
+    // chain — daily copy, carry-forward, reschedule, reassign — is in phase10-issue-chain.int-spec.ts)
     await setPolicy('attendance', { startFieldWorkStep: false });
     const cu = await h.owner.customer.findUniqueOrThrow({ where: { id: cust } });
     const c = { lat: Number(cu.lat), lng: Number(cu.lng) };
