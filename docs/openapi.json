@@ -60439,6 +60439,44 @@
           "number"
         ]
       },
+      "ApprovalTitleParts": {
+        "type": "object",
+        "properties": {
+          "personName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "customerName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "number": {
+            "nullable": true,
+            "type": "string"
+          },
+          "periodKind": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "DAY",
+              "WEEK",
+              "MONTH",
+              "RANGE"
+            ]
+          },
+          "text": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "personName",
+          "customerName",
+          "number",
+          "periodKind",
+          "text"
+        ]
+      },
       "ApprovalInboxItem": {
         "type": "object",
         "properties": {
@@ -60648,6 +60686,9 @@
           },
           "facts": {
             "$ref": "#/components/schemas/ApprovalFacts"
+          },
+          "titleParts": {
+            "$ref": "#/components/schemas/ApprovalTitleParts"
           }
         },
         "required": [
@@ -60674,7 +60715,8 @@
           "period",
           "amount",
           "subject",
-          "facts"
+          "facts",
+          "titleParts"
         ]
       },
       "ApprovalInboxList": {
@@ -60881,6 +60923,77 @@
           "details",
           "createdAt"
         ]
+      },
+      "ApprovalPlanStops": {
+        "nullable": true,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "itemId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "date": {
+              "nullable": true,
+              "type": "string"
+            },
+            "sequence": {
+              "nullable": true,
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "customerId": {
+              "nullable": true,
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "customerName": {
+              "nullable": true,
+              "type": "string"
+            },
+            "customerCode": {
+              "nullable": true,
+              "type": "string"
+            },
+            "city": {
+              "nullable": true,
+              "type": "string"
+            },
+            "areaName": {
+              "nullable": true,
+              "type": "string"
+            },
+            "purposeCode": {
+              "nullable": true,
+              "type": "string"
+            },
+            "timeFrom": {
+              "nullable": true,
+              "type": "string"
+            },
+            "timeTo": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "required": [
+            "itemId",
+            "date",
+            "sequence",
+            "customerId",
+            "customerName",
+            "customerCode",
+            "city",
+            "areaName",
+            "purposeCode",
+            "timeFrom",
+            "timeTo"
+          ]
+        }
       },
       "ApprovalRequestDetail": {
         "type": "object",
@@ -61092,6 +61205,9 @@
           "facts": {
             "$ref": "#/components/schemas/ApprovalFacts"
           },
+          "titleParts": {
+            "$ref": "#/components/schemas/ApprovalTitleParts"
+          },
           "ruleVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -61211,6 +61327,12 @@
               "$ref": "#/components/schemas/ApprovalHistoryEntry"
             }
           },
+          "planStops": {
+            "$ref": "#/components/schemas/ApprovalPlanStops"
+          },
+          "planStopsTruncated": {
+            "type": "boolean"
+          },
           "can": {
             "type": "object",
             "properties": {
@@ -61268,6 +61390,7 @@
           "amount",
           "subject",
           "facts",
+          "titleParts",
           "ruleVersion",
           "comment",
           "decidedAt",
@@ -61276,6 +61399,8 @@
           "workflow",
           "steps",
           "history",
+          "planStops",
+          "planStopsTruncated",
           "can"
         ]
       },
@@ -69578,6 +69703,101 @@
         ],
         "additionalProperties": false
       },
+      "MobileClosedPlan": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "WEEK",
+              "DAY"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "workflowVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "action": {
+            "type": "string"
+          },
+          "periodStart": {
+            "type": "string"
+          },
+          "periodEnd": {
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "decidedBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "decidedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "workflowVersion",
+          "action",
+          "periodStart",
+          "periodEnd",
+          "reason",
+          "decidedBy",
+          "decidedAt"
+        ]
+      },
+      "MobileOwnDayStart": {
+        "type": "object",
+        "properties": {
+          "firstDay": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lockTime": {
+            "type": "string"
+          },
+          "todayLocked": {
+            "type": "boolean"
+          },
+          "horizonEnd": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "firstDay",
+          "lockTime",
+          "todayLocked",
+          "horizonEnd"
+        ]
+      },
       "MobilePlans": {
         "type": "object",
         "properties": {
@@ -69599,12 +69819,39 @@
                 "$ref": "#/components/schemas/WorkPlanDetail"
               }
             ]
+          },
+          "closedWeek": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MobileClosedPlan"
+              }
+            ]
+          },
+          "closedDay": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MobileClosedPlan"
+              }
+            ]
+          },
+          "ownDay": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MobileOwnDayStart"
+              }
+            ]
           }
         },
         "required": [
           "date",
           "week",
-          "day"
+          "day",
+          "closedWeek",
+          "closedDay",
+          "ownDay"
         ]
       },
       "GenerationSkip": {
@@ -80768,6 +81015,13 @@
           "at": {
             "type": "string"
           },
+          "dateOnly": {
+            "type": "boolean"
+          },
+          "date": {
+            "nullable": true,
+            "type": "string"
+          },
           "title": {
             "type": "string"
           },
@@ -80788,6 +81042,8 @@
         "required": [
           "kind",
           "at",
+          "dateOnly",
+          "date",
           "title",
           "statusCode",
           "actorName",

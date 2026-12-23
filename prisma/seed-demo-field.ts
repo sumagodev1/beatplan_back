@@ -484,7 +484,8 @@ async function seedIn(prisma: Prisma.TransactionClient, demo: Demo, k: (s: strin
       ruleKey: 'leave_manager',
       entityKey: 'leave_request',
       recordId: leaveId,
-      title: `${names.get(rahul) ?? ''} · CASUAL · ${d}–${d}`,
+      // plain title (simulator part 2): clients compose type + days from facts / titleParts
+      title: names.get(rahul) ?? '',
       workflowKey: 'leave_request',
       from: 'PENDING',
       to: 'APPROVED',

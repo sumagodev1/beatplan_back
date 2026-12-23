@@ -306,11 +306,17 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'approval.decided',
     'APPROVAL_DECIDED',
-    ['entityLabel', 'status'],
+    ['entityLabel', 'detail', 'period', 'status', 'comment'],
     ['entityLabel', 'status'],
     L('Your request was decided', 'आपके अनुरोध पर निर्णय हुआ', 'तुमच्या विनंतीवर निर्णय झाला'),
-    L('{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}'),
-    { link: apLink, hint: 'requester' },
+    // simulator part 2 N3: what was asked (leave type), its days, the decision and the decider's reason; the producer
+    // sends the requester's own item as the link (leave, claim, correction, plan, visit, …)
+    L(
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}. {{comment}}',
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}। {{comment}}',
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}. {{comment}}',
+    ),
+    { link: apLink, hint: 'requester (link: their own item, approvalOwnLink)' },
   ),
   e(
     'approval.stuck',
@@ -737,11 +743,19 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'plan.rejected',
     'PLAN_REJECTED',
-    ['date'],
+    ['date', 'comment'],
     ['date'],
     L('Plan rejected', 'प्लान अस्वीकृत', 'प्लॅन नामंजूर'),
-    L('Your plan from {{date}} was rejected', '{{date}} से आपका प्लान अस्वीकृत हुआ', '{{date}} पासूनचा तुमचा प्लॅन नामंजूर झाला'),
-    { link: planLink, hint: 'plan owner when someone else submitted it' },
+    // simulator part 2 N6: with the reason given
+    L(
+      'Your plan from {{date}} was rejected. {{comment}}',
+      '{{date}} से आपका प्लान अस्वीकृत हुआ। {{comment}}',
+      '{{date}} पासूनचा तुमचा प्लॅन नामंजूर झाला. {{comment}}',
+    ),
+    {
+      link: { route: 'plans', params: { id: 'planId', date: 'date' } },
+      hint: 'plan owner when someone else submitted it',
+    },
   ),
   e(
     'plan.cancelled',

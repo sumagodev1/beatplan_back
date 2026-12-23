@@ -496,8 +496,15 @@ export const CustomerTimelineQuery = z
 export const CustomerTimelineItem = z
   .object({
     kind: z.enum(CUSTOMER_TIMELINE_KINDS),
-    /** ISO instant (a planned visit without check-in: its planned day, 00:00 UTC) */
+    /** ISO instant (a planned visit without check-in: its planned day, 00:00 UTC — see `dateOnly`) */
     at: z.string(),
+    /**
+     * Simulator part 2: true when only a day is known (a planned visit not started yet): show `date`, never a time
+     * from `at`
+     */
+    dateOnly: z.boolean(),
+    /** ISO day when `dateOnly`, else null */
+    date: z.string().nullable(),
     /** visit: purpose code (or status); task / issue: title; note: text (≤ 200); verification: VERIFIED | REJECTED */
     title: z.string(),
     /** visit / task / issue status code; note: null; verification: the history action */

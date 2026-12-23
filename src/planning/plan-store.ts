@@ -366,7 +366,7 @@ export class PlanStore {
         ...extra,
       },
     });
-    await this.notifyOwner(tx, actorId, plan, action);
+    await this.notifyOwner(tx, actorId, plan, action, reason);
   }
 
   /**
@@ -374,7 +374,13 @@ export class PlanStore {
    * approved / rejected (PLAN_APPROVED / PLAN_REJECTED) — not when they did it themself, and not when the approval
    * engine already told them as the requester (`approval.decided`).
    */
-  private async notifyOwner(tx: Tx, actorId: string | null, plan: Plan, action: string): Promise<void> {
+  private async notifyOwner(
+    tx: Tx,
+    actorId: string | null,
+    plan: Plan,
+    action: string,
+    reason: string | null = null,
+  ): Promise<void> {
     const template = PLAN_OWNER_TEMPLATES[action.toLowerCase()];
     const owner = plan.ownerUserId;
     if (!template || !owner || owner === actorId) return;
@@ -395,7 +401,8 @@ export class PlanStore {
       payload: {
         templateKey: template,
         recipients: [owner],
-        data: { planId: plan.id, date: period ? dateToDay(period.startDate) : '' },
+        // simulator part 2 N6: the reason given (rejections); the link carries the day so the phone finds the plan
+        data: { planId: plan.id, date: period ? dateToDay(period.startDate) : '', comment: reason ?? '' },
       },
     });
   }

@@ -303,7 +303,10 @@ export class MobilePlansController {
   @ApiEnvelope('MobilePlans')
   async mine(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.plans));
-    return this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date, authzOf(req));
+    const authz = authzOf(req);
+    const mine = await this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date, authz);
+    // simulator part 2: where "Plan my day" may start (plan.own.create holders)
+    return { ...mine, ownDay: authz.permissions.has(PERM.planOwnCreate) ? await this.own.startDay(auth) : null };
   }
 
   @Post(':id/transitions')

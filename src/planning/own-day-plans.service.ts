@@ -1,6 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
-import { dateToDay, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
@@ -108,6 +108,42 @@ export class OwnDayPlansService implements OnModuleInit {
       },
       { timeoutMs: 60_000 },
     );
+  }
+
+  /**
+   * Simulator part 2: where "Plan my day" may start — the first day from today (tomorrow once today's lock time has
+   * passed) up to the planning horizon that is a working day for me and has no live weekly or daily plan of mine. The
+   * same rules as create (except the customers); two queries plus one calendar read.
+   */
+  async startDay(auth: AuthContext) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.store.ctx(tx, auth, PERM.planOwnCreate);
+      const lockTime = c.settings.planning.lockTime ?? '09:00';
+      const at = (d: IsoDay) => new Date(`${d}T00:00:00Z`);
+      let todayLocked = false;
+      try {
+        this.plans.assertNotTimeLocked(c, { kind: 'DAY', period: { startDate: at(c.today), endDate: at(c.today) } });
+      } catch {
+        todayLocked = true;
+      }
+      const horizonEnd = addDays(c.today, Number(c.settings.planning.daysAhead ?? 7));
+      const from = todayLocked ? addDays(c.today, 1) : c.today;
+      let firstDay: IsoDay | null = null;
+      if (from <= horizonEnd) {
+        const taken = await tx.$queryRaw<{ s: Date; e: Date }[]>`
+          SELECT pp.start_date AS s, pp.end_date AS e FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+           WHERE p.owner_user_id = ${auth.userId}::uuid AND p.kind IN ('WEEK', 'DAY') AND p.deleted_at IS NULL AND p.live
+             AND pp.end_date >= ${from}::date AND pp.start_date <= ${horizonEnd}::date`;
+        const cal = await this.generation.calendarOf(tx, c.tenantId, auth.userId, from, horizonEnd);
+        const off = new Set(cal.nonWorking.map((n) => n.date));
+        for (let d = from; d <= horizonEnd; d = addDays(d, 1)) {
+          if (off.has(d) || taken.some((t) => dateToDay(t.s) <= d && dateToDay(t.e) >= d)) continue;
+          firstDay = d;
+          break;
+        }
+      }
+      return { firstDay, lockTime, todayLocked, horizonEnd };
+    });
   }
 
   // ───────────────────────────── rules ─────────────────────────────

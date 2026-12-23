@@ -526,8 +526,55 @@ export const MobileDayPlanCreateRequest = z
   })
   .strict()
   .meta({ id: 'MobileDayPlanCreateRequest' });
+/**
+ * Simulator part 2 N6: my latest plan of a period that ended without going into force (rejected, cancelled, …: a
+ * state of category CANCELLED), with the reason the decider gave. Shown only while no live plan of that kind covers
+ * the day.
+ */
+export const MobileClosedPlan = z
+  .object({
+    id: z.uuid(),
+    kind: z.enum(['WEEK', 'DAY']),
+    /** Workflow state code (plan workflow, `workflowVersion`) */
+    status: z.string(),
+    workflowVersion: z.number().int(),
+    /** Action that closed it (reject, cancel, withdraw, …) */
+    action: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    /** Reason / comment given with that action (null when none) */
+    reason: z.string().nullable(),
+    decidedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+    decidedAt: z.string(),
+  })
+  .meta({ id: 'MobileClosedPlan' });
+
+/** Simulator part 2: where "Plan my day" may start (plan.own.create holders; null otherwise). */
+export const MobileOwnDayStart = z
+  .object({
+    /** First day I may create my own daily plan for (not past, not after today's lock time, a working day, no live
+     * weekly or daily plan of mine covering it), within the planning horizon; null when none */
+    firstDay: z.string().nullable(),
+    /** Today's lock time (HH:MM, organization time zone) */
+    lockTime: z.string(),
+    /** true when today is already past the lock time */
+    todayLocked: z.boolean(),
+    /** Last day of the planning horizon */
+    horizonEnd: z.string(),
+  })
+  .meta({ id: 'MobileOwnDayStart' });
+
 export const MobilePlans = z
-  .object({ date: z.string(), week: WorkPlanDetail.nullable(), day: WorkPlanDetail.nullable() })
+  .object({
+    date: z.string(),
+    week: WorkPlanDetail.nullable(),
+    day: WorkPlanDetail.nullable(),
+    /** N6: my rejected / cancelled weekly plan of `date` (only when `week` is null) */
+    closedWeek: MobileClosedPlan.nullable(),
+    /** N6: my rejected / cancelled daily plan of `date` (only when `day` is null) */
+    closedDay: MobileClosedPlan.nullable(),
+    ownDay: MobileOwnDayStart.nullable(),
+  })
   .meta({ id: 'MobilePlans' });
 
 // ───────────────────────────── module 2: generation, daily publish, builder support (§11.2) ─────────────────────────────

@@ -15,6 +15,7 @@ import { deviceLabel } from './notification-format.js';
 import { NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
 import { PushHints } from './push/push-hints.js';
+import { approvalOwnLink, approvalPeriod } from '../approvals/approval-own-link.js';
 
 export type OutboxRow = {
   id: string;
@@ -280,8 +281,27 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           requesterUserId: req.requesterUserId,
           status: scalar(p.status ?? req.status),
         };
-        if (row.eventType === 'approval.decided' || row.eventType === 'approval.stuck')
-          return [{ templateKey: row.eventType, recipients: [req.requesterUserId], data }];
+        if (row.eventType === 'approval.decided' || row.eventType === 'approval.stuck') {
+          // simulator part 2 N3: what was asked (type, its days), the decision and the decider's reason; the link opens
+          // the requester's own item (leave, claim, correction, plan, visit …), not the approval inbox
+          const snap = ((req.recordSnapshot ?? {}) as { data?: Record<string, unknown> }).data ?? {};
+          const typeCode =
+            req.entityKey === 'leave_request' && typeof snap.typeCode === 'string' ? snap.typeCode : null;
+          return [
+            {
+              templateKey: row.eventType,
+              recipients: [req.requesterUserId],
+              data: {
+                ...data,
+                recordId: req.recordId,
+                period: approvalPeriod(snap) ?? '',
+                detail: typeCode ? { master: 'leave_type', code: typeCode } : '',
+                comment: row.eventType === 'approval.decided' && typeof p.comment === 'string' ? p.comment : '',
+              },
+              link: approvalOwnLink(req.entityKey, req.recordId, requestId, snap),
+            },
+          ];
+        }
         let to: string[] = [];
         if (row.eventType === 'approval.reminder') to = ids(p.approverIds);
         else if (row.eventType === 'approval.escalated') to = ids(p.toUserIds);

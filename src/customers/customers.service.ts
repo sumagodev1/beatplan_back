@@ -721,31 +721,42 @@ export class CustomersService implements OnModuleInit {
         : Prisma.empty;
       const parts: Prisma.Sql[] = [
         Prisma.sql`SELECT 'VISIT' AS kind, COALESCE(v.completed_at, v.check_in_at, v.planned_date::timestamptz) AS at,
-                COALESCE(v.purpose_code, v.status) AS title, v.status AS status_code, v.user_id AS actor_id, v.id AS ref_id
+                COALESCE(v.purpose_code, v.status) AS title, v.status AS status_code, v.user_id AS actor_id, v.id AS ref_id,
+                (v.completed_at IS NULL AND v.check_in_at IS NULL) AS date_only, v.planned_date AS day
            FROM visits v WHERE v.customer_id = ${id}::uuid AND v.deleted_at IS NULL
             AND (v.user_id = ${auth.userId}::uuid ${visitScope})`,
-        Prisma.sql`SELECT 'NOTE', n.created_at, left(n.text, 200), NULL, n.author_user_id, n.id
+        Prisma.sql`SELECT 'NOTE', n.created_at, left(n.text, 200), NULL, n.author_user_id, n.id, FALSE, NULL::date
            FROM customer_notes n WHERE n.customer_id = ${id}::uuid`,
-        Prisma.sql`SELECT 'VERIFICATION', h.created_at, h.action, h.action, h.actor_user_id, h.id
+        Prisma.sql`SELECT 'VERIFICATION', h.created_at, h.action, h.action, h.actor_user_id, h.id, FALSE, NULL::date
            FROM customer_history h WHERE h.customer_id = ${id}::uuid AND h.action IN ('VERIFIED', 'REJECTED')`,
       ];
       if (held([PERM.taskView, PERM.taskCreate, PERM.taskClose, PERM.taskExecute])) {
         const v = this.scope.visible(auth, PERM.taskView);
-        parts.push(Prisma.sql`SELECT 'TASK', COALESCE(t.closed_at, t.created_at), t.title, t.status, t.assignee_user_id, t.id
+        parts.push(Prisma.sql`SELECT 'TASK', COALESCE(t.closed_at, t.created_at), t.title, t.status, t.assignee_user_id, t.id, FALSE, NULL::date
            FROM tasks t WHERE t.customer_id = ${id}::uuid AND t.deleted_at IS NULL
             AND (t.assignee_user_id = ${auth.userId}::uuid OR t.assigned_by_user_id = ${auth.userId}::uuid
                  OR ${this.scope.sql(v, Prisma.sql`t.assignee_user_id`)})`);
       }
       if (held([PERM.issueView, PERM.issueCreate, PERM.issueRespond])) {
         const v = this.scope.visible(auth, [PERM.issueView, PERM.issueCreate, PERM.issueRespond], 'any');
-        parts.push(Prisma.sql`SELECT 'ISSUE', i.created_at, i.title, i.status, i.raised_by_user_id, i.id
+        parts.push(Prisma.sql`SELECT 'ISSUE', i.created_at, i.title, i.status, i.raised_by_user_id, i.id, FALSE, NULL::date
            FROM issues i WHERE i.customer_id = ${id}::uuid
             AND (i.raised_by_user_id = ${auth.userId}::uuid OR i.owner_user_id = ${auth.userId}::uuid
                  OR ${this.scope.sql(v, Prisma.sql`i.raised_by_user_id`)} OR ${this.scope.sql(v, Prisma.sql`i.owner_user_id`)})`);
       }
       const rows = await tx.$queryRaw<
-        { kind: string; at: Date; title: string; status_code: string | null; actor_id: string | null; ref_id: string }[]
-      >`SELECT x.kind, x.at, x.title, x.status_code, x.actor_id::text AS actor_id, x.ref_id::text AS ref_id
+        {
+          kind: string;
+          at: Date;
+          title: string;
+          status_code: string | null;
+          actor_id: string | null;
+          ref_id: string;
+          date_only: boolean;
+          day: Date | null;
+        }[]
+      >`SELECT x.kind, x.at, x.title, x.status_code, x.actor_id::text AS actor_id, x.ref_id::text AS ref_id, x.date_only,
+               x.day
           FROM (${Prisma.join(parts, ' UNION ALL ')}) x
          ${after ? Prisma.sql`WHERE (x.at, x.kind, x.ref_id) < (${after.at}::timestamptz, ${after.kind}, ${after.id}::uuid)` : Prisma.empty}
          ORDER BY x.at DESC, x.kind DESC, x.ref_id DESC LIMIT ${q.limit + 1}`;
@@ -760,6 +771,9 @@ export class CustomersService implements OnModuleInit {
         items: page.map((r) => ({
           kind: r.kind as CustomerTimelineRow['kind'],
           at: r.at.toISOString(),
+          // simulator part 2: a planned visit not started yet has a day, not a time
+          dateOnly: r.date_only && !!r.day,
+          date: r.date_only && r.day ? r.day.toISOString().slice(0, 10) : null,
           title: r.title,
           statusCode: r.status_code,
           actorName: r.actor_id ? (name.get(r.actor_id) ?? null) : null,

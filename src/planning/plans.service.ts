@@ -18,7 +18,7 @@ import type {
   PlanTransitionRequest,
   WorkPlanUpdateRequest,
 } from '../contracts/planning.js';
-import { ApprovalsService } from '../approvals/approvals.service.js';
+import { ApprovalsService, type PlanStop } from '../approvals/approvals.service.js';
 import { customerActiveSql, onUsersBeatSql } from '../beats/beat-records.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import {
@@ -147,6 +147,7 @@ export class PlansService implements OnModuleInit {
     );
     this.approvals.registerCore('plan', {
       decided: (tx, req, outcome, actor, comment) => this.approvalDecided(tx, req, outcome, actor, comment),
+      stops: (tx, req, limit) => this.stopsOf(tx, req.recordId, limit),
     });
   }
 
@@ -320,6 +321,49 @@ export class PlansService implements OnModuleInit {
       for (const r of rows) out.add(r.id);
     }
     return out;
+  }
+
+  /**
+   * Simulator part 2 N4: the live visit stops of a plan in order (day, sequence) — customer, area (city + territory
+   * node), purpose, time — for the approval detail. One query, at most `limit` rows.
+   */
+  async stopsOf(tx: Tx, planId: string, limit: number): Promise<PlanStop[]> {
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        date: Date | null;
+        sequence: number | null;
+        customer_id: string | null;
+        name: string | null;
+        code: string | null;
+        city: string | null;
+        area: string | null;
+        purpose: string | null;
+        time_from: string | null;
+        time_to: string | null;
+      }[]
+    >`SELECT i.id::text, i.date, i.sequence, i.customer_id::text, c.name, c.code, c.city, n.name AS area, i.purpose,
+             i.time_from, i.time_to
+        FROM plan_items i
+        LEFT JOIN customers c ON c.id = i.customer_id
+        LEFT JOIN hierarchy_nodes n ON n.id = c.territory_node_id AND n.deleted_at IS NULL
+       WHERE i.plan_id = ${planId}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+         AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
+       ORDER BY i.date NULLS FIRST, i.sequence NULLS LAST, i.time_from NULLS LAST, i.created_at, i.id
+       LIMIT ${limit}`;
+    return rows.map((r) => ({
+      itemId: r.id,
+      date: day(r.date),
+      sequence: r.sequence,
+      customerId: r.customer_id,
+      customerName: r.name,
+      customerCode: r.code,
+      city: r.city,
+      areaName: r.area,
+      purposeCode: r.purpose,
+      timeFrom: r.time_from,
+      timeTo: r.time_to,
+    }));
   }
 
   /** Item rows of plans (live only) mapped to the PlanItem contract. */
@@ -517,6 +561,8 @@ export class PlansService implements OnModuleInit {
         date: d,
         week: week ? await this.detailOf(tx, c, authz, week) : null,
         day: dayPlan ? await this.detailOf(tx, c, authz, dayPlan) : null,
+        closedWeek: week ? null : await this.closedOf(tx, auth.userId, 'WEEK', d),
+        closedDay: dayPlan ? null : await this.closedOf(tx, auth.userId, 'DAY', d),
       };
     });
   }
@@ -1770,6 +1816,58 @@ export class PlansService implements OnModuleInit {
   // ───────────────────────────── helpers for other planning services ─────────────────────────────
 
   /** Live plan of an owner for the period of `kind` containing `day` (not cancelled). */
+  /**
+   * Simulator part 2 N6: my latest plan of `kind` covering `d` that closed without going into force (a state of
+   * category CANCELLED: rejected, cancelled, …) with the action, reason, decider and time of its last history entry.
+   */
+  async closedOf(tx: Tx, ownerUserId: string, kind: 'WEEK' | 'DAY', d: IsoDay) {
+    const [p] = await tx.$queryRaw<
+      {
+        id: string;
+        status: string;
+        workflow_version: number;
+        start_date: Date;
+        end_date: Date;
+        action: string | null;
+        reason: string | null;
+        actor: string | null;
+        actor_name: string | null;
+        at: Date | null;
+        updated_at: Date;
+      }[]
+    >`SELECT p.id::text, p.status, p.workflow_version, pp.start_date, pp.end_date, v.action, v.reason,
+             COALESCE(v.actor_user_id, a.actor_user_id)::text AS actor, u.full_name AS actor_name, v.created_at AS at,
+             p.updated_at
+        FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+        JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = p.workflow_version
+        LEFT JOIN LATERAL (SELECT x.action, x.reason, x.actor_user_id, x.created_at FROM plan_versions x
+                            WHERE x.plan_id = p.id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) v ON TRUE
+        -- decided through the approval inbox: the history row has no person (the engine moved the plan), the request does
+        LEFT JOIN LATERAL (SELECT x.actor_user_id FROM approval_requests r JOIN approval_actions x ON x.request_id = r.id
+                            WHERE r.entity_key = 'plan' AND r.record_id = p.id AND r.status <> 'PENDING'
+                              AND x.action IN ('APPROVE', 'REJECT', 'RETURN', 'CANCEL') AND x.actor_user_id IS NOT NULL
+                            ORDER BY x.created_at DESC, x.id DESC LIMIT 1) a ON v.actor_user_id IS NULL
+        LEFT JOIN users u ON u.id = COALESCE(v.actor_user_id, a.actor_user_id)
+       WHERE p.owner_user_id = ${ownerUserId}::uuid AND p.kind = ${kind} AND p.deleted_at IS NULL
+         AND pp.start_date <= ${d}::date AND pp.end_date >= ${d}::date
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                      WHERE s ->> 'code' = p.status AND s ->> 'category' = 'CANCELLED')
+       ORDER BY p.updated_at DESC, p.id DESC LIMIT 1`;
+    if (!p) return null;
+    return {
+      id: p.id,
+      kind,
+      status: p.status,
+      workflowVersion: p.workflow_version,
+      action: p.action ?? '',
+      periodStart: dateToDay(p.start_date),
+      periodEnd: dateToDay(p.end_date),
+      reason: p.reason,
+      decidedBy: p.actor ? { id: p.actor, name: p.actor_name ?? '' } : null,
+      decidedAt: (p.at ?? p.updated_at).toISOString(),
+    };
+  }
+
   async planOf(tx: Tx, ownerUserId: string, kind: PeriodKind, d: IsoDay): Promise<PlanWithPeriod | null> {
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id

@@ -271,6 +271,21 @@ export const ApprovalInboxItem = z
      * Absent facts are null. `entityLabels` names the record type in every locale.
      */
     facts: ApprovalFacts,
+    /**
+     * Simulator part 2: the parts `title` is made of, so clients compose a localized title (entityLabels + person +
+     * period / facts formatted in the organization's locale) instead of showing `title` (kept for old clients).
+     * `text` is a title the person typed (task, claim, record) — null when the title is only derived parts.
+     */
+    titleParts: z
+      .object({
+        personName: z.string().nullable(),
+        customerName: z.string().nullable(),
+        number: z.string().nullable(),
+        /** DAY | WEEK | MONTH for plans, RANGE for other periods, null without a period */
+        periodKind: z.enum(['DAY', 'WEEK', 'MONTH', 'RANGE']).nullable(),
+        text: z.string().nullable(),
+      })
+      .meta({ id: 'ApprovalTitleParts' }),
   })
   .meta({ id: 'ApprovalInboxItem' });
 export const ApprovalInboxList = z.array(ApprovalInboxItem).meta({ id: 'ApprovalInboxList' });
@@ -347,6 +362,31 @@ export const ApprovalRequestDetail = ApprovalInboxItem.extend({
   workflow: z.object({ key: z.string().nullable(), version: z.number().int().nullable() }),
   steps: z.array(ApprovalStepView),
   history: z.array(ApprovalHistoryEntry),
+  /**
+   * Simulator part 2 N4: the stops of a plan request (entityKey plan; null otherwise and for HIDDEN), as they are now
+   * while pending, ordered by day and sequence (≤ 500; `planStopsTruncated` when more)
+   */
+  planStops: z
+    .array(
+      z.object({
+        itemId: z.uuid(),
+        date: z.string().nullable(),
+        sequence: z.number().int().nullable(),
+        customerId: z.uuid().nullable(),
+        customerName: z.string().nullable(),
+        customerCode: z.string().nullable(),
+        city: z.string().nullable(),
+        /** Territory node the customer belongs to */
+        areaName: z.string().nullable(),
+        /** master visit_purpose */
+        purposeCode: z.string().nullable(),
+        timeFrom: z.string().nullable(),
+        timeTo: z.string().nullable(),
+      }),
+    )
+    .nullable()
+    .meta({ id: 'ApprovalPlanStops' }),
+  planStopsTruncated: z.boolean(),
   /** What the caller may do now */
   can: z.object({
     approve: z.boolean(),
