@@ -116,12 +116,18 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
             tx,
             v,
             v.flags.filter((f) => !drop.includes(f)),
+            false,
           );
       },
       onMissing: async (tx, id) => {
         const v = await tx.visit.findUnique({ where: { id } });
         if (v && !v.flags.includes('EVIDENCE_MISSING'))
-          await this.setFlags(tx, v, [...v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING']);
+          await this.setFlags(
+            tx,
+            v,
+            [...v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
+            false,
+          );
       },
     });
   }
@@ -717,7 +723,13 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         participants: parts
           .filter((p) => p.visitId === r.id)
           .map((p) => ({ userId: p.userId, name: names.get(p.userId) ?? null, role: p.role as 'PRIMARY' | 'JOINT' })),
-        role: r.userId === viewerId ? 'OWNER' : 'JOINT',
+        // Simulator run 2 H1: JOINT only for a real, active joint participant; a manager's team visit has no role
+        // (the field is left out — the contract's `role` is optional OWNER | JOINT)
+        ...(r.userId === viewerId
+          ? { role: 'OWNER' as const }
+          : parts.some((p) => p.visitId === r.id && p.userId === viewerId && p.role === 'JOINT')
+            ? { role: 'JOINT' as const }
+            : {}),
       };
     });
   }
@@ -838,10 +850,14 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       });
   }
 
-  private async setFlags(tx: Tx, v: Visit, flags: string[]): Promise<void> {
+  /**
+   * `bump` false (simulator run 2 C2): evidence bookkeeping of a file upload / give-up is not an edit of the visit — the
+   * version (the optimistic lock of the phone's queued actions) stays; `updatedAt` moves so the change is pulled.
+   */
+  private async setFlags(tx: Tx, v: Visit, flags: string[], bump = true): Promise<void> {
     await tx.visit.update({
       where: { id: v.id },
-      data: { flags: uniq(flags), version: { increment: 1 }, updatedAt: new Date() },
+      data: { flags: uniq(flags), ...(bump ? { version: { increment: 1 } } : {}), updatedAt: new Date() },
     });
   }
 

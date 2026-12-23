@@ -101,7 +101,7 @@ export const VisitRecord = z
     /** OUT_OF_RADIUS, MOCK_LOCATION, LOW_ACCURACY, SHORT_DURATION, OFFLINE, CLOCK_SKEW, EVIDENCE_PENDING_UPLOAD, … */
     flags: z.array(z.string()).optional(),
     customData: z.record(z.string(), z.unknown()).optional(),
-    /** my role on this visit: OWNER, or JOINT (read-only on the phone) */
+    /** my role on this visit: OWNER, or JOINT (read-only on the phone); absent = neither (e.g. a manager's team visit) */
     role: z.enum(['OWNER', 'JOINT']).optional(),
     version: z.number().int(),
   })

@@ -54,6 +54,30 @@ export type CheckInListener = (
   e: { tenantId: string; userId: string; date: IsoDay; actorId: string },
 ) => Promise<void>;
 
+/**
+ * Simulator run 2 C2: the person's own field action on their own open day (check-out, break, field work) is judged by
+ * the day's state, not by an exact version, when nobody else changed the day since the phone read it: versions raised
+ * by the server's bookkeeping (evidence flags of an older server, recomputed figures) do not turn a normal offline
+ * check-out into a conflict. Real conflicts stay: a day closed (checked out, also automatically), corrected or written
+ * by someone else (updatedBy), or a base newer than the server's.
+ */
+export function ownStaleBaseOk(
+  row: Pick<AttendanceDay, 'version' | 'checkOutAt' | 'autoCheckedOut' | 'updatedBy' | 'source' | 'checkInAt'>,
+  baseVersion: number | null | undefined,
+  actorId: string,
+): boolean {
+  return (
+    baseVersion != null &&
+    baseVersion >= 1 &&
+    baseVersion < row.version &&
+    !!row.checkInAt &&
+    !row.checkOutAt &&
+    !row.autoCheckedOut &&
+    row.source !== 'CORRECTION' &&
+    (row.updatedBy === null || row.updatedBy === actorId)
+  );
+}
+
 @Injectable()
 export class AttendanceService implements OnModuleInit {
   private readonly checkInListeners: CheckInListener[] = [];
@@ -104,11 +128,8 @@ export class AttendanceService implements OnModuleInit {
         if (drop.length)
           await tx.attendanceDay.update({
             where: { id },
-            data: {
-              flags: d.flags.filter((f) => !drop.includes(f)),
-              version: { increment: 1 },
-              updatedAt: new Date(),
-            },
+            // C2: evidence bookkeeping is not an edit of the day — the version stays, updatedAt moves (pulled)
+            data: { flags: d.flags.filter((f) => !drop.includes(f)), updatedAt: new Date() },
           });
       },
       onMissing: async (tx, id) => {
@@ -118,7 +139,6 @@ export class AttendanceService implements OnModuleInit {
             where: { id },
             data: {
               flags: [...d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
-              version: { increment: 1 },
               updatedAt: new Date(),
             },
           });
@@ -195,7 +215,8 @@ export class AttendanceService implements OnModuleInit {
     const row = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
     if (!row || row.deletedAt) throw reject('NOT_FOUND', 'Record not found');
     if (row.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
-    if (op.baseVersion !== row.version) throw conflictWith(row.version, this.client(row, masters));
+    if (op.baseVersion !== row.version && !ownStaleBaseOk(row, op.baseVersion, actor.userId))
+      throw conflictWith(row.version, this.client(row, masters));
     if (op.op === 'UPDATE') return this.checkOut(tx, c, row, base);
     if (op.op === 'ACTION' && op.action === 'start_field_work') return this.startFieldWork(tx, c, row, base);
     if (op.op === 'ACTION') return this.breakAction(tx, c, row, base);
@@ -519,7 +540,10 @@ export class AttendanceService implements OnModuleInit {
       where: { id: row.id, version: row.version },
       data: { fieldWorkStartedAt: t.at, version: { increment: 1 }, updatedBy: actor.userId, updatedAt: now },
     });
-    if (n.count !== 1) throw conflictWith(undefined, undefined);
+    if (n.count !== 1) {
+      const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
+      throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
+    }
     const done = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
     const flags = [...t.flags];
     if (p.isMock) flags.push('MOCK_LOCATION');
@@ -580,7 +604,10 @@ export class AttendanceService implements OnModuleInit {
         updatedAt: now,
       },
     });
-    if (n.count !== 1) throw conflictWith(undefined, undefined);
+    if (n.count !== 1) {
+      const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
+      throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
+    }
     const done = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
     await this.ctx.event(tx, {
       tenantId: actor.tenantId,
