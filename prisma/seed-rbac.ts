@@ -455,7 +455,8 @@ export const PERMISSIONS: PermRow[] = [
   P(
     'approval',
     'approval.request.bulk_act',
-    'WEB',
+    // Phase 10 (simulator report C1): bulk approval is on the phone too
+    'BOTH',
     'approvals',
     L('Bulk approve / reject', 'एक साथ स्वीकृत / अस्वीकृत करें', 'एकत्र मंजूर / नामंजूर करणे'),
   ),

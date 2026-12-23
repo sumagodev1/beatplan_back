@@ -423,11 +423,19 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
       items: [{ requestId: a.requestId, version: 2, operationId: randomUUID() }],
     }).expect(400);
     expect(rejectNoReason.body.error.code).toBe('VALIDATION_FAILED');
-    // Bulk is a web permission: not on mobile, not for the field role.
+    // Not for the field role (no bulk permission).
     await req(h, 'post', '/approvals/bulk', field, {
       action: 'APPROVE',
       items: [{ requestId: a.requestId, version: 2, operationId: randomUUID() }],
     }).expect(403);
+    // Phase 10 (simulator report C1): bulk approval works on the manager's phone (catalogue channel BOTH)
+    const d = await pendingAsset();
+    const phone = await login(h, A.code, '9876543211');
+    const onPhone = await req(h, 'post', '/approvals/bulk', phone, {
+      action: 'APPROVE',
+      items: [{ requestId: d.requestId, version: 1, operationId: randomUUID() }],
+    }).expect(201);
+    expect(onPhone.body.data.results).toEqual([expect.objectContaining({ requestId: d.requestId, ok: true })]);
   });
 
   it('re-routing: approver deactivated (hook); hierarchy.nodes_removed consumed once', async () => {
