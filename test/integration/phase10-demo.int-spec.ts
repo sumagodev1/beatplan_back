@@ -36,7 +36,7 @@ describeDb('Phase 10 DEMO seed', () => {
     expect(
       await h.owner.tenantPermission.count({ where: { tenantId: t.id, entityKey: { in: ['asset', 'shelf_check'] } } }),
     ).toBe(12);
-    // Rahul (field) creates a shelf check offline: accepted, and it comes back in the entity_records pull
+    // a shelf check made offline on the phone: accepted, and it comes back in the entity_records pull
     // the DEMO device limit is 1 per person: earlier suites' test devices are revoked first
     const people = await h.owner.user.findMany({
       where: { tenantId: t.id, mobile: { in: [DEMO.mobile, DEMO.managerMobile] } },
@@ -46,8 +46,10 @@ describeDb('Phase 10 DEMO seed', () => {
       where: { tenantId: t.id, userId: { in: people.map((p) => p.id) }, status: 'ACTIVE' },
       data: { status: 'REVOKED', revokedAt: new Date() },
     });
-    const rahul = await login(h, DEMO.orgCode, DEMO.mobile);
-    const ent = (await h.http().get(`${api}/entities/shelf_check`).set(rahul.headers).expect(200)).body.data as {
+    // simulator run 2 (role channel): the shelf check is done from the manager's phone; the Field Employee role holds
+    // no BOTH-channel entity key and stays MOBILE / ACTIVE
+    const mgrPhone = await login(h, DEMO.orgCode, DEMO.managerMobile);
+    const ent = (await h.http().get(`${api}/entities/shelf_check`).set(mgrPhone.headers).expect(200)).body.data as {
       definition: { mobileOffline?: boolean };
     };
     expect(ent.definition.mobileOffline).toBe(true);
@@ -60,7 +62,7 @@ describeDb('Phase 10 DEMO seed', () => {
       await h
         .http()
         .post(`${api}/mobile/sync/push`)
-        .set({ ...rahul.headers, 'Idempotency-Key': randomUUID() })
+        .set({ ...mgrPhone.headers, 'Idempotency-Key': randomUUID() })
         .send({ operations: [op], deviceTime: new Date().toISOString() })
         .expect(200)
     ).body.data.results as { status: string }[];
@@ -79,7 +81,6 @@ describeDb('Phase 10 DEMO seed', () => {
       ['Priya Deshmukh', manager.id],
       ['Amit Shinde', manager.id],
     ]);
-    const mgrPhone = await login(h, DEMO.orgCode, DEMO.managerMobile);
     const priya = (
       await h.http().get(`${api}/mobile/team/members/${mates[0]!.id}/day`).set(mgrPhone.headers).expect(200)
     ).body.data as { visits: { statusCode: string }[] | null; attendance: { state: string } | null };
@@ -111,7 +112,49 @@ describeDb('Phase 10 DEMO seed', () => {
     expect((await h.owner.user.findUniqueOrThrow({ where: { id: mates[0]!.id } })).name).toBe('Priya D. (edited)');
     expect(manager.name).toBe('Sneha Kulkarni');
     const fieldRole = await h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'FIELD_EMPLOYEE' } });
-    expect(fieldRole.permissionKeys).toEqual(expect.arrayContaining(['entity.shelf_check.create']));
+    expect(fieldRole.permissionKeys.filter((x) => x.startsWith('entity.'))).toEqual([]);
+    expect(fieldRole).toMatchObject({ status: 'ACTIVE', calculatedChannel: 'MOBILE', confirmedChannel: 'MOBILE' });
+    // a database an earlier DEMO run left with the shelf-check keys on the field role (calculated BOTH, waiting for
+    // reconfirmation, edited by a person) is narrowed back to the product role on the next run; other states are kept
+    const former = ['entity.shelf_check.view', 'entity.shelf_check.create', 'entity.shelf_check.update'];
+    const asLeft = {
+      permissionKeys: [...fieldRole.permissionKeys, ...former].sort(),
+      calculatedChannel: 'BOTH' as const,
+      status: 'RECONFIRMATION_REQUIRED' as const,
+    };
+    await h.owner.role.update({ where: { id: fieldRole.id }, data: asLeft });
+    await h.owner.roleVersion.create({
+      data: {
+        tenantId: t.id,
+        roleId: fieldRole.id,
+        version: fieldRole.version,
+        action: 'permissions_changed',
+        snapshot: {},
+        actorUserId: manager.id,
+        reason: 'test: edited by a person',
+      },
+    });
+    await seedDemo(h.owner);
+    const narrowed = await h.owner.role.findUniqueOrThrow({ where: { id: fieldRole.id } });
+    expect([...narrowed.permissionKeys].sort()).toEqual([...fieldRole.permissionKeys].sort());
+    expect(narrowed).toMatchObject({
+      status: 'ACTIVE',
+      calculatedChannel: 'MOBILE',
+      confirmedChannel: 'MOBILE',
+    });
+    // the Org Admin added another key besides: left alone
+    await h.owner.role.update({
+      where: { id: fieldRole.id },
+      data: { ...asLeft, permissionKeys: [...asLeft.permissionKeys, 'leave.request.create'].sort() },
+    });
+    await seedDemo(h.owner);
+    expect((await h.owner.role.findUniqueOrThrow({ where: { id: fieldRole.id } })).status).toBe(
+      'RECONFIRMATION_REQUIRED',
+    );
+    await h.owner.role.update({
+      where: { id: fieldRole.id },
+      data: { permissionKeys: fieldRole.permissionKeys, calculatedChannel: 'MOBILE', status: 'ACTIVE' },
+    });
     // web review H5: the DEMO Org Admin holds the demo entities' keys (the web Records screens open for them)
     const adminRole = () =>
       h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'ORG_ADMIN', deletedAt: null } });

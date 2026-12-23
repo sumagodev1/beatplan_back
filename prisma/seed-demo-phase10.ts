@@ -18,6 +18,7 @@ import { EntityDefinitionInput } from '../src/contracts/entities.js';
 import { ENTITY_MODULE, entityPermissionRows } from '../src/entities/entity-permissions.js';
 import type { Prisma, PrismaClient } from '../src/generated/prisma/client.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
+import { FIELD_EMPLOYEE_PERMISSIONS } from './seed-catalogue.js';
 import { roleEditedByPerson } from './seed-demo.js';
 
 type L3 = { en: string; hi: string; mr: string };
@@ -106,7 +107,9 @@ const ALL_ACTIONS = (e: string) =>
  */
 const ENTITY_GRANTS: Record<string, string[]> = {
   ORG_ADMIN: [...ALL_ACTIONS('asset'), ...ALL_ACTIONS('shelf_check')],
-  FIELD_EMPLOYEE: ['entity.shelf_check.view', 'entity.shelf_check.create', 'entity.shelf_check.update'],
+  // Simulator run 2 (role channel): NOT the Field Employee. Entity view / create / update are BOTH-channel keys, so by
+  // F.6 they make the field role calculate BOTH (RECONFIRMATION_REQUIRED, web for field staff one confirmation away).
+  // The DEMO offline shelf check is done from the manager's phone.
   MANAGER: [
     'entity.shelf_check.view',
     'entity.shelf_check.create',
@@ -193,9 +196,57 @@ export async function seedDemoEntities(prisma: PrismaClient, d: DemoCtx, k: (s: 
       // a re-run only restores what seedTenant just rewrote: the effective permissions did not change
       if (created.length) changed = true;
     }
+    if (await undoFieldEntityGrant(tx, d.tenantId)) changed = true;
     if (changed) await tx.tenant.update({ where: { id: d.tenantId }, data: { authzVersion: { increment: 1 } } });
   });
   return { entitiesCreated: created };
+}
+
+/** The shelf-check keys earlier DEMO runs granted to the Field Employee role. */
+const FORMER_FIELD_GRANT = ['entity.shelf_check.view', 'entity.shelf_check.create', 'entity.shelf_check.update'];
+
+/**
+ * Simulator run 2 (role channel): databases seeded by an earlier DEMO run hold the three shelf-check keys on the Field
+ * Employee role, which therefore calculates BOTH and waits in RECONFIRMATION_REQUIRED (confirmed MOBILE). Only in that
+ * exact state (confirmed MOBILE, waiting, and nothing but the product template + those keys) the keys are taken out
+ * again — a narrowing back to the product role, never a widening — with a role_versions row (actor null = DEMO seed)
+ * and the role ACTIVE on MOBILE. Any other state (an Org Admin added other keys or confirmed BOTH) is left alone.
+ */
+async function undoFieldEntityGrant(tx: Prisma.TransactionClient, tenantId: string): Promise<boolean> {
+  const role = await tx.role.findFirst({ where: { tenantId, key: 'FIELD_EMPLOYEE', deletedAt: null } });
+  if (!role || role.status !== 'RECONFIRMATION_REQUIRED' || role.confirmedChannel !== 'MOBILE') return false;
+  const held = role.permissionKeys.filter((x) => FORMER_FIELD_GRANT.includes(x));
+  const rest = role.permissionKeys.filter((x) => !FORMER_FIELD_GRANT.includes(x));
+  if (!held.length || rest.some((x) => !FIELD_EMPLOYEE_PERMISSIONS.includes(x))) return false;
+  const updated = await tx.role.update({
+    where: { id: role.id },
+    data: {
+      permissionKeys: rest.sort(),
+      calculatedChannel: 'MOBILE',
+      status: 'ACTIVE',
+      version: { increment: 1 },
+      updatedAt: new Date(),
+    },
+  });
+  await tx.roleVersion.create({
+    data: {
+      tenantId,
+      roleId: role.id,
+      version: updated.version,
+      action: 'permissions_changed',
+      snapshot: {
+        key: updated.key,
+        permissionKeys: updated.permissionKeys,
+        calculatedChannel: updated.calculatedChannel,
+        confirmedChannel: updated.confirmedChannel,
+        status: updated.status,
+        version: updated.version,
+      },
+      actorUserId: null,
+      reason: 'DEMO seed: shelf-check keys of an earlier DEMO run removed (they made the field role BOTH)',
+    },
+  });
+  return true;
 }
 
 const TEAM = [

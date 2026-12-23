@@ -62,6 +62,23 @@ describeDb('Phase 10 — pull records match their contract schemas (simulator re
       where: { tenantId: t.id, userId: me.id, status: 'ACTIVE' },
       data: { status: 'REVOKED', revokedAt: new Date() },
     });
+    // the DEMO no longer grants shelf checks to the Field Employee (role channel, simulator run 2): a test role does
+    const shelf =
+      (await h.owner.role.findFirst({ where: { tenantId: t.id, key: 'SHELF_T' } })) ??
+      (await h.owner.role.create({
+        data: {
+          tenantId: t.id,
+          key: 'SHELF_T',
+          name: 'Shelf checks (test)',
+          permissionKeys: ['entity.shelf_check.view', 'entity.shelf_check.create', 'entity.shelf_check.update'],
+          status: 'ACTIVE',
+          dataScope: 'OWN',
+          calculatedChannel: 'MOBILE',
+          confirmedChannel: 'MOBILE',
+        },
+      }));
+    if (!(await h.owner.userRole.findFirst({ where: { tenantId: t.id, userId: me.id, roleId: shelf.id } })))
+      await h.owner.userRole.create({ data: { tenantId: t.id, userId: me.id, roleId: shelf.id } });
     const s = await login(h, DEMO.orgCode, DEMO.mobile);
     // one record of each offline kind with its Phase 10 fields set
     await h
