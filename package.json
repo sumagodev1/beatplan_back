@@ -21,6 +21,7 @@
     "test:cov": "vitest run --coverage",
     "test:int": "vitest run --config ./vitest.config.int.ts",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "test:night": "BP_CLOCK=00:30 vitest run && BP_CLOCK=23:30 vitest run && vitest run --config ./vitest.config.int.ts test/integration/phase10-night-dates.int-spec.ts",
     "test:perf": "vitest run --config ./vitest.config.perf.ts",
     "test:upgrade": "node scripts/upgrade-check.mjs phase-09 default && node scripts/upgrade-check.mjs phase-09 customized",
     "prisma:generate": "prisma generate",
