@@ -1,4 +1,5 @@
 import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
+import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
@@ -1155,8 +1156,10 @@ export class AttendanceService implements OnModuleInit {
       const cat = new Map(wf?.definition.states.map((s) => [s.code, s.category]) ?? []);
       const visits = await tx.visit.findMany({
         where: { userId: auth.userId, plannedDate: dayToDate(day), deletedAt: null },
-        select: { status: true, outcome: true, sequence: true },
+        select: { id: true, status: true, outcome: true, sequence: true },
       });
+      const doneIds = visits.filter((v) => cat.get(v.status) === 'DONE').map((v) => v.id);
+      const linkedDone = await plannedVisitIds(tx, doneIds);
       const productive = new Set(
         (
           await tx.$queryRaw<{ code: string }[]>`
@@ -1196,7 +1199,8 @@ export class AttendanceService implements OnModuleInit {
         workedMinutes: worked,
         visits: {
           planned: visits.filter((v) => v.sequence !== null).length,
-          completed: visits.filter((v) => cat.get(v.status) === 'DONE').length,
+          completed: doneIds.length,
+          ...doneSplit(doneIds.length, linkedDone.size),
           missed: visits.filter((v) => cat.get(v.status) === 'CANCELLED').length,
           pending: visits.filter((v) => cat.get(v.status) === 'OPEN' || cat.get(v.status) === 'IN_PROGRESS').length,
           unplanned: visits.filter((v) => v.sequence === null).length,

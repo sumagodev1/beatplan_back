@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
@@ -182,7 +183,7 @@ export class TeamLiveService {
           tracking: g ? { status: g.status, lastSeenAt: g.lastSeenAt, batteryPct: g.batteryPct } : null,
           visits:
             vis && inBlock.visits.has(r.id)
-              ? (vis.get(r.id) ?? { planned: 0, done: 0, missed: 0, inProgress: 0 })
+              ? (vis.get(r.id) ?? { planned: 0, done: 0, plannedDone: 0, unplannedDone: 0, missed: 0, inProgress: 0 })
               : null,
           tasks: overdue === null ? null : { overdue },
           exceptions: open === null ? null : { open },
@@ -264,10 +265,12 @@ export class TeamLiveService {
       let visits: z.infer<typeof TeamLiveSummary>['visits'] = null;
       if (has(PERM.visitView, 'visits')) {
         const vis = await this.visits(tx, await within(PERM.visitView), today);
-        visits = { planned: 0, done: 0, missed: 0, inProgress: 0 };
+        visits = { planned: 0, done: 0, plannedDone: 0, unplannedDone: 0, missed: 0, inProgress: 0 };
         for (const x of vis.values()) {
           visits.planned += x.planned;
           visits.done += x.done;
+          visits.plannedDone += x.plannedDone;
+          visits.unplannedDone += x.unplannedDone;
           visits.missed += x.missed;
           visits.inProgress += x.inProgress;
         }
@@ -507,7 +510,9 @@ export class TeamLiveService {
     const arr = (a: string[]) => (a.length ? a : ['']);
     // review UI M16: the same definitions as visit monitoring (GET /admin/visits/summary) — counted on the day's VISITS
     // (published plans become visits); plan items were counted twice (week + day plan items of the same visit)
-    const rows = await tx.$queryRaw<{ uid: string; planned: number; done: number; missed: number; active: number }[]>`
+    const rows = await tx.$queryRaw<
+      { uid: string; planned: number; done: number; planned_done: number; missed: number; active: number }[]
+    >`
       SELECT u.id::text AS uid,
              (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                 AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
@@ -518,10 +523,22 @@ export class TeamLiveService {
              (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                 AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])) AS done,
              (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])
+                AND ${visitPlannedSql(Prisma.sql`vv`)}) AS planned_done,
+             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                 AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('IN_PROGRESS'))}::text[])) AS active
         FROM users u WHERE u.id = ANY(${ids}::uuid[])`;
     return new Map(
-      rows.map((r) => [r.uid, { planned: r.planned, done: r.done, missed: r.missed, inProgress: r.active }]),
+      rows.map((r) => [
+        r.uid,
+        {
+          planned: r.planned,
+          done: r.done,
+          ...doneSplit(r.done, r.planned_done),
+          missed: r.missed,
+          inProgress: r.active,
+        },
+      ]),
     );
   }
 }

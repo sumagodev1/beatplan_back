@@ -43,6 +43,9 @@ export const DaySummary = z
     visits: z.object({
       planned: z.number().int(),
       completed: z.number().int(),
+      /** completed = plannedDone + unplannedDone (§11.11, the KPI's planned definition) */
+      plannedDone: z.number().int(),
+      unplannedDone: z.number().int(),
       missed: z.number().int(),
       pending: z.number().int(),
       unplanned: z.number().int(),
@@ -315,7 +318,13 @@ export const AttendanceDayDetail = z
     events: z.array(AttendanceEventRow),
     corrections: z.array(AttendanceCorrectionRow),
     selfie: FileMeta.nullable(),
-    visits: z.object({ planned: z.number().int(), completed: z.number().int() }),
+    /** completed = plannedDone + unplannedDone (§11.11) */
+    visits: z.object({
+      planned: z.number().int(),
+      completed: z.number().int(),
+      plannedDone: z.number().int(),
+      unplannedDone: z.number().int(),
+    }),
   })
   .meta({ id: 'AttendanceDayDetail' });
 

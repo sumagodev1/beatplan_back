@@ -47535,11 +47535,23 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "plannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             },
             "required": [
               "done",
-              "planned"
+              "planned",
+              "plannedDone",
+              "unplannedDone"
             ]
           },
           "speedKmh": {
@@ -48256,6 +48268,16 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "plannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "missed": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -48270,6 +48292,8 @@
             "required": [
               "planned",
               "done",
+              "plannedDone",
+              "unplannedDone",
               "missed",
               "inProgress"
             ]
@@ -48489,6 +48513,16 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "plannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "missed": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -48503,6 +48537,8 @@
             "required": [
               "planned",
               "done",
+              "plannedDone",
+              "unplannedDone",
               "missed",
               "inProgress"
             ]
@@ -66654,6 +66690,16 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "plannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "missed": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -66678,6 +66724,8 @@
             "required": [
               "planned",
               "completed",
+              "plannedDone",
+              "unplannedDone",
               "missed",
               "pending",
               "unplanned",
@@ -67755,11 +67803,23 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "plannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "unplannedDone": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             },
             "required": [
               "planned",
-              "completed"
+              "completed",
+              "plannedDone",
+              "unplannedDone"
             ]
           }
         },
@@ -82134,6 +82194,16 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "plannedDone": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "unplannedDone": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "inProgress": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -82225,6 +82295,16 @@
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
                 },
+                "plannedDone": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "unplannedDone": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
                 "missed": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -82241,6 +82321,8 @@
                 "userName",
                 "planned",
                 "completed",
+                "plannedDone",
+                "unplannedDone",
                 "missed",
                 "productive"
               ]
@@ -82251,6 +82333,8 @@
           "date",
           "planned",
           "completed",
+          "plannedDone",
+          "unplannedDone",
           "inProgress",
           "missed",
           "pending",

@@ -156,7 +156,13 @@ export const LivePosition = z
     batteryPct: z.number().nullable(),
     isMock: z.boolean(),
     currentVisit: z.object({ visitId: z.uuid(), customerId: z.uuid(), customerName: z.string() }).nullable(),
-    visits: z.object({ done: z.number().int(), planned: z.number().int() }),
+    /** done = plannedDone + unplannedDone (§11.11, `visitPlannedSql`) */
+    visits: z.object({
+      done: z.number().int(),
+      planned: z.number().int(),
+      plannedDone: z.number().int(),
+      unplannedDone: z.number().int(),
+    }),
     speedKmh: z.number().nullable(),
   })
   .meta({ id: 'LivePosition' });

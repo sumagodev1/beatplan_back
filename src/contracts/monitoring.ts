@@ -55,6 +55,9 @@ export const TeamLivePerson = z
       .object({
         planned: z.number().int(),
         done: z.number().int(),
+        /** done = plannedDone + unplannedDone; planned = a live plan item points at the visit (own daily plans included, a moved visit once — the KPI definition, `visitPlannedSql`) */
+        plannedDone: z.number().int(),
+        unplannedDone: z.number().int(),
         missed: z.number().int(),
         inProgress: z.number().int(),
       })
@@ -93,7 +96,8 @@ export const TeamLiveSummary = z
     total: N,
     attendance: z.object({ checkedIn: N, onBreak: N, checkedOut: N, notCheckedIn: N, late: N }).nullable(),
     tracking: z.object({ live: N, stale: N, offline: N, gpsOff: N, notTracking: N }).nullable(),
-    visits: z.object({ planned: N, done: N, missed: N, inProgress: N }).nullable(),
+    /** done = plannedDone + unplannedDone (§11.11, `visitPlannedSql`) */
+    visits: z.object({ planned: N, done: N, plannedDone: N, unplannedDone: N, missed: N, inProgress: N }).nullable(),
     tasks: z.object({ overdue: N }).nullable(),
     exceptions: z.object({ open: N }).nullable(),
   })

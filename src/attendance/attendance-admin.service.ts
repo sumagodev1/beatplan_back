@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -307,7 +308,7 @@ export class AttendanceAdminService {
         tx.user.findUniqueOrThrow({ where: { id: d.userId }, select: { name: true } }),
         tx.visit.findMany({
           where: { userId: d.userId, plannedDate: d.date, deletedAt: null },
-          select: { status: true },
+          select: { id: true, status: true },
         }),
       ]);
       const wf = await loadPublishedWorkflow(tx, 'visit');
@@ -343,7 +344,11 @@ export class AttendanceAdminService {
         })),
         corrections,
         selfie,
-        visits: { planned: visits.length, completed: visits.filter((x) => done.has(x.status)).length },
+        visits: await (async () => {
+          const doneIds = visits.filter((x) => done.has(x.status)).map((x) => x.id);
+          const linked = await plannedVisitIds(tx, doneIds);
+          return { planned: visits.length, completed: doneIds.length, ...doneSplit(doneIds.length, linked.size) };
+        })(),
       };
     });
   }

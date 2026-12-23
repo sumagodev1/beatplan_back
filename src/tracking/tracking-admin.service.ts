@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
@@ -298,6 +299,7 @@ export class TrackingAdminService implements OnModuleInit {
           customer_name: string | null;
           planned: number;
           done: number;
+          planned_done: number;
         }[]
       >`
         SELECT u.id::text, u.full_name AS name, u.employee_code AS code,
@@ -315,7 +317,10 @@ export class TrackingAdminService implements OnModuleInit {
                (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                   AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
                (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done
+                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done,
+               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})
+                  AND ${visitPlannedSql(Prisma.sql`vv`)}) AS planned_done
           FROM users u
           LEFT JOIN location_latest l ON l.user_id = u.id
           LEFT JOIN attendance_days d ON d.user_id = u.id AND d.date = ${today}::date AND d.deleted_at IS NULL
@@ -370,7 +375,7 @@ export class TrackingAdminService implements OnModuleInit {
               r.visit_id && r.customer_id
                 ? { visitId: r.visit_id, customerId: r.customer_id, customerName: r.customer_name ?? '' }
                 : null,
-            visits: { done: r.done, planned: r.planned },
+            visits: { done: r.done, planned: r.planned, ...doneSplit(r.done, r.planned_done) },
             speedKmh: r.speed === null ? null : Math.round(r.speed * 3.6 * 10) / 10,
           };
         })

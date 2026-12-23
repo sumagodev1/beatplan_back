@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { IsoDay } from '../common/dates.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { visitPlannedSql } from '../visits/visit-counts.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { masterValues } from './planning-masters.js';
@@ -161,7 +162,7 @@ export class KpiEngine {
       vv AS (
         SELECT v.id, v.user_id, v.customer_id, v.outcome, v.productive,
                EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) AS is_done,
-               EXISTS (SELECT 1 FROM plan_items i WHERE i.visit_id = v.id AND i.deleted_at IS NULL) AS planned
+               ${visitPlannedSql(Prisma.sql`v`)} AS planned
           FROM visits v
          WHERE v.deleted_at IS NULL AND v.user_id IN (SELECT user_id FROM su)
            -- Phase 9 (§6.2): a rejected unplanned visit is kept for history, never counted
