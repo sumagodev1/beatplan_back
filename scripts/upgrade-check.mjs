@@ -128,6 +128,15 @@ try {
   log(
     'stale-template organization: MANAGER without task.record.escalate, ORG_ADMIN edited without leave.balance.manage',
   );
+  // Phase 10 §11.9.4: the DEMO organization saved its own Marathi term for `attendance` — the upgrade changes only the
+  // platform default (उपस्थिती → हजेरी), never the organization's own term
+  const [ownTerm] = await query(`
+    INSERT INTO tenant_terminology (id, tenant_id, term_key, labels)
+    SELECT gen_random_uuid(), t.id, 'attendance', '{"en":"Attendance","mr":"उपस्थिती"}'::jsonb FROM tenants t
+     WHERE t.tenant_code = 'DEMO'
+       AND NOT EXISTS (SELECT 1 FROM tenant_terminology x WHERE x.tenant_id = t.id AND x.term_key = 'attendance')
+    RETURNING id::text`);
+  log(`organization term for attendance saved: ${ownTerm ? 'yes' : 'already there'}`);
   let own = null;
   let ownClaim = null;
   let claimRunnable = false;
@@ -216,6 +225,12 @@ try {
     const [after] = await query(`SELECT status FROM expense_claims WHERE id = $1`, [claim.id]);
     if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
     await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
+  }
+  const [term] = await query(`SELECT labels ->> 'mr' AS mr FROM terminology_terms WHERE key = 'attendance'`);
+  if (term?.mr !== 'हजेरी') problems.push(`platform default of attendance (mr) not updated: ${term?.mr}`);
+  if (ownTerm) {
+    const [kept] = await query(`SELECT labels ->> 'mr' AS mr FROM tenant_terminology WHERE id = $1::uuid`, [ownTerm.id]);
+    if (kept?.mr !== 'उपस्थिती') problems.push(`organization term for attendance changed: ${kept?.mr}`);
   }
   // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
   // once and left as the organization saved it (also by the seed)

@@ -596,7 +596,7 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'manager', group: 'people', labels: L('Manager', 'मैनेजर', 'व्यवस्थापक') },
   { key: 'team', group: 'people', labels: L('Team', 'टीम', 'टीम') },
   { key: 'approval', group: 'people', labels: L('Approval', 'अनुमोदन', 'मंजुरी') },
-  { key: 'attendance', group: 'people', labels: L('Attendance', 'उपस्थिति', 'उपस्थिती') },
+  { key: 'attendance', group: 'people', labels: L('Attendance', 'उपस्थिति', 'हजेरी') },
   { key: 'leave', group: 'people', labels: L('Leave', 'छुट्टी', 'रजा') },
   // Phase 7 review: organizations rename the customer tax identifier (e.g. "GSTIN")
   { key: 'tax_id', group: 'field', labels: L('Tax ID', 'टैक्स आईडी', 'कर क्रमांक') },
