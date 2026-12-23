@@ -263,8 +263,20 @@ export class AttendanceService implements OnModuleInit {
     const { op, now, actor } = c;
     const p = this.payload(AttendanceCreatePayload, op.payload);
     if (p.date > todayIn(b.tz, now)) throw reject('VALIDATION_FAILED', 'payload.date: cannot be in the future');
-    if (await tx.attendanceDay.findUnique({ where: { id: op.entityId } }))
-      throw reject('DUPLICATE', 'Record already exists');
+    // Phase 10 H1: the phone may check in with the id of the server's own row it pulled for that day (approved leave,
+    // day close ABSENT / WEEKLY_OFF / HOLIDAY): accepted IN PLACE when it is the actor's own live row of the same date
+    // without a check-in that the code below would replace (not a correction; past closed days still refused there).
+    // Any other existing id is refused as before (another person's / organization's / a removed row alike).
+    const same = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    const inPlace =
+      !!same &&
+      same.userId === actor.userId &&
+      !same.deletedAt &&
+      dateToDay(same.date) === p.date &&
+      !same.checkInAt &&
+      same.source !== 'CORRECTION';
+    // (no details: the same answer as an id of another organization, refused by the unique key in sync-push)
+    if (same && !inPlace) throw reject('DUPLICATE', 'Record already exists');
     const open = await tx.attendanceDay.findFirst({
       where: {
         userId: actor.userId,
@@ -291,7 +303,12 @@ export class AttendanceService implements OnModuleInit {
         select: { id: true },
       }));
     if (removedPunch || (existing && (existing.checkInAt || existing.source === 'CORRECTION')))
-      throw reject('DUPLICATE', 'Attendance already marked for this date');
+      throw reject('DUPLICATE', 'Attendance already marked for this date', {
+        reason: 'ALREADY_CHECKED_IN',
+        date: p.date,
+        // the live row of that day (own); none for a removed punch
+        ...(existing ? { dayId: existing.id } : {}),
+      });
     if (p.workTypeCode && !b.masters.workTypes.has(p.workTypeCode))
       throw reject('VALIDATION_FAILED', `payload.workTypeCode: unknown value "${p.workTypeCode}"`);
     const flags = this.evidenceFlags(p, b.policy);
@@ -377,36 +394,46 @@ export class AttendanceService implements OnModuleInit {
     // A placeholder of the day close (ABSENT / WEEKLY_OFF / HOLIDAY without a check-in) or approved leave is replaced
     // by the phone's record (its id is the phone's entity id); its events stay in the log (user + date).
     // soft delete: the phone's attendance pull gets a tombstone for the placeholder (one live row per user + date)
-    if (existing)
+    // Phase 10 H1: the phone sent the placeholder's own id → that row takes the check-in in place (version bumped).
+    const reuse = !!existing && existing.id === op.entityId;
+    if (existing && !reuse)
       await tx.attendanceDay.update({
         where: { id: existing.id },
         data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor.userId },
       });
-    const row = await tx.attendanceDay.create({
-      data: {
-        id: op.entityId,
-        tenantId: actor.tenantId,
-        userId: actor.userId,
-        date: dayToDate(p.date),
-        checkInAt: t.at,
-        checkInLat: lat,
-        checkInLng: lng,
-        checkInAccuracyM: p.accuracyM ?? null,
-        checkInGeofence: geo,
-        workTypeCode: p.workTypeCode ?? null,
-        selfieFileId: p.selfieFileId ?? null,
-        clientCheckInAt: new Date(op.clientTime),
-        note: p.note ?? null,
-        source: 'SYNC',
-        leaveTypeCode: existing?.leaveTypeCode ?? null,
-        flags: [...new Set(flags)],
-        version: 1,
-        createdBy: actor.userId,
-        updatedBy: actor.userId,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
+    const checkInFields = {
+      checkInAt: t.at,
+      checkInLat: lat,
+      checkInLng: lng,
+      checkInAccuracyM: p.accuracyM ?? null,
+      checkInGeofence: geo,
+      workTypeCode: p.workTypeCode ?? null,
+      selfieFileId: p.selfieFileId ?? null,
+      clientCheckInAt: new Date(op.clientTime),
+      note: p.note ?? null,
+      source: 'SYNC',
+      leaveTypeCode: existing?.leaveTypeCode ?? null,
+      flags: [...new Set(flags)],
+      updatedBy: actor.userId,
+      updatedAt: now,
+    };
+    const row = reuse
+      ? await tx.attendanceDay.update({
+          where: { id: existing.id },
+          data: { ...checkInFields, version: { increment: 1 } },
+        })
+      : await tx.attendanceDay.create({
+          data: {
+            id: op.entityId,
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            date: dayToDate(p.date),
+            ...checkInFields,
+            version: 1,
+            createdBy: actor.userId,
+            createdAt: now,
+          },
+        });
     const done = await this.ctx.recompute(tx, row, {
       tz: b.tz,
       policy: b.policy,
@@ -428,9 +455,9 @@ export class AttendanceService implements OnModuleInit {
       source: 'SYNC',
       actorUserId: actor.userId,
       operationId: op.operationId,
-      data: { flags: done.flags, ...(existing ? { replaced: existing.id } : {}) },
+      data: { flags: done.flags, ...(existing ? { replaced: existing.id } : {}), ...(reuse ? { inPlace: true } : {}) },
     });
-    await this.written(tx, actor, op, 'attendance.check_in', null, done, b.masters);
+    await this.written(tx, actor, op, 'attendance.check_in', reuse ? existing : null, done, b.masters);
     if (done.lateMinutes && done.lateMinutes > 0) await this.notifyLate(tx, actor.tenantId, done);
     for (const l of this.checkInListeners)
       await l(tx, { tenantId: actor.tenantId, userId: actor.userId, date: p.date, actorId: actor.userId });
