@@ -56,17 +56,13 @@ describeDb('Phase 10 — pull records match their contract schemas (simulator re
     await seedDemo(h.owner);
     const t = await h.owner.tenant.findFirstOrThrow({ where: { code: DEMO.orgCode } });
     const me = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.id, mobile: DEMO.mobile } });
-    // DEMO allows one device per person and other suites sign Rahul in too (shared database): revoke, then sign in,
-    // again if another suite took the slot in between
-    let s: Awaited<ReturnType<typeof login>> | null = null;
-    for (let n = 0; n < 5 && !s; n++) {
-      await h.owner.device.updateMany({
-        where: { tenantId: t.id, userId: me.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      s = await login(h, DEMO.orgCode, DEMO.mobile).catch(() => null);
-    }
-    if (!s) throw new Error('could not sign the DEMO field user in');
+    // DEMO allows one device per person and other suites sign Rahul in too: their test devices are revoked first (the
+    // limit counts status ACTIVE)
+    await h.owner.device.updateMany({
+      where: { tenantId: t.id, userId: me.id, status: 'ACTIVE' },
+      data: { status: 'REVOKED', revokedAt: new Date() },
+    });
+    const s = await login(h, DEMO.orgCode, DEMO.mobile);
     // one record of each offline kind with its Phase 10 fields set
     await h
       .http()

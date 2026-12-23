@@ -43,8 +43,8 @@ describeDb('Phase 10 DEMO seed', () => {
       select: { id: true },
     });
     await h.owner.device.updateMany({
-      where: { tenantId: t.id, userId: { in: people.map((p) => p.id) }, revokedAt: null },
-      data: { revokedAt: new Date() },
+      where: { tenantId: t.id, userId: { in: people.map((p) => p.id) }, status: 'ACTIVE' },
+      data: { status: 'REVOKED', revokedAt: new Date() },
     });
     const rahul = await login(h, DEMO.orgCode, DEMO.mobile);
     const ent = (await h.http().get(`${api}/entities/shelf_check`).set(rahul.headers).expect(200)).body.data as {
