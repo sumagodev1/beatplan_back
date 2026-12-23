@@ -151,6 +151,8 @@ export const attendanceRow = (a: AttendanceDay): AttendanceRow => ({
   workedMinutes: a.workedMinutes,
   breakMinutes: a.breakMinutes,
   onBreakSince: iso(a.onBreakSince),
+  // Phase 10 (§7.4; simulator report C2a): without it the phone forgot the start after the next pull
+  fieldWorkStartedAt: iso(a.fieldWorkStartedAt),
   checkInAccuracyM: a.checkInAccuracyM,
   checkOutAccuracyM: a.checkOutAccuracyM,
   checkInGeofence: (a.checkInGeofence as Record<string, unknown> | null) ?? null,

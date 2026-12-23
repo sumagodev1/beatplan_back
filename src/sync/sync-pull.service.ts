@@ -265,6 +265,24 @@ export class SyncPullService {
           ids,
           ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
         );
+        // simulator report C2a / contract test: the same fields as the push answer (status labels, shift code)
+        const shiftIds = [...new Set(rows.map((r) => r.shiftId).filter((x): x is string => !!x))];
+        const shifts = new Map(
+          (shiftIds.length
+            ? await tx.shift.findMany({ where: { id: { in: shiftIds } }, select: { id: true, code: true } })
+            : []
+          ).map((x) => [x.id, x.code]),
+        );
+        const codes = [...new Set(rows.map((r) => r.statusCode).filter((x): x is string => !!x))];
+        const labels = new Map(
+          (codes.length
+            ? await tx.$queryRaw<{ code: string; labels: Record<string, string> }[]>`
+                SELECT v.code, v.labels FROM master_values v JOIN master_lists l ON l.id = v.list_id
+                 WHERE l.key = 'attendance_status' AND l.deleted_at IS NULL AND v.deleted_at IS NULL
+                   AND v.code = ANY(${codes}::text[])`
+            : []
+          ).map((x) => [x.code, x.labels]),
+        );
         return {
           changes: rows.map((r) => ({
             entity: 'attendance',
@@ -272,7 +290,16 @@ export class SyncPullService {
             version: r.version,
             deleted: !!r.deletedAt,
             _x: xs.get(r.id)!,
-            ...(r.deletedAt ? {} : { record: { ...toClientRecord(attendanceRow(r)), userId: r.userId } }),
+            ...(r.deletedAt
+              ? {}
+              : {
+                  record: {
+                    ...toClientRecord(attendanceRow(r)),
+                    statusLabels: r.statusCode ? (labels.get(r.statusCode) ?? null) : null,
+                    shiftCode: r.shiftId ? (shifts.get(r.shiftId) ?? null) : null,
+                    userId: r.userId,
+                  },
+                }),
           })),
         };
       }
