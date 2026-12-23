@@ -12,7 +12,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { ExceptionsService } from './exceptions.service.js';
-import { countedItemSql, KpiEngine, plannedOnceSql } from './kpi-engine.js';
+import { countedItemSql, KpiEngine, livePlanKeys, plannedOnceSql } from './kpi-engine.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
@@ -363,11 +363,7 @@ export class WeekClosureService implements OnModuleInit {
       .map((v) => v.code);
     // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
     // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
-    const liveStates = await tx.$queryRaw<{ k: string }[]>`
-      SELECT wd.version || ':' || (st ->> 'code') AS k
-        FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
-       WHERE wd.key = 'plan' AND st ->> 'category' IN ('IN_PROGRESS', 'DONE')`;
-    const liveKeys = liveStates.map((r) => r.k);
+    const liveKeys = await livePlanKeys(tx);
     const n = await tx.$executeRaw`
       WITH live AS NOT MATERIALIZED (
         -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
@@ -388,7 +384,7 @@ export class WeekClosureService implements OnModuleInit {
       items AS (
         SELECT i.user_id,
                -- planned work once: the KPI engine's definition (P10-T1 / T2)
-               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`p`)}) AS planned,
+               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`p`, liveKeys)}) AS planned,
                count(*) FILTER (WHERE i.state = 'EXECUTED') AS completed_planned,
                count(*) FILTER (WHERE i.state = 'MISSED') AS missed,
                count(*) FILTER (WHERE i.state = 'PENDING') AS pending,

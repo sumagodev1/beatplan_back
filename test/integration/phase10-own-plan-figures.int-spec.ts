@@ -253,6 +253,26 @@ describeDb('Phase 10 — own daily plans in the week closure, the week summary a
     it('P10-T2 the KPI base counts that work once', async () => {
       expect((await kpi(W)).planned_visits).toBe(2);
     });
+    // Code review 3 E (P10-BF66): the follow-up only takes over the count when its weekly plan is in force. With the
+    // weekly plan a draft, waiting for approval or rejected, its items are not counted — the moved own work still is.
+    it.each(['DRAFT', 'SUBMITTED', 'REJECTED'])(
+      'review 3 E: weekly plan %s → the moved own visit still counts once (summary and KPI base)',
+      async (status) => {
+        const [ref] = await h.owner.$queryRaw<{ id: string }[]>`
+          SELECT p.id::text FROM plans p JOIN plan_items i ON i.plan_id = p.id
+           WHERE p.owner_user_id = ${A.userId}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL
+             AND i.date = ${day(W, 3)}::date AND i.deleted_at IS NULL LIMIT 1`;
+        const wk = await h.owner.plan.findUniqueOrThrow({ where: { id: ref!.id } });
+        await h.owner.plan.update({ where: { id: wk.id }, data: { status } });
+        try {
+          expect((await summary(day(W, 0))).totals.planned).toBe(1);
+          expect((await kpi(W)).planned_visits).toBe(1);
+        } finally {
+          await h.owner.plan.update({ where: { id: wk.id }, data: { status: wk.status } });
+        }
+        expect((await summary(day(W, 0))).totals.planned).toBe(2);
+      },
+    );
   });
 
   describe('a week with only own daily plans', () => {

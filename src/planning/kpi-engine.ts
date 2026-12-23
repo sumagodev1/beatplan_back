@@ -53,7 +53,7 @@ export function subjectUsersManySql(subjects: Subject[], from: IsoDay, to: IsoDa
  * the week the item was planned in. Daily copies (`source_item_id`) are never a follow-up: they are not counted.
  * Callers count weekly items and own daily-plan items without `source_item_id` (`countedItemSql`).
  */
-export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql): Prisma.Sql {
+export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql, liveKeys: readonly string[]): Prisma.Sql {
   // same plan: the follow-up of a move inside a plan; only an own daily plan's item (`p.kind = 'DAY'`) also looks in
   // the worker's weekly plan of its week — weekly items keep the cheap same-plan check (planning perf)
   return Prisma.sql`(${i}.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
@@ -65,10 +65,25 @@ export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql): Prisma.Sql {
         AND NOT (${p}.kind = 'DAY' AND EXISTS (
          SELECT 1 FROM plan_items f
            JOIN plans fw ON fw.id = f.plan_id AND fw.kind = 'WEEK' AND fw.owner_user_id = ${i}.user_id
+                AND fw.deleted_at IS NULL
+                -- review 3 E: only a weekly plan in force counts the follow-up (as the closure / KPI base)
+                AND (fw.workflow_version || ':' || fw.status) = ANY(${liveKeys}::text[])
            JOIN planning_periods fwp ON fwp.id = fw.period_id
                 AND fwp.start_date <= ${i}.date AND fwp.end_date >= ${i}.date
           WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id) AND f.id <> ${i}.id
             AND f.deleted_at IS NULL AND f.source_item_id IS NULL AND f.created_at >= ${i}.created_at))))`;
+}
+
+/**
+ * (version:state) keys of the plan workflow states in force (category IN_PROGRESS / DONE): the plans the week figures,
+ * the closure and the KPI base count (draft, waiting for approval, returned / rejected and cancelled plans do not).
+ */
+export async function livePlanKeys(tx: Tx): Promise<string[]> {
+  const rows = await tx.$queryRaw<{ k: string }[]>`
+    SELECT wd.version || ':' || (st ->> 'code') AS k
+      FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
+     WHERE wd.key = 'plan' AND st ->> 'category' IN ('IN_PROGRESS', 'DONE')`;
+  return rows.map((r) => r.k);
 }
 
 /**
@@ -164,7 +179,7 @@ export class KpiEngine {
       await tx.$queryRaw<Record<string, unknown>[]>`
       WITH su AS (${su}),
       ii AS (
-        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`)} AS once
+        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, await livePlanKeys(tx))} AS once
           FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                -- SEC10-2 M2 / P10-T1: weekly items + items of own daily plans (never the daily copies of weekly items)
                AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
