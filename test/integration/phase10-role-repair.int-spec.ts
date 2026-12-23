@@ -74,6 +74,13 @@ describeDb('Phase 10 review H6 — system role repair migration', () => {
         isSystem: false,
       },
     });
+    // another organization with a stale system role (its role ids may sort before or after A's)
+    const B = await seedTestTenant(h, 'P10S');
+    const other = await h.owner.role.findFirstOrThrow({ where: { tenantId: B.tenantId, key: 'MANAGER' } });
+    await h.owner.role.update({
+      where: { id: other.id },
+      data: { permissionKeys: other.permissionKeys.filter((k) => k !== 'task.record.escalate') },
+    });
     const authz0 = (await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).authzVersion;
 
     await run();
@@ -82,9 +89,16 @@ describeDb('Phase 10 review H6 — system role repair migration', () => {
     expect(m1.version).toBe(mgr.version + 1);
     const hist = await h.owner.roleVersion.findMany({ where: { roleId: mgr.id, actorUserId: null } });
     expect(hist.at(-1)).toMatchObject({ version: m1.version, action: 'permissions_changed' });
+    // each repair is audited under the role's own organization (the first version walked every organization's roles
+    // in each organization's turn when row security was bypassed)
     const audit = await h.owner.auditLog.findFirstOrThrow({
       where: { tenantId: A.tenantId, entityId: mgr.id, action: 'role.permissions_repaired' },
     });
+    const crossed = await h.owner.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM audit_logs a JOIN roles ro ON a.entity_id = ro.id::text
+       WHERE a.entity = 'role' AND a.action IN ('role.permissions_repaired', 'role.repair_skipped')
+         AND a.tenant_id <> ro.tenant_id`;
+    expect(Number(crossed[0]!.n)).toBe(0);
     expect((audit.metadata as { addedKeys: string[] }).addedKeys.sort()).toEqual([...gone].sort());
     const a1 = await role('ORG_ADMIN');
     expect(a1.permissionKeys).not.toContain('leave.balance.manage');

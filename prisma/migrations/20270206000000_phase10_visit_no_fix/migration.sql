@@ -23,3 +23,13 @@ BEGIN
   END LOOP;
   PERFORM set_config('app.current_tenant_id', '', true);
 END $$;
+
+-- Correction of 20270205500000 (system role repair) as first published: its role query did not filter by organization,
+-- so where the migration ran with row security bypassed, a repair could be audited under another organization's id.
+-- Each such audit row gets its role's organization; each organization's authorization cache is refreshed once.
+UPDATE "audit_logs" a SET "tenant_id" = ro."tenant_id"
+  FROM "roles" ro
+ WHERE a."entity" = 'role' AND a."action" IN ('role.permissions_repaired', 'role.repair_skipped')
+   AND a."entity_id" = ro."id"::text AND a."tenant_id" <> ro."tenant_id";
+UPDATE "tenants" t SET "authz_version" = "authz_version" + 1
+ WHERE EXISTS (SELECT 1 FROM "audit_logs" a WHERE a."tenant_id" = t."id" AND a."action" = 'role.permissions_repaired');

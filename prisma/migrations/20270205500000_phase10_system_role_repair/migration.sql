@@ -32,7 +32,7 @@ BEGIN
       SELECT ro.*, tpl."keys" AS want,
              EXISTS (SELECT 1 FROM role_versions v WHERE v.role_id = ro.id AND v.actor_user_id IS NOT NULL) AS edited
         FROM roles ro JOIN "_p10_role_template" tpl ON tpl."key" = ro."key"
-       WHERE ro.is_system_role AND ro.deleted_at IS NULL
+       WHERE ro.tenant_id = t AND ro.is_system_role AND ro.deleted_at IS NULL
        ORDER BY ro.id
        FOR UPDATE OF ro
     LOOP
