@@ -394,10 +394,20 @@ export class FormsService {
   }
 
   /** Current (or a given older) published version; unknown / draft / inactive form → 404. */
-  private async publishedIn(tx: Tx, key: string, version?: number) {
+  /**
+   * `visible`: may the caller see this form? Judged BEFORE the version (security audit 3 W1): a form the caller may not
+   * see answers exactly like a missing one, with or without `?version=`.
+   */
+  private async publishedIn(
+    tx: Tx,
+    key: string,
+    version: number | undefined,
+    visible: (form: FormDefinition) => Promise<boolean>,
+  ) {
     const f = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
     // review M6: structured reasons (the phone's sync maps withdrawn / gone to STALE_VERSION, never by message text)
     if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+    if (!(await visible(f))) throw new FormNotVisible();
     const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion } });
     if (!v) throw new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
     return { form: f, v };
@@ -415,16 +425,14 @@ export class FormsService {
     version?: number,
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { form, v } = await this.publishedIn(tx, key, version);
-      if (!(await purposes(form.purpose))) throw new FormNotVisible();
+      const { form, v } = await this.publishedIn(tx, key, version, (f) => purposes(f.purpose));
       return this.publishedView(form, v);
     });
   }
 
   async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { form, v } = await this.publishedIn(tx, key, version);
-      if (!(await this.canSee(auth, authz, form))) throw new FormNotVisible();
+      const { form, v } = await this.publishedIn(tx, key, version, (f) => this.canSee(auth, authz, f));
       return this.publishedView(form, v);
     });
   }
@@ -492,8 +500,9 @@ export class FormsService {
         }
         return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
       }
-      const { form, v } = await this.publishedIn(tx, key, input.formVersion);
-      if (!bound && !(await this.canSee(auth, authz, form))) throw new FormNotVisible();
+      const { form, v } = await this.publishedIn(tx, key, input.formVersion, async (f) =>
+        bound ? true : this.canSee(auth, authz, f),
+      );
       let entityKey: string | null = bound?.entityKey ?? null;
       if (bound) {
         input = { ...input, recordId: bound.recordId };
@@ -547,7 +556,9 @@ export class FormsService {
           tx,
           fileIds,
           { type: 'form_submission', id: s.id },
-          bound ? { type: bound.entityKey === 'visit' ? 'visit' : 'entity_record', id: bound.recordId } : undefined,
+          // C1: only a visit's purpose-form files (installed phones upload them with the visit as parent); a record's
+          // files are never taken by its transition form (security audit 3 F3d)
+          bound?.entityKey === 'visit' ? { type: 'visit', id: bound.recordId } : undefined,
         );
       await this.audit.record(tx, {
         tenantId: auth.tenantId,

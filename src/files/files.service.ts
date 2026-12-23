@@ -62,6 +62,9 @@ export type FileRefResult = { ids: string[]; pending: boolean };
  * its parent record (FileParents); the owner (uploader) always sees their own files. A record may reference a file id
  * before the upload (offline): the reference is a PENDING_UPLOAD row owned by the actor.
  */
+
+/** The purpose of files answered in a dynamic form (forms.service references them with it). */
+const FORM_FILE_PURPOSE = 'FORM_FILE';
 @Injectable()
 export class FilesService {
   private purposes: Map<string, FilePurpose> | null = null;
@@ -563,8 +566,12 @@ export class FilesService {
     await tx.fileMetadata.updateMany({
       where: {
         id: { in: [...ids] },
-        // C1: a form file the phone uploaded earlier with the visit / record as parent moves to the submission
-        OR: [{ parentId: null }, ...(from ? [{ parentType: from.type, parentId: from.id }] : [])],
+        OR: [
+          { parentId: null },
+          // C1: a form file the phone uploaded earlier with the visit as parent moves to the submission.
+          // Security audit 3 F3: only a FORM_FILE — the visit's evidence photo stays where it is (the form refers to it).
+          ...(from ? [{ parentType: from.type, parentId: from.id, purpose: FORM_FILE_PURPOSE }] : []),
+        ],
       },
       data: { parentType: parent.type, parentId: parent.id },
     });
