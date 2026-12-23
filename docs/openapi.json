@@ -68164,6 +68164,10 @@
           },
           "canDecide": {
             "type": "boolean"
+          },
+          "origin": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -68593,6 +68597,10 @@
           },
           "canDecide": {
             "type": "boolean"
+          },
+          "origin": {
+            "nullable": true,
+            "type": "string"
           },
           "policy": {
             "$ref": "#/components/schemas/PlanPolicyView"

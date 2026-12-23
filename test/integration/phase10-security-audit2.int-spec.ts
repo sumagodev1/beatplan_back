@@ -37,6 +37,7 @@ type Plan = {
   status: string;
   version: number;
   ownPlan?: boolean;
+  origin?: string | null;
   approvalRequestId: string | null;
   actions: { action: string }[];
   items: { id: string; customerId: string | null; date: string }[];
@@ -820,16 +821,17 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
   const outboxOf = (aggregateId: string, eventType: string) =>
     h.owner.outboxEvent.findMany({ where: { aggregateId, eventType } });
 
+  // days: week 5 Mon / Wed / Thu are free of the field user's live plans here (the races above use weeks 1–4 at random)
   describe('SEC10-2 fixes: an approved week wins, never losing what is in force (H1)', () => {
     it('week approved → own draft and own waiting plan of its days cancelled (WEEK_PLAN_COVERS); published one kept', async () => {
-      const draft = await makeOwn(field, day(2, 0), A.customerIds[0]!);
-      const waiting = await makeOwn(field, day(2, 1), A.customerIds[0]!, true);
-      const live = await makeOwn(field, day(2, 4), A.customerIds[0]!, true);
+      const draft = await makeOwn(field, day(5, 0), A.customerIds[0]!);
+      const waiting = await makeOwn(field, day(5, 2), A.customerIds[0]!, true);
+      const live = await makeOwn(field, day(5, 3), A.customerIds[0]!, true);
       expect((await decide(mgrPhone, live.approvalRequestId!)).status).toBe(201);
       expect((await planRow(live.id)).publishedAt).not.toBeNull();
-      expect(await visitsOn(A.userId, day(2, 4))).toBe(1);
+      expect(await visitsOn(A.userId, day(5, 3))).toBe(1);
 
-      const week = await approveWeekBySystem(day(2, 0));
+      const week = await approveWeekBySystem(day(5, 0));
 
       for (const p of [draft, waiting]) {
         const row = await planRow(p.id);
@@ -853,11 +855,11 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
         n.find((e) => (e.payload as { templateKey: string }).templateKey === 'plan.cancelled')!.payload,
       ).toMatchObject({
         recipients: [A.userId],
-        data: { planId: draft.id, date: day(2, 0), reason: 'WEEK_PLAN_COVERS' },
+        data: { planId: draft.id, date: day(5, 0), reason: 'WEEK_PLAN_COVERS' },
       });
       // published + visits untouched
       expect((await planRow(live.id)).status).toBe('IN_PROGRESS');
-      expect(await visitsOn(A.userId, day(2, 4))).toBe(1);
+      expect(await visitsOn(A.userId, day(5, 3))).toBe(1);
       // the phone learns why the plans left its pull: tombstone + cancellation (code, day, the covering week)
       const changes: PullChange[] = [];
       let cursor: string | undefined;
@@ -882,7 +884,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
           status: 'CANCELLED',
           reason: 'WEEK_PLAN_COVERS',
           kind: 'DAY',
-          date: day(2, 0),
+          date: day(5, 0),
           weekPlanId: week,
         },
       });
@@ -894,7 +896,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
 
     it('a new own plan for a day of the approved week → 409 WEEK_PLAN_COVERS', async () => {
       const r = await req('post', '/mobile/plans/day', field, {
-        date: day(2, 0),
+        date: day(5, 0),
         items: [{ customerId: A.customerIds[0] }],
       });
       expect(r.status).toBe(409);
@@ -995,6 +997,9 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
       const p = await makeOwn(field, day(3, 0), A.customerIds[0]!, true);
       expect((await rowOf(mgrWeb, p.id))?.canDecide).toBe(true);
       expect((await detailOf(mgrWeb, p.id)).canDecide).toBe(true);
+      // origin is the same for every caller; ownPlan stays "mine"
+      expect(await rowOf(mgrWeb, p.id)).toMatchObject({ origin: 'OWN', ownPlan: false });
+      expect((await detailOf(admin, p.id)).origin).toBe('OWN');
       expect((await rowOf(admin, p.id))?.canDecide).toBe(false);
       expect((await detailOf(admin, p.id)).canDecide).toBe(false);
       const mine = (await req('get', `/mobile/plans?date=${day(3, 0)}`, field).expect(200)).body.data.day as Plan & {
@@ -1030,6 +1035,7 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
         data: { status: 'SUBMITTED', submittedAt: new Date(), submittedBy: A.userId },
       });
       expect((await rowOf(mgrWeb, id))?.canDecide).toBe(true);
+      expect((await rowOf(mgrWeb, id))?.origin).toBeNull();
       expect((await detailOf(admin, id)).canDecide).toBe(true);
       const mine = (await req('get', `/mobile/plans?date=${day(3, 4)}`, field).expect(200)).body.data.day as Plan & {
         canDecide?: boolean;

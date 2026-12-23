@@ -273,7 +273,9 @@ export class PlansService implements OnModuleInit {
         updatedAt: p.updatedAt.toISOString(),
         // Phase 10 (§11.9.1): a plan I made for myself (owner = creator = me)
         ownPlan: isOwnMade(p, c.actorId),
-        ...(decide ? { canDecide: decide.has(p.id) } : {}),
+        // §11.9.7: false where it is not computed (sync pull = my own plans, which I never decide)
+        canDecide: decide ? decide.has(p.id) : false,
+        origin: p.origin,
       });
     }
     return out;

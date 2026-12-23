@@ -209,9 +209,14 @@ export const WorkPlanRow = z
      * of its current step (routed, delegated to me, escalated, fallback), not the requester / owner, and the plan is in
      * my approval scope — decide through `/approvals/requests/:requestId/actions`. Without a request: the plan's state
      * has an `approve` transition I hold the permission for (scope included), and it is not my own plan — decide through
-     * the plan transition. Absent where it is not computed (sync pull).
+     * the plan transition. Always false in the sync pull (my own plans, which I never decide).
      */
     canDecide: z.boolean().optional(),
+    /**
+     * Phase 10 (§11.9.7): how the plan was made, the same for every caller — `OWN` = by its owner through the own-plan
+     * route (`POST /mobile/plans/day`); null = any other way (web, generated, templates)
+     */
+    origin: z.string().nullable().optional(),
   })
   .meta({ id: 'WorkPlanRow' });
 export const WorkPlanList = z.array(WorkPlanRow).meta({ id: 'WorkPlanList' });
