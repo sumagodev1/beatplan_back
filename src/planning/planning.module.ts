@@ -13,6 +13,7 @@ import {
   PlansController,
 } from './plans.controller.js';
 import { PlansService } from './plans.service.js';
+import { OwnDayPlansService } from './own-day-plans.service.js';
 import { ExceptionsController, MobileExceptionsController } from './exceptions.controller.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { IssuesService } from './issues.service.js';
@@ -55,6 +56,7 @@ import { TargetsService } from './targets.service.js';
     PlansService,
     PlanChangesService,
     PlanGenerationService,
+    OwnDayPlansService,
     PlanBuilderService,
     PlanningMaintenanceJob,
     KpiEngine,

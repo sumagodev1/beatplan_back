@@ -1037,6 +1037,34 @@ export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Pro
   return ids;
 }
 
+/** DEMO only: role SELF_PLANNER (plan.own.create, MOBILE) for the field user — create / edit / submit own daily plans. */
+async function seedDemoSelfPlanner(prisma: PrismaClient, tenantId: string, userId: string): Promise<void> {
+  const key = 'SELF_PLANNER';
+  const id = await liveRoleId(prisma, tenantId, key, seedUuid(`${tenantId}:demo-role:${key}`));
+  const data = {
+    tenantId,
+    key,
+    name: 'Self planner',
+    description: 'Plans own daily visits on the phone (demo data)',
+    permissionKeys: ['plan.own.create'],
+    dataScope: 'OWN' as const,
+    scopeMaxDepth: null,
+    status: 'ACTIVE' as const,
+    calculatedChannel: 'MOBILE',
+    confirmedChannel: 'MOBILE',
+    confirmedAt: new Date(),
+    deletedAt: null,
+    isSystem: false,
+  };
+  // create-only after the first run: an organization edit of the role stays
+  await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: {} });
+  await prisma.userRole.upsert({
+    where: { tenantId_userId_roleId: { tenantId, userId, roleId: id } },
+    create: { tenantId, userId, roleId: id },
+    update: {},
+  });
+}
+
 export async function seedDemo(prisma: PrismaClient) {
   await seedPlatformCatalogue(prisma);
   await seedAppVersions(prisma);
@@ -1056,6 +1084,8 @@ export async function seedDemo(prisma: PrismaClient) {
     // Phase 9 simulator FLAG override is gone (policyDefaults are rewritten on every seed run).
   });
   await seedDemoRoles(prisma, demo.tenantId);
+  // Phase 10 (PHASE10_CONTRACT §11.9.1): Rahul may plan his own days on the phone (plan.own.create is in no template)
+  await seedDemoSelfPlanner(prisma, demo.tenantId, demo.userId);
   // DEMO only: databases seeded before NSK-B3 moved to Rahul's team (beats are create-only) — 2026-12-17
   const nskB3 = await upgradeDemoBeatTeamAssignment(prisma, {
     tenantId: demo.tenantId,

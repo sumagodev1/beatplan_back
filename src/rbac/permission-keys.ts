@@ -81,6 +81,8 @@ export const PERM = {
   planCreate: 'plan.record.create',
   planEdit: 'plan.record.edit',
   planSubmit: 'plan.record.submit',
+  /** Phase 10 (§11.9.1): create / edit / submit / withdraw my own daily plan on the phone */
+  planOwnCreate: 'plan.own.create',
   planApprove: 'plan.record.approve',
   planPublish: 'plan.record.publish',
   planChangeRequest: 'plan.change.request',
@@ -142,6 +144,7 @@ export const GATE = {
   targets: 'mobile.targets',
   issues: 'mobile.issues',
   planChange: 'mobile.plan.change',
+  planOwn: 'mobile.plan.own',
   // Phase 9 (§10.5)
   attendanceCorrection: 'mobile.attendance.correction',
   leave: 'mobile.leave',

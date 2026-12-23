@@ -757,6 +757,15 @@ export const PERMISSIONS: PermRow[] = [
       'रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)',
     ),
   ),
+  // Phase 10 (PHASE10_CONTRACT §11.9.1, J.3-12): create / edit / submit / withdraw my OWN daily plan on the phone. In no
+  // template ("if permitted"): the Org Admin adds it to the roles whose people plan their own days.
+  P(
+    'bpl',
+    'plan.own.create',
+    'MOBILE',
+    'beat_planning',
+    L('Create own daily plan', 'अपना दैनिक प्लान बनाएँ', 'स्वतःचा दैनंदिन प्लॅन तयार करणे'),
+  ),
 ];
 
 /**
@@ -1392,6 +1401,11 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     key: 'mobile.issues',
     anyOf: ['issue.record.create', 'issue.record.view', 'visit.record.create'],
     description: 'Raise issues to my manager and read the replies',
+  },
+  {
+    key: 'mobile.plan.own',
+    anyOf: ['plan.own.create'],
+    description: 'Create, edit, submit and withdraw my own daily plan (online; PHASE10_CONTRACT §11.9.1)',
   },
   {
     key: 'mobile.plan.change',

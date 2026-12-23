@@ -197,6 +197,8 @@ export const WorkPlanRow = z
     version: z.number().int(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    /** Phase 10 (PHASE10_CONTRACT §11.9.1): a plan I made for myself (owner = creator = me) */
+    ownPlan: z.boolean().optional(),
   })
   .meta({ id: 'WorkPlanRow' });
 export const WorkPlanList = z.array(WorkPlanRow).meta({ id: 'WorkPlanList' });
@@ -490,6 +492,22 @@ export const PlanChangeCancelRequest = z
 
 /** GET /mobile/plans — my weekly and daily plans covering `date` (default today) with their items. */
 export const MobilePlansQuery = z.object({ date: IsoDate.optional() });
+
+/**
+ * Phase 10 (PHASE10_CONTRACT §11.9.1): POST /mobile/plans/day — my own daily plan (owner = me, never from the client).
+ * Items: VISIT (default) or ACTIVITY; `date` may be left out (= the plan date). `submit` (default true): created and
+ * submitted in one transaction.
+ */
+export const MobileDayPlanCreateRequest = z
+  .object({
+    date: IsoDate,
+    items: z.array(PlanItemInput).min(1).max(100),
+    title: z.string().trim().max(200).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    submit: z.boolean().default(true),
+  })
+  .strict()
+  .meta({ id: 'MobileDayPlanCreateRequest' });
 export const MobilePlans = z
   .object({ date: z.string(), week: WorkPlanDetail.nullable(), day: WorkPlanDetail.nullable() })
   .meta({ id: 'MobilePlans' });

@@ -38,6 +38,7 @@ import {
   periodBounds,
   periodLabel,
   planDisplayTitle,
+  timeLocked,
   type DayLoad,
   type PeriodKind,
 } from './period-math.js';
@@ -96,6 +97,16 @@ export type PlanGenerator = (
  * `beat.approvalRequired` is false a submit approves at once. Every change: optimistic version, plan_versions
  * snapshot, audit, outbox.
  */
+/**
+ * Phase 10 (§11.9.1): the owner's own steps on a daily plan they made (plan.own.create stands in for the workflow's
+ * permission). Approve / reject / publish of the same plan always keep the workflow's permission and routing.
+ */
+export const OWN_PLAN_ACTIONS: readonly string[] = ['submit', 'withdraw'];
+
+/** Phase 10 (§11.9.1): a plan the owner made for themselves (owner = creator). */
+export const isOwnMade = (p: { ownerUserId: string | null; createdBy: string | null }, userId: string) =>
+  p.ownerUserId === userId && p.createdBy === userId;
+
 @Injectable()
 export class PlansService implements OnModuleInit {
   private origin: OriginProvider | null = null;
@@ -237,6 +248,8 @@ export class PlansService implements OnModuleInit {
         version: p.version,
         createdAt: p.createdAt.toISOString(),
         updatedAt: p.updatedAt.toISOString(),
+        // Phase 10 (§11.9.1): a plan I made for myself (owner = creator = me)
+        ownPlan: isOwnMade(p, c.actorId),
       });
     }
     return out;
@@ -601,6 +614,26 @@ export class PlansService implements OnModuleInit {
     });
   }
 
+  /** Phase 10 (§11.9.1): today's daily plan after the organization's lock time → 409 PLAN_LOCKED / LOCK_TIME. */
+  assertNotTimeLocked(c: PlanCtx, plan: { kind: string; period: { startDate: Date; endDate: Date } }): void {
+    const lockTime = c.settings.planning.lockTime ?? '09:00';
+    if (
+      timeLocked(
+        plan.kind as PeriodKind,
+        dateToDay(plan.period.endDate),
+        dateToDay(plan.period.startDate),
+        c.today,
+        c.nowTime,
+        lockTime,
+      )
+    )
+      throw new AppError('CONFLICT', 'Today’s plan is locked. Add an unplanned visit instead.', {
+        reason: 'PLAN_LOCKED',
+        lockedReason: 'LOCK_TIME',
+        lockTime,
+      });
+  }
+
   async assertEditable(tx: Tx, c: PlanCtx, plan: PlanWithPeriod): Promise<void> {
     const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
     const lock = this.store.lockState(c, plan, spec);
@@ -682,7 +715,35 @@ export class PlansService implements OnModuleInit {
 
   /** One transactional edit (§11.9): all changes or none, one version bump, one history entry with the reason. */
   async edit(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanEditRequest>) {
-    return this.itemsChange(auth, authz, id, input.version, 'EDITED_ITEMS', input.reason, async (tx, c, plan) => {
+    return this.itemsChange(auth, authz, id, input.version, 'EDITED_ITEMS', input.reason, (tx, c, plan) =>
+      this.editIn(tx, c, plan, input),
+    );
+  }
+
+  /**
+   * Phase 10 (§11.9.1): POST /mobile/plans/:id/edit — my own daily plan that I made, while it is editable (draft-like,
+   * not waiting for approval, not past today's lock time). Authority: plan.own.create; scope: me.
+   */
+  async editMine(auth: AuthContext, authz: Authz, id: string, input: In<typeof PlanEditRequest>) {
+    return this.itemsChange(
+      auth,
+      authz,
+      id,
+      input.version,
+      'EDITED_ITEMS',
+      input.reason,
+      // added items are on the plan's day unless they say so (the phone sends customers only)
+      (tx, c, plan) =>
+        this.editIn(tx, c, plan, {
+          ...input,
+          add: input.add.map((a) => ({ ...a, date: a.date ?? dateToDay(plan.period.startDate) })),
+        }),
+      { perms: [PERM.planOwnCreate], own: true },
+    );
+  }
+
+  private async editIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, input: In<typeof PlanEditRequest>) {
+    {
       if (input.remove.length) await this.removeItemsIn(tx, c, plan, input.remove);
       if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update);
       const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL') : [];
@@ -695,7 +756,7 @@ export class PlansService implements OnModuleInit {
         });
         await this.sequenceIn(tx, plan, sq.date, ids);
       }
-    });
+    }
   }
 
   private async itemsChange(
@@ -706,12 +767,14 @@ export class PlansService implements OnModuleInit {
     action: string,
     reason: string | null | undefined,
     fn: (tx: Tx, c: PlanCtx, plan: PlanWithPeriod) => Promise<unknown>,
+    opts: { perms?: readonly string[]; own?: boolean } = {},
   ) {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
-        const c = await this.store.ctx(tx, auth, PERM.planEdit);
+        const c = await this.store.ctx(tx, auth, opts.perms ?? PERM.planEdit);
         const plan = await this.store.load(tx, c, id, true);
+        if (opts.own && !(plan.kind === 'DAY' && isOwnMade(plan, auth.userId))) throw planNotFound();
         if (plan.version !== version) throw versionConflict(plan.version);
         await this.assertEditable(tx, c, plan);
         await fn(tx, c, plan);
@@ -897,6 +960,18 @@ export class PlansService implements OnModuleInit {
         createdBy: c.actorId,
       };
     });
+    // P10-BF31: a customer id this organization does not have (another tenant's, or none) is a field issue, not a
+    // foreign-key failure (500) on the insert
+    const custIds = [...new Set(data.map((d) => d.customerId).filter((x): x is string => !!x))];
+    if (custIds.length) {
+      const known = new Set(
+        (await tx.customer.findMany({ where: { id: { in: custIds } }, select: { id: true } })).map((r) => r.id),
+      );
+      const unknown = data.flatMap((d, i) =>
+        d.customerId && !known.has(d.customerId) ? [{ path: `items.${i}.customerId`, code: 'NOT_FOUND' }] : [],
+      );
+      if (unknown.length) throw invalid('Unknown customers', unknown);
+    }
     if (data.length) await tx.planItem.createMany({ data });
     const byId = new Map(
       (await tx.planItem.findMany({ where: { id: { in: data.map((d) => d.id) } } })).map((r) => [r.id, r]),
@@ -1047,9 +1122,15 @@ export class PlansService implements OnModuleInit {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
-        const c = await this.store.ctx(tx, auth, [PERM.planView, PERM.planSubmit]);
+        const c = await this.store.ctx(tx, auth, [PERM.planView, PERM.planSubmit, PERM.planOwnCreate]);
         const plan = await this.store.load(tx, c, id, true);
-        if (plan.ownerUserId !== auth.userId || plan.kind !== 'WEEK') throw planNotFound();
+        // Phase 10 (§11.9.1): my own daily plan that I made, with plan.own.create (on this channel) — the holder may
+        // submit / withdraw it; the weekly plan keeps the workflow's permission (plan.record.submit)
+        const ownDay =
+          plan.kind === 'DAY' &&
+          isOwnMade(plan, auth.userId) &&
+          (await this.store.passing(auth, authz, [PERM.planOwnCreate])).length > 0;
+        if (plan.ownerUserId !== auth.userId || (plan.kind !== 'WEEK' && !ownDay)) throw planNotFound();
         if (plan.version !== input.version) throw versionConflict(plan.version);
         const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
         if (spec.states.find((x) => x.code === plan.status)?.category !== 'OPEN')
@@ -1058,7 +1139,11 @@ export class PlansService implements OnModuleInit {
             action: input.action,
             allowed: [],
           });
-        const saved = await this.transitionIn(tx, c, authz, plan, input.action, input.comment ?? null);
+        if (ownDay && input.action === 'submit') this.assertNotTimeLocked(c, plan);
+        // only the owner's own steps run trusted (OWN_PLAN_ACTIONS); any other action keeps the workflow's permission
+        const saved = await this.transitionIn(tx, c, authz, plan, input.action, input.comment ?? null, {
+          trusted: ownDay && OWN_PLAN_ACTIONS.includes(input.action),
+        });
         return this.detailOf(tx, c, authz, saved);
       },
       { timeoutMs: 120_000 },
@@ -1075,9 +1160,14 @@ export class PlansService implements OnModuleInit {
     plan: PlanWithPeriod,
     action: string,
     comment: string | null,
+    opts: { trusted?: boolean } = {},
   ): Promise<PlanWithPeriod> {
     const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
     const t = spec.transitions.find((x) => x.from === plan.status && x.action === action);
+    // Phase 10 (§11.9.1): `trusted` = the caller's own daily plan under plan.own.create — no workflow permission check,
+    // but a person actor (trail, submittedBy, approval requester)
+    const actorAuthz = authz && !opts.trusted ? authz : null;
+    const personal = !!authz || !!opts.trusted;
     if (!t)
       throw new AppError('INVALID_TRANSITION', 'This action is not possible now', {
         from: plan.status,
@@ -1094,9 +1184,9 @@ export class PlansService implements OnModuleInit {
           .map((x) => x.action),
         reason: 'APPROVAL_REQUIRED',
       });
-    if (authz) {
+    if (actorAuthz) {
       if (t.permissions?.length) {
-        const perms = await this.store.passing(c.auth, authz, t.permissions);
+        const perms = await this.store.passing(c.auth, actorAuthz, t.permissions);
         if (!perms.length)
           throw new AppError('FORBIDDEN', 'You do not have access to this function', {
             permission: t.permissions[0],
@@ -1135,7 +1225,7 @@ export class PlansService implements OnModuleInit {
       await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
       data.approvalRequestId = null;
     }
-    if (action === 'withdraw' && plan.approvalRequestId && authz)
+    if (action === 'withdraw' && plan.approvalRequestId && personal)
       await this.approvals.cancelCore(tx, plan.approvalRequestId, c.actorId, comment);
     let saved = await this.store.bump(tx, plan, plan.version, data);
     // L7: a plan in a CANCELLED-category state keeps no planned work (commitments, last-planned, capacity)
@@ -1150,7 +1240,9 @@ export class PlansService implements OnModuleInit {
         data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
       });
     }
-    await this.store.trail(tx, authz ? c.actorId : null, saved, action.toUpperCase(), comment, { status: plan.status });
+    await this.store.trail(tx, personal ? c.actorId : null, saved, action.toUpperCase(), comment, {
+      status: plan.status,
+    });
     let next: PlanWithPeriod = { ...saved, period: plan.period };
     await this.notify(tx, c, next, action);
     // listeners may append work (waiting carry-forwards, B3) and bump the version: continue from the stored row

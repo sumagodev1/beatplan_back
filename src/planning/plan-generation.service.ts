@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
+import { dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { DailyGenerateRequest, DailyPublishRequest, PlanGenerateRequest } from '../contracts/planning.js';
@@ -105,6 +105,23 @@ export class PlanGenerationService implements OnModuleInit {
         return;
       }
       if (plan.kind !== 'DAY') return;
+      // Phase 10 (§11.9.1): an approved OWN daily plan (made on the phone by its owner) is in force at once — the system
+      // publishes it while its day has not passed, which creates its visits. Daily plans made by a manager keep the
+      // manager's publish step (unchanged).
+      if (action === 'approve') {
+        if (!plan.ownerUserId || plan.createdBy !== plan.ownerUserId) return;
+        const { spec } = await this.store.spec(tx, plan.tenantId, plan.workflowVersion);
+        const today = c?.today ?? todayIn((await this.orgSetup.settingsOf(tx, plan.tenantId)).timezone);
+        if (
+          dateToDay(plan.period.startDate) >= today &&
+          spec.transitions.some((t) => t.from === plan.status && t.action === 'publish')
+        ) {
+          const ctx = c ?? (await this.plans.systemCtx(tx, plan.tenantId, null));
+          const fresh = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period: plan.period };
+          await this.plans.transitionIn(tx, ctx, null, fresh, 'publish', null);
+        }
+        return;
+      }
       if (action === 'publish') await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
       if (action === 'change_applied' && plan.publishedAt) {
         await this.createVisitsFor(tx, plan.tenantId, [plan.id], c?.actorId ?? null);
