@@ -64,6 +64,11 @@ export interface SyncStore {
   handler?(entity: string): BoundSyncHandler | null;
   /** Phase 9: visit execution rules bound to this transaction (absent = Phase 7 rules only). */
   visitRules?(): { rules: VisitRules; tx: Tx; tenantId: string } | null;
+  /**
+   * Security audit 3 V1: may the caller read the record NOW (the scope of its pull dataset, `anyOf` = the dataset gate's
+   * permissions)? Absent = no rule (test stores).
+   */
+  readableNow?(entity: 'customer' | 'visit' | 'attendance', id: string, anyOf: readonly string[]): Promise<boolean>;
   /** Phase 9: savepoint before an operation's writes; rolled back when it ends in a business outcome. */
   savepoint?(): Promise<void>;
   rollbackToSavepoint?(): Promise<void>;

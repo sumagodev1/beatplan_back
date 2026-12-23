@@ -20,7 +20,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { holdsKey } from '../rbac/navigation.js';
-import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { PERM, SYNC_PULL_GATES, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
@@ -42,6 +42,7 @@ type Actor = {
     gates: ReadonlyMap<string, readonly string[]>;
   };
 };
+const DATASET_OF = { customer: 'customers', visit: 'visits', attendance: 'attendance' } as const;
 type Row = CustomerRow | VisitRow | AttendanceRow | SyncHandlerRow;
 /** Subscription + module state of the organization, read once per push. */
 type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
@@ -260,7 +261,11 @@ export class SyncPushService {
 
     try {
       return await this.uow.run(actor.tenantId, actor.userId, async (store) =>
-        this.withCustomerName(store, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+        this.withCustomerName(
+          store,
+          op.entity,
+          await this.guardRecord(store, actor, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+        ),
       );
     } catch (e) {
       if (isUniqueViolation(e)) {
@@ -372,6 +377,34 @@ export class SyncPushService {
     return { ...res, serverRecord: { ...rec, customerName: await store.customerName(rec.customerId) } };
   }
 
+  /** Security audit 3 V1: the record of a built-in entity, readable by the caller now (scope of its pull dataset)? */
+  private async readableNow(store: SyncStore, actor: Actor, entity: string, id: string): Promise<boolean> {
+    if (entity !== 'customer' && entity !== 'visit' && entity !== 'attendance') return true;
+    if (!store.readableNow) return true;
+    const gate = SYNC_PULL_GATES[DATASET_OF[entity]];
+    const anyOf = (gate && actor.authz?.gates.get(gate)) || [];
+    return store.readableNow(entity, id, anyOf);
+  }
+
+  /**
+   * Security audit 3 V1: an answer that is not the caller's own accepted write (conflict, refusal, replay) carries the
+   * record only while the caller may read it now; otherwise the same answer without `serverRecord` (the operation is
+   * still settled; the phone's copy goes with the pull's tombstone or reset).
+   */
+  private async guardRecord(
+    store: SyncStore,
+    actor: Actor,
+    entity: string,
+    res: SyncPushResult,
+  ): Promise<SyncPushResult> {
+    if (!res.serverRecord || res.status === 'ACCEPTED') return res;
+    const id = typeof res.serverRecord.id === 'string' ? res.serverRecord.id : null;
+    if (id && (await this.readableNow(store, actor, entity, id))) return res;
+    if (!id && entity !== 'customer' && entity !== 'visit' && entity !== 'attendance') return res;
+    const { serverRecord: _drop, ...rest } = res;
+    return rest;
+  }
+
   private async duplicate(
     store: SyncStore,
     operationId: string,
@@ -383,10 +416,13 @@ export class SyncPushService {
     const h = store.handler?.(entity);
     // Security audit M1: the replay is still answered (the phone closes its operation), but the record comes back only
     // while the caller may read it now — module on, gate held, and the record visible to them (handler rule).
+    // Security audit 3 V1: customers, visits and attendance days by the scope of their pull dataset, now
     const mayRead =
       !this.blockedBy(who.op, who.policy) &&
       !this.deniedBy(who.op, who.actor) &&
-      (!h?.readable || (await h.readable(who.actor.userId, entityId)));
+      (h
+        ? !h.readable || (await h.readable(who.actor.userId, entityId))
+        : await this.readableNow(store, who.actor, entity, entityId));
     const current = !mayRead
       ? null
       : h

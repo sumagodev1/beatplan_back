@@ -197,6 +197,29 @@ export class PrismaSyncStore implements SyncStore {
       apply: (ctx: Parameters<typeof h.apply>[1]) => h.apply(this.tx, ctx),
     };
   }
+  async readableNow(entity: 'customer' | 'visit' | 'attendance', id: string, anyOf: readonly string[]) {
+    if (!this.scope) return false;
+    const v = this.scope.visible({ userId: this.actorUserId }, anyOf, 'any');
+    // the same rules as the pull of the dataset (sync-pull.service scopedIds)
+    const where =
+      entity === 'customer'
+        ? Prisma.sql`SELECT 1 FROM customers c WHERE c.id = ${id}::uuid AND ${this.scope.customerSql(v, 'c')}`
+        : entity === 'visit'
+          ? Prisma.sql`SELECT 1 FROM visits t WHERE t.id = ${id}::uuid AND (${this.scope.sql(v, Prisma.sql`t.user_id`)}
+              ${
+                v.scope === 'TERRITORY_SUBTREE'
+                  ? Prisma.sql`OR EXISTS (SELECT 1 FROM customers c WHERE c.id = t.customer_id
+                      AND ${this.scope.customerSql(v, 'c')})`
+                  : Prisma.empty
+              }
+              OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = t.id
+                AND vp.user_id = ${this.actorUserId}::uuid AND vp.role = 'JOINT' AND vp.left_at IS NULL))`
+          : Prisma.sql`SELECT 1 FROM attendance_days a WHERE a.id = ${id}::uuid
+              AND ${this.scope.sql(v, Prisma.sql`a.user_id`)}`;
+    const [r] = await this.tx.$queryRaw<{ ok: boolean }[]>`SELECT EXISTS (${where}) AS ok`;
+    return !!r?.ok;
+  }
+
   visitRules() {
     const rules = this.visitEvents?.rules;
     return rules ? { rules, tx: this.tx, tenantId: this.tenantId } : null;
