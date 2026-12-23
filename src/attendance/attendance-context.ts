@@ -98,6 +98,11 @@ export type DayClass = {
   calendarId: string | null;
   nodeId: string | null;
   shift: { id: string; code: string; start: string; end: string; graceMinutes: number } | null;
+  /**
+   * Phase 10 H1 (P10-BF87): approved leave on the day — FULL, or the half on leave (MORNING = toHalf FIRST on its last
+   * day, AFTERNOON = fromHalf SECOND on its first day). Used for the status of a day worked anyway.
+   */
+  leave?: { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string } | null;
 };
 
 /** Shared reads of the attendance module: policy, masters, calendar classification, status recompute, record view. */
@@ -187,6 +192,29 @@ export class AttendanceContext {
                LIMIT 1) AS node_id
         FROM users u WHERE u.id = ANY(${[...userIds]}::uuid[])`;
     const calIds = [...new Set([fallback, ...people.map((p) => p.calendar_id)].filter((x): x is string => !!x))];
+    const leaves = await tx.$queryRaw<
+      {
+        user_id: string;
+        from_date: Date;
+        to_date: Date;
+        from_half: string | null;
+        to_half: string | null;
+        type_code: string;
+      }[]
+    >`
+      SELECT r.user_id::text, r.from_date, r.to_date, r.from_half, r.to_half, r.type_code FROM leave_requests r
+       WHERE r.user_id = ANY(${[...userIds]}::uuid[]) AND r.status = 'APPROVED'
+         AND r.from_date <= ${d}::date AND r.to_date >= ${d}::date`;
+    const leaveOf = (userId: string): DayClass['leave'] => {
+      const r = leaves.find((x) => x.user_id === userId);
+      if (!r) return null;
+      const morningOff = !(dateToDay(r.from_date) === day && r.from_half === 'SECOND');
+      const afternoonOff = !(dateToDay(r.to_date) === day && r.to_half === 'FIRST');
+      return {
+        part: morningOff && afternoonOff ? 'FULL' : morningOff ? 'MORNING' : 'AFTERNOON',
+        typeCode: r.type_code,
+      };
+    };
     const [offs, shifts, hols] = await Promise.all([
       tx.weeklyOff.findMany({ where: { calendarId: { in: calIds } } }),
       tx.shift.findMany({
@@ -229,6 +257,7 @@ export class AttendanceContext {
         shift: sh
           ? { id: sh.id, code: sh.code, start: sh.startTime, end: sh.endTime, graceMinutes: sh.graceMinutes }
           : null,
+        leave: leaveOf(p.user_id),
       });
     }
     return out;
@@ -265,29 +294,49 @@ export class AttendanceContext {
     const win = this.window(day, o.cls, o.tz, o.policy);
     const wt = row.workTypeCode ? o.masters.workTypes.get(row.workTypeCode) : undefined;
     const nonWorking = row.source === 'LEAVE' ? 'LEAVE' : (o.cls?.nonWorking?.kind ?? null);
+    // Phase 10 H1 (P10-BF87): a day worked although it is (partly) off. Half-day leave: the expected window is the
+    // working half and the hour thresholds are halved; full-day leave, weekly off, holiday: no expected window (no late /
+    // early exit, no half-day / absent by hours). The off kind is kept as a second status code.
+    let expected: { start: Date | null; end: Date | null } = { start: win.start, end: win.end };
+    let half = 1;
+    let offKind: StatusKind | null = null;
+    if (row.checkInAt) {
+      const leave = o.cls?.leave ?? null;
+      if (leave && leave.part !== 'FULL') {
+        const mid = new Date((win.start.getTime() + win.end.getTime()) / 2);
+        expected = leave.part === 'MORNING' ? { start: mid, end: win.end } : { start: win.start, end: mid };
+        half = 0.5;
+        offKind = 'LEAVE';
+      } else if (leave || o.cls?.nonWorking) {
+        expected = { start: null, end: null };
+        half = 0;
+        offKind = leave ? 'LEAVE' : o.cls!.nonWorking!.kind;
+      }
+    }
     const st = computeStatus({
       nonWorking,
       checkInAt: row.checkInAt,
       checkOutAt: row.checkOutAt,
-      expectedStart: win.start,
-      expectedEnd: win.end,
+      expectedStart: expected.start,
+      expectedEnd: expected.end,
       // review L1: an explicit shift grace of 0 is honoured
       graceMinutes: o.cls?.shift?.graceMinutes ?? o.policy.lateGraceMin,
       breakMinutes: row.breakMinutes,
-      halfDayMinHours: o.policy.halfDayMinHours,
-      fullDayMinHours: o.policy.fullDayMinHours,
+      halfDayMinHours: o.policy.halfDayMinHours * half,
+      fullDayMinHours: o.policy.fullDayMinHours * half,
       workTypeKind: wt?.statusKind ?? null,
       closed: o.closed,
     });
+    const kinds = offKind && !st.kinds.includes(offKind) ? [...st.kinds, offKind] : st.kinds;
     const code = (k: StatusKind) => o.masters.codeOfKind.get(k) ?? k;
     return {
       statusCode: st.primary ? code(st.primary) : null,
-      statusCodes: st.kinds.map(code),
+      statusCodes: kinds.map(code),
       lateMinutes: st.lateMinutes,
       earlyExitMinutes: st.earlyExitMinutes,
       workedMinutes: st.workedMinutes,
-      expectedStart: win.start,
-      expectedEnd: win.end,
+      expectedStart: expected.start ?? win.start,
+      expectedEnd: expected.end ?? win.end,
       shiftId: o.cls?.shift?.id ?? null,
       flags: [...new Set([...row.flags, ...(o.extraFlags ?? [])])],
     };
