@@ -254,6 +254,8 @@ export class ReplanningService implements OnModuleInit {
     }
     const suggestions: {
       exceptionId: string;
+      customerId: string | null;
+      customerName: string | null;
       userId: string;
       userName: string;
       date: IsoDay;
@@ -296,6 +298,8 @@ export class ReplanningService implements OnModuleInit {
       const list = byEx.get(p.ex.id) ?? [];
       list.push({
         exceptionId: p.ex.id,
+        customerId: p.ex.customerId,
+        customerName: p.ex.customerName,
         userId: p.userId,
         userName: p.userName,
         date: p.date,

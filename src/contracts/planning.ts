@@ -1283,6 +1283,9 @@ export const ReplanningEventDetail = ReplanningEventRow.extend({
   suggestions: z.array(
     z.object({
       exceptionId: z.string(),
+      /** Phase 10 (simulator report M5): the outlet of the exception, so a suggestion names it */
+      customerId: z.string().nullable().optional(),
+      customerName: z.string().nullable().optional(),
       userId: z.string(),
       userName: z.string(),
       date: z.string(),
