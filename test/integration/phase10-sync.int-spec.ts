@@ -506,6 +506,61 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     ).expect(200);
   });
 
+  it('web ask: export.csv takes the list query (search / state / f. / sort) with the list validation, scope and order', async () => {
+    const roles = (await req('get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    const mid = roles.find((r) => r.key === 'MANAGER')!.id;
+    const role = (await req('get', `/admin/roles/${mid}`, admin).expect(200)).body.data;
+    await req('patch', `/admin/roles/${mid}`, admin, {
+      permissionKeys: [...new Set([...(role.permissionKeys as string[]), 'entity.asset.export'])],
+      reason: 'export',
+      version: role.version,
+    }).expect(200);
+    const m = await webLogin(h, A.code, '9876543211');
+    const tag = `EXP-${randomUUID().slice(0, 6)}`;
+    for (const [i, amount] of [30, 10, 20].entries())
+      expect(
+        (
+          await push(field, [
+            assetOp(amount, {
+              payload: {
+                entityKey: 'asset',
+                data: { assetTag: `${tag}-${i}`, name: i === 1 ? '=HYPERLINK("x")' : `Export ${i}`, amount },
+              },
+            }),
+          ])
+        )[0]!.status,
+      ).toBe('ACCEPTED');
+    const csv = (q: string, s: { headers: Record<string, string> } = m) =>
+      req('get', `/entities/asset/records/export.csv?${q}`, s);
+    const col = (text: string, name: string) => {
+      const lines = text.trim().split(/\r?\n/);
+      const i = lines[0]!.split(',').indexOf(name);
+      return lines.slice(1).map((l) => l.split(',')[i]);
+    };
+    // the list's search + sort → the file has exactly those rows in that order
+    const list = (
+      await req('get', `/entities/asset/records?search=${tag}&sort=amount&order=asc&limit=200`, m).expect(200)
+    ).body.data as { data: { amount: number } }[];
+    const file = (await csv(`search=${tag}&sort=amount&order=asc`).expect(200)).text;
+    expect(col(file, 'amount').map(Number)).toEqual(list.map((r) => r.data.amount));
+    expect(col(file, 'amount').map(Number)).toEqual([10, 20, 30]);
+    expect(col((await csv(`search=${tag}&sort=amount&order=desc`).expect(200)).text, 'amount').map(Number)).toEqual([
+      30, 20, 10,
+    ]);
+    // a field filter (search field) and a state filter
+    expect(col((await csv(`f.assetTag=${tag}-2`).expect(200)).text, 'assetTag')).toEqual([`${tag}-2`]);
+    expect(col((await csv(`search=${tag}&state=NO_SUCH_STATE`).expect(200)).text, 'amount')).toEqual([]);
+    // formula-injection protection kept
+    expect(file).toContain(`'=HYPERLINK`);
+    // same validation as the list
+    expect((await csv('sort=nope').expect(400)).body.error.details).toEqual([{ path: 'sort', code: 'NOT_SORTABLE' }]);
+    expect((await csv('f.amount=1').expect(400)).body.error.details).toEqual([
+      { path: 'f.amount', code: 'NOT_FILTERABLE' },
+    ]);
+    // permission unchanged: the field user holds no entity.asset.export
+    await csv(`search=${tag}`, field).expect(403);
+  });
+
   describe('M.2-#23 Offline sync never duplicates or silently loses data', () => {
     it('the same operation twice (also concurrently) creates one record; every operation of a batch gets an answer', async () => {
       const op = assetOp(77);

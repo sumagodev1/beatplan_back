@@ -45,6 +45,21 @@ const target = (t: string) => {
 };
 
 /** PHASE6_CONTRACT §2 / §11.3 — Entity Studio (web, studio.entity.manage, module dynamic_entities). */
+/** The records list query (also accepted by the CSV export): RecordListQuery + at most 5 `f.<searchField>` filters. */
+function listQuery(query: Record<string, unknown>) {
+  const q = parseOrThrow(RecordListQuery, query);
+  const filters: Record<string, string> = {};
+  for (const [qk, v] of Object.entries(query)) {
+    if (qk.startsWith('f.') && typeof v === 'string') filters[qk.slice(2)] = v.slice(0, 200);
+  }
+  if (Object.keys(filters).length > 5) {
+    throw new AppError('VALIDATION_FAILED', 'At most 5 field filters', [
+      { path: 'f', code: 'TOO_MANY', params: { max: 5 } },
+    ]);
+  }
+  return { q, filters };
+}
+
 @ApiTags('studio')
 @ApiBearerAuth()
 @Controller('admin/studio/entities')
@@ -166,16 +181,7 @@ export class EntityRecordsController {
     @Param('key') k: string,
     @Query() query: Record<string, unknown>,
   ) {
-    const q = parseOrThrow(RecordListQuery, query);
-    const filters: Record<string, string> = {};
-    for (const [qk, v] of Object.entries(query)) {
-      if (qk.startsWith('f.') && typeof v === 'string') filters[qk.slice(2)] = v.slice(0, 200);
-    }
-    if (Object.keys(filters).length > 5) {
-      throw new AppError('VALIDATION_FAILED', 'At most 5 field filters', [
-        { path: 'f', code: 'TOO_MANY', params: { max: 5 } },
-      ]);
-    }
+    const { q, filters } = listQuery(query);
     const r = await this.records.list(auth, authzOf(req), key(k), q, filters);
     return paginated(r.items, r.nextCursor, r.hasMore);
   }
@@ -192,9 +198,25 @@ export class EntityRecordsController {
 
   @Get(':key/records/export.csv')
   @AuthenticatedOnly()
-  @ApiOperation({ summary: 'CSV of the records in scope (entity.<key>.export + view; ≤ EXPORT_MAX_ROWS)' })
-  async exportCsv(@Auth() auth: AuthContext, @Req() req: Request, @Param('key') k: string, @Res() res: Response) {
-    const r = await this.records.exportCsv(auth, authzOf(req), key(k));
+  @ApiOperation({
+    summary:
+      'CSV of the records in scope (entity.<key>.export + view; ≤ EXPORT_MAX_ROWS). Phase 10: accepts the list query ' +
+      '(state, ownerUserId, nodeId, ids, near me, search, f.<searchField>, sort, order) with the same validation, so ' +
+      'the file holds what the list shows, in its order; cursor / limit are ignored (every matching row)',
+  })
+  @ApiQuery({ name: 'sort', required: false })
+  @ApiQuery({ name: 'order', required: false, enum: ['asc', 'desc'] })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'state', required: false })
+  async exportCsv(
+    @Auth() auth: AuthContext,
+    @Req() req: Request,
+    @Param('key') k: string,
+    @Query() query: Record<string, unknown>,
+    @Res() res: Response,
+  ) {
+    const { q, filters } = listQuery(query);
+    const r = await this.records.exportCsv(auth, authzOf(req), key(k), q, filters);
     sendCsv(res, r.filename, r.body);
   }
 

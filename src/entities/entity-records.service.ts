@@ -192,6 +192,20 @@ export function sortAfter(s: SortSpec, c: SortCursor): Prisma.Sql {
  * reporting subtree OR record node in the node subtree, ORG = all. Data is cleaned + validated by the shared engine,
  * then AJV; unique fields are enforced by entity_record_unique_keys (DB). Audit + outbox on every write.
  */
+/** List / export filters and sort (RecordListQuery without paging). */
+export type RecordFilterQuery = {
+  state?: string;
+  ownerUserId?: string;
+  nodeId?: string;
+  search?: string;
+  ids?: string[];
+  nearLat?: number;
+  nearLng?: number;
+  radiusM?: number;
+  sort?: string;
+  order?: 'asc' | 'desc';
+};
+
 @Injectable()
 export class EntityRecordsService implements OnModuleInit {
   private workflow: RecordWorkflowHook | null = null;
@@ -546,20 +560,7 @@ export class EntityRecordsService implements OnModuleInit {
     auth: AuthContext,
     authz: Authz,
     key: string,
-    q: {
-      state?: string;
-      ownerUserId?: string;
-      nodeId?: string;
-      search?: string;
-      ids?: string[];
-      nearLat?: number;
-      nearLng?: number;
-      radiusM?: number;
-      cursor?: string;
-      limit: number;
-      sort?: string;
-      order?: 'asc' | 'desc';
-    },
+    q: RecordFilterQuery & { cursor?: string; limit: number },
     filters: Record<string, string>,
   ) {
     const perm = await this.need(auth, authz, key, 'view');
@@ -571,31 +572,7 @@ export class EntityRecordsService implements OnModuleInit {
         Prisma.sql`r.deleted_at IS NULL`,
         this.visibleSql(v, p.def),
       ];
-      if (q.state) conds.push(Prisma.sql`r.state_key = ${q.state}`);
-      if (q.ownerUserId) conds.push(Prisma.sql`r.owner_user_id = ${q.ownerUserId}::uuid`);
-      if (q.nodeId) conds.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
-      if (q.ids) conds.push(Prisma.sql`r.id = ANY(${q.ids}::uuid[])`);
-      if (q.nearLat !== undefined && q.nearLng !== undefined) {
-        const radius = q.radiusM ?? 1000;
-        const dLat = (radius / 6_371_000) * (180 / Math.PI);
-        const dLng = dLat / Math.max(Math.cos((q.nearLat * Math.PI) / 180), 0.01);
-        conds.push(Prisma.sql`r.lat BETWEEN ${q.nearLat - dLat} AND ${q.nearLat + dLat}
-          AND r.lng BETWEEN ${q.nearLng - dLng} AND ${q.nearLng + dLng}
-          AND 2 * 6371000 * asin(sqrt(power(sin(radians(r.lat - ${q.nearLat}) / 2), 2)
-              + cos(radians(${q.nearLat})) * cos(radians(r.lat)) * power(sin(radians(r.lng - ${q.nearLng}) / 2), 2))) <= ${radius}`);
-      }
-      if (q.search) conds.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
-      const searchable = new Set(p.def.searchFields);
-      const idx = fieldIndex(p.def.schema);
-      for (const [f, val] of Object.entries(filters)) {
-        if (!searchable.has(f)) {
-          throw invalid('Filter on a field that is not a search field', [{ path: `f.${f}`, code: 'NOT_FILTERABLE' }]);
-        }
-        // Containment (@>) with the typed value: served by the jsonb_path_ops GIN index (L9 / M14).
-        const typed = filterValue(idx.get(f)?.type, val);
-        if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
-        conds.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
-      }
+      conds.push(...this.listConds(p, q, filters));
       // Phase 10 (§7.2): an explicit sort (anything but the default updatedAt desc) pages on (sort value, id)
       const sorted = q.sort !== undefined || q.order !== undefined ? sortSpec(p.def, q.sort, q.order) : null;
       if (sorted && !(sorted.key === 'updatedAt' && sorted.order === 'desc')) {
@@ -638,6 +615,40 @@ export class EntityRecordsService implements OnModuleInit {
         hasMore,
       };
     });
+  }
+
+  /**
+   * The list's filters (state, owner, node, ids, near me, full-text search, f.<searchField>) as SQL over `r`, validated
+   * the same way for the list and the CSV export (400 NOT_FILTERABLE / TYPE). Scope is added by the caller.
+   */
+  private listConds(p: Published, q: RecordFilterQuery, filters: Record<string, string>): Prisma.Sql[] {
+    const out: Prisma.Sql[] = [];
+    if (q.state) out.push(Prisma.sql`r.state_key = ${q.state}`);
+    if (q.ownerUserId) out.push(Prisma.sql`r.owner_user_id = ${q.ownerUserId}::uuid`);
+    if (q.nodeId) out.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
+    if (q.ids) out.push(Prisma.sql`r.id = ANY(${q.ids}::uuid[])`);
+    if (q.nearLat !== undefined && q.nearLng !== undefined) {
+      const radius = q.radiusM ?? 1000;
+      const dLat = (radius / 6_371_000) * (180 / Math.PI);
+      const dLng = dLat / Math.max(Math.cos((q.nearLat * Math.PI) / 180), 0.01);
+      out.push(Prisma.sql`r.lat BETWEEN ${q.nearLat - dLat} AND ${q.nearLat + dLat}
+        AND r.lng BETWEEN ${q.nearLng - dLng} AND ${q.nearLng + dLng}
+        AND 2 * 6371000 * asin(sqrt(power(sin(radians(r.lat - ${q.nearLat}) / 2), 2)
+            + cos(radians(${q.nearLat})) * cos(radians(r.lat)) * power(sin(radians(r.lng - ${q.nearLng}) / 2), 2))) <= ${radius}`);
+    }
+    if (q.search) out.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
+    const searchable = new Set(p.def.searchFields);
+    const idx = fieldIndex(p.def.schema);
+    for (const [f, val] of Object.entries(filters)) {
+      if (!searchable.has(f)) {
+        throw invalid('Filter on a field that is not a search field', [{ path: `f.${f}`, code: 'NOT_FILTERABLE' }]);
+      }
+      // Containment (@>) with the typed value: served by the jsonb_path_ops GIN index (L9 / M14).
+      const typed = filterValue(idx.get(f)?.type, val);
+      if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
+      out.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
+    }
+    return out;
   }
 
   async get(auth: AuthContext, authz: Authz, key: string, id: string) {
@@ -1154,14 +1165,30 @@ export class EntityRecordsService implements OnModuleInit {
    * CSV export: records inside the scope of BOTH entity.<key>.view and entity.<key>.export (H3, intersection — one
    * permission's wide scope never widens the other). One raw query streams the columns (no id IN list, M24).
    */
-  async exportCsv(auth: AuthContext, authz: Authz, key: string) {
+  async exportCsv(
+    auth: AuthContext,
+    authz: Authz,
+    key: string,
+    q: RecordFilterQuery = {},
+    filters: Record<string, string> = {},
+  ) {
     const exp = await this.need(auth, authz, key, 'export');
     const view = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
         const p = await this.published(tx, key);
-        const vis = this.visibleSql(this.scope.visible(auth, [view, exp], 'all'), p.def);
+        // Phase 10 (web ask, §11.8): the list's search / state / filters / sort, validated and applied the same way
+        const sorted = q.sort !== undefined || q.order !== undefined ? sortSpec(p.def, q.sort, q.order) : null;
+        const vis = Prisma.join(
+          [this.visibleSql(this.scope.visible(auth, [view, exp], 'all'), p.def), ...this.listConds(p, q, filters)],
+          ' AND ',
+        );
+        const dir = Prisma.raw(sorted?.order === 'asc' ? 'ASC' : 'DESC');
+        // no sort asked: creation order (unchanged); a sort: exactly the list's order (empty values last, then id)
+        const orderBy = sorted
+          ? Prisma.sql`(${sorted.expr} IS NULL) ASC, ${sorted.expr} ${dir}, r.id ${dir}`
+          : Prisma.sql`r.created_at, r.id`;
         const [cnt] = await tx.$queryRaw<{ n: bigint }[]>`
           SELECT count(*) AS n FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}`;
         assertExportSize(Number(cnt?.n ?? 0), this.config.EXPORT_MAX_ROWS);
@@ -1178,7 +1205,7 @@ export class EntityRecordsService implements OnModuleInit {
         >`
           SELECT r.id, r.title, r.state_key, r.node_id, r.owner_user_id, r.data, r.updated_at
             FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}
-           ORDER BY r.created_at, r.id`;
+           ORDER BY ${orderBy}`;
         const fields = [...fieldIndex(p.def.schema).values()].filter((f) => f.type !== 'section');
         const headers = ['id', 'title', 'state', 'node_id', 'owner_user_id', ...fields.map((f) => f.key), 'updated_at'];
         const body = toCsv(
@@ -1201,7 +1228,12 @@ export class EntityRecordsService implements OnModuleInit {
           actorUserId: auth.userId,
           action: 'entity_record.exported',
           entity: `entity_record:${key}`,
-          metadata: { rows: rows.length },
+          metadata: {
+            rows: rows.length,
+            ...(q.search || q.state || Object.keys(filters).length || sorted
+              ? { query: { search: q.search ?? null, state: q.state ?? null, filters, sort: sorted?.key ?? null } }
+              : {}),
+          },
         });
         return { filename: `${key}-${new Date().toISOString().slice(0, 10)}.csv`, body };
       },
