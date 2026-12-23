@@ -84,13 +84,14 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     this.files.parents.register({
       type: 'visit',
       module: 'visits',
-      // the owner, a participant, or visit.record.view in scope of the owner
+      // the owner, an active participant (audit 3 F1: not one who left), or visit.record.view in scope of the owner
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`
             SELECT v.id::text FROM visits v WHERE v.id = ANY(${list}::uuid[])
                AND (v.user_id = ${auth.userId}::uuid
-                 OR EXISTS (SELECT 1 FROM visit_participants p WHERE p.visit_id = v.id AND p.user_id = ${auth.userId}::uuid)
+                 OR EXISTS (SELECT 1 FROM visit_participants p WHERE p.visit_id = v.id AND p.user_id = ${auth.userId}::uuid
+                              AND p.left_at IS NULL)
                  OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)})`,
         ),
       canAttach: async (tx, auth, id) =>
