@@ -50,6 +50,20 @@ export function flatData(d: PushData | undefined): Record<string, string> {
   };
 }
 
+/**
+ * Simulator report H5: expo-notifications (58.x) reads a remote push's data on iOS ONLY from `userInfo.body` (an
+ * object; NotificationRecords.swift `serializedNotificationData`), and on Android takes a JSON-object string in
+ * `data.body` as the Expo-format payload (NotificationSerializer / RemoteMessageSerializer `dataString`). So the native
+ * transports put the data block where the Expo push service puts it; the flat string keys stay too (older app builds,
+ * iOS background events). Ids only: titles / bodies are in the visible notification, never in the data.
+ */
+export function apnsData(d: PushData | undefined): Record<string, unknown> {
+  return d ? { ...flatData(d), body: d } : {};
+}
+export function fcmData(d: PushData | undefined): Record<string, string> {
+  return d ? { ...flatData(d), body: JSON.stringify(d) } : {};
+}
+
 // ───────────────────────────── Expo ─────────────────────────────
 
 type ExpoTicket = { status: 'ok'; id: string } | { status: 'error'; message?: string; details?: { error?: string } };
@@ -216,7 +230,7 @@ export class FcmPushAdapter extends ChannelAdapter {
     const message = {
       token: m.to,
       ...(hint ? {} : { notification: { title: m.title, body: m.body } }),
-      data: flatData(m.data),
+      data: fcmData(m.data),
       android: { priority: m.urgent || hint ? 'HIGH' : 'NORMAL' },
     };
     let res: Response;
@@ -315,7 +329,7 @@ export class ApnsPushAdapter extends ChannelAdapter implements OnModuleDestroy {
       aps: hint
         ? { 'content-available': 1 }
         : { alert: { title: m.title, body: m.body }, sound: 'default', 'mutable-content': 1 },
-      ...flatData(m.data),
+      ...apnsData(m.data),
     });
     return new Promise<SendResult>((resolve) => {
       let req;

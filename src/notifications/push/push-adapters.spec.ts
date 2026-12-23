@@ -11,6 +11,8 @@ import {
   ApnsPushAdapter,
   ExpoPushAdapter,
   FcmPushAdapter,
+  apnsData,
+  fcmData,
   flatData,
   type PushData,
   PushRouter,
@@ -78,6 +80,29 @@ describe('push data', () => {
       params: '{"id":"abc"}',
       uid: data.uid,
     });
+  });
+});
+
+describe('simulator report H5: what expo-notifications hands the app, per transport', () => {
+  // the phone's parser (beatplan_mobileapp src/core/push/payload.ts) accepts params as an object or a JSON string
+  const asApp = (raw: Record<string, unknown>) => ({
+    ...raw,
+    params: typeof raw.params === 'string' ? JSON.parse(raw.params) : raw.params,
+    v: Number(raw.v),
+  });
+  it('APNs: userInfo.body (an object) is the data — iOS reads nothing else', () => {
+    const userInfo = JSON.parse(JSON.stringify({ aps: {}, ...apnsData(data) })) as Record<string, unknown>;
+    expect(asApp(userInfo.body as Record<string, unknown>)).toEqual(data);
+  });
+  it('FCM: data.body is a JSON object string → parsed like an Expo push; flat keys for older builds', () => {
+    const d = fcmData(data);
+    for (const v of Object.values(d)) expect(typeof v).toBe('string');
+    expect(asApp(JSON.parse(d.body!) as Record<string, unknown>)).toEqual(data);
+    expect(asApp({ ...d })).toMatchObject({ eventCode: data.eventCode, params: data.params });
+  });
+  it('ids only: no title / body text in any data block', () => {
+    for (const block of [apnsData(data), fcmData(data)])
+      expect(JSON.stringify(block)).not.toMatch(/New task|Collect cheque/);
   });
 });
 
@@ -229,7 +254,7 @@ describe('FcmPushAdapter (local stub, HTTP v1 + service-account JWT)', () => {
     expect(sent[0]!.body.message).toMatchObject({
       token: 'device-1',
       notification: { title: 'New task', body: 'Collect cheque' },
-      data: flatData(data),
+      data: { ...flatData(data), body: JSON.stringify(data) },
       android: { priority: 'NORMAL' },
     });
     expect(await a.send(msg('gone'))).toMatchObject({ ok: false, invalidToken: true, permanent: true });
@@ -303,6 +328,7 @@ describe('ApnsPushAdapter (local HTTP/2 stub, ES256 provider token)', () => {
     expect(seen[0]!.body).toMatchObject({
       aps: { alert: { title: 'New task', body: 'Collect cheque' } },
       route: 'tasks',
+      body: data,
     });
     expect(await a.send(msg('bad'))).toMatchObject({ ok: false, invalidToken: true, permanent: true });
     await a.send(msg('good', { data: { ...data, kind: 'hint' } }));
