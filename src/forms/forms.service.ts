@@ -372,14 +372,20 @@ export class FormsService {
     return !f.entityKey || this.records.can(auth, authz, f.entityKey, 'view');
   }
 
-  /** A submission of form `key` at `version` that the caller may read (the rules of GET /forms/:key/submissions). */
+  /**
+   * A submission of form `key` at `version` that the caller may read: in form.submission.view scope (GET
+   * /forms/:key/submissions), or their own (my submissions) — and about a record they see.
+   */
   private async readsSubmissionOf(tx: Tx, auth: AuthContext, authz: Authz, key: string, version: number) {
-    if (!authz.permissions.has(PERM.formSubmissionView)) return false;
-    const v = this.scope.visible(auth, PERM.formSubmissionView);
+    const who = authz.permissions.has(PERM.formSubmissionView)
+      ? Prisma.sql`(s.submitted_by = ${auth.userId}::uuid OR ${this.scope.sql(
+          this.scope.visible(auth, PERM.formSubmissionView),
+          Prisma.raw('s.submitted_by'),
+        )})`
+      : Prisma.sql`s.submitted_by = ${auth.userId}::uuid`;
     const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM form_submissions s
-        WHERE s.form_key = ${key} AND s.form_version = ${version}
-          AND ${this.scope.sql(v, Prisma.raw('s.submitted_by'))}
+        WHERE s.form_key = ${key} AND s.form_version = ${version} AND ${who}
           AND ${await this.aboutVisibleRecord(tx, auth, authz, key)}) AS ok`;
     return r?.ok === true;
   }
@@ -417,15 +423,29 @@ export class FormsService {
     visible: (form: FormDefinition) => Promise<boolean>,
     /** may the caller read this older version? (viewers only; answered like a missing version) */
     olderAllowed?: (version: number) => Promise<boolean>,
+    /**
+     * Reads only (simulator round 3 W1): may the caller read `version` of a deactivated / withdrawn form? (a submission
+     * they can read was made with it). Never passed by submit: new submissions stay impossible.
+     */
+    closedAllowed?: (version: number) => Promise<boolean>,
   ) {
-    const f = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
+    const active = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
     // review M6: structured reasons (the phone's sync maps withdrawn / gone to STALE_VERSION, never by message text)
-    if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+    const withdrawn = () => new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+    const f = active?.publishedVersion ? active : null;
+    if (!f) {
+      const closed =
+        closedAllowed && version !== undefined ? await tx.formDefinition.findFirst({ where: { key } }) : null;
+      if (!closed || !(await visible(closed)) || !(await closedAllowed!(version!))) throw withdrawn();
+      const v = await tx.formVersion.findFirst({ where: { formKey: key, version } });
+      if (!v) throw withdrawn();
+      return { form: closed, v };
+    }
     if (!(await visible(f))) throw new FormNotVisible();
     const gone = () => new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
     if (version !== undefined && version !== f.publishedVersion && olderAllowed && !(await olderAllowed(version)))
       throw gone();
-    const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion } });
+    const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion! } });
     if (!v) throw gone();
     return { form: f, v };
   }
@@ -440,9 +460,18 @@ export class FormsService {
     key: string,
     purposes: (purpose: string) => Promise<boolean>,
     version?: number,
+    authz?: Authz,
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { form, v } = await this.publishedIn(tx, key, version, (f) => purposes(f.purpose));
+      // simulator round 3 W1: the version of a submission I can read, also once the form was deactivated / withdrawn
+      const { form, v } = await this.publishedIn(
+        tx,
+        key,
+        version,
+        (f) => purposes(f.purpose),
+        undefined,
+        authz ? (n) => this.readsSubmissionOf(tx, auth, authz, key, n) : undefined,
+      );
       return this.publishedView(form, v);
     });
   }
@@ -458,6 +487,7 @@ export class FormsService {
         version,
         (f) => this.canSee(auth, authz, f),
         viewerOnly ? (n) => this.readsSubmissionOf(tx, auth, authz, key, n) : undefined,
+        (n) => this.readsSubmissionOf(tx, auth, authz, key, n),
       );
       return this.publishedView(form, v);
     });
@@ -465,7 +495,25 @@ export class FormsService {
 
   // ───────────────────────────── submissions ─────────────────────────────
 
-  private submissionView(s: FormSubmission, names: Map<string, string>) {
+  /** Views of `rows` with the submitter's and the customer's names (two queries per page). */
+  private async views(tx: Tx, rows: FormSubmission[]) {
+    const names = await this.names(
+      tx,
+      rows.map((r) => r.submittedBy),
+    );
+    const ids = [...new Set(rows.map((r) => r.customerId).filter((x): x is string => !!x))];
+    const customers = ids.length
+      ? new Map(
+          (await tx.customer.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((c) => [
+            c.id,
+            c.name,
+          ]),
+        )
+      : new Map<string, string>();
+    return rows.map((r) => this.submissionView(r, names, customers));
+  }
+
+  private submissionView(s: FormSubmission, names: Map<string, string>, customers = new Map<string, string>()) {
     return {
       id: s.id,
       formKey: s.formKey,
@@ -473,6 +521,8 @@ export class FormsService {
       entityKey: s.entityKey,
       recordId: s.recordId,
       customerId: s.customerId,
+      // simulator round 3 S1: the customer's name for a submission the caller may read (no access of its own)
+      customerName: s.customerId ? (customers.get(s.customerId) ?? null) : null,
       data: s.data as Record<string, unknown>,
       submittedBy: s.submittedBy,
       submittedByName: names.get(s.submittedBy) ?? null,
@@ -513,7 +563,8 @@ export class FormsService {
     authz: Authz,
     key: string,
     input: In<typeof FormSubmitRequest>,
-    bound?: { entityKey: string; recordId: string },
+    /** `customerId`: the record's customer, set by the server (a visit's customer) — trusted, not re-checked */
+    bound?: { entityKey: string; recordId: string; customerId?: string | null },
     /** Phase 10: the phone names its submission (sync form_submission CREATE: entityId) */
     opts: { id?: string } = {},
   ) {
@@ -524,7 +575,7 @@ export class FormsService {
         if (prior.submittedBy !== auth.userId || prior.formKey !== key) {
           throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
         }
-        return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
+        return (await this.views(tx, [prior]))[0]!;
       }
       const { form, v } = await this.publishedIn(tx, key, input.formVersion, async (f) =>
         bound ? true : this.canSee(auth, authz, f),
@@ -532,6 +583,7 @@ export class FormsService {
       let entityKey: string | null = bound?.entityKey ?? null;
       if (bound) {
         input = { ...input, recordId: bound.recordId };
+        if (bound.customerId) input = { ...input, customerId: undefined };
       } else if (form.purpose === 'entity') {
         if (!input.recordId) {
           throw new AppError('VALIDATION_FAILED', 'Choose the record', [{ path: 'recordId', code: 'REQUIRED' }]);
@@ -570,7 +622,7 @@ export class FormsService {
           formVersion: v.version,
           entityKey,
           recordId: input.recordId ?? null,
-          customerId: input.customerId ?? null,
+          customerId: bound?.customerId ?? input.customerId ?? null,
           data: data as Prisma.InputJsonValue,
           submittedBy: auth.userId,
           operationId: input.operationId,
@@ -601,7 +653,7 @@ export class FormsService {
         eventType: 'form.submitted',
         payload: { formKey: key, formVersion: v.version, purpose: form.purpose, recordId: s.recordId, entityKey },
       });
-      return this.submissionView(s, await this.names(tx, [s.submittedBy]));
+      return (await this.views(tx, [s]))[0]!;
     }
   }
 
@@ -650,13 +702,9 @@ export class FormsService {
         where: { id: { in: page } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
-      const names = await this.names(
-        tx,
-        rows.map((r) => r.submittedBy),
-      );
       const last = rows.at(-1);
       return {
-        data: rows.map((r) => this.submissionView(r, names)),
+        data: await this.views(tx, rows),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
@@ -696,9 +744,8 @@ export class FormsService {
         select: { key: true, labels: true },
       });
       const labels = new Map(forms.map((f) => [f.key, f.labels as z.infer<typeof LanguageLabels>]));
-      const names = await this.names(tx, [auth.userId]);
       return {
-        data: kept.map((r) => ({ ...this.submissionView(r, names), formLabels: labels.get(r.formKey) ?? null })),
+        data: (await this.views(tx, kept)).map((v) => ({ ...v, formLabels: labels.get(v.formKey) ?? null })),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
@@ -719,7 +766,7 @@ export class FormsService {
       ) {
         throw new AppError('NOT_FOUND', 'Submission not found');
       }
-      return this.submissionView(s, await this.names(tx, [s.submittedBy]));
+      return (await this.views(tx, [s]))[0]!;
     });
   }
 }

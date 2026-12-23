@@ -141,6 +141,8 @@ export const FormSubmission = z
     entityKey: z.string().nullable(),
     recordId: z.uuid().nullable(),
     customerId: z.uuid().nullable(),
+    /** Simulator round 3 S1: the customer's name (visit forms: the visit's customer); null without a customer */
+    customerName: z.string().nullable(),
     data: z.record(z.string(), z.unknown()),
     submittedBy: z.uuid(),
     submittedByName: z.string().nullable(),

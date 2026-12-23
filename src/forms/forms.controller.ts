@@ -232,6 +232,12 @@ export class MobileWorkFormsController {
       if (!w || !modules.includes(w.module)) return false;
       return (await this.gates.anyOf(w.gate)).some((p) => held.has(p));
     };
-    return this.forms.publishedForWork(auth, key(k), allowed, parseOrThrow(PublishedFormQuery, q).version);
+    return this.forms.publishedForWork(
+      auth,
+      key(k),
+      allowed,
+      parseOrThrow(PublishedFormQuery, q).version,
+      authzOf(req),
+    );
   }
 }

@@ -683,10 +683,10 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
           operationId: c.op.operationId,
           formVersion: form.formVersion,
           values: form.values,
-          customerId: null,
           clientTime: c.op.clientTime,
         },
-        { entityKey: 'visit', recordId: v.id },
+        // simulator round 3 S1: the visit's customer is stored with its form submission
+        { entityKey: 'visit', recordId: v.id, customerId: v.customerId },
       );
       return s.id;
     } catch (e) {
