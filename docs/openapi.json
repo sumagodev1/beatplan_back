@@ -19365,7 +19365,12 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TerritoryBoundary"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/TerritoryBoundary"
+                        }
+                      ],
+                      "nullable": true
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -31657,7 +31662,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/AttendanceRegisterRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AttendanceRegisterRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -32023,7 +32031,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/AttendanceCorrectionRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AttendanceCorrectionRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -32823,7 +32834,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/LeaveRequestRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LeaveRequestRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -33377,7 +33391,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/LeaveBalanceRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LeaveBalanceRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -34310,7 +34327,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/GeofenceEventRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GeofenceEventRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -34446,7 +34466,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TrackingAlertRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TrackingAlertRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -34547,7 +34570,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TrackingComplianceRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TrackingComplianceRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -34683,7 +34709,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/LocationAccessAuditRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LocationAccessAuditRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -34742,7 +34771,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/VisitRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/VisitRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -35101,7 +35133,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TaskRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -35523,7 +35558,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TaskRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -36048,7 +36086,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/ExpenseClaim"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ExpenseClaim"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -36440,7 +36481,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/ExpenseClaimRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ExpenseClaimRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -37048,7 +37092,10 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/ExpenseExportRow"
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ExpenseExportRow"
+                      }
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"

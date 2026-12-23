@@ -5,7 +5,10 @@ import { z } from 'zod';
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
 /** Documents the standard success envelope around a contract schema (+ the standard error envelope). */
-export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean; array?: boolean }) {
+export function ApiEnvelope(
+  dataSchema: string,
+  opts?: { paginated?: boolean; array?: boolean; /** data may be null (e.g. "none yet") */ nullable?: boolean },
+) {
   return applyDecorators(
     ApiOkResponse({
       schema: {
@@ -13,7 +16,11 @@ export function ApiEnvelope(dataSchema: string, opts?: { paginated?: boolean; ar
         required: ['success', 'data', 'meta'],
         properties: {
           success: { type: 'boolean', enum: [true] },
-          data: opts?.array ? { type: 'array', items: ref(dataSchema) } : ref(dataSchema),
+          data: opts?.array
+            ? { type: 'array', items: ref(dataSchema) }
+            : opts?.nullable
+              ? { allOf: [ref(dataSchema)], nullable: true }
+              : ref(dataSchema),
           meta: ref('ResponseMeta'),
           ...(opts?.paginated ? { pagination: ref('Pagination') } : {}),
         },

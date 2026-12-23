@@ -55,7 +55,7 @@ export class TasksController {
   @RequireAnyPermission(...ANY)
   @ApiOperation({ summary: 'Tasks I see: assigned to me, created by me, or of people in my scope' })
   @ApiZodQuery(TasksQuery)
-  @ApiEnvelope('TaskRow', { paginated: true })
+  @ApiEnvelope('TaskRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.tasks.list(auth, parseOrThrow(TasksQuery, q));
   }
@@ -130,7 +130,7 @@ export class MobileTasksController {
   @Get()
   @ApiOperation({ summary: 'Tasks I see (scope=mine | team), filters as the web list' })
   @ApiZodQuery(MobileTasksQuery)
-  @ApiEnvelope('TaskRow', { paginated: true })
+  @ApiEnvelope('TaskRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, ANY);
     const { scope, ...q } = parseOrThrow(MobileTasksQuery, query);

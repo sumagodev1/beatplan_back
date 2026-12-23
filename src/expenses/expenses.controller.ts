@@ -68,7 +68,7 @@ export class MobileExpensesController {
   @Get('expense-claims')
   @ApiOperation({ summary: 'My expense claims' })
   @ApiZodQuery(MobileExpenseClaimsQuery)
-  @ApiEnvelope('ExpenseClaim', { paginated: true })
+  @ApiEnvelope('ExpenseClaim', { paginated: true, array: true })
   async list(@Auth() auth: AuthContext, @Query() q: unknown, @Req() req: Request) {
     await this.gate(req);
     return this.s.mineList(auth, parseOrThrow(MobileExpenseClaimsQuery, q));
@@ -139,7 +139,7 @@ export class ExpensesAdminController {
   @RequireAnyPermission(PERM.expClaimView, PERM.expClaimApprove, PERM.expClaimExport)
   @ApiOperation({ summary: 'Claims of the people in my scope (and mine); others’ drafts are not shown' })
   @ApiZodQuery(ExpenseClaimsQuery)
-  @ApiEnvelope('ExpenseClaimRow', { paginated: true })
+  @ApiEnvelope('ExpenseClaimRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.s.list(auth, parseOrThrow(ExpenseClaimsQuery, q));
   }
@@ -228,7 +228,7 @@ export class ExpensesAdminController {
   @Get('expense-exports')
   @RequirePermissions(PERM.expClaimExport)
   @ApiZodQuery(ExpenseExportsQuery)
-  @ApiEnvelope('ExpenseExportRow', { paginated: true })
+  @ApiEnvelope('ExpenseExportRow', { paginated: true, array: true })
   exports(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.exports(auth, parseOrThrow(ExpenseExportsQuery, q));
   }

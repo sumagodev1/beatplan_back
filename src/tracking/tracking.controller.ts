@@ -148,7 +148,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.gpsTimelineView)
   @ApiOperation({ summary: 'Geofence ENTER / EXIT events of the employees in my scope' })
   @ApiZodQuery(GeofenceEventsQuery)
-  @ApiEnvelope('GeofenceEventRow', { paginated: true })
+  @ApiEnvelope('GeofenceEventRow', { paginated: true, array: true })
   geofenceEvents(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.geofenceEvents(auth, parseOrThrow(GeofenceEventsQuery, q));
   }
@@ -157,7 +157,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.gpsAlertView)
   @ApiOperation({ summary: 'Tracking alerts (MOCK_LOCATION, OFFLINE, GPS_OFF) of the employees in my scope' })
   @ApiZodQuery(TrackingAlertsQuery)
-  @ApiEnvelope('TrackingAlertRow', { paginated: true })
+  @ApiEnvelope('TrackingAlertRow', { paginated: true, array: true })
   alerts(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.alerts(auth, parseOrThrow(TrackingAlertsQuery, q));
   }
@@ -168,7 +168,7 @@ export class TrackingAdminController {
     summary: 'Tracking compliance per employee for a day: consent, OS permission, coverage, mock samples',
   })
   @ApiZodQuery(TrackingComplianceQuery)
-  @ApiEnvelope('TrackingComplianceRow', { paginated: true })
+  @ApiEnvelope('TrackingComplianceRow', { paginated: true, array: true })
   compliance(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.compliance(auth, parseOrThrow(TrackingComplianceQuery, q));
   }
@@ -177,7 +177,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.auditView)
   @ApiOperation({ summary: 'Who looked at whose location data (location_access_audit)' })
   @ApiZodQuery(LocationAccessAuditQuery)
-  @ApiEnvelope('LocationAccessAuditRow', { paginated: true })
+  @ApiEnvelope('LocationAccessAuditRow', { paginated: true, array: true })
   accessAudit(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.accessAudit(auth, parseOrThrow(LocationAccessAuditQuery, q));
   }

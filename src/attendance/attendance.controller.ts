@@ -123,7 +123,7 @@ export class AttendanceAdminController {
   @RequirePermissions(PERM.attendanceView)
   @ApiOperation({ summary: 'Attendance register (≤ 31 days) of the people in my scope, paged by employee' })
   @ApiZodQuery(AttendanceRegisterQuery)
-  @ApiEnvelope('AttendanceRegisterRow', { paginated: true })
+  @ApiEnvelope('AttendanceRegisterRow', { paginated: true, array: true })
   register(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.s.register(auth, parseOrThrow(AttendanceRegisterQuery, q));
   }
@@ -163,7 +163,7 @@ export class AttendanceAdminController {
   @RequireAnyPermission(PERM.attCorrectionApprove, PERM.attendanceView)
   @ApiOperation({ summary: 'Correction requests of the people in my scope' })
   @ApiZodQuery(CorrectionListQuery)
-  @ApiEnvelope('AttendanceCorrectionRow', { paginated: true })
+  @ApiEnvelope('AttendanceCorrectionRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.corrections.list(auth, parseOrThrow(CorrectionListQuery, q));
   }

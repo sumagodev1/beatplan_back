@@ -100,7 +100,7 @@ export class LeaveAdminController {
   @RequireAnyPermission(PERM.leaveRequestApprove, PERM.attendanceView, PERM.leaveBalanceManage, PERM.leaveRequestCreate)
   @ApiOperation({ summary: 'Leave requests of the people in my scope (and mine)' })
   @ApiZodQuery(LeaveRequestsQuery)
-  @ApiEnvelope('LeaveRequestRow', { paginated: true })
+  @ApiEnvelope('LeaveRequestRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.list(auth, parseOrThrow(LeaveRequestsQuery, q));
   }
@@ -173,7 +173,7 @@ export class LeaveAdminController {
   @RequireAnyPermission(PERM.leaveRequestApprove, PERM.leaveBalanceManage, PERM.attendanceView)
   @ApiOperation({ summary: 'Leave balances (one row per employee × active leave type), paged by employee' })
   @ApiZodQuery(LeaveBalancesQuery)
-  @ApiEnvelope('LeaveBalanceRow', { paginated: true })
+  @ApiEnvelope('LeaveBalanceRow', { paginated: true, array: true })
   balances(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.balances(auth, parseOrThrow(LeaveBalancesQuery, q));
   }
