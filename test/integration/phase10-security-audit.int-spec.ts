@@ -224,7 +224,7 @@ describeDb('Phase 10 security audit — extra attacks', () => {
       }
       expect(last.status).toBe('DUPLICATE_ALREADY_PROCESSED');
     });
-    it.fails('must not return the current record without view permission', () => {
+    it('must not return the current record without view permission', () => {
       expect(title).not.toBe('');
       expect(JSON.stringify(last)).not.toContain(title);
     });
@@ -249,9 +249,22 @@ describeDb('Phase 10 security audit — extra attacks', () => {
       expect((await pullAll(other)).changes.find((c) => c.id === recId)).toMatchObject({ deleted: false });
       gone = (await pullAll(field, first.cursor)).changes.find((c) => c.id === recId);
     });
-    it.fails('the previous owner must get a tombstone', () => {
+    it('the previous owner must get a tombstone', () => {
       expect(recId).not.toBe('');
       expect(gone).toMatchObject({ deleted: true });
+    });
+    it('an edit the previous owner still had queued comes back as a visible refusal (contract §7.3, L3)', async () => {
+      const [r] = await push(field, [
+        syncOp({
+          entity: 'entity_record',
+          op: 'UPDATE',
+          entityId: recId,
+          baseVersion: 2,
+          payload: { data: { tag: 'x' } },
+        }),
+      ]);
+      expect(r).toMatchObject({ status: 'REJECTED', error: { code: 'NOT_FOUND' } });
+      expect(JSON.stringify(r)).not.toContain('assigned');
     });
   });
 
@@ -282,11 +295,15 @@ describeDb('Phase 10 security audit — extra attacks', () => {
       const v = Number(t!.serverRecord!.version);
       const edit = (photos: string[], version: number) =>
         req('patch', `/entities/kit/records/${rec.id}`, field, { data: { photos }, version });
-      await edit([ev], v).expect(200);
-      await edit([], v + 1).expect(200);
+      // fixed: the evidence id is refused as a field value (it would let a later edit detach it)
+      const refused = await edit([ev], v).expect(400);
+      expect(refused.body.error.details).toEqual([
+        expect.objectContaining({ code: 'NOT_ALLOWED', params: expect.objectContaining({ reason: 'EVIDENCE' }) }),
+      ]);
+      await edit([], v).expect(200);
       after = await parent();
     });
-    it.fails('the evidence must stay on the record', () => {
+    it('the evidence must stay on the record', () => {
       expect(recId).not.toBe('');
       expect(after).toEqual({ parentType: 'entity_record', parentId: recId });
     });
@@ -314,8 +331,10 @@ describeDb('Phase 10 security audit — extra attacks', () => {
     it('a manager (reads through the view permission) is refused', () => {
       expect(byManager).toBe(404);
     });
-    it.fails('the record owner who did not upload the file must be refused too', () => {
-      expect(byOwner).toBe(403);
+    it('the record owner who did not upload the file must be refused too', () => {
+      // fixed: refused like the manager. 404, not 403: with the module off the entity permissions are not held, so the
+      // record is not visible and the file answers as unknown (no existence signal) — same code as the manager case
+      expect(byOwner).toBe(404);
     });
   });
 

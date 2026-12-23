@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { RequestContext } from '../common/context/request-context.js';
@@ -66,6 +67,15 @@ export class RecordsSyncService implements OnModuleInit {
         const r = await tx.entityRecord.findUnique({ where: { id } });
         return r ? this.row(r) : null;
       },
+      // security audit M1: a replay returns the record only while the caller reads it on the web (view + scope)
+      readable: async (tx, userId, id) => {
+        const r = await tx.entityRecord.findUnique({ where: { id }, select: { entityKey: true, tenantId: true } });
+        if (!r) return false;
+        const rows = await tx.$queryRaw<{ id: string }[]>`
+          SELECT r.id::text FROM entity_records r WHERE r.id = ${id}::uuid AND r.deleted_at IS NULL
+             AND ${await this.records.visibleAmong(tx, systemActor(r.tenantId, userId), [r.entityKey], 'view')}`;
+        return rows.length > 0;
+      },
       apply: (tx, c) => this.applyRecord(tx, c),
     });
     this.registry.register('form_submission', {
@@ -73,9 +83,22 @@ export class RecordsSyncService implements OnModuleInit {
         const s = await tx.formSubmission.findUnique({ where: { id } });
         return s ? this.submissionRow(s) : null;
       },
+      readable: async (tx, userId, id) =>
+        !!(await tx.formSubmission.findFirst({ where: { id, submittedBy: userId }, select: { id: true } })),
       apply: (tx, c) => this.applySubmission(tx, c),
     });
-    this.pull.provide('entity_records', (tx, auth, pos, take) => this.pullRecords(tx, auth, pos, take));
+    this.pull.provide(
+      'entity_records',
+      (tx, auth, pos, take) => this.pullRecords(tx, auth, pos, take),
+      // review H4: the cursor is bound to the entities delivered (offline + viewable): turning mobileOffline on or
+      // granting entity.<key>.view gives resetRequired, so records written before reach the phone
+      async (tx) =>
+        'e:' +
+        createHash('sha256')
+          .update((await this.deliveredKeys(tx)).join(','))
+          .digest('base64url')
+          .slice(0, 16),
+    );
   }
 
   private row(r: EntityRecord): SyncHandlerRow {
@@ -256,13 +279,19 @@ export class RecordsSyncService implements OnModuleInit {
    * the last 90 days and among the newest 5 000 of that entity — anything else is a tombstone (scope / setting
    * change, deletion, ageing out).
    */
-  private async pullRecords(tx: Tx, auth: AuthContext, pos: { x: string; id: string } | null, take: number) {
+  /** Keys of ACTIVE entities marked mobileOffline whose view permission the caller holds, sorted. */
+  private async deliveredKeys(tx: Tx): Promise<string[]> {
     const held = RequestContext.get()?.scopes;
     const offline = await tx.$queryRaw<{ key: string }[]>`
       SELECT e.key FROM dynamic_entities e
         JOIN dynamic_entity_versions v ON v.entity_key = e.key AND v.version = e.published_version
-       WHERE e.status = 'ACTIVE' AND (v.definition ->> 'mobileOffline') = 'true'`;
-    const keys = offline.map((o) => o.key).filter((k) => held?.has(entityPermissionKey(k, 'view')));
+       WHERE e.status = 'ACTIVE' AND (v.definition ->> 'mobileOffline') = 'true'
+       ORDER BY e.key`;
+    return offline.map((o) => o.key).filter((k) => held?.has(entityPermissionKey(k, 'view')));
+  }
+
+  private async pullRecords(tx: Tx, auth: AuthContext, pos: { x: string; id: string } | null, take: number) {
+    const keys = await this.deliveredKeys(tx);
     const after = pos
       ? Prisma.sql`AND (r.sync_xid > ${pos.x}::bigint OR (r.sync_xid = ${pos.x}::bigint AND r.id > ${pos.id}::uuid))`
       : Prisma.empty;
@@ -272,13 +301,18 @@ export class RecordsSyncService implements OnModuleInit {
              WHERE x.entity_key = k.key AND x.deleted_at IS NULL
                AND (x.owner_user_id = ${auth.userId}::uuid OR x.created_by = ${auth.userId}::uuid)
                AND x.updated_at >= now() - make_interval(days => ${RECORDS_PULL_DAYS})
-             ORDER BY x.updated_at DESC, x.id DESC LIMIT ${RECORDS_PULL_PER_ENTITY}) w)`
+             ORDER BY x.updated_at DESC, x.id DESC LIMIT ${RECORDS_PULL_PER_ENTITY}) w)
+          -- security audit L3: the phone follows the web — still visible under entity.<key>.view + its data scope
+          AND ${await this.records.visibleAmong(tx, auth, keys, 'view')}`
       : Prisma.sql`FALSE`;
     const rows = await tx.$queryRaw<{ id: string; x: string; version: number; live: boolean }[]>`
       SELECT r.id::text, r.sync_xid::text AS x, r.version, (${live}) AS live
         FROM entity_records r
        WHERE r.tenant_id = ${auth.tenantId}::uuid
-         AND (r.owner_user_id = ${auth.userId}::uuid OR r.created_by = ${auth.userId}::uuid)
+         AND (r.owner_user_id = ${auth.userId}::uuid OR r.created_by = ${auth.userId}::uuid
+              -- review M1: owned before, reassigned away → its tombstone (the owner change moved sync_xid)
+              OR EXISTS (SELECT 1 FROM entity_record_departures d
+                          WHERE d.tenant_id = r.tenant_id AND d.user_id = ${auth.userId}::uuid AND d.record_id = r.id))
          AND r.sync_xid < ${COMMITTED} ${after}
        ORDER BY r.sync_xid, r.id LIMIT ${take}`;
     const liveIds = rows.filter((r) => r.live).map((r) => r.id);

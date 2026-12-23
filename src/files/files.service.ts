@@ -636,8 +636,13 @@ export class FilesService {
       UPDATE file_metadata f SET deleted_at = ${now}, status = 'DELETED'
        WHERE f.id IN (
          SELECT m.id FROM file_metadata m JOIN file_purposes p ON p.key = m.purpose
-          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL AND m.created_at < ${cut}
+          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL
+            -- review M5: the age counts from the detach (a photo removed from an old record), else from the upload
+            AND COALESCE(m.detached_at, m.created_at) < ${cut}
             AND cardinality(p.parent_types) > 0 AND NOT p.system_only
+            -- review M5: never a file a live custom record still names (ambiguous / former owner's files)
+            AND NOT EXISTS (SELECT 1 FROM entity_record_files rf JOIN entity_records r ON r.id = rf.record_id
+                             WHERE rf.tenant_id = m.tenant_id AND rf.file_id = m.id AND r.deleted_at IS NULL)
           LIMIT 5000)`;
   }
 

@@ -437,7 +437,7 @@ export class ExpensesService implements OnModuleInit {
     if (drop.length) {
       await tx.fileMetadata.updateMany({
         where: { parentType: 'expense_item', parentId: { in: drop } },
-        data: { parentType: null, parentId: null },
+        data: { parentType: null, parentId: null, detachedAt: new Date() },
       });
       await tx.expenseItem.deleteMany({ where: { id: { in: drop } } });
     }
@@ -460,7 +460,7 @@ export class ExpensesService implements OnModuleInit {
       if (it.receiptFileIds) {
         await tx.fileMetadata.updateMany({
           where: { parentType: 'expense_item', parentId: id, id: { notIn: it.receiptFileIds } },
-          data: { parentType: null, parentId: null },
+          data: { parentType: null, parentId: null, detachedAt: new Date() },
         });
         if (it.receiptFileIds.length)
           await this.files.reference(tx, actor.tenantId, actor.userId, it.receiptFileIds, RECEIPT_PURPOSE, {

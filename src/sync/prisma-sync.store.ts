@@ -189,6 +189,7 @@ export class PrismaSyncStore implements SyncStore {
     if (!h) return null;
     return {
       get: (id: string) => h.get(this.tx, id),
+      ...(h.readable ? { readable: (userId: string, id: string) => h.readable!(this.tx, userId, id) } : {}),
       apply: (ctx: Parameters<typeof h.apply>[1]) => h.apply(this.tx, ctx),
     };
   }

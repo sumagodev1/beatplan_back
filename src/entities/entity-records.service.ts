@@ -45,7 +45,7 @@ import {
   toCsvCell,
   uniqueValues,
 } from './entity-definition.js';
-import { type EntityAction, entityPermissionKey } from './entity-permissions.js';
+import { ENTITY_MODULE, type EntityAction, entityPermissionKey } from './entity-permissions.js';
 import { asDefinition } from './entity-studio.service.js';
 import { publishedWorkflowView } from '../workflows/workflow-spec.js';
 import { formatNumber, periodKey } from './auto-number.js';
@@ -187,35 +187,40 @@ export class EntityRecordsService implements OnModuleInit {
   ) {}
 
   /**
-   * Phase 10: files of a record (photo / file / signature values, workflow evidence) follow the record — the owner /
-   * creator, or entity.<key>.view (attach: entity.<key>.update) with its login channel and data scope.
+   * Phase 10: files of a record (photo / file / signature values, workflow evidence) follow the record exactly as the
+   * web does (security audit L1 / L3 / L4): reading needs entity.<key>.view with its login channel and the record in
+   * that permission's data scope (the uploader keeps their own file — FilesService); attaching needs entity.<key>.update
+   * in scope on an editable record not waiting for an approval; the entity module must be on.
    */
   onModuleInit(): void {
     this.files?.parents.register({
       type: 'entity_record',
+      module: ENTITY_MODULE,
       visible: (tx, auth, list) => this.recordsFor(tx, auth, list, 'view'),
-      canAttach: async (tx, auth, id) => (await this.recordsFor(tx, auth, [id], 'update')).has(id),
+      canAttach: async (tx, auth, id) => {
+        if (!(await this.recordsFor(tx, auth, [id], 'update')).has(id)) return false;
+        const r = await tx.entityRecord.findUniqueOrThrow({ where: { id } });
+        try {
+          this.assertNotPending(r);
+          await this.assertEditable(tx, await this.published(tx, r.entityKey), r);
+          return true;
+        } catch {
+          return false;
+        }
+      },
     });
   }
 
-  /** Records among `list` the caller reaches for `action` (file access). Outside a request: owner / creator only. */
-  private async recordsFor(tx: Tx, auth: AuthContext, list: string[], action: EntityAction): Promise<Set<string>> {
-    const out = new Set<string>();
-    if (!list.length) return out;
-    const rows = await tx.entityRecord.findMany({
-      where: { id: { in: list }, deletedAt: null },
-      select: { id: true, entityKey: true, ownerUserId: true, createdBy: true },
-    });
-    const rest = new Map<string, string[]>();
-    for (const r of rows) {
-      if (r.ownerUserId === auth.userId || r.createdBy === auth.userId) out.add(r.id);
-      else rest.set(r.entityKey, [...(rest.get(r.entityKey) ?? []), r.id]);
-    }
+  /**
+   * SQL "record `alias` is visible to the request's caller for `action`" over the given entity keys (permission held
+   * with its channel, published entity, data scope); FALSE when none. Permissions = the request's per-permission scopes.
+   */
+  async visibleAmong(tx: Tx, auth: AuthContext, keys: readonly string[], action: EntityAction, alias = 'r') {
     const scopes = RequestContext.get()?.scopes;
-    if (!scopes || !rest.size) return out;
-    // the request's permissions = the keys of its per-permission scopes (TenantGuard, from the database)
+    if (!scopes) return Prisma.sql`FALSE`;
     const authz: Authz = { permissions: new Set(scopes.keys()) };
-    for (const [key, ids] of rest) {
+    const parts: Prisma.Sql[] = [];
+    for (const key of [...new Set(keys)]) {
       if (!(await this.can(auth, authz, key, action))) continue;
       let p: Published;
       try {
@@ -224,13 +229,27 @@ export class EntityRecordsService implements OnModuleInit {
         continue;
       }
       const v = this.scope.visible(auth, entityPermissionKey(key, action));
-      const seen = await tx.$queryRaw<{ id: string }[]>`
-        SELECT r.id::text FROM entity_records r
-         WHERE r.id = ANY(${ids}::uuid[]) AND r.entity_key = ${key} AND r.deleted_at IS NULL
-           AND ${this.visibleSql(v, p.def)}`;
-      for (const r of seen) out.add(r.id);
+      parts.push(Prisma.sql`(${Prisma.raw(alias)}.entity_key = ${key} AND ${this.visibleSql(v, p.def, alias)})`);
     }
-    return out;
+    return parts.length ? Prisma.sql`(${Prisma.join(parts, ' OR ')})` : Prisma.sql`FALSE`;
+  }
+
+  /** Records among `list` the caller reaches for `action` (the web rule; outside a request: none). */
+  private async recordsFor(tx: Tx, auth: AuthContext, list: string[], action: EntityAction): Promise<Set<string>> {
+    if (!list.length) return new Set();
+    const keys = (
+      await tx.entityRecord.findMany({
+        where: { id: { in: list }, deletedAt: null },
+        select: { entityKey: true },
+        distinct: ['entityKey'],
+      })
+    ).map((r) => r.entityKey);
+    if (!keys.length) return new Set();
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT r.id::text FROM entity_records r
+       WHERE r.id = ANY(${list}::uuid[]) AND r.deleted_at IS NULL
+         AND ${await this.visibleAmong(tx, auth, keys, action)}`;
+    return new Set(rows.map((r) => r.id));
   }
 
   /**
@@ -239,11 +258,43 @@ export class EntityRecordsService implements OnModuleInit {
    * of a purpose that may belong to a record, and — online — finished (READY); offline (phone sync) an id not uploaded
    * yet becomes a PENDING_UPLOAD reference of the writer, as for form submissions.
    */
+  /**
+   * File ids given as workflow evidence of the record (transition photos / signature, security audit M3): they stay on
+   * the record for good — never accepted as field values, never detached by an edit.
+   */
+  private async evidenceIds(tx: Tx, recordId: string): Promise<Set<string>> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT lower(x.v) AS id FROM workflow_transitions_log l,
+             LATERAL jsonb_array_elements_text(
+               CASE WHEN jsonb_typeof(l.evidence -> 'photos') = 'array' THEN l.evidence -> 'photos' ELSE '[]'::jsonb END
+               || CASE WHEN jsonb_typeof(l.evidence -> 'signature') = 'string'
+                       THEN jsonb_build_array(l.evidence -> 'signature') ELSE '[]'::jsonb END) x(v)
+       WHERE l.record_id = ${recordId}::uuid`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Review M5: the file ids the record's values name (the orphan clean-up keeps them while the record lives). */
+  private async keepFileRefs(tx: Tx, tenantId: string, recordId: string, ids: readonly string[]) {
+    await tx.entityRecordFile.deleteMany({
+      where: { recordId, ...(ids.length ? { fileId: { notIn: [...ids] } } : {}) },
+    });
+    if (ids.length)
+      await tx.entityRecordFile.createMany({
+        data: ids.map((fileId) => ({ tenantId, recordId, fileId })),
+        skipDuplicates: true,
+      });
+  }
+
   private async linkFiles(tx: Tx, auth: AuthContext, recordId: string, ids: string[], offline: boolean) {
     if (!this.files || !ids.length) return;
     const rows = await tx.fileMetadata.findMany({ where: { id: { in: ids } } });
     const by = new Map(rows.map((f) => [f.id, f]));
+    const evidence = await this.evidenceIds(tx, recordId);
     for (const id of ids) {
+      if (evidence.has(id))
+        throw invalid('Workflow evidence cannot be used as a field value', [
+          { path: 'data', code: 'NOT_ALLOWED', params: { fileId: id, reason: 'EVIDENCE' } },
+        ]);
       const f = by.get(id);
       if (!f) {
         // unknown here (or another organization's, invisible under RLS): online it was never uploaded
@@ -771,7 +822,9 @@ export class EntityRecordsService implements OnModuleInit {
     });
     await this.writeUnique(tx, auth.tenantId, p, r.id, data);
     await this.index(tx, p, r.id, title, data);
-    await this.linkFiles(tx, auth, r.id, fileIdsInValues(p.def.schema.fields, data), !!opts.offline);
+    const named = fileIdsInValues(p.def.schema.fields, data);
+    await this.linkFiles(tx, auth, r.id, named, !!opts.offline);
+    await this.keepFileRefs(tx, auth.tenantId, r.id, named);
     if (opts.audit !== false) {
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -879,12 +932,14 @@ export class EntityRecordsService implements OnModuleInit {
       // audit keeps the old values, the orphan clean-up removes the file after files.orphanDays
       const was = new Set(fileIdsInValues(p.def.schema.fields, before));
       const now = fileIdsInValues(p.def.schema.fields, data);
-      const gone = [...was].filter((f) => !now.includes(f));
+      const evidence = await this.evidenceIds(tx, id);
+      const gone = [...was].filter((f) => !now.includes(f) && !evidence.has(f));
       if (gone.length)
         await tx.fileMetadata.updateMany({
           where: { id: { in: gone }, parentType: 'entity_record', parentId: id },
-          data: { parentType: null, parentId: null },
+          data: { parentType: null, parentId: null, detachedAt: new Date() },
         });
+      await this.keepFileRefs(tx, auth.tenantId, id, now);
       await this.linkFiles(
         tx,
         auth,
@@ -928,6 +983,12 @@ export class EntityRecordsService implements OnModuleInit {
         data: { deletedAt: now, updatedAt: now, version: { increment: 1 } },
       });
       await tx.entityRecordUniqueKey.deleteMany({ where: { recordId: id } });
+      // review L7: the deleted record's files leave it (the orphan clean-up removes them after files.orphanDays)
+      await tx.fileMetadata.updateMany({
+        where: { parentType: 'entity_record', parentId: id },
+        data: { parentType: null, parentId: null, detachedAt: now },
+      });
+      await tx.entityRecordFile.deleteMany({ where: { recordId: id } });
       await tx.entityRelation.updateMany({
         where: { OR: [{ fromRecordId: id }, { toId: id }], deletedAt: null },
         data: { deletedAt: now },

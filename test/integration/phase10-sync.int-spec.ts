@@ -49,6 +49,7 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     const out: Change[] = [];
     let c = cursor;
     let last = '';
+    let resetRequired = false;
     for (let i = 0; i < 20; i++) {
       const d = (
         await req(
@@ -56,13 +57,17 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
           `/mobile/sync/pull?dataset=entity_records${c ? `&cursor=${encodeURIComponent(c)}` : ''}`,
           s,
         ).expect(200)
-      ).body.data as { changes: Change[]; nextCursor: string; hasMore: boolean };
+      ).body.data as { changes: Change[]; nextCursor: string; hasMore: boolean; resetRequired: boolean };
+      if (d.resetRequired) {
+        resetRequired = true;
+        break;
+      }
       out.push(...d.changes);
       last = d.nextCursor;
       if (!d.hasMore) break;
       c = d.nextCursor;
     }
-    return { changes: out, cursor: last };
+    return { changes: out, cursor: last, resetRequired };
   };
   let tagSeq = 0;
   const assetOp = (amount: number, over: Record<string, unknown> = {}) =>
@@ -308,7 +313,7 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect(fr!.status).not.toBe('ACCEPTED');
   });
 
-  it('pull entity_records: only mine, only mobileOffline entities, tombstone when the flag is turned off', async () => {
+  it('pull entity_records: only mine, only mobileOffline entities; the offline flag and view permission reset the cursor (review H4)', async () => {
     // the manager's own record is not on the field phone
     const m = await req('post', '/entities/asset/records', mgr, {
       data: { assetTag: `MG-${randomUUID().slice(0, 4)}`, name: 'Mgr', amount: 1 },
@@ -318,38 +323,49 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
     expect(ids.length).toBeGreaterThan(0);
     expect(ids).not.toContain(m.body.data.id);
     expect(new Set(first.changes.map((c) => c.record?.entityKey).filter(Boolean))).toEqual(new Set(['asset']));
-    // turn mobileOffline off (v2) → tombstones on the next pull for records that change
-    const e = (await req('get', '/admin/studio/entities/asset', admin).expect(200)).body.data;
-    const saved = await req('patch', '/admin/studio/entities/asset', admin, {
-      definition: { ...e.draft, mobileOffline: false },
-      version: e.version,
-      reason: 'online only',
-    });
-    if (saved.status !== 200) throw new Error(JSON.stringify(saved.body));
-    await req('post', '/admin/studio/entities/asset/publish', admin, {
-      version: saved.body.data.version,
-      reason: 'v2',
-    }).expect(201);
-    const one = ids[0]!;
-    const cur = (await req('get', `/entities/asset/records/${one}`, field).expect(200)).body.data;
-    await req('patch', `/entities/asset/records/${one}`, field, {
-      data: { name: 'touched' },
-      version: cur.version,
-    }).expect(200);
-    const next = await pullAll(field, first.cursor);
-    expect(next.changes.find((c) => c.id === one)).toMatchObject({ deleted: true });
-    expect(next.changes.find((c) => c.id === one)!.record).toBeUndefined();
-    // back on for the rest of the file
-    const e2 = (await req('get', '/admin/studio/entities/asset', admin).expect(200)).body.data;
-    const s2 = await req('patch', '/admin/studio/entities/asset', admin, {
-      definition: { ...e2.draft, mobileOffline: true },
-      version: e2.version,
-      reason: 'offline again',
-    }).expect(200);
-    await req('post', '/admin/studio/entities/asset/publish', admin, {
-      version: s2.body.data.version,
-      reason: 'v3',
-    }).expect(201);
+    const setOffline = async (on: boolean) => {
+      const e = (await req('get', '/admin/studio/entities/asset', admin).expect(200)).body.data;
+      const saved = await req('patch', '/admin/studio/entities/asset', admin, {
+        definition: { ...e.draft, mobileOffline: on },
+        version: e.version,
+        reason: on ? 'offline again' : 'online only',
+      });
+      if (saved.status !== 200) throw new Error(JSON.stringify(saved.body));
+      await req('post', '/admin/studio/entities/asset/publish', admin, {
+        version: saved.body.data.version,
+        reason: 'toggle',
+      }).expect(201);
+    };
+    // off → the phone's cursor is no longer valid: resetRequired; a fresh pull holds no live asset record
+    await setOffline(false);
+    expect((await pullAll(field, first.cursor)).resetRequired).toBe(true);
+    const off = await pullAll(field);
+    expect(off.changes.filter((c) => !c.deleted)).toEqual([]);
+    // on again → resetRequired, and every record written before (untouched since) comes back
+    await setOffline(true);
+    expect((await pullAll(field, off.cursor)).resetRequired).toBe(true);
+    const on = await pullAll(field);
+    expect(on.changes.filter((c) => !c.deleted).map((c) => c.id)).toEqual(expect.arrayContaining(ids));
+    // view permission revoked → reset, nothing live; granted back → reset, records back
+    const roles = (await req('get', '/admin/roles', admin).expect(200)).body.data as { id: string; key: string }[];
+    const fe = roles.find((r) => r.key === 'FIELD_EMPLOYEE')!.id;
+    const setView = async (on: boolean) => {
+      const role = (await req('get', `/admin/roles/${fe}`, admin).expect(200)).body.data;
+      const keys = (role.permissionKeys as string[]).filter((k) => k !== 'entity.asset.view');
+      await req('patch', `/admin/roles/${fe}`, admin, {
+        permissionKeys: on ? [...keys, 'entity.asset.view'] : keys,
+        reason: 'view',
+        version: role.version,
+      }).expect(200);
+    };
+    await setView(false);
+    expect((await pullAll(field, on.cursor)).resetRequired).toBe(true);
+    const revoked = await pullAll(field);
+    expect(revoked.changes.filter((c) => !c.deleted)).toEqual([]);
+    await setView(true);
+    expect((await pullAll(field, revoked.cursor)).resetRequired).toBe(true);
+    const back = await pullAll(field);
+    expect(back.changes.filter((c) => !c.deleted).map((c) => c.id)).toEqual(expect.arrayContaining(ids));
   });
 
   it('form_submission CREATE: engine validation, replay, older version kept, withdrawn form → STALE_VERSION', async () => {

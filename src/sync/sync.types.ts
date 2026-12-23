@@ -21,6 +21,7 @@ export type SyncHandlerContext = {
 /** Module handler of one sync entity, bound to the operation's transaction (throws OpOutcome / AppError). */
 export type BoundSyncHandler = {
   get(id: string): Promise<SyncHandlerRow | null>;
+  readable?(userId: string, id: string): Promise<boolean>;
   apply(ctx: SyncHandlerContext): Promise<SyncHandlerRow>;
 };
 

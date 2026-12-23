@@ -3623,6 +3623,8 @@ model FileMetadata {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  /// Phase 10 review M5: when the file lost its record (orphan age starts here); null = attached / never attached
+  detachedAt  DateTime? @map("detached_at") @db.Timestamptz(3)
   retainUntil DateTime? @map("retain_until") @db.Timestamptz(3)
   /// Object removed from storage by files.maintenance
   purgedAt    DateTime? @map("purged_at") @db.Timestamptz(3)
@@ -4396,4 +4398,29 @@ model SlaTimer {
   @@index([tenantId, stoppedAt, dueAt])
   @@index([tenantId, stoppedAt, remindAt])
   @@map("sla_timers")
+}
+
+/// Phase 10 review M1: former owners of a custom record (trigger on owner change) — the phone dataset entity_records
+/// sends them a tombstone. FORCE RLS.
+model EntityRecordDeparture {
+  tenantId String   @map("tenant_id") @db.Uuid
+  recordId String   @map("record_id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  leftAt   DateTime @default(now()) @map("left_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, recordId])
+  @@index([tenantId, recordId], map: "entity_record_departures_record_idx")
+  @@map("entity_record_departures")
+}
+
+/// Phase 10 review M5: file ids named in a custom record's values (kept on create / update) — the orphan clean-up never
+/// removes a file a live record still names. FORCE RLS.
+model EntityRecordFile {
+  tenantId String @map("tenant_id") @db.Uuid
+  recordId String @map("record_id") @db.Uuid
+  fileId   String @map("file_id") @db.Uuid
+
+  @@id([tenantId, recordId, fileId])
+  @@index([tenantId, fileId], map: "entity_record_files_file_idx")
+  @@map("entity_record_files")
 }

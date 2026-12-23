@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { FilesService } from '../../src/files/files.service.js';
+import { withTenantTx } from '../../src/prisma/prisma.service.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { plainJpeg, sha256 } from '../support/files.js';
 import {
@@ -103,7 +105,13 @@ describeDb('Phase 10 — record file values follow the record', () => {
       const id = roles.find((r) => r.key === key)!.id;
       const role = (await req('get', `/admin/roles/${id}`, admin).expect(200)).body.data;
       await req('patch', `/admin/roles/${id}`, admin, {
-        permissionKeys: [...role.permissionKeys, 'entity.kit.view', 'entity.kit.create', 'entity.kit.update'],
+        permissionKeys: [
+          ...role.permissionKeys,
+          'entity.kit.view',
+          'entity.kit.create',
+          'entity.kit.update',
+          ...(key === 'MANAGER' ? ['entity.kit.delete'] : []),
+        ],
         reason: 'kits',
         version: role.version,
       }).expect(200);
@@ -243,11 +251,8 @@ describeDb('Phase 10 — record file values follow the record', () => {
       where: { id: { in: [own, twice, visit, foreign] } },
       data: { parentType: null, parentId: null },
     });
-    const sql = readFileSync('prisma/migrations/20270204100000_phase10_record_files/migration.sql', 'utf8')
-      .replace(/^--.*$/gm, '')
-      .split(/;\s*$/m)
-      .map((x) => x.trim())
-      .filter(Boolean);
+    // the back-fill is one DO block (organization by organization under the tenant policy, no table lock)
+    const sql = [readFileSync('prisma/migrations/20270204100000_phase10_record_files/migration.sql', 'utf8')];
     for (const run of [1, 2]) {
       for (const st of sql) await h.owner.$executeRawUnsafe(st);
       expect(await parentOf(own), `run ${run}`).toEqual({ parentType: 'entity_record', parentId: r1.id });
@@ -255,5 +260,64 @@ describeDb('Phase 10 — record file values follow the record', () => {
         expect(await parentOf(id)).toEqual({ parentType: null, parentId: null });
     }
     await req('get', `/files/${own}`, mgr).expect(200);
+  });
+
+  it('orphan clean-up (review M5 / L7): never a file a live record names; age from the detach; deleted record frees its files', async () => {
+    const svc = h.app.get(FilesService);
+    const orphans = (at: Date) => withTenantTx(h.owner, A.tenantId, (tx) => svc.removeOrphans(tx, 7, at));
+    const old = new Date(Date.now() - 30 * 86_400_000);
+    const status = async (id: string) =>
+      (await h.owner.fileMetadata.findUniqueOrThrow({ where: { id }, select: { status: true } })).status;
+    // a file named by two records (left unattached by the back-fill), uploaded a month ago: kept
+    const shared = await upload(field);
+    const r1 = (await req('post', '/entities/kit/records', field, { data: kit([]) }).expect(201)).body.data as {
+      id: string;
+    };
+    const r2 = (await req('post', '/entities/kit/records', field, { data: kit([]) }).expect(201)).body.data as {
+      id: string;
+    };
+    await h.owner.entityRecordFile.createMany({
+      data: [r1.id, r2.id].map((recordId) => ({ tenantId: A.tenantId, recordId, fileId: shared })),
+    });
+    await h.owner.fileMetadata.update({ where: { id: shared }, data: { createdAt: old } });
+    await orphans(new Date());
+    expect(await status(shared)).toBe('READY');
+    // a photo removed from a month-old record today: kept until files.orphanDays after the removal
+    const f = await upload(field);
+    const rec = (await req('post', '/entities/kit/records', field, { data: kit([f]) }).expect(201)).body.data as {
+      id: string;
+      version: number;
+    };
+    await h.owner.fileMetadata.update({ where: { id: f }, data: { createdAt: old } });
+    const up = (
+      await req('patch', `/entities/kit/records/${rec.id}`, field, {
+        data: { photos: [] },
+        version: rec.version,
+      }).expect(200)
+    ).body.data as { version: number };
+    expect((await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: f } })).detachedAt).not.toBeNull();
+    await orphans(new Date());
+    expect(await status(f)).toBe('READY');
+    await orphans(new Date(Date.now() + 8 * 86_400_000));
+    expect(await status(f)).toBe('DELETED');
+    // L7: deleting a record detaches its files (then they age out like any orphan)
+    const g = await upload(field);
+    const del = (await req('post', '/entities/kit/records', field, { data: kit([g]) }).expect(201)).body.data as {
+      id: string;
+      version: number;
+    };
+    await h
+      .http()
+      .delete(`${api}/entities/kit/records/${del.id}`)
+      .set({ ...mgr.headers, 'Idempotency-Key': randomUUID() })
+      .send({ version: del.version })
+      .expect(200);
+    expect(await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: g } })).toMatchObject({
+      parentType: null,
+      parentId: null,
+      detachedAt: expect.any(Date) as Date,
+    });
+    expect(await h.owner.entityRecordFile.count({ where: { recordId: del.id } })).toBe(0);
+    void up;
   });
 });

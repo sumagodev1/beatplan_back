@@ -214,7 +214,12 @@ export class SyncPushService {
         //    earlier is a duplicate even if its module has been switched off since (review L12).
         const seen = await store.findProcessed(op.operationId);
         if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
-        if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
+        if (seen)
+          return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion, {
+            op,
+            actor,
+            policy,
+          });
         // 2. Subscription / module (nothing written, nothing recorded).
         const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
         if (blocked) return blocked;
@@ -223,7 +228,12 @@ export class SyncPushService {
         await store.lockOperation(op.operationId);
         const prior = await store.findProcessed(op.operationId);
         if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-        if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
+        if (prior)
+          return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
+            op,
+            actor,
+            policy,
+          });
         // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
         await store.savepoint?.();
         try {
@@ -263,7 +273,11 @@ export class SyncPushService {
             const prior = await store.findProcessed(op.operationId);
             if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
             return prior
-              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion)
+              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
+                  op,
+                  actor,
+                  policy,
+                })
               : null;
           });
           if (dup) return dup;
@@ -291,15 +305,24 @@ export class SyncPushService {
     entity: string,
     entityId: string,
     serverVersion: number | null,
+    who: { op: SyncOperation; actor: Actor; policy: PushPolicy | null },
   ): Promise<SyncPushResult> {
     const h = store.handler?.(entity);
-    const current = h
-      ? await h.get(entityId)
-      : entity === 'customer'
-        ? await store.getCustomer(entityId)
-        : entity === 'visit'
-          ? await store.getVisit(entityId)
-          : await store.getAttendance(entityId);
+    // Security audit M1: the replay is still answered (the phone closes its operation), but the record comes back only
+    // while the caller may read it now — module on, gate held, and the record visible to them (handler rule).
+    const mayRead =
+      !this.blockedBy(who.op, who.policy) &&
+      !this.deniedBy(who.op, who.actor) &&
+      (!h?.readable || (await h.readable(who.actor.userId, entityId)));
+    const current = !mayRead
+      ? null
+      : h
+        ? await h.get(entityId)
+        : entity === 'customer'
+          ? await store.getCustomer(entityId)
+          : entity === 'visit'
+            ? await store.getVisit(entityId)
+            : await store.getAttendance(entityId);
     return {
       operationId,
       status: 'DUPLICATE_ALREADY_PROCESSED',

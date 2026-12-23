@@ -54,14 +54,22 @@ export type PullProvider = (
 >;
 
 /** Registry of pull datasets owned by other modules (planning registers `plans`; avoids a sync → planning import). */
+export type PullBinding = (tx: Tx, auth: AuthContext) => Promise<string>;
+
 @Injectable()
 export class PullProviders {
   private readonly map = new Map<string, PullProvider>();
-  provide(dataset: string, fn: PullProvider): void {
+  private readonly bindings = new Map<string, PullBinding>();
+  /** `binding`: a value the dataset's cursor is bound to — when it changes the phone gets resetRequired (review H4). */
+  provide(dataset: string, fn: PullProvider, binding?: PullBinding): void {
     this.map.set(dataset, fn);
+    if (binding) this.bindings.set(dataset, binding);
   }
   get(dataset: string): PullProvider | undefined {
     return this.map.get(dataset);
+  }
+  binding(dataset: string): PullBinding | undefined {
+    return this.bindings.get(dataset);
   }
 }
 

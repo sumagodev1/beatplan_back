@@ -68,9 +68,16 @@ export class SyncPullService {
     // The cursor is bound to the scope + the caller's scope_version (M4): when the visible set changes in a way that
     // matters (role scope change, a user WITH records moved into / out of the subtree) the client gets resetRequired
     // and pulls the dataset again, so newly visible history is never skipped.
-    const binding = visible
-      ? await this.prisma.withTenant(auth.tenantId, (tx) => this.scope.cursorBinding(tx, visible))
-      : null;
+    // Review H4: a provider dataset may bind its cursor too (entity_records: the set of entities it delivers)
+    const own = this.providers.binding(dataset);
+    const binding =
+      visible || own
+        ? await this.prisma.withTenant(auth.tenantId, async (tx) =>
+            [visible ? await this.scope.cursorBinding(tx, visible) : null, own ? await own(tx, auth) : null]
+              .filter((b) => b !== null)
+              .join('|'),
+          )
+        : null;
     const boundDataset: CursorCheck['dataset'] = binding ? `${dataset}|${binding}` : dataset;
     const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
     let position: CursorPosition = null;
