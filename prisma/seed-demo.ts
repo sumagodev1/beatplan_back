@@ -259,9 +259,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       deletedAt: null,
       isSystem: true,
     };
-    // a system role the organization edited (version > 1) is kept as it is: a re-run never undoes an Org Admin's edit
-    const was = await prisma.role.findUnique({ where: { id }, select: { version: true, deletedAt: true } });
-    if (was && !was.deletedAt && was.version > 1) continue;
+    // a system role a person edited (role history row with an actor; release migrations write none) is kept as it is:
+    // a re-run never undoes an Org Admin's edit
+    if (await roleEditedByPerson(prisma, id)) continue;
     await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
   }
 
@@ -1002,6 +1002,14 @@ export async function seedPlatformUser(
  * BUILD_GUIDE A2.4 example roles in one organization (demo data, idempotent): custom (non-system) roles, ACTIVE with
  * confirmed = calculated channel — as if the Org Admin had created and confirmed them. Returns role ids by key.
  */
+/** A role a person changed through the app (role_versions row with an actor); release migrations / seeds write none. */
+export async function roleEditedByPerson(prisma: Pick<PrismaClient, 'roleVersion'>, roleId: string): Promise<boolean> {
+  return !!(await prisma.roleVersion.findFirst({
+    where: { roleId, actorUserId: { not: null } },
+    select: { id: true },
+  }));
+}
+
 export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   for (const r of DEMO_ROLES) {

@@ -107,6 +107,27 @@ try {
      WHERE t.tenant_code = 'DEMO'
     RETURNING id::text, employee_code, full_name, mobile`);
   log(`app-made people with the Phase 10 DEMO code / mobile: ${appMade.length}`);
+  // Phase 10 review H6: an organization created from a stale template (its MANAGER role misses a key, nobody edited it)
+  // and an Org Admin role a person edited (history row with an actor) that misses another key
+  const [staleMgr] = await query(`
+    UPDATE roles r SET permission_keys = array_remove(r.permission_keys, 'task.record.escalate')
+      FROM tenants t WHERE t.id = r.tenant_id AND t.tenant_code = 'DEMO' AND r.key = 'MANAGER' AND r.is_system_role
+       AND r.deleted_at IS NULL
+    RETURNING r.id::text`);
+  const [editedAdmin] = await query(`
+    UPDATE roles r SET permission_keys = array_remove(r.permission_keys, 'leave.balance.manage'), version = r.version + 1
+      FROM tenants t WHERE t.id = r.tenant_id AND t.tenant_code = 'DEMO' AND r.key = 'ORG_ADMIN' AND r.is_system_role
+       AND r.deleted_at IS NULL
+    RETURNING r.id::text, r.tenant_id::text, r.version`);
+  await query(
+    `INSERT INTO role_versions (id, tenant_id, role_id, version, action, snapshot, actor_user_id, reason)
+     SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, 'permissions_changed', '{}'::jsonb,
+            (SELECT u.id FROM users u WHERE u.tenant_id = $1::uuid ORDER BY u.created_at LIMIT 1), 'org edit'`,
+    [editedAdmin.tenant_id, editedAdmin.id, editedAdmin.version],
+  );
+  log(
+    'stale-template organization: MANAGER without task.record.escalate, ORG_ADMIN edited without leave.balance.manage',
+  );
   let own = null;
   let ownClaim = null;
   let claimRunnable = false;
@@ -196,6 +217,28 @@ try {
     if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
     await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
   }
+  // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
+  // once and left as the organization saved it (also by the seed)
+  const [repaired] = await query(
+    `SELECT count(*)::int AS n FROM audit_logs WHERE entity_id = $1 AND action = 'role.permissions_repaired'
+        AND metadata -> 'addedKeys' ? 'task.record.escalate'`,
+    [staleMgr.id],
+  );
+  const [mgrHist] = await query(
+    `SELECT count(*)::int AS n FROM role_versions WHERE role_id = $1::uuid AND actor_user_id IS NULL
+        AND reason LIKE 'Sumago release (Phase 10)%'`,
+    [staleMgr.id],
+  );
+  if (!repaired?.n || !mgrHist?.n) problems.push('stale MANAGER role not repaired with history + audit');
+  const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
+  if (adm.permission_keys.includes('leave.balance.manage'))
+    problems.push('edited ORG_ADMIN role changed by the upgrade');
+  const listed = await query(
+    `SELECT metadata FROM audit_logs WHERE entity_id = $1 AND action = 'role.repair_skipped'`,
+    [editedAdmin.id],
+  );
+  if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('leave.balance.manage'))
+    problems.push(`edited ORG_ADMIN role not listed once: ${JSON.stringify(listed)}`);
   // Phase 10 N.16: the app-made people are kept as they were, nobody duplicated
   for (const u of appMade) {
     const [now] = await query(

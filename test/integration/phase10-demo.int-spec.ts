@@ -121,11 +121,22 @@ describeDb('Phase 10 DEMO seed', () => {
           ['view', 'create', 'update', 'delete', 'export', 'import'].map((a) => `entity.${e}.${a}`),
         ),
       );
-    // an edit by the organization (version > 1, a key removed) is never undone by a later run
+    // an edit by a person (role history row with an actor, a key removed) is never undone by a later run
     const ar = await adminRole();
     await h.owner.role.update({
       where: { id: ar.id },
       data: { permissionKeys: ar.permissionKeys.filter((x) => x !== 'entity.asset.delete'), version: { increment: 1 } },
+    });
+    await h.owner.roleVersion.create({
+      data: {
+        tenantId: t.id,
+        roleId: ar.id,
+        version: ar.version + 1,
+        action: 'permissions_changed',
+        snapshot: {},
+        actorUserId: (await h.owner.user.findFirstOrThrow({ where: { tenantId: t.id } })).id,
+        reason: 'org edit',
+      },
     });
     const edited = await adminRole();
     await seedDemo(h.owner);

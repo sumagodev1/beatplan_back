@@ -18,6 +18,7 @@ import { EntityDefinitionInput } from '../src/contracts/entities.js';
 import { ENTITY_MODULE, entityPermissionRows } from '../src/entities/entity-permissions.js';
 import type { Prisma, PrismaClient } from '../src/generated/prisma/client.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
+import { roleEditedByPerson } from './seed-demo.js';
 
 type L3 = { en: string; hi: string; mr: string };
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
@@ -181,8 +182,8 @@ export async function seedDemoEntities(prisma: PrismaClient, d: DemoCtx, k: (s: 
     let changed = created.length > 0;
     for (const [roleKey, keys] of Object.entries(ENTITY_GRANTS)) {
       const role = await tx.role.findFirst({ where: { tenantId: d.tenantId, key: roleKey, deletedAt: null } });
-      // additive and only on a role nobody edited (version 1): a key the organization removed stays removed
-      if (!role || role.version > 1) continue;
+      // additive and only on a role no person edited: a key the organization removed stays removed
+      if (!role || (await roleEditedByPerson(tx, role.id))) continue;
       const add = keys.filter((x) => live.has(x) && !role.permissionKeys.includes(x));
       if (!add.length) continue;
       await tx.role.update({
