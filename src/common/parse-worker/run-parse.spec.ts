@@ -37,8 +37,16 @@ describe('parse worker (security H2 / H3: parsing off the request thread)', () =
   }, 30_000);
 
   it('terminates a worker past the deadline (PARSE_TIMEOUT)', async () => {
-    const t = Date.now();
-    await expect(runParse({ op: 'sleep' }, { timeoutMs: 1500 })).rejects.toMatchObject({ code: 'PARSE_TIMEOUT' });
-    expect(Date.now() - t).toBeLessThan(5000);
+    // monotonic clock (Date.now() follows wall-clock adjustments); the error and the elapsed time are kept so a failure
+    // says which part broke: the code (a worker that crashed is PARSE_FAILED), too early, or the main thread late
+    const t = performance.now();
+    const err = await runParse({ op: 'sleep' }, { timeoutMs: 1500 }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const ms = Math.round(performance.now() - t);
+    expect(err, `after ${ms} ms`).toMatchObject({ code: 'PARSE_TIMEOUT' });
+    expect(ms, 'not before the deadline').toBeGreaterThanOrEqual(1490);
+    expect(ms, 'rejected within 3.5 s of the deadline').toBeLessThan(5000);
   }, 30_000);
 });
