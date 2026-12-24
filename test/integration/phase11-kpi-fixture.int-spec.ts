@@ -52,6 +52,151 @@ const visitRow = (r: Record<string, string | null>) =>
     'productive_visits',
   ].map((k) => Number(r[k]));
 
+/**
+ * Every single stored day of A, B and C (B3b review: not only the week), the non-zero measures of each person-day.
+ * Typed from §2.10 and checked against the coordinator's independent calculation (found.txt: 26 person-days, 0
+ * differences); step 2a changes only B on 7 January.
+ */
+const DAYS: Record<string, Record<string, number>> = {
+  'A|2026-12-09': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2026-12-20': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2026-12-21': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2026-12-24': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2026-12-28': { completed_visits: 2, unplanned_visits: 2, new_customers: 1 },
+  'A|2026-12-31': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2027-01-03': { completed_visits: 1, unplanned_visits: 1 },
+  'A|2027-01-04': {
+    planned_visits: 1,
+    planned_to_date: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+    'outcome:ORDER': 1,
+    'field:orderValue': 1200.5,
+    new_customers: 1,
+  },
+  'A|2027-01-05': {
+    planned_visits: 2,
+    planned_to_date: 2,
+    missed_visits: 1,
+    carry_forward_count: 1,
+    planned_activities: 1,
+    activities_done: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+    'outcome:ORDER': 1,
+    'field:orderValue': 750,
+  },
+  'A|2027-01-06': { rescheduled_visits: 1, completed_visits: 1, unplanned_visits: 1, new_customers: 1 },
+  'A|2027-01-07': {
+    planned_visits: 3,
+    planned_to_date: 3,
+    missed_visits: 1,
+    completed_visits: 2,
+    completed_planned_visits: 2,
+    productive_visits: 2,
+    'outcome:ORDER': 1,
+    'field:orderValue': 450.25,
+    'field:collectionAmount': 2000,
+  },
+  'A|2027-01-08': { planned_activities: 1, completed_visits: 1, unplanned_visits: 1 },
+  'A|2027-01-09': {
+    planned_visits: 3,
+    planned_to_date: 3,
+    pending_visits: 1,
+    completed_visits: 2,
+    completed_planned_visits: 2,
+    productive_visits: 1,
+  },
+  'A|2027-01-11': { new_customers: 1 },
+  'A|2027-01-12': { planned_visits: 1 },
+  'B|2027-01-04': {
+    planned_visits: 1,
+    planned_to_date: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+    'outcome:ORDER': 1,
+    'field:orderValue': 1000,
+  },
+  'B|2027-01-05': { planned_visits: 1, planned_to_date: 1, completed_visits: 1, completed_planned_visits: 1 },
+  'B|2027-01-06': {
+    planned_visits: 2,
+    planned_to_date: 2,
+    missed_visits: 2,
+    planned_activities: 1,
+    activities_done: 1,
+  },
+  'B|2027-01-07': { planned_visits: 1, planned_to_date: 1, pending_visits: 1 },
+  'B|2027-01-09': { planned_visits: 1, planned_to_date: 1, completed_visits: 1, completed_planned_visits: 1 },
+  'C|2027-01-04': { planned_visits: 1, planned_to_date: 1, completed_visits: 1, completed_planned_visits: 1 },
+  'C|2027-01-05': {
+    planned_visits: 1,
+    planned_to_date: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+  },
+  'C|2027-01-06': {
+    planned_visits: 2,
+    planned_to_date: 2,
+    missed_visits: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+    'outcome:ORDER': 1,
+    'field:orderValue': 500,
+    'field:collectionAmount': 1500,
+  },
+  'C|2027-01-07': {
+    planned_visits: 2,
+    planned_to_date: 2,
+    carry_forward_count: 1,
+    completed_visits: 2,
+    completed_planned_visits: 1,
+    unplanned_visits: 1,
+    new_customers: 1,
+  },
+  'C|2027-01-09': {
+    planned_visits: 2,
+    planned_to_date: 2,
+    pending_visits: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+    'outcome:ORDER': 1,
+    'field:orderValue': 300,
+  },
+  'C|2027-01-12': { planned_visits: 1 },
+};
+const DAYS_2A: Record<string, Record<string, number>> = {
+  ...DAYS,
+  'B|2027-01-07': {
+    planned_visits: 1,
+    planned_to_date: 1,
+    completed_visits: 1,
+    completed_planned_visits: 1,
+    productive_visits: 1,
+  },
+};
+const FACT_COLUMNS = [
+  'plannedVisits',
+  'plannedToDate',
+  'completedVisits',
+  'completedPlannedVisits',
+  'unplannedVisits',
+  'productiveVisits',
+  'missedVisits',
+  'pendingVisits',
+  'carryForwardCount',
+  'rescheduledVisits',
+  'reassignedVisits',
+  'plannedActivities',
+  'activitiesDone',
+  'newCustomers',
+] as const;
+
 describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
   let h: Harness;
   let app: PrismaClient;
@@ -189,6 +334,26 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     expect(rowsA.reduce((n, r) => n + r.noFrequency, 0)).toBe(1);
   });
 
+  const everyDay = async () => {
+    const who = Object.fromEntries(Object.entries(f.users).map(([k, v]) => [v, k]));
+    const rows = await h.owner.kpiDailyFact.findMany({
+      where: { tenantId: f.tenantId, edition: 'LIVE', userId: { in: Object.values(f.users) } },
+    });
+    const snake = (x: string) => x.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+    const got: Record<string, Record<string, number>> = {};
+    for (const r of rows) {
+      const o: Record<string, number> = {};
+      for (const c of FACT_COLUMNS) if (Number(r[c])) o[snake(c)] = Number(r[c]);
+      for (const [k, v] of Object.entries((r.dyn ?? {}) as Record<string, unknown>)) if (Number(v)) o[k] = Number(v);
+      if (Object.keys(o).length) got[`${who[r.userId]}|${r.date.toISOString().slice(0, 10)}`] = o;
+    }
+    return got;
+  };
+
+  it('every single day of A, B and C, not only the week (B3b review)', async () => {
+    expect(await everyDay()).toEqual(DAYS);
+  });
+
   it('step 2a: B’s pending visit of Thursday arrives late, completed — marks, job, new values; coverage and sales stay', async () => {
     const { B } = f.users;
     const { north, south, root } = f.nodes;
@@ -206,6 +371,7 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     expect(pick(visitRow(await one(NODE('ORG_REPORTING', root))))).toEqual([15, 5, 2, 2, 18, 10]);
     expect((await one(NODE('ORG_REPORTING', north)))['field:orderValue']).toBe('3900.75');
     expect(await cover(NODE('ORG_REPORTING', north))).toEqual([11, 7, 9]);
+    expect(await everyDay()).toEqual(DAYS_2A);
   });
 
   it('a request refreshes the marked days of a few people first (on demand)', async () => {

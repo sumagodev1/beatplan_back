@@ -103,12 +103,17 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     oc AS (
       SELECT user_id, date, 'outcome:' || outcome AS k, count(*)::numeric AS x
         FROM vv WHERE outcome = ANY(${outcomes}::text[]) GROUP BY 1, 2, 3),
-    fv AS (
-      SELECT DISTINCT ON (fs.record_id, fk.f) vv.user_id, vv.date, fk.f, (fs.data ->> fk.f)::numeric AS x
+    -- the latest submission of each form of the visit counts; a field left empty there is no value (review R3)
+    ls AS (
+      SELECT DISTINCT ON (fs.record_id, fs.form_key) vv.user_id, vv.date, fs.record_id, fs.data
         FROM vv JOIN form_submissions fs ON fs.record_id = vv.id AND fs.entity_key = 'visit'
-       CROSS JOIN unnest(${fields}::text[]) AS fk(f)
-       WHERE (fs.data ->> fk.f) ~ '^-?[0-9]+(\\.[0-9]+)?$'
-       ORDER BY fs.record_id, fk.f, fs.created_at DESC, fs.id DESC),
+       ORDER BY fs.record_id, fs.form_key, fs.created_at DESC, fs.id DESC),
+    -- the same field in two different forms of one visit: both values are added (§2.4 v2.2)
+    fv AS (
+      SELECT ls.user_id, ls.date, fk.f,
+             CASE WHEN (ls.data ->> fk.f) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (ls.data ->> fk.f)::numeric END AS x
+        FROM ls CROSS JOIN unnest(${fields}::text[]) AS fk(f)
+       WHERE ls.data ? fk.f),
     dy AS (
       SELECT p.user_id, p.date, jsonb_object_agg(k.k, COALESCE(z.x, 0)) AS dyn
         FROM p CROSS JOIN unnest(${c.dynKeys}::text[]) AS k(k)
@@ -116,7 +121,7 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
                    UNION ALL SELECT user_id, date, 'field:' || f, sum(x) FROM fv GROUP BY 1, 2, 3) z
                ON z.user_id = p.user_id AND z.date = p.date AND z.k = k.k
        GROUP BY p.user_id, p.date),
-    -- placements of the day (§2.8): primary reporting place; territory place (primary first)
+    -- placements of the day (§2.8): the primary place in each tree (a secondary place counts for neither)
     po AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
         FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
@@ -124,9 +129,9 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC),
     pt AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
-        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${TERRITORY_TREE}
+        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
-       ORDER BY p.user_id, p.date, a.is_primary DESC, a.effective_from DESC, a.created_at DESC)
+       ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC)
     INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id,
       planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
       missed_visits, pending_visits, carry_forward_count, rescheduled_visits, reassigned_visits, planned_activities,
