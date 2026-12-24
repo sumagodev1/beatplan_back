@@ -22,6 +22,8 @@ export type IdempotentOptions = {
    * a failure is safe and gives the proper answer, so its key is never held back as "already saved".
    */
   repeatable?: boolean;
+  /** Fields of the body that differ each time the same request is sent (the clock of the phone): not compared. */
+  volatile?: readonly string[];
 };
 /** Honour the Idempotency-Key header (replay the stored response for the same key + same body). */
 export const Idempotent = (options: IdempotentOptions = {}) =>

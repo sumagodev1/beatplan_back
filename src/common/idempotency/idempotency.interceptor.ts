@@ -120,7 +120,7 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
     const res = ctx.switchToHttp().getResponse<Response>();
     const path = req.path;
     const requestHash = createHash('sha256')
-      .update(`${req.method} ${path} ${JSON.stringify(req.body ?? null)}`)
+      .update(`${req.method} ${path} ${JSON.stringify(comparable(req.body, options.volatile))}`)
       .digest('hex');
     RequestContext.set({ repeatable: true });
     const owner = platformUserId ? this.platformOwner(platformUserId) : this.tenantOwner(c!.tenantId!, c!.userId!);
@@ -277,6 +277,11 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
     done?.();
   }
 }
+
+const comparable = (body: unknown, volatile: readonly string[] = []): unknown =>
+  volatile.length && typeof body === 'object' && body !== null
+    ? Object.fromEntries(Object.entries(body).filter(([k]) => !volatile.includes(k)))
+    : (body ?? null);
 
 const rowOf = ({ method, path, requestHash }: Request) => ({ method, path, requestHash });
 
