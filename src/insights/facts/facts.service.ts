@@ -1,3 +1,5 @@
+import { AttendanceFacts } from './sources/attendance-facts.js';
+import { writeWorkSql } from './sources/work-sql.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { addDays, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
@@ -67,6 +69,7 @@ export class FactsService implements OnModuleInit {
     private readonly job: InsightsFactsJob,
     private readonly kpis: KpiDefinitionsService,
     private readonly periods: PeriodFactsService,
+    private readonly attendance: AttendanceFacts,
   ) {}
 
   onModuleInit(): void {
@@ -111,7 +114,11 @@ export class FactsService implements OnModuleInit {
   /** Writes the LIVE facts of these (person, day) pairs from the sources (caller holds the locks). */
   async write(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
     if (!pairs.userIds.length) return 0;
-    return tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    const n = await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // B3c: the other sources into the rows just written (same transaction)
+    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days));
+    await this.attendance.write(tx, c, pairs.userIds, pairs.days);
+    return n;
   }
 
   // ───────────────────────────── locks ─────────────────────────────

@@ -1,6 +1,6 @@
+import { complianceMany, complianceRuleOf } from './compliance.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
-import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -688,8 +688,21 @@ export class TrackingAdminService implements OnModuleInit {
       const from = startOfDayIn(date, tz);
       const to = startOfDayIn(addDays(date, 1), tz);
       const items = [];
+      // expected / tracked minutes: the shared set-based rule (also the daily facts, PHASE11 §2.4)
+      const policies = await this.tracking.policiesOf(
+        tx,
+        auth.tenantId,
+        users.map((u) => u.id),
+      );
+      const minutes = await complianceMany(
+        tx,
+        tz,
+        todayIn(tz, now),
+        now,
+        users.map((u) => ({ userId: u.id, day: date, rule: complianceRuleOf(policies.get(u.id)!) })),
+      );
       for (const u of users) {
-        const { p } = await this.tracking.policyOf(tx, auth.tenantId, u.id);
+        const p = policies.get(u.id)!;
         const consent = await this.tracking.consentState(tx, u.id, p);
         const ever = consent.accepted
           ? null
@@ -702,28 +715,8 @@ export class TrackingAdminService implements OnModuleInit {
           orderBy: { lastSeenAt: { sort: 'desc', nulls: 'last' } },
           select: { locationPermission: true, lastSeenAt: true },
         });
-        const day = await tx.attendanceDay.findFirst({
-          where: { userId: u.id, date: dayToDate(date), deletedAt: null },
-        });
         const raw = await this.samples(tx, u.id, from, to);
-        let expected = 0;
-        let tracked = 0;
-        // Phase 10 (§7.4): with the start-field-work step the expected window opens at FIELD_WORK_STARTED
-        // review M2: past / corrected days without a start fall back to check-in; max(check-in, start) otherwise
-        const opened = day ? fieldWorkOpenedAt(day, p.fieldWorkStep, todayIn(tz, now)) : null;
-        if (day && opened && p.mode !== 'DISABLED') {
-          const start = opened.getTime();
-          const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
-          expected = Math.max(0, Math.round((end - start) / 60_000));
-          const cap = 2 * expectedIntervalSec(p) * 1000;
-          const ts = raw.map((r) => r.t.getTime()).filter((t) => t >= start && t <= end);
-          for (let k = 1; k < ts.length; k++) tracked += Math.min(ts[k]! - ts[k - 1]!, cap);
-          tracked = Math.min(
-            expected,
-            Math.round(tracked / 60_000) +
-              (ts.length ? Math.round(Math.min(cap, end - ts[ts.length - 1]!) / 60_000) : 0),
-          );
-        }
+        const { expected, tracked } = minutes.get(`${u.id}|${date}`) ?? { expected: 0, tracked: 0 };
         items.push({
           userId: u.id,
           userName: u.name,
