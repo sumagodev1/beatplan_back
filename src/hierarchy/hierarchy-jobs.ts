@@ -124,8 +124,14 @@ export class HierarchyMaintenanceJob implements ScheduledJob {
             FROM d`,
         { timeoutMs: HISTORY_REPAIR_TIMEOUT_MS },
       );
-    const known = this.unrepairable.get(tenantId) ?? new Set<string>();
-    const off = (await differing()).filter((r) => !known.has(`${r.tree_key}|${r.id}`));
+    const key = (r: { tree_key: string; id: string }) => `${r.tree_key}|${r.id}`;
+    const now = await differing();
+    const nowKeys = new Set(now.map(key));
+    // a node mended meanwhile is forgotten: it is repaired again when it differs again
+    const known = new Set([...(this.unrepairable.get(tenantId) ?? [])].filter((k) => nowKeys.has(k)));
+    this.unrepairable.set(tenantId, known);
+    const off = now.filter((r) => !known.has(key(r)));
+    const tried = new Set(off.map(key));
     if (!off.length) return 0;
     logger.warn({ tenantId, nodes: off.length }, 'closure history differs from the live closure: rebuilt');
     // top of the tree first (a node keeps the stored days of the nodes above it), then by first day, in blocks
@@ -150,7 +156,7 @@ export class HierarchyMaintenanceJob implements ScheduledJob {
         );
       }
     }
-    const still = (await differing()).filter((r) => !known.has(`${r.tree_key}|${r.id}`));
+    const still = (await differing()).filter((r) => tried.has(key(r)));
     if (still.length) {
       for (const r of still) known.add(`${r.tree_key}|${r.id}`);
       this.unrepairable.set(tenantId, known);

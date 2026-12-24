@@ -1416,4 +1416,240 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     }
     expect(checks).toBeGreaterThanOrEqual(12);
   }, 600_000);
+  // ---- review of 5ad0d2b / ab9fef0: people who already sit on the target for part of the time; repair memory ----
+  type Placed = { node: string; user: string; prim: boolean; f: string; t: string | null };
+  const placements = (tid: string) =>
+    h.owner.$queryRaw<Placed[]>`
+      SELECT node_id::text AS node, user_id::text AS "user", is_primary AS prim, effective_from::text AS f,
+             effective_to::text AS t
+        FROM node_user_assignments WHERE tenant_id = ${tid}::uuid AND tree_key = 'ORG_REPORTING'
+         AND (effective_to IS NULL OR effective_to >= effective_from)`;
+  const put = (tid: string, today: IsoDay, user: string, node: string, prim: boolean, a: number, b: number | null) =>
+    h.owner.nodeUserAssignment.create({
+      data: {
+        tenantId: tid,
+        treeKey: 'ORG_REPORTING',
+        nodeId: node,
+        userId: user,
+        isPrimary: prim,
+        effectiveFrom: new Date(`${addDays(today, a)}T00:00:00Z`),
+        effectiveTo: b === null ? null : new Date(`${addDays(today, b)}T00:00:00Z`),
+      },
+    });
+  /** one person's placements as "node[*] from..to" (days relative to today), sorted */
+  const shown = async (tid: string, today: IsoDay, user: string, names: Record<string, string>) => {
+    const rel = (d: string) => String(Math.round((Date.parse(d) - Date.parse(today)) / 86_400_000));
+    return (await placements(tid))
+      .filter((q) => q.user === user)
+      .map((q) => `${names[q.node] ?? q.node}${q.prim ? '*' : ''} ${rel(q.f)}..${q.t ? rel(q.t) : ''}`)
+      .sort();
+  };
+  const onePerson = async (s: Awaited<ReturnType<typeof seven>>) => {
+    await h.owner.nodeUserAssignment.deleteMany({ where: { tenantId: s.tid, treeKey: 'ORG_REPORTING' } });
+    return s.T.managerId;
+  };
+
+  it('review of ab9fef0, people 1: a secondary place on the target for part of the time keeps the other days (collapse back-dated over a real move)', async () => {
+    const s = await seven('C11L');
+    await mv3(s.admin, s.R.mgr!, s.z2);
+    await pass(s.tid, 5);
+    const u = await onePerson(s);
+    await put(s.tid, s.today, u, s.R.mgr!, true, -40, null);
+    await put(s.tid, s.today, u, s.m2, false, -40, null);
+    await apply(
+      s.admin,
+      'ORG_REPORTING',
+      collapseBody('COLLAPSE_MIDDLE_LEVEL', (await levels3(s.admin))[2]!.id, s.today, 12),
+    );
+    const names = { [s.R.mgr!]: 'MGR', [s.m2]: 'M2', [s.z2]: 'Z2' };
+    // the primary moves to Z2 with the manager's real move (-5); the secondary of M2 is on Z2 from F (-12) on the
+    // days the primary does not cover
+    expect(await shown(s.tid, s.today, u, names)).toEqual(['M2 -40..-13', 'MGR* -40..-6', 'Z2 -12..-6', 'Z2* -5..']);
+  });
+
+  it('review of ab9fef0, people 2: an open secondary moving onto a node where the person sits until a later day starts the day after', async () => {
+    const s = await seven('C11K2');
+    const u = await onePerson(s);
+    await put(s.tid, s.today, u, s.z2, false, -40, 10);
+    await put(s.tid, s.today, u, s.m2, false, -40, null);
+    await apply(
+      s.admin,
+      'ORG_REPORTING',
+      collapseBody('COLLAPSE_MIDDLE_LEVEL', (await levels3(s.admin))[2]!.id, s.today, 0),
+    );
+    const names = { [s.m2]: 'M2', [s.z2]: 'Z2' };
+    expect(await shown(s.tid, s.today, u, names)).toEqual(['M2 -40..-1', 'Z2 -40..10', 'Z2 11..']);
+  });
+
+  it('review of ab9fef0, people 3: a secondary that gives way to a primary with an end date comes back after it', async () => {
+    const s = await seven('C11K3');
+    const u = await onePerson(s);
+    await put(s.tid, s.today, u, s.R.mgr!, true, -40, 5);
+    await put(s.tid, s.today, u, s.z1, false, -40, null);
+    await apply(
+      s.admin,
+      'ORG_REPORTING',
+      collapseBody('COLLAPSE_MIDDLE_LEVEL', (await levels3(s.admin))[2]!.id, s.today, 0),
+    );
+    const names = { [s.R.mgr!]: 'MGR', [s.z1]: 'Z1' };
+    expect(await shown(s.tid, s.today, u, names)).toEqual(['MGR* -40..-1', 'Z1 -40..-1', 'Z1 6..', 'Z1* 0..5']);
+  });
+
+  it('property (review of ab9fef0): people on removed nodes — no place lost or invented, never two primaries, never twice on one node on a day', async () => {
+    const problems: string[] = [];
+    let applied = 0;
+    for (let run = 0; run < 12; run++) {
+      let x = 9100 + run;
+      const rnd = (n: number) => {
+        x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+        return Math.floor((x / 0x7fffffff) * n) % n;
+      };
+      const s = await seven(`C11PP${run}`);
+      const m3 = (await mk3(s.admin, s.z1, 'M3')).id;
+      await pass(s.tid, 15);
+      const mg = [s.R.mgr!, s.m2, m3];
+      for (let i = 0; i < 3; i++) {
+        const n = mg[rnd(3)]!;
+        const cur = (await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: n } })).parentId;
+        await mv3(s.admin, n, cur === s.z1 ? s.z2 : s.z1);
+        await pass(s.tid, 1 + rnd(4));
+      }
+      await h.owner.nodeUserAssignment.deleteMany({ where: { tenantId: s.tid, treeKey: 'ORG_REPORTING' } });
+      const users = (await h.owner.user.findMany({ where: { tenantId: s.tid }, select: { id: true } })).map(
+        (u) => u.id,
+      );
+      const all = [...mg, s.z1, s.z2, s.R.root!, s.R.team!];
+      for (const u of users)
+        for (let i = 0; i < 5; i++) {
+          const a = -30 + rnd(32);
+          const open = rnd(2) === 0;
+          const b = a + rnd(20);
+          const node = rnd(3) ? mg[rnd(3)]! : all[rnd(all.length)]!;
+          // the database refuses overlapping rows of one person on one node / two primaries: skip those
+          await put(s.tid, s.today, u, node, rnd(2) === 0, a, open ? null : b).catch(() => undefined);
+        }
+      const back = 1 + rnd(16);
+      const F = addDays(s.today, -back);
+      const ns = await h.owner.hierarchyNode.findMany({
+        where: { tenantId: s.tid, treeKey: 'ORG_REPORTING', deletedAt: null },
+        select: { id: true, parentId: true },
+      });
+      // the day each removed node's place counts from: its last run under its present parent, never before F
+      const ch = await chainsOf(s.tid, addDays(s.today, -60), s.today);
+      const start = new Map<string, IsoDay>();
+      const tgt = new Map<string, string>();
+      for (const n of mg) {
+        const p = ns.find((q) => q.id === n)!.parentId!;
+        tgt.set(n, p);
+        let d: IsoDay = s.today;
+        while (d > F && ch.get(`${addDays(d, -1)}|${n}`)?.[1] === p) d = addDays(d, -1);
+        start.set(n, d);
+      }
+      const before = await placements(s.tid);
+      const body = collapseBody('COLLAPSE_MIDDLE_LEVEL', (await levels3(s.admin))[2]!.id, s.today, back);
+      const pv = await post(s.admin, '/trees/ORG_REPORTING/restructure/preview', body);
+      if (pv.status !== 200) {
+        // a person without a parent place (root level) must be chosen by hand: not this property
+        expect(JSON.stringify(pv.body)).toContain('REASSIGNMENT_REQUIRED');
+        continue;
+      }
+      const res = await post(s.admin, '/trees/ORG_REPORTING/restructure/apply', {
+        ...body,
+        previewToken: pv.body.data.previewToken,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      applied++;
+      const after = await placements(s.tid);
+      const on = (rows: Placed[], u: string, d: IsoDay) =>
+        rows.filter((r) => r.user === u && r.f <= d && (r.t === null || r.t >= d));
+      for (const u of users)
+        for (let d = addDays(s.today, -35); d <= addDays(s.today, 20); d = addDays(d, 1)) {
+          const b = on(before, u, d).map((q) => ({
+            ...q,
+            node: start.has(q.node) && d >= start.get(q.node)! ? tgt.get(q.node)! : q.node,
+          }));
+          const a = on(after, u, d);
+          const label = `run ${run} F ${F} ${u.slice(0, 8)} ${d}`;
+          const bp = b.find((q) => q.prim)?.node;
+          const ap = a.filter((q) => q.prim);
+          if (ap.length > 1) problems.push(`${label}: two primaries`);
+          if (bp !== ap[0]?.node) problems.push(`${label}: primary ${bp ?? '-'} became ${ap[0]?.node ?? '-'}`);
+          const [bs, as] = [new Set(b.map((q) => q.node)), new Set(a.map((q) => q.node))];
+          for (const n of bs) if (!as.has(n)) problems.push(`${label}: place lost`);
+          for (const n of as) if (!bs.has(n)) problems.push(`${label}: place invented`);
+          if (a.length !== as.size) problems.push(`${label}: twice on one node`);
+        }
+    }
+    expect(problems.slice(0, 10)).toEqual([]);
+    expect(applied).toBeGreaterThanOrEqual(6);
+  }, 600_000);
+
+  it('review of ab9fef0, repair 1: a node that could not be repaired is repaired again once it was mended and differs again', async () => {
+    const s = await seven('C11U');
+    const t = s.R.team!;
+    const n = async () => (await runJob(s.tid, s.today)).historyRepairedNodes;
+    const brk = () => h.owner
+      .$executeRaw`UPDATE hierarchy_closure_history SET valid_to = GREATEST(valid_from, ${s.today}::date)
+      WHERE descendant_id = ${t}::uuid AND valid_to IS NULL AND depth > 0`;
+    await h.owner.$executeRaw`UPDATE hierarchy_node_history SET parent_id = ${s.m2}::uuid
+      WHERE node_id = ${t}::uuid AND valid_to IS NULL`;
+    await brk();
+    expect([await n(), await n(), await n()]).toEqual([1, 0, 0]);
+    // mended by a real move, later broken again with a right structure history: repaired again
+    await mv3(s.admin, t, s.m2);
+    expect([await n(), await n()]).toEqual([0, 0]);
+    await pass(s.tid, 3);
+    await brk();
+    expect([await n(), await n()]).toEqual([1, 0]);
+    await withTenantTx(app, s.tid, async (tx) => {
+      const { clos, live } = await load(tx, 'ORG_REPORTING');
+      expect(diff(live, historyOn(clos, s.today))).toEqual({
+        missing: [],
+        extra: [],
+      });
+    });
+  });
+
+  it('review of ab9fef0, repair 2: a node an old server moves while a repair runs is not put on the list of nodes that cannot be repaired', async () => {
+    const s = await seven('C11U2');
+    const t = s.R.team!;
+    const t2 = (await mk3(s.admin, s.m2, 'T2')).id;
+    await pass(s.tid, 5);
+    const old = (node: string, to: string) =>
+      withTenantTx(app, s.tid, async (tx) => {
+        await tx.$executeRaw`DELETE FROM hierarchy_closure WHERE descendant_id = ${node}::uuid AND ancestor_id <> ${node}::uuid`;
+        await tx.$executeRaw`INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
+          SELECT ${s.tid}::uuid, 'ORG_REPORTING', ancestor_id, ${node}::uuid, depth + 1 FROM hierarchy_closure WHERE descendant_id = ${to}::uuid`;
+        await tx.$executeRaw`UPDATE hierarchy_nodes SET parent_id = ${to}::uuid WHERE id = ${node}::uuid`;
+        await historize(tx, s.tid, Prisma.sql`n.id = ${node}::uuid`);
+      });
+    await old(t, s.m2);
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => (locked = r));
+    // the job's own repair step (private: called directly so the test can hold the lock in between)
+    const job: unknown = h.app.get(HierarchyMaintenanceJob);
+    const j = job as { closureHistoryCheck(t: string): Promise<number> };
+    // a structure change holds the hierarchy lock while the job has found T and waits for it
+    const holder = withTenantTx(
+      app,
+      s.tid,
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hierarchy:${s.tid}`}, 0))`;
+        locked();
+        await gate;
+      },
+      { timeoutMs: 20_000 },
+    );
+    await isLocked;
+    const run = j.closureHistoryCheck(s.tid);
+    await new Promise((r) => setTimeout(r, 1_500));
+    await old(t2, s.R.mgr!);
+    free();
+    await holder;
+    expect(await run).toBe(1);
+    expect([await j.closureHistoryCheck(s.tid), await j.closureHistoryCheck(s.tid)]).toEqual([1, 0]);
+    await consistent(s.tid, s.today, 'repair 2');
+  });
 });
