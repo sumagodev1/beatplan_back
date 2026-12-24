@@ -208,6 +208,16 @@ export class HierarchyService {
   }
 
   /**
+   * Statistics of the hierarchy tables refreshed when they drifted (hierarchy_closure_analyze, migration
+   * 20270207200000): in a statement of its own BEFORE a whole-tree write opens its transaction — ANALYZE keeps its lock
+   * until its transaction ends, so inside a restructure another organization's refresh would wait for the whole
+   * restructure, and a rolled-back preview would lose the statistics but reset the change counter.
+   */
+  async refreshStats(): Promise<void> {
+    await this.prisma.client.$queryRaw`SELECT hierarchy_closure_analyze()`;
+  }
+
+  /**
    * The organization-wide hierarchy lock (lockHierarchy). Every write takes it FIRST and only then reads the rows it
    * changes (code review H1): version / status / scope checks run on fresh rows.
    */
@@ -873,8 +883,9 @@ export class HierarchyService {
     });
   }
 
-  integrity(auth: AuthContext, treeKey: string, input: z.infer<typeof IntegrityCheckRequest>) {
+  async integrity(auth: AuthContext, treeKey: string, input: z.infer<typeof IntegrityCheckRequest>) {
     this.assertOrgScope(auth, PERM.hierarchyRestructure);
+    if (input.repair) await this.refreshStats();
     return this.run(
       auth,
       async (ctx) => {

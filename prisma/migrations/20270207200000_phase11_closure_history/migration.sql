@@ -54,8 +54,11 @@ GRANT UPDATE ("valid_to") ON TABLE "hierarchy_closure_history" TO beatplan_app;
 -- changed rows since the last ANALYZE than 1 000 or a fifth of the table): after a mass change (nodes imported, a fill
 -- block, a whole-tree restructure) the plans of the closure rebuilds depend on them — stale ones made the live rebuild
 -- of a 10 000-node tree take 26–31 s instead of 1 s and a fill block 3–4× slower — and the API role may not ANALYZE
--- (not the owner). SECURITY DEFINER, no parameters: it can only analyze these three tables. Called at the start of
--- hierarchy_closure_history_rebuild and of every live closure rebuild (closureRebuildTree).
+-- (not the owner). SECURITY DEFINER, no parameters: it can only analyze these three tables. Called in its OWN short
+-- transaction (ANALYZE keeps its lock until the transaction ends: inside a restructure another organization would wait
+-- for the whole restructure, and a rolled-back preview would reset the change counter without keeping the statistics):
+-- by the API before a restructure, a closure repair or the nightly job, and by the fill script before each block.
+-- SKIP_LOCKED: a table another session is analyzing is skipped, never waited for.
 CREATE OR REPLACE FUNCTION hierarchy_closure_analyze() RETURNS BOOLEAN
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -69,7 +72,7 @@ BEGIN
                      'public.hierarchy_closure_history'::regclass)
   LOOP
     IF r.reltuples < 0 OR r.m > GREATEST(1000, r.reltuples * 0.2) THEN
-      EXECUTE format('ANALYZE %s', r.t);
+      EXECUTE format('ANALYZE (SKIP_LOCKED) %s', r.t);
       v_done := true;
     END IF;
   END LOOP;
@@ -116,7 +119,6 @@ BEGIN
   IF v_from IS NULL THEN
     RETURN 0;
   END IF;
-  PERFORM hierarchy_closure_analyze();
 
   -- 1. the periods from v_from on
   WITH RECURSIVE rel(node_id) AS (
@@ -219,6 +221,7 @@ BEGIN
   RETURN v_rows + v_n;
 END
 $$;
+REVOKE ALL ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[]) TO beatplan_app;
 GRANT USAGE ON TYPE "hierarchy_closure_period" TO beatplan_app;
 
@@ -250,6 +253,27 @@ CREATE POLICY tenant_isolation_policy ON "hierarchy_closure_history_fill"
 REVOKE INSERT, UPDATE, DELETE ON TABLE "hierarchy_closure_history_fill" FROM beatplan_app;
 GRANT SELECT ON TABLE "hierarchy_closure_history_fill" TO beatplan_app;
 
+-- The latest day the day-to-day writes used per tree. Every closing and opening of one call uses ONE day: the later of
+-- the organization's today and this day. After a change of the time zone to the west (or a transaction that began
+-- before midnight writing after one that began after it) "today" can be earlier than a day already written; one day
+-- per call keeps every node with one parent per day (code review B2 round 2, point 3). Written under the hierarchy lock.
+CREATE TABLE "hierarchy_closure_history_day" (
+    "tenant_id" UUID NOT NULL,
+    "tree_key" TEXT NOT NULL,
+    "last_day" DATE NOT NULL,
+    CONSTRAINT "hierarchy_closure_history_day_pkey" PRIMARY KEY ("tenant_id", "tree_key")
+);
+ALTER TABLE "hierarchy_closure_history_day" ADD CONSTRAINT "hierarchy_closure_history_day_tree_fk"
+  FOREIGN KEY ("tenant_id", "tree_key") REFERENCES "hierarchy_trees"("tenant_id", "key") ON DELETE CASCADE;
+ALTER TABLE "hierarchy_closure_history_day" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "hierarchy_closure_history_day" FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_policy ON "hierarchy_closure_history_day"
+  USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+REVOKE UPDATE, DELETE ON TABLE "hierarchy_closure_history_day" FROM beatplan_app;
+GRANT SELECT, INSERT ON TABLE "hierarchy_closure_history_day" TO beatplan_app;
+GRANT UPDATE ("last_day") ON TABLE "hierarchy_closure_history_day" TO beatplan_app;
+
 -- one pending row per tree that has structure history now (a quick insert, no history computed here; the trees are read
 -- per organization: hierarchy_trees is FORCE RLS, and the migration role need not bypass it)
 DO $$
@@ -270,3 +294,4 @@ $$;
 -- statistics for the new tables at once (the fill script analyzes again when it is done)
 ANALYZE "hierarchy_closure_history";
 ANALYZE "hierarchy_closure_history_fill";
+ANALYZE "hierarchy_closure_history_day";

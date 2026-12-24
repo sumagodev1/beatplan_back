@@ -98,8 +98,9 @@ export class RestructureService {
     private readonly prisma: PrismaService,
   ) {}
 
-  preview(auth: AuthContext, treeKey: string, req: RestructureRequest) {
+  async preview(auth: AuthContext, treeKey: string, req: RestructureRequest) {
     this.h.assertOrgScope(auth, PERM.hierarchyRestructure);
+    await this.h.refreshStats();
     return this.h.run(
       auth,
       async (ctx) => {
@@ -150,6 +151,7 @@ export class RestructureService {
         { path: 'previewToken', message: 'required', reason: 'PREVIEW_REQUIRED' },
       ]);
     }
+    await this.h.refreshStats();
     const started = Date.now();
     let accepted: { treeVersion: number } | null = null;
     try {

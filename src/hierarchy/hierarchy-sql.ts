@@ -110,9 +110,6 @@ export async function closureRebuildTree(
   treeKey: string,
   opts: { history?: boolean } = {},
 ): Promise<number> {
-  // statistics of the hierarchy tables refreshed if they drifted (after an import the recursive closure query took
-  // 30 s instead of 1 s on stale ones; the API role may not ANALYZE — migration 20270207200000)
-  await db.$queryRaw`SELECT hierarchy_closure_analyze()`;
   await db.$executeRaw`DELETE FROM hierarchy_closure WHERE tree_key = ${treeKey}`;
   const rows = await db.$executeRaw`
     INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
@@ -207,15 +204,23 @@ export async function closureHistorySync(
 ): Promise<void> {
   const onO = descendants ? Prisma.sql`AND o.descendant_id IN (${descendants})` : Prisma.empty;
   const onC = descendants ? Prisma.sql`AND c.descendant_id IN (${descendants})` : Prisma.empty;
-  // today once per statement (a whole-tree change writes hundreds of thousands of rows)
-  const [row] = await db.$queryRaw<{ today: string }[]>`SELECT hierarchy_today()::text AS today`;
-  const today = row!.today;
+  // ONE day for every closing and opening of this call: the later of the organization's today and the latest day the
+  // tree's day-to-day writes used (hierarchy_closure_history_day; under the hierarchy lock like every structure write).
+  // After a change of the time zone to the west, or a transaction that began before midnight writing after one that
+  // began after it, "today" can be earlier than a day already written: closing at one day and opening at another left
+  // a node with two parents on the days between (code review B2 round 2, point 3).
+  const [row] = await db.$queryRaw<{ day: string }[]>`
+    INSERT INTO hierarchy_closure_history_day AS d (tenant_id, tree_key, last_day)
+    VALUES (${tenantId}::uuid, ${treeKey}, hierarchy_today())
+    ON CONFLICT (tenant_id, tree_key) DO UPDATE SET last_day = GREATEST(d.last_day, EXCLUDED.last_day)
+    RETURNING last_day::text AS day`;
+  const day = row!.day;
   // EXCEPT (not NOT EXISTS): the set difference reads both sides completely before a row is written. A NOT EXISTS
   // anti-join can be planned as a nested loop over the open rows of the whole tree — on fresh statistics (right after
   // the migration) it did, and then re-read the rows this same INSERT had already added: quadratic, minutes on a
   // 10 000-node tree.
   await db.$executeRaw`
-    UPDATE hierarchy_closure_history h SET valid_to = GREATEST(h.valid_from, ${today}::date)
+    UPDATE hierarchy_closure_history h SET valid_to = GREATEST(h.valid_from, ${day}::date)
       FROM (SELECT o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
              WHERE o.tenant_id = ${tenantId}::uuid AND o.tree_key = ${treeKey} AND o.valid_to IS NULL ${onO}
             EXCEPT
@@ -225,19 +230,7 @@ export async function closureHistorySync(
        AND h.descendant_id = gone.descendant_id AND h.ancestor_id = gone.ancestor_id AND h.depth = gone.depth`;
   await db.$executeRaw`
     INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
-    SELECT ${tenantId}::uuid, ${treeKey}, n.ancestor_id, n.descendant_id, n.depth,
-           -- never before the end of the pair's last period: after a change of the organization's time zone to the west,
-           -- or a transaction that began before midnight and writes after one that began after it, "today" can be
-           -- earlier than a period another write already ended (guarded by hierarchy_closure_history_no_overlap).
-           -- Those pairs are read once, before the first row is written, into a key map (an InitPlan): a correlated
-           -- lookup per row was planned as a scan of the table this INSERT is growing (quadratic: > 9 min for the
-           -- 250 000 rows of a 50 000-node tree, on the statistics of the nearly empty table)
-           GREATEST(${today}::date, ((SELECT COALESCE(jsonb_object_agg(l.k, l.last), '{}'::jsonb)
-                                        FROM (SELECT o.ancestor_id || '|' || o.descendant_id AS k, max(o.valid_to) AS last
-                                                FROM hierarchy_closure_history o
-                                               WHERE o.tenant_id = ${tenantId}::uuid AND o.tree_key = ${treeKey}
-                                                 AND o.valid_to > ${today}::date ${onO}
-                                               GROUP BY 1) l) ->> (n.ancestor_id || '|' || n.descendant_id))::date)
+    SELECT ${tenantId}::uuid, ${treeKey}, n.ancestor_id, n.descendant_id, n.depth, ${day}::date
       FROM (SELECT c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
              WHERE c.tenant_id = ${tenantId}::uuid AND c.tree_key = ${treeKey} ${onC}
             EXCEPT

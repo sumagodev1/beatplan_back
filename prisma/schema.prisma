@@ -1939,6 +1939,16 @@ model HierarchyClosureHistoryFill {
   @@map("hierarchy_closure_history_fill")
 }
 
+/// Phase 11 B2: the latest day the day-to-day closure-history writes used per tree (one day per call, never earlier).
+model HierarchyClosureHistoryDay {
+  tenantId String   @map("tenant_id") @db.Uuid
+  treeKey  String   @map("tree_key")
+  lastDay  DateTime @map("last_day") @db.Date
+
+  @@id([tenantId, treeKey])
+  @@map("hierarchy_closure_history_day")
+}
+
 /// Tree version log (append-only for the API role). Restructures carry a snapshot.
 model HierarchyVersion {
   id                     String   @id @default(uuid()) @db.Uuid
@@ -3383,16 +3393,16 @@ model KpiDefinition {
 
 /// Append-only versions of a KPI definition.
 model KpiVersion {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  kpiId       String   @map("kpi_id") @db.Uuid
-  version     Int
-  definition  Json
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  kpiId         String    @map("kpi_id") @db.Uuid
+  version       Int
+  definition    Json
   /// Phase 11: first organization day the version applies to (NULL = written before Phase 11, no formula)
   effectiveFrom DateTime? @map("effective_from") @db.Date
-  changeNote  String?  @map("change_note")
-  actorUserId String?  @map("actor_user_id") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  changeNote    String?   @map("change_note")
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, kpiId, version])
   @@map("kpi_versions")

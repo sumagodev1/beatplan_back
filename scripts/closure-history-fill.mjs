@@ -37,7 +37,6 @@ export async function fillClosureHistory(opts) {
     try {
       await client.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [tenantId]);
       // a safety net: one block never holds a transaction for long, whatever the data
-      await client.query(`SET LOCAL statement_timeout = '60s'`);
       const r = await fn();
       await client.query('COMMIT');
       return r;
@@ -65,9 +64,14 @@ export async function fillClosureHistory(opts) {
             out.stopped = true;
             return out;
           }
+          // statistics refreshed when they drifted, in a statement of its own (ANALYZE keeps its lock to the end of
+          // its transaction; SKIP_LOCKED inside)
+          await client.query('SELECT hierarchy_closure_analyze()');
           const t0 = performance.now();
           const step = await tx(tenantId, async () => {
             await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`hierarchy:${tenantId}`]);
+            // the limit counts the block's work, not the wait for the hierarchy lock
+            await client.query(`SET LOCAL statement_timeout = '60s'`);
             const [p] = (
               await client.query(
                 `SELECT next_after::text AS next_after, done_at FROM hierarchy_closure_history_fill

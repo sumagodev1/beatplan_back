@@ -16,6 +16,8 @@ import {
   recomputeReportsTo,
 } from './hierarchy-sql.js';
 
+/** Nodes per transaction when the closure history of nodes is rebuilt (each block well under a second). */
+const HISTORY_REPAIR_BLOCK = 500;
 /** Longest catch-up window of one run (a tree untouched for longer is processed from this many days back). */
 const MAX_CATCH_UP_DAYS = 366;
 /** Restructure previews are single-use and valid 15 min; used / expired ones are purged after a day (audit L6). */
@@ -53,17 +55,70 @@ export class HierarchyMaintenanceJob implements ScheduledJob {
       where: { status: { not: 'ARCHIVED' }, ...(ctx.tenantId ? { id: ctx.tenantId } : {}) },
       select: { id: true, timezone: true, templateKey: true, maxHierarchyLevels: true },
     });
-    const totals = { failed: 0, rebuilt: 0, reportsToChanged: 0, daysProcessed: 0, provisioned: 0, exitedClosed: 0 };
+    const totals = {
+      failed: 0,
+      rebuilt: 0,
+      reportsToChanged: 0,
+      daysProcessed: 0,
+      provisioned: 0,
+      exitedClosed: 0,
+      historyRepairedNodes: 0,
+    };
+    // statistics of the hierarchy tables refreshed when they drifted, in a statement of its own (not in a transaction
+    // that also writes: ANALYZE keeps its lock to the end of its transaction)
+    await this.prisma.client.$queryRaw`SELECT hierarchy_closure_analyze()`;
     for (const t of tenants) {
       try {
         const bundle = await this.templateOf(t.templateKey);
         await this.prisma.withTenant(t.id, (tx) => this.runTenant(tx, t, bundle, ctx, totals), { timeoutMs: 300_000 });
+        totals.historyRepairedNodes += await this.closureHistoryCheck(t.id);
       } catch (err) {
         totals.failed++;
         logger.error({ err, tenantId: t.id }, 'hierarchy maintenance failed for organization');
       }
     }
     return { organizations: tenants.length, attempted: tenants.length, ...totals };
+  }
+
+  /**
+   * Closure history = live closure today, per tree whose fill is done (PHASE11_CONTRACT §13.B2): a server of the
+   * version before B2 that ran during or after the fill moved nodes without writing closure history. The open rows
+   * are compared with the live closure in a read-only transaction; the history of the nodes that differ is rebuilt
+   * from the structure history (which that version did write), in blocks of their own under the hierarchy lock.
+   * Returns the number of nodes rebuilt.
+   */
+  private async closureHistoryCheck(tenantId: string): Promise<number> {
+    const off = await this.prisma.withTenant(
+      tenantId,
+      (tx) =>
+        tx.$queryRaw<{ tree_key: string; id: string }[]>`
+        WITH done AS (
+          SELECT t.key FROM hierarchy_trees t
+           WHERE NOT EXISTS (SELECT 1 FROM hierarchy_closure_history_fill f
+                              WHERE f.tree_key = t.key AND f.done_at IS NULL)
+        ), live AS (
+          SELECT c.tree_key, c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
+           WHERE c.tree_key IN (SELECT key FROM done)
+        ), open AS (
+          SELECT o.tree_key, o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
+           WHERE o.valid_to IS NULL AND o.tree_key IN (SELECT key FROM done)
+        )
+        SELECT DISTINCT tree_key, descendant_id::text AS id
+          FROM ((SELECT * FROM live EXCEPT SELECT * FROM open) UNION ALL (SELECT * FROM open EXCEPT SELECT * FROM live)) d`,
+    );
+    if (!off.length) return 0;
+    logger.warn({ tenantId, nodes: off.length }, 'closure history differs from the live closure: rebuilt');
+    const byTree = new Map<string, string[]>();
+    for (const r of off) byTree.set(r.tree_key, [...(byTree.get(r.tree_key) ?? []), r.id]);
+    for (const [treeKey, ids] of byTree)
+      for (let i = 0; i < ids.length; i += HISTORY_REPAIR_BLOCK) {
+        const block = ids.slice(i, i + HISTORY_REPAIR_BLOCK);
+        await this.prisma.withTenant(tenantId, async (tx) => {
+          await lockHierarchy(tx, tenantId);
+          await tx.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, NULL, ${block}::uuid[])`;
+        });
+      }
+    return off.length;
   }
 
   private async templateOf(key: string | null): Promise<TemplateBundle | null> {
