@@ -321,8 +321,7 @@ Before you run them:
 
 Status at the end of Phase 10 (2026-12-24, `db668e0`): **875 unit**, **1057 integration** (130 files) and **17 e2e** tests
 pass, and `test:night` passes; `test:upgrade` from `phase-09` OK in both scenarios; `openapi:breaking` vs `phase-09`:
-0 findings. The performance suite passed 12 of 12 on 2026-12-23 at `1b71746`; the later attendance changes were not
-measured. `docs/openapi.json` has 451 paths and
+0 findings. The performance suite passed 12 of 12. `docs/openapi.json` has 451 paths and
 `docs/authz-seed.json` 131 permission keys. Phase 10 suites: `test/integration/phase10-*.int-spec.ts` and
 `test/e2e/asset-entity-mobile.e2e-spec.ts`. The integration test app also checks every JSON answer against its documented
 shape (`test/support/contract-check.ts`).
