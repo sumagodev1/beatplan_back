@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
-import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
+import { createPrismaClient } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -10,6 +9,7 @@ import {
   seedTestTenant,
   webLogin,
 } from '../support/harness.js';
+import { buildTree } from './hierarchy-build.js';
 
 const api = '/api/v1';
 const TREE = 'TERRITORY';
@@ -42,68 +42,6 @@ describeDb('Phase 5 stress — 50k-node hierarchy', () => {
     await h.close();
   });
 
-  /** Builds Country → 10 States → 100 Regions → 1 000 Districts → 49 000 Beats on `tree` of `tid` (+ history). */
-  async function buildTree(tid: string, tree: string, root: string) {
-    for (const [order, key] of [
-      [40, 'DISTRICT'],
-      [50, 'BEAT'],
-    ] as const) {
-      await h.owner.hierarchyLevel.create({
-        data: { tenantId: tid, treeKey: tree, levelOrder: order, key, labels: { en: key } },
-      });
-    }
-    const lv = await h.owner.hierarchyLevel.findMany({
-      where: { tenantId: tid, treeKey: tree },
-      orderBy: { levelOrder: 'asc' },
-    });
-    const [, state, city, district, beat] = lv.map((l) => l.id);
-    await h.owner.$executeRaw`DELETE FROM node_user_assignments WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    await h.owner
-      .$executeRaw`DELETE FROM hierarchy_closure_history WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    await h.owner.$executeRaw`DELETE FROM hierarchy_closure WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    await h.owner.$executeRaw`DELETE FROM hierarchy_node_history WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    await h.owner
-      .$executeRaw`UPDATE hierarchy_nodes SET parent_id = NULL WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    await h.owner
-      .$executeRaw`DELETE FROM hierarchy_nodes WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree} AND id <> ${root}::uuid`;
-    const level = async (levelId: string, parentLevel: string | null, per: number, prefix: string) =>
-      h.owner.$executeRawUnsafe(
-        `INSERT INTO hierarchy_nodes (id, tenant_id, tree_key, level_id, parent_id, code, name, created_at, updated_at)
-         SELECT gen_random_uuid(), $1::uuid, '${tree}', $2::uuid, p.id,
-                '${prefix}-' || row_number() OVER (), '${prefix} ' || row_number() OVER (), now() - interval '30 days', now()
-           FROM hierarchy_nodes p CROSS JOIN generate_series(1, ${per})
-          WHERE p.tenant_id = $1::uuid AND p.tree_key = '${tree}' AND p.deleted_at IS NULL
-            AND ${parentLevel ? `p.level_id = '${parentLevel}'::uuid` : `p.id = '${root}'::uuid`}`,
-        tid,
-        levelId,
-      );
-    await level(state!, null, 10, 'ST');
-    await level(city!, state!, 10, 'RG');
-    await level(district!, city!, 10, 'DS');
-    await level(beat!, district!, 49, 'BT');
-    await h.owner.$executeRawUnsafe('ANALYZE hierarchy_nodes');
-    const rows = await withTenantTx(app, tid, (tx) => closureRebuildTree(tx, tid, tree), { timeoutMs: 300_000 });
-    await h.owner.$executeRaw`
-      INSERT INTO hierarchy_node_history (id, tenant_id, tree_key, node_id, parent_id, level_id, code, name, status, valid_from)
-      SELECT gen_random_uuid(), tenant_id, tree_key, id, parent_id, level_id, code, name, status, now() - interval '30 days'
-        FROM hierarchy_nodes WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
-    // 5 000 people on beats (one per beat of the first 5 000), all primary-assigned since 2026-01-01.
-    await h.owner.$executeRaw`
-      INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
-      SELECT gen_random_uuid(), ${tid}::uuid, 'P-' || g, 'Person ' || g,
-             (CASE WHEN ${tree} = 'TERRITORY' THEN '7' ELSE '6' END) || lpad(g::text, 9, '0'), now()
-        FROM generate_series(1, 5000) g`;
-    await h.owner.$executeRaw`
-      WITH b AS (SELECT id, row_number() OVER (ORDER BY code) AS rn FROM hierarchy_nodes
-                  WHERE tenant_id = ${tid}::uuid AND level_id = ${beat}::uuid),
-           u AS (SELECT id, row_number() OVER (ORDER BY employee_code) AS rn FROM users
-                  WHERE tenant_id = ${tid}::uuid AND employee_code LIKE 'P-%')
-      INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
-      SELECT gen_random_uuid(), ${tid}::uuid, ${tree}, b.id, u.id, true, DATE '2026-01-01'
-        FROM b JOIN u ON u.rn = b.rn`;
-    return { rows, state: state!, city: city!, district: district!, beat: beat! };
-  }
-
   it('builds, scopes, traverses, moves and restructures two 50 000-node trees', async () => {
     const T = await seedTestTenant(h, 'PERF');
     const B = await seedTestTenant(h, 'PERFB');
@@ -111,11 +49,11 @@ describeDb('Phase 5 stress — 50k-node hierarchy', () => {
     for (const t of [T, B]) {
       await h.owner.tenant.update({ where: { id: t.tenantId }, data: { maxHierarchyLevels: 10 } });
     }
-    const built = await time('buildTenantA', () => buildTree(tid, TREE, T.nodeIds.TERRITORY!.root!));
+    const built = await time('buildTenantA', () => buildTree(h, app, tid, TREE, T.nodeIds.TERRITORY!.root!));
     const { state, city, district, beat } = built;
     // the second organization: same shape on ORG_REPORTING (its writes recompute reports_to)
     const bRoot = B.nodeIds.ORG_REPORTING!.root!;
-    const builtB = await time('buildTenantB', () => buildTree(B.tenantId, 'ORG_REPORTING', bRoot));
+    const builtB = await time('buildTenantB', () => buildTree(h, app, B.tenantId, 'ORG_REPORTING', bRoot));
     expect(built.rows).toBe(1 + 10 * 2 + 100 * 3 + 1000 * 4 + 49_000 * 5);
     expect(builtB.rows).toBe(built.rows);
     const nodeCount = await h.owner.hierarchyNode.count({ where: { tenantId: tid, treeKey: TREE, deletedAt: null } });
@@ -268,6 +206,12 @@ describeDb('Phase 5 stress — 50k-node hierarchy', () => {
     expect(bCheck.body.data).toMatchObject({ ok: true });
 
     process.stderr.write(`\n[perf] Phase 5 hierarchy, 2 × ${nodeCount} nodes (ms): ${JSON.stringify(times)}\n`);
+    // Phase 11 B2: the closure-history fill of a 50k tree, in short blocks (each well under the sync's patience)
+    process.stderr.write(`[perf] closure-history fill per tree: ${JSON.stringify([built.fill, builtB.fill])}\n`);
+    for (const f of [built.fill, builtB.fill]) {
+      expect(f.blocks).toBeGreaterThan(1);
+      expect(f.maxBlockMs).toBeLessThan(3_000);
+    }
     // Ceilings: reads interactive, every restructure inside the PHASE5 §6 budget of 30 s.
     expect(times.scopeUsersListTerritorySubtree).toBeLessThan(5_000);
     expect(times.descendantsOfStateAllPages).toBeLessThan(5_000);
