@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { lockUser } from '../../src/people/employee-profile.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { outsideTx } from '../../src/prisma/tx-scope.js';
 import { DisclosureService } from '../../src/rbac/disclosure.service.js';
 import { TrackingService } from '../../src/tracking/tracking.service.js';
 import { createHarness, describeDb, type Harness, login, seedTestTenant, type Session } from '../support/harness.js';
@@ -71,6 +74,47 @@ describeDb('Consent and profile confirmation sent more than once', () => {
     expect(r.map((x) => x.status)).toEqual(Array.from({ length: 10 }, () => 200));
     expect(new Set(r.map((x) => x.body.data.acceptedAt as string)).size).toBe(1);
     expect(await consents()).toHaveLength(1);
+  });
+
+  it('location disclosure: the same text under a changed tracking policy is a new consent', async () => {
+    const version = await h.app.get(DisclosureService).currentVersion();
+    const body = { accepted: true, textVersion: version ?? 'v1' };
+    const agree = async () => (await send('post', '/me/location-disclosure', body).expect(200)).body.data as object;
+    const accepted = async () =>
+      (await h.http().get(`${api}/mobile/tracking/config`).set(s.headers).expect(200)).body.data.consent
+        .accepted as boolean;
+    const a = await agree();
+    expect(await agree()).toEqual(a);
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = (t.policyDefaults ?? {}) as Record<string, object>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: {
+        policyDefaults: { ...pd, gps: { ...pd.gps, trackingEnd: '17:11' } },
+        configVersion: { increment: 1 },
+      },
+    });
+    expect(await accepted()).toBe(false);
+    const b = await agree();
+    expect(b).not.toEqual(a);
+    expect(await accepted()).toBe(true);
+    expect(await agree()).toEqual(b);
+    const rows = await consents();
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((r) => r.policyHash)).size).toBe(2);
+  });
+
+  it('while a person is locked, rows that name this person can still be written', async () => {
+    await h.app.get(PrismaService).withTenant(A.tenantId, async (tx) => {
+      await lockUser(tx, A.userId);
+      await outsideTx(() =>
+        h.owner.$transaction(async (other) => {
+          await other.$executeRaw`SET LOCAL lock_timeout = '1s'`;
+          // what an INSERT with a foreign key on this person asks for
+          await other.$queryRaw`SELECT 1 FROM users WHERE id = ${A.userId}::uuid FOR KEY SHARE`;
+        }),
+      );
+    });
   });
 
   it('profile confirmation: one confirmation, one correction request, told once', async () => {

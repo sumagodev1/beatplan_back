@@ -50,7 +50,8 @@ export async function employeeProfileOf(
 /** Mobile confirmation with a correction request (PATCH /mobile/profile/confirm `correction`). */
 /** One change of a person at a time: a repeated request (phone queue, double tap) waits and finds the first one done. */
 export async function lockUser(tx: Tx, userId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  // NO KEY: rows that only name this person (tasks, visits, audit) can still be written meanwhile
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
 }
 
 /** The open correction request, when it is this one word for word. */
