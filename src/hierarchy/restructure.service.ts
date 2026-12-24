@@ -465,12 +465,13 @@ export class RestructureService {
           id: string;
           user_id: string;
           node_id: string;
+          role_id: string | null;
           is_primary: boolean;
           effective_from: Date;
           effective_to: Date | null;
         }[]
       >`
-        SELECT a.id::text, a.user_id::text, a.node_id::text, a.is_primary, a.effective_from, a.effective_to
+        SELECT a.id::text, a.user_id::text, a.node_id::text, a.role_id::text, a.is_primary, a.effective_from, a.effective_to
           FROM node_user_assignments a
          WHERE a.user_id = ANY(${[...new Set(rows.map((r) => r.user_id))]}::uuid[])
            AND a.node_id = ANY(${[...new Set(plans.map((p) => p.target))]}::uuid[])
@@ -482,6 +483,7 @@ export class RestructureService {
         id: e.id,
         user: e.user_id,
         node: e.node_id,
+        role: e.role_id,
         primary: e.is_primary,
         from: dateToDay(e.effective_from),
         to: e.effective_to ? dateToDay(e.effective_to) : null,
@@ -498,8 +500,51 @@ export class RestructureService {
       to: [] as string[],
     };
     const moved = new Set<string>();
+    // what is left of a secondary that gave way to a primary: placed again on the days no other row covers
+    const rest: typeof plans = [];
+    const place = (
+      user: string,
+      name: string,
+      target: string,
+      role: string | null,
+      primary: boolean,
+      from: IsoDay,
+      to: IsoDay | null,
+    ) => {
+      const key = `${user}|${target}`;
+      opened.set(key, [...(opened.get(key) ?? []), { from, to }]);
+      open.node.push(target);
+      open.user.push(user);
+      open.role.push(role ?? '');
+      open.primary.push(primary);
+      open.from.push(from);
+      open.to.push(to ?? '');
+      impact.assignmentsOpened++;
+      changes.push({ type: 'ASSIGNMENT_OPENED', id: null, name, from: null, to: target, userId: user });
+    };
+    const placeFree = (p: (typeof plans)[number]) => {
+      const busy = [
+        ...(opened.get(`${p.r.user_id}|${p.target}`) ?? []),
+        ...existing.filter((e) => e.user === p.r.user_id && e.node === p.target),
+      ]
+        .filter((o) => overlaps(o.from, o.to, p.start, p.end))
+        .sort((a, b) => (a.from < b.from ? -1 : 1));
+      let at: IsoDay | null = p.start;
+      for (const b of busy) {
+        if (at === null) break;
+        if (b.from > at) place(p.r.user_id, p.r.user_name, p.target, p.r.role_id, false, at, addDays(b.from, -1));
+        at = b.to === null ? null : b.to >= at ? addDays(b.to, 1) : at;
+      }
+      if (at !== null && (p.end === null || at <= p.end))
+        place(p.r.user_id, p.r.user_name, p.target, p.r.role_id, false, at, p.end);
+    };
+    let restDone = false;
     for (const p of plans) {
       const { r, start, end, target } = p;
+      if (!r.is_primary && !restDone) {
+        restDone = true;
+        rest.forEach(placeFree);
+      }
       closeIds.push(r.id);
       closeTo.push(addDays(start, -1));
       impact.assignmentsClosed++;
@@ -512,14 +557,14 @@ export class RestructureService {
         userId: r.user_id,
       });
       moved.add(r.user_id);
-      const key = `${r.user_id}|${target}`;
-      const already = (opened.get(key) ?? []).some((o) => overlaps(o.from, o.to, start, end));
+      if (!r.is_primary) {
+        placeFree(p);
+        continue;
+      }
       const clash = existing.filter(
         (e) => e.user === r.user_id && e.node === target && overlaps(e.from, e.to, start, end),
       );
-      if (already || clash.some((e) => e.primary || !r.is_primary)) continue; // kept: the person already sits there
       for (const e of clash) {
-        // A secondary on the target node gives way to the primary (never-drop-a-primary rule).
         closeIds.push(e.id);
         closeTo.push(addDays(e.from >= start ? e.from : start, -1));
         impact.assignmentsClosed++;
@@ -532,24 +577,16 @@ export class RestructureService {
           userId: r.user_id,
         });
         existing.splice(existing.indexOf(e), 1);
+        rest.push({
+          r: { ...r, role_id: e.role, is_primary: false },
+          start: e.from > start ? e.from : start,
+          end: e.to,
+          target,
+        });
       }
-      opened.set(key, [...(opened.get(key) ?? []), { from: start, to: end }]);
-      open.node.push(target);
-      open.user.push(r.user_id);
-      open.role.push(r.role_id ?? '');
-      open.primary.push(r.is_primary);
-      open.from.push(start);
-      open.to.push(end ?? '');
-      impact.assignmentsOpened++;
-      changes.push({
-        type: 'ASSIGNMENT_OPENED',
-        id: null,
-        name: r.user_name,
-        from: null,
-        to: target,
-        userId: r.user_id,
-      });
+      place(r.user_id, r.user_name, target, r.role_id, true, start, end);
     }
+    if (!restDone) rest.forEach(placeFree);
     await tx.$executeRaw`
       UPDATE node_user_assignments a
          SET effective_to = m.t::date, ended_by = ${auth.userId}::uuid, end_reason = ${reason},
