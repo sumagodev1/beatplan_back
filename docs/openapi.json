@@ -70166,6 +70166,36 @@
               ]
             }
           },
+          "beatGaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "NO_BEATS",
+                    "NO_DAYS",
+                    "NO_DAY_LEFT",
+                    "NO_CUSTOMERS"
+                  ]
+                },
+                "beatId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "beatName": {
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "beatId",
+                "beatName"
+              ]
+            }
+          },
           "duplicates": {
             "type": "array",
             "items": {
