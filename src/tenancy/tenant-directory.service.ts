@@ -8,11 +8,11 @@ export class TenantDirectoryService {
   constructor(private readonly prisma: PrismaService) {}
 
   findById(id: string): Promise<Tenant | null> {
-    return this.prisma.client.tenant.findUnique({ where: { id } });
+    return this.prisma.db.tenant.findUnique({ where: { id } });
   }
 
   findByCode(code: string): Promise<Tenant | null> {
-    return this.prisma.client.tenant.findUnique({ where: { code: code.toUpperCase() } });
+    return this.prisma.db.tenant.findUnique({ where: { code: code.toUpperCase() } });
   }
 
   /** Discovery by e-mail (S05-033): only VERIFIED domains resolve. */
@@ -24,7 +24,7 @@ export class TenantDirectoryService {
       .trim()
       .toLowerCase();
     if (!domain) return null;
-    const row = await this.prisma.client.tenantDomain.findFirst({
+    const row = await this.prisma.db.tenantDomain.findFirst({
       where: { domain, status: 'VERIFIED', verifiedAt: { not: null } },
       select: { tenantId: true },
     });

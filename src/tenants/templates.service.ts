@@ -169,10 +169,7 @@ export class TemplatesService {
     const roleIds = new Map<string, string>();
     const cat = await this.catalogue.load();
     const templates = new Map(
-      (await this.prisma.client.roleTemplate.findMany({ select: { key: true, dataScope: true } })).map((t) => [
-        t.key,
-        t.dataScope,
-      ]),
+      (await tx.roleTemplate.findMany({ select: { key: true, dataScope: true } })).map((t) => [t.key, t.dataScope]),
     );
     for (const r of bundle.roles) {
       // Template roles are Sumago-defined: created ACTIVE with confirmed = calculated channel (F.6, never typed).

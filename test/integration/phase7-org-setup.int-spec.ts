@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -323,6 +324,43 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
       await upload('holiday', 'date,name,type\n2029-01-01,x,NATIONAL\n', 'text/csv', 'fileName=x.csv', manager).expect(
         403,
       );
+    }
+  });
+
+  it('a long all-or-nothing import keeps its lease while its one transaction is open, and stops when it is lost', async () => {
+    const runner = h.app.get<unknown>(ImportRunner) as { applyChunk: (...x: unknown[]) => Promise<unknown> };
+    const apply = runner.applyChunk.bind(runner);
+    for (const lost of [false, true]) {
+      const held = `Long import ${lost ? 'lost' : 'kept'}`;
+      let go!: () => void;
+      let reached!: () => void;
+      const gate = new Promise<void>((r) => (go = r));
+      const waiting = new Promise<void>((r) => (reached = r));
+      const spy = vi.spyOn(runner, 'applyChunk').mockImplementationOnce(async (...x) => {
+        reached();
+        await gate;
+        return apply(...x);
+      });
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        const file = `Date,Name,Type,Optional,territory_code\n2028-12-2${lost ? 6 : 7},${held},NATIONAL,no,\n`;
+        const r = await upload('holiday', file, 'text/csv', 'fileName=l.csv&mode=COMMIT&partial=false').expect(202);
+        await waiting;
+        const where = { id: r.body.data.id as string };
+        const short = new Date(Date.now() + 1000);
+        await h.owner.importJob.update({ where, data: { leaseUntil: short, attempt: { increment: lost ? 1 : 0 } } });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const lease = async () => (await h.owner.importJob.findUniqueOrThrow({ where })).leaseUntil!.getTime();
+        if (lost) expect(await lease()).toBe(short.getTime());
+        else await vi.waitFor(async () => expect(await lease()).toBeGreaterThan(Date.now() + 4 * 60_000));
+        go();
+        await h.app.get(ImportRunner).idle();
+        expect((await h.owner.importJob.findUniqueOrThrow({ where })).status).toBe(lost ? 'IMPORTING' : 'DONE');
+        expect(await h.owner.holiday.count({ where: { tenantId: A.tenantId, name: held } })).toBe(lost ? 0 : 1);
+      } finally {
+        vi.useRealTimers();
+        spy.mockRestore();
+      }
     }
   });
 

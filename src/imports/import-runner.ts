@@ -21,6 +21,8 @@ export const LEASE_MS = 5 * 60_000;
 const RECOVERY_MS = 60_000;
 export const MAX_ATTEMPTS = 3;
 /** Longest all-or-nothing import transaction (partial=false, review H2). */
+/** How often a long all-or-nothing import renews its lease */
+const LEASE_RENEW_MS = 60_000;
 const ATOMIC_TIMEOUT_MS = 30 * 60_000;
 /** Backoff before a retry after a transient database error (attempt 1, 2, …). */
 const retryDelayMs = (attempt: number) => Math.min(60_000, 2_000 * 2 ** Math.max(0, attempt - 1));
@@ -510,10 +512,11 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   /**
    * All-or-nothing import (partial=false, review H2): every chunk in ONE transaction; the first invalid / failed row
    * rolls everything back (job FAILED INVALID_ROWS, those rows' outcomes kept, nothing written). The lease is renewed
-   * in its own short transactions meanwhile. False = rolled back.
+   * beside it (keepLease): the transaction never waits for another connection. False = rolled back.
    */
   private async importAtomic(j: ImportJob, h: ImportHandler, run: Run, today: string): Promise<boolean> {
     const { tenantId, jobId } = run;
+    const release = this.keepLease(run);
     try {
       await this.prisma.withTenant(
         tenantId,
@@ -533,10 +536,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
             const rows = await this.rowsOf(tx, jobId, after, ['PENDING', 'VALID']);
             if (!rows.length) break;
             const patches = await this.enrich(h, state, rows);
-            await this.prisma.withTenant(tenantId, async (t2) => {
-              await this.alive(t2, run);
-              await this.own(t2, run, { leaseUntil: new Date(Date.now() + LEASE_MS) });
-            });
+            await this.alive(tx, run);
             await writeData(tx, jobId, patches);
             const { outcomes, counts } = await this.applyChunk(tx, j, h, run, today, state, rows);
             if (counts.invalidRows || counts.failedCount)
@@ -551,6 +551,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
       return true;
     } catch (e) {
+      await release();
       if (!(e instanceof RollbackAtomic)) throw e;
       const now = new Date();
       await this.prisma.withTenant(tenantId, async (tx) => {
@@ -569,7 +570,33 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         });
       });
       return false;
+    } finally {
+      await release();
     }
+  }
+
+  /**
+   * Renews the lease of a run in short transactions of its own until the returned function is called. Started outside
+   * the long transaction, which does not wait for it. A lost lease ends the renewals; the run notices it itself (alive,
+   * own).
+   */
+  private keepLease(run: Run): () => Promise<void> {
+    let last: Promise<void> = Promise.resolve();
+    const renew = () =>
+      this.prisma
+        .withTenant(run.tenantId, (tx) => this.own(tx, run, { leaseUntil: new Date(Date.now() + LEASE_MS) }))
+        .catch((e: unknown) => {
+          if (e instanceof StopRun) clearInterval(timer);
+          else logger.warn({ err: e, jobId: run.jobId }, 'import lease not renewed');
+        });
+    const timer = setInterval(() => {
+      last = last.then(renew);
+    }, LEASE_RENEW_MS);
+    timer.unref();
+    return async () => {
+      clearInterval(timer);
+      await last;
+    };
   }
 
   private async finish(run: Run, data: Prisma.ImportJobUpdateManyMutationInput) {

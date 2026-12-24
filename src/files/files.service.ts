@@ -9,6 +9,7 @@ import type { FileMeta, FileParentRef, FilePresignUploadRequest } from '../contr
 import type { FileMetadata, FilePurpose } from '../generated/prisma/client.js';
 import { distanceM } from '../geo/geo.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { storedBytes } from '../saas/usage.js';
 import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
@@ -65,9 +66,10 @@ export type FileRefResult = { ids: string[]; pending: boolean };
 
 /** The purpose of files answered in a dynamic form (forms.service references them with it). */
 const FORM_FILE_PURPOSE = 'FORM_FILE';
+const PURPOSES_TTL_MS = 5 * 60_000;
 @Injectable()
 export class FilesService {
-  private purposes: Map<string, FilePurpose> | null = null;
+  private readonly purposes: SharedCache<'purposes', Map<string, FilePurpose>>;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -77,19 +79,19 @@ export class FilesService {
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-  ) {}
+  ) {
+    this.purposes = new SharedCache(prisma, {
+      ttlMs: PURPOSES_TTL_MS,
+      load: async (db) => new Map((await db.filePurpose.findMany()).map((r) => [r.key, r])),
+    });
+  }
 
   async purpose(key: string): Promise<FilePurpose | null> {
-    if (!this.purposes) {
-      const rows = await this.prisma.client.filePurpose.findMany();
-      this.purposes = new Map(rows.map((r) => [r.key, r]));
-    }
-    return this.purposes.get(key) ?? null;
+    return (await this.purposes.get('purposes')).get(key) ?? null;
   }
 
   async listPurposes() {
-    await this.purpose('');
-    return [...this.purposes!.values()].map((p) => ({
+    return [...(await this.purposes.get('purposes')).values()].map((p) => ({
       key: p.key,
       allowedMime: p.allowedMime,
       maxBytes: p.maxBytes,

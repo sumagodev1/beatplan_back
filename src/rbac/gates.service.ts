@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 
 const TTL_MS = 30_000;
 
@@ -10,32 +11,35 @@ export type NavigationSurfaceRow = {
   overflowSurface: string | null;
 };
 
+type Gates = {
+  gates: ReadonlyMap<string, readonly string[]>;
+  surfaces: ReadonlyMap<string, NavigationSurfaceRow>;
+};
+
 /**
  * Reader of the platform any-of gates (`permission_gates`) and navigation surfaces (`navigation_surfaces`), cached
  * briefly like the catalogue (Sumago-maintained data; tenants never write it).
  */
 @Injectable()
 export class GatesService {
-  private cache: {
-    at: number;
-    gates: ReadonlyMap<string, readonly string[]>;
-    surfaces: ReadonlyMap<string, NavigationSurfaceRow>;
-  } | null = null;
+  private readonly cache: SharedCache<'gates', Gates>;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(prisma: PrismaService) {
+    this.cache = new SharedCache(prisma, {
+      ttlMs: TTL_MS,
+      load: async (db) => {
+        const gates = await db.permissionGate.findMany();
+        const surfaces = await db.navigationSurface.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
+        return {
+          gates: new Map(gates.map((g) => [g.key, [...g.anyOf]])),
+          surfaces: new Map(surfaces.map((s) => [s.key, s])),
+        };
+      },
+    });
+  }
 
-  private async load() {
-    if (this.cache && Date.now() - this.cache.at < TTL_MS) return this.cache;
-    const [gates, surfaces] = await Promise.all([
-      this.prisma.client.permissionGate.findMany(),
-      this.prisma.client.navigationSurface.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] }),
-    ]);
-    this.cache = {
-      at: Date.now(),
-      gates: new Map(gates.map((g) => [g.key, [...g.anyOf]])),
-      surfaces: new Map(surfaces.map((s) => [s.key, s])),
-    };
-    return this.cache;
+  private load(): Promise<Gates> {
+    return this.cache.get('gates');
   }
 
   /** All gates (key → any-of permission keys). An unknown gate is an empty set: nobody passes it (fail closed). */
@@ -52,6 +56,6 @@ export class GatesService {
   }
 
   invalidate(): void {
-    this.cache = null;
+    this.cache.invalidate();
   }
 }

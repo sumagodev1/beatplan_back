@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { outsideTx } from '../../prisma/tx-scope.js';
 import { RequestContext } from './request-context.js';
 
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{8,128}$/;
@@ -22,6 +23,6 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
       deviceKey: req.header('x-device-id')?.trim().slice(0, 128) || undefined,
       channel,
     },
-    () => next(),
+    () => outsideTx(() => next()),
   );
 }
