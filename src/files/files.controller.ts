@@ -1,13 +1,14 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
+import { RequestContext } from '../common/context/request-context.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, Public } from '../common/decorators/route-flags.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { FileCompleteRequest, FilePresignUploadRequest } from '../contracts/files.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { AuthenticatedOnly } from '../rbac/decorators.js';
-import { FilesService } from './files.service.js';
+import { fileIdFromKey, FilesService } from './files.service.js';
 
 /**
  * PHASE9_CONTRACT §1 / §11.1 — files (WEB + MOBILE). No permission of their own: access follows the parent record
@@ -38,16 +39,22 @@ export class FilesController {
   })
   @ApiZodBody('FilePresignUploadRequest')
   @ApiEnvelope('FileUploadTicket')
-  presign(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.files.presignUpload(auth, parseOrThrow(FilePresignUploadRequest, body));
+  presign(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
+    const input = parseOrThrow(FilePresignUploadRequest, body);
+    const key = req.header('idempotency-key');
+    if (!input.fileId && key) input.fileId = fileIdFromKey(auth.tenantId, auth.userId, key);
+    // neither id nor key: a repetition would be a second file, so nothing invites to it
+    if (!input.fileId) RequestContext.set({ repeatable: false });
+    return this.files.presignUpload(auth, input);
   }
 
   @Post(':id/complete')
   @HttpCode(200)
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | ' +
-      'REJECTED. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED',
+      'REJECTED. Repeatable: a finished file answers its state again. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED',
   })
   @ApiZodBody('FileCompleteRequest')
   @ApiEnvelope('FileMeta')
