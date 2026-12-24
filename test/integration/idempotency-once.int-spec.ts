@@ -344,6 +344,25 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     expect(await saved()).toBe(1);
   });
 
+  it('the same key with other content, or on another route: refused with a reason of its own, nothing is saved', async () => {
+    const key = randomUUID();
+    await create(key).expect(200);
+    const before = await tasks();
+    const post = (path: string, body: object) =>
+      h
+        .http()
+        .post(`${api}${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': key })
+        .send(body);
+    const other = { title: 'Another', categoryCode, dueAt, assignees: { userIds: [A.userId] } };
+    for (const r of [await post('/admin/tasks', other), await post('/admin/issues', { title: 'Once' })]) {
+      expect(outcome(r)).toEqual([409, 'IDEMPOTENCY_KEY_REUSED', false]);
+      expect(r.body.error.code).toBe('CONFLICT');
+    }
+    expect(await tasks()).toBe(before);
+    expect((await create(key).expect(200)).headers['idempotent-replayed']).toBe('true');
+  });
+
   it('OpenAPI: every idempotent route documents the header, no other one does', async () => {
     const { buildOpenApiDocument } = await import('../../src/openapi/document.js');
     const paths = buildOpenApiDocument(h.app).paths as Record<string, Record<string, { responses: object }>>;

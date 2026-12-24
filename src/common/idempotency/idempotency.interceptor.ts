@@ -73,7 +73,7 @@ type Owner = {
 /**
  * Idempotency-Key handling (H.1) for authenticated create / submit / sync routes marked @Idempotent().
  * Same key + same request → the stored response is replayed (handler not executed again, `Idempotent-Replayed: true`).
- * Same key + different request → CONFLICT. Key still in flight → CONFLICT (retryable).
+ * Same key + different request → CONFLICT (IDEMPOTENCY_KEY_REUSED). Key still in flight → CONFLICT (retryable).
  * Records are tenant + user scoped (RLS) and expire after 24 h; platform users have their own table.
  *
  * A request saves at most once per key. The record goes IN_PROGRESS → SAVED → COMPLETED: SAVED is written by the
@@ -293,7 +293,9 @@ function replay(existing: Stored, r: Request): unknown {
   if (!existing)
     throw new AppError('CONFLICT', 'Idempotency-Key is being processed, retry', undefined, { retryable: true });
   if (existing.requestHash !== r.requestHash || existing.path !== r.path)
-    throw new AppError('CONFLICT', 'Idempotency-Key was already used for a different request');
+    throw new AppError('CONFLICT', 'Idempotency-Key was already used for a different request', {
+      reason: 'IDEMPOTENCY_KEY_REUSED',
+    });
   if (existing.status === 'COMPLETED') return existing.responseBody;
   if (existing.status === 'SAVED' && Date.now() - existing.createdAt.getTime() >= idempotencyTimes.runningMs)
     throw new AppError(
