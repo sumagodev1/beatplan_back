@@ -73,8 +73,12 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     const a = await create(key);
     expect(a.status, JSON.stringify(a.body)).toBeLessThan(300);
     await vi.waitFor(async () => expect((await record(key))?.status).toBe('COMPLETED'), 5_000);
-    const b = await create(key);
+    expect(a.headers['idempotent-replayed']).toBeUndefined();
+    const b = await create(key).set('Origin', process.env.CORS_ORIGINS!.split(',')[0]!);
     expect(b.body.data).toEqual(a.body.data);
+    // the client can say "this was already saved"; a browser may read it
+    expect(b.headers['idempotent-replayed']).toBe('true');
+    expect(b.headers['access-control-expose-headers']).toContain('Idempotent-Replayed');
     expect(await tasks()).toBe(before + 1);
   });
 
@@ -91,6 +95,7 @@ describeDb('Idempotency-Key: at most one record per key', () => {
         retryable: false,
         details: { reason: 'ALREADY_SAVED' },
       });
+      expect(b.headers['idempotent-replayed']).toBeUndefined();
     }
     expect(await tasks()).toBe(before + 1);
   });
@@ -198,6 +203,17 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect(again.body.data.results[0].status).toBe('DUPLICATE_ALREADY_PROCESSED');
     expect(await saved()).toBe(1);
+  });
+
+  it('OpenAPI: every idempotent route documents the header, no other one does', async () => {
+    const { buildOpenApiDocument } = await import('../../src/openapi/document.js');
+    const paths = buildOpenApiDocument(h.app).paths as Record<string, Record<string, { responses: object }>>;
+    const has = (path: string, method: string) =>
+      JSON.stringify(paths[path]![method]!.responses).includes('Idempotent-Replayed');
+    expect(has(`${api}/admin/tasks`, 'post')).toBe(true);
+    expect(has(`${api}/mobile/sync/push`, 'post')).toBe(true);
+    expect(has(`${api}/admin/tasks`, 'get')).toBe(false);
+    expect(JSON.stringify(paths)).not.toContain('x-idempotent');
   });
 
   it('platform: one payment, although its answer could not be stored', async () => {

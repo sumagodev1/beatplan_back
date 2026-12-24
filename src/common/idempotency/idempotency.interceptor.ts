@@ -8,13 +8,14 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import type { Response } from 'express';
 import { from, lastValueFrom, type Observable } from 'rxjs';
 import { ZodError } from 'zod';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { withCommitMark } from '../../prisma/commit-mark.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { RequestContext } from '../context/request-context.js';
-import { IDEMPOTENT, type IdempotentOptions } from '../decorators/route-flags.js';
+import { IDEMPOTENT, type IdempotentOptions, REPLAYED_HEADER } from '../decorators/route-flags.js';
 import { AppError } from '../errors/app-error.js';
 import { httpRequest } from '../guards/guard-utils.js';
 import { logger } from '../logging/logger.js';
@@ -29,7 +30,14 @@ const ABANDONED_MS = 10 * 60_000;
 /** Storing the result (or releasing the key) is tried again after these pauses, in the background. */
 const SETTLE_RETRY_MS = [500, 2_000, 10_000, 60_000];
 
-type Request = { key: string; method: string; path: string; requestHash: string; repeatable: boolean };
+type Request = {
+  key: string;
+  method: string;
+  path: string;
+  requestHash: string;
+  repeatable: boolean;
+  replayed: () => void;
+};
 /** Who the key belongs to, and the table of the boundary. */
 type Owner = {
   who: { tenantId: string; userId: string } | { platformUserId: string };
@@ -41,7 +49,7 @@ type Owner = {
 
 /**
  * Idempotency-Key handling (H.1) for authenticated create / submit / sync routes marked @Idempotent().
- * Same key + same request → the stored response is replayed (handler not executed again).
+ * Same key + same request → the stored response is replayed (handler not executed again, `Idempotent-Replayed: true`).
  * Same key + different request → CONFLICT. Key still in flight → CONFLICT (retryable).
  * Records are tenant + user scoped (RLS) and expire after 24 h; platform users have their own table.
  *
@@ -83,6 +91,7 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
         { path: 'Idempotency-Key', message: 'invalid' },
       ]);
     }
+    const res = ctx.switchToHttp().getResponse<Response>();
     const path = req.path;
     const requestHash = createHash('sha256')
       .update(`${req.method} ${path} ${JSON.stringify(req.body ?? null)}`)
@@ -90,8 +99,17 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
     RequestContext.set({ repeatable: true });
     const owner = platformUserId ? this.platformOwner(platformUserId) : this.tenantOwner(c!.tenantId!, c!.userId!);
     return from(
-      this.run(owner, { key, method: req.method, path, requestHash, repeatable: !!options.repeatable }, () =>
-        lastValueFrom(next.handle()),
+      this.run(
+        owner,
+        {
+          key,
+          method: req.method,
+          path,
+          requestHash,
+          repeatable: !!options.repeatable,
+          replayed: () => res.setHeader(REPLAYED_HEADER, 'true'),
+        },
+        () => lastValueFrom(next.handle()),
       ),
     );
   }
@@ -134,7 +152,11 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
       const n = await o.table(tx).createMany({ data: [data as never], skipDuplicates: true });
       return n.count ? null : { row: await o.table(tx).findFirst({ where: mine }) };
     });
-    if (existing) return replay(existing.row, r);
+    if (existing) {
+      const answer = replay(existing.row, r);
+      r.replayed();
+      return answer;
+    }
 
     let result: unknown;
     try {
