@@ -70,8 +70,11 @@ export class AuthzService {
    * Modules of the plan (channel calculation: unselectable permissions never add a channel, F.6) and the modules in
    * effect today (permissions: none while the subscription is inactive).
    */
-  async modules(tenant: TenantRef): Promise<{ plan: ReadonlySet<string>; active: ReadonlySet<string>; on: boolean }> {
-    const s = await this.entitlements.snapshot(tenant);
+  async modules(
+    tenant: TenantRef,
+    tx?: Tx,
+  ): Promise<{ plan: ReadonlySet<string>; active: ReadonlySet<string>; on: boolean }> {
+    const s = await this.entitlements.snapshot(tenant, tx);
     // P7-B2: channels follow the subscription's modules (an organization switching a module off never forces a role
     // reconfirmation); permissions follow the modules in effect (subscription minus the organization's switches).
     const plan = new Set(
@@ -101,11 +104,10 @@ export class AuthzService {
 
   /** Uncached resolution inside the caller's tenant transaction (login, refresh, role changes). */
   async resolve(tx: Tx, tenant: TenantRef, userId: string): Promise<EffectiveAuthz> {
-    const [cat, modules, links] = await Promise.all([
-      this.catalogue.loadTx(tx),
-      this.modules(tenant),
-      tx.userRole.findMany({ where: { userId }, select: { roleId: true } }),
-    ]);
+    // one query after the other, all on this transaction's connection
+    const cat = await this.catalogue.loadTx(tx);
+    const modules = await this.modules(tenant, tx);
+    const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
     const roles = links.length
       ? await tx.role.findMany({
           where: {

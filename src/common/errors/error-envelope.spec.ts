@@ -99,4 +99,35 @@ describe('standard success envelope', () => {
       });
     }
   });
+
+  it('busy database → 503 with Retry-After; a transaction used after its end stays an unexpected 500', () => {
+    const e = (o: object) => toErrorEnvelope(Object.assign(new Error((o as { m?: string }).m ?? 'x'), o), 'r');
+    for (const busy of [
+      { code: 'P2037' },
+      { code: 'P2024' },
+      { code: '57P01' },
+      { code: 'P2028', m: 'Transaction API error: Unable to start a transaction in the given time.' },
+      {
+        code: 'P2028',
+        m: 'A commit cannot be executed on an expired transaction. The timeout for this transaction was …',
+      },
+      { cause: { kind: 'ConnectionClosed' } },
+      { meta: { driverAdapterError: { cause: { originalCode: '53300' } } } },
+      { m: 'Connection terminated unexpectedly' },
+    ]) {
+      const r = e(busy);
+      expect([r.status, r.retryAfterSeconds, r.unexpected], JSON.stringify(busy)).toEqual([503, 2, true]);
+      expect(r.body.error).toMatchObject({
+        code: 'INTERNAL_ERROR',
+        retryable: true,
+        details: { reason: 'SERVER_BUSY' },
+      });
+    }
+    for (const bug of [
+      { code: 'P2028', m: 'Transaction already closed: Could not perform operation.' },
+      { code: 'P2010', cause: { kind: 'postgres', code: '42601' } },
+      {},
+    ])
+      expect(e(bug).status, JSON.stringify(bug)).toBe(500);
+  });
 });

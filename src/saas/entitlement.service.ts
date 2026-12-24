@@ -4,7 +4,7 @@ import { addDays, dateToDay, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { ErrorCode } from '../contracts/error-codes.js';
 import type { Tenant } from '../generated/prisma/client.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
 import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
 
@@ -69,26 +69,33 @@ export class EntitlementService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  private async load(tenant: TenantRef): Promise<Cached> {
+  /**
+   * `tx` = the caller's open tenant transaction: a cold cache is then read on that connection. Taking a second one while
+   * holding the first blocks the whole pool as soon as every connection is held by such a caller (e.g. everybody signs
+   * in after a restart). That result is not kept, because the caller's transaction may still be rolled back.
+   */
+  private async load(tenant: TenantRef, tx?: Tx): Promise<Cached> {
     const hit = this.cache.get(tenant.id);
     if (hit && hit.version === tenant.entitlementVersion && Date.now() - hit.loadedAt < MAX_AGE_MS) return hit;
-    const [snapshot, policyRow] = await Promise.all([
-      this.prisma.withTenant(tenant.id, async (tx) => {
-        const base = await loadEntitlements(tx, tenant.id);
-        const off = await tx.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
-        return applyOrgModuleSwitches(
-          base,
-          off.map((o) => o.moduleKey),
-        );
-      }),
-      this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }),
-    ]);
+    const read = async (t: Tx) => {
+      const base = await loadEntitlements(t, tenant.id);
+      const off = await t.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
+      return applyOrgModuleSwitches(
+        base,
+        off.map((o) => o.moduleKey),
+      );
+    };
+    const snapshot = tx ? await read(tx) : await this.prisma.withTenant(tenant.id, read);
+    const policyRow = await (tx ?? this.prisma.client).platformSetting.findUnique({
+      where: { key: BILLING_POLICY_KEY },
+    });
     const entry: Cached = {
       version: tenant.entitlementVersion,
       loadedAt: Date.now(),
       snapshot,
       policy: parseBillingPolicy(policyRow?.value ?? DEFAULT_BILLING_POLICY),
     };
+    if (tx) return entry;
     this.cache.set(tenant.id, entry);
     if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value as string);
     return entry;
@@ -115,9 +122,9 @@ export class EntitlementService {
   }
 
   /** Effective entitlements + subscription of a tenant (cached by version). */
-  async snapshot(tenant: TenantRef | string): Promise<RuntimeSnapshot & { subscriptionActive: boolean }> {
+  async snapshot(tenant: TenantRef | string, tx?: Tx): Promise<RuntimeSnapshot & { subscriptionActive: boolean }> {
     const t = await this.ref(tenant);
-    const c = await this.load(t);
+    const c = await this.load(t, tx);
     return { ...c.snapshot, subscriptionActive: this.subscriptionActive(c, t.timezone) };
   }
 
