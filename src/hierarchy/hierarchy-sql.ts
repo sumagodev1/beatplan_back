@@ -228,10 +228,16 @@ export async function closureHistorySync(
     SELECT ${tenantId}::uuid, ${treeKey}, n.ancestor_id, n.descendant_id, n.depth,
            -- never before the end of the pair's last period: after a change of the organization's time zone to the west,
            -- or a transaction that began before midnight and writes after one that began after it, "today" can be
-           -- earlier than a period another write already ended (guarded by hierarchy_closure_history_no_overlap)
-           GREATEST(${today}::date, (SELECT max(x.valid_to) FROM hierarchy_closure_history x
-                                      WHERE x.tenant_id = ${tenantId}::uuid AND x.tree_key = ${treeKey}
-                                        AND x.descendant_id = n.descendant_id AND x.ancestor_id = n.ancestor_id))
+           -- earlier than a period another write already ended (guarded by hierarchy_closure_history_no_overlap).
+           -- Those pairs are read once, before the first row is written, into a key map (an InitPlan): a correlated
+           -- lookup per row was planned as a scan of the table this INSERT is growing (quadratic: > 9 min for the
+           -- 250 000 rows of a 50 000-node tree, on the statistics of the nearly empty table)
+           GREATEST(${today}::date, ((SELECT COALESCE(jsonb_object_agg(l.k, l.last), '{}'::jsonb)
+                                        FROM (SELECT o.ancestor_id || '|' || o.descendant_id AS k, max(o.valid_to) AS last
+                                                FROM hierarchy_closure_history o
+                                               WHERE o.tenant_id = ${tenantId}::uuid AND o.tree_key = ${treeKey}
+                                                 AND o.valid_to > ${today}::date ${onO}
+                                               GROUP BY 1) l) ->> (n.ancestor_id || '|' || n.descendant_id))::date)
       FROM (SELECT c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
              WHERE c.tenant_id = ${tenantId}::uuid AND c.tree_key = ${treeKey} ${onC}
             EXCEPT
