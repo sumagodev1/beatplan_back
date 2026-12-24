@@ -31,7 +31,7 @@ export function periodView(p: PlanningPeriod) {
 /**
  * Planning periods (PHASE8_CONTRACT §1 / §11.1): MONTH → WEEK → DAY of the organization calendar (week start from org
  * settings). Generated idempotently (INSERT … ON CONFLICT DO NOTHING) for the planning horizon by the daily job, when
- * periods are listed and today has none yet, and on demand when a plan needs its period.
+ * periods are listed, and on demand when a plan needs its period.
  */
 @Injectable()
 export class PeriodsService {
@@ -107,23 +107,12 @@ export class PeriodsService {
     return this.prisma.withTenant(auth.tenantId, (tx) => this.generateFor(tx, auth.tenantId, input.through));
   }
 
-  /**
-   * The horizon exists from the first time planning is opened: a new organization (or one that just got the module)
-   * does not wait for the maintenance job. Not at onboarding: the week start is usually set after it. Safe together
-   * with the job (ON CONFLICT DO NOTHING).
-   */
-  private async ensureStarted(tx: Tx, tenantId: string): Promise<void> {
-    const { timezone } = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
-    const today = await tx.planningPeriod.findFirst({
-      where: { kind: 'DAY', startDate: dayToDate(todayIn(timezone)) },
-      select: { id: true },
-    });
-    if (!today) await this.generateFor(tx, tenantId);
-  }
-
   async list(auth: AuthContext, q: In<typeof PeriodsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      await this.ensureStarted(tx, auth.tenantId);
+      // The horizon exists from the first time planning is opened: a new organization does not wait for the maintenance
+      // job. Not at onboarding: the week start is usually set after it. Always, not only when today is missing: `ensure`
+      // (phone, targets, exceptions) may have made just one month, week and day. One count query when all exists.
+      await this.generateFor(tx, auth.tenantId);
       const where: Prisma.PlanningPeriodWhereInput = {
         ...(q.kind ? { kind: q.kind } : {}),
         ...(q.status ? { status: q.status } : {}),
