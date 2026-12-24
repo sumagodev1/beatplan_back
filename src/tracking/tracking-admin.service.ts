@@ -157,7 +157,7 @@ export class TrackingAdminService implements OnModuleInit {
 
   // ───────────────────────────── helpers ─────────────────────────────
 
-  private async orgPolicy(tx: Tx, tenantId: string): Promise<TrackPolicy> {
+  async orgPolicy(tx: Tx, tenantId: string): Promise<TrackPolicy> {
     const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
     return trackPolicyOf(obj(t.policyDefaults));
   }
@@ -959,7 +959,11 @@ export class TrackingAdminService implements OnModuleInit {
     return this.summarizeChunks((fn) => fn(tx), tenantId, day);
   }
 
-  private async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]): Promise<number> {
+  /**
+   * The filtered track of these employees on `day` (the same filter as the daily summary): raw samples in bulk, one
+   * policy read. The facts job uses it for today's distance (PHASE11 §2.4 v2.3) and to make late summaries again.
+   */
+  async tracksOf(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]) {
     const from = startOfDayIn(day, tz);
     const to = startOfDayIn(addDays(day, 1), tz);
     const policies = await this.tracking.policiesOf(tx, tenantId, ids);
@@ -972,10 +976,20 @@ export class TrackingAdminService implements OnModuleInit {
        ORDER BY user_id, recorded_at`;
     const by = new Map<string, SampleRow[]>();
     for (const r of rows) by.set(r.user_id, [...(by.get(r.user_id) ?? []), r]);
+    return new Map(
+      ids.map((userId) => {
+        const raw = by.get(userId) ?? [];
+        return [userId, { raw, f: filterTrack(this.points(raw), policies.get(userId)) }] as const;
+      }),
+    );
+  }
+
+  /** Summaries of `day` for these employees, made again (one transaction; the facts job calls it for late positions). */
+  async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]): Promise<number> {
+    const tracks = await this.tracksOf(tx, tenantId, tz, day, ids);
     const computedAt = new Date();
     const values = ids.map((userId) => {
-      const raw = by.get(userId) ?? [];
-      const f = filterTrack(this.points(raw), policies.get(userId));
+      const { raw, f } = tracks.get(userId)!;
       return Prisma.sql`(gen_random_uuid(), ${tenantId}::uuid, ${userId}::uuid, ${day}::date, ${raw[0]?.t ?? null}::timestamptz,
         ${raw[raw.length - 1]?.t ?? null}::timestamptz, ${raw.length}::int, ${f.distanceKm}::float8,
         ${JSON.stringify(

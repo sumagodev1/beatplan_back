@@ -1,5 +1,3 @@
-import { AttendanceFacts } from './sources/attendance-facts.js';
-import { writeWorkSql } from './sources/work-sql.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { addDays, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
@@ -11,6 +9,9 @@ import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { dynMeasuresOf } from '../kpi/definitions.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { queueNewDynKeys } from './dyn-keys.js';
+import { AttendanceFacts } from './sources/attendance-facts.js';
+import { TrackingFacts } from './sources/tracking-facts.js';
+import { writeWorkSql, zeroFutureSql } from './sources/work-sql.js';
 import { lockFactPeople, orgFactsKey, sortIds } from './facts-locks.js';
 import { type FactContext, writeFactsSql } from './facts-sql.js';
 import { PeriodFactsService } from './period-facts.service.js';
@@ -75,6 +76,7 @@ export class FactsService implements OnModuleInit {
     private readonly kpis: KpiDefinitionsService,
     private readonly periods: PeriodFactsService,
     private readonly attendance: AttendanceFacts,
+    private readonly gps: TrackingFacts,
   ) {}
 
   onModuleInit(): void {
@@ -87,7 +89,7 @@ export class FactsService implements OnModuleInit {
     this.job.addStep({
       key: 'marks',
       order: 20,
-      runChunked: (inTx, tenantId, day) => this.runMarks(inTx, tenantId, day),
+      runChunked: (inTx, tenantId, day, _h, now) => this.runMarks(inTx, tenantId, day, now),
     });
     this.job.addStep({
       key: 'period',
@@ -105,11 +107,12 @@ export class FactsService implements OnModuleInit {
   // ───────────────────────────── context ─────────────────────────────
 
   /** What a chunk needs besides its pairs (read in the chunk's own transaction). */
-  async context(tx: Tx, tenantId: string, today: IsoDay): Promise<FactContext> {
+  async context(tx: Tx, tenantId: string, today: IsoDay, now: Date = new Date()): Promise<FactContext> {
     const [t] = await tx.$queryRaw<{ timezone: string }[]>`SELECT timezone FROM tenants WHERE id = ${tenantId}::uuid`;
     return {
       tenantId,
       today,
+      now,
       timezone: t?.timezone ?? 'UTC',
       liveKeys: await livePlanKeys(tx),
       dynKeys: dynMeasuresOf(await this.kpis.load(tx)),
@@ -119,10 +122,15 @@ export class FactsService implements OnModuleInit {
   /** Writes the LIVE facts of these (person, day) pairs from the sources (caller holds the locks). */
   async write(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
     if (!pairs.userIds.length) return 0;
+    // late positions: the summary of a marked past day is made again first (v2.3)
+    await this.gps.summarizeLate(tx, c, pairs.userIds, pairs.days);
     const n = await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
     // B3c: the other sources into the rows just written (same transaction)
-    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days));
+    const rawCut = await this.gps.rawCut(tx, c);
+    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days, rawCut));
     await this.attendance.write(tx, c, pairs.userIds, pairs.days);
+    await this.gps.write(tx, c, pairs.userIds, pairs.days, rawCut);
+    await tx.$executeRaw(zeroFutureSql(c, pairs.userIds, pairs.days));
     return n;
   }
 
@@ -144,7 +152,7 @@ export class FactsService implements OnModuleInit {
    * One chunk of the job: the (person, day) pairs of the oldest marks, locked, their marks deleted, then the facts
    * written from the sources — one transaction. A change that commits later leaves its own mark.
    */
-  async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, limit: number): Promise<number> {
+  async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, limit: number, now: Date = new Date()): Promise<number> {
     const picked = await tx.$queryRaw<{ user_id: string; date: string }[]>`
       SELECT user_id::text, date::text FROM kpi_dirty_marks GROUP BY user_id, date ORDER BY min(id) LIMIT ${limit}`;
     if (!picked.length) return 0;
@@ -157,7 +165,7 @@ export class FactsService implements OnModuleInit {
     await tx.$executeRaw`
       DELETE FROM kpi_dirty_marks m USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
        WHERE m.user_id = x.user_id AND m.date = x.date`;
-    await this.write(tx, await this.context(tx, tenantId, today), pairs);
+    await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
   }
@@ -177,7 +185,12 @@ export class FactsService implements OnModuleInit {
   }
 
   /** Step `marks`: chunks until no mark is left or the run budget is spent; no transaction outlives its chunk. */
-  async runMarks(inTx: StepTx, tenantId: string, today: IsoDay): Promise<Record<string, number>> {
+  async runMarks(
+    inTx: StepTx,
+    tenantId: string,
+    today: IsoDay,
+    now: Date = new Date(),
+  ): Promise<Record<string, number>> {
     const started = Date.now();
     const ranges = await this.runRanges(inTx, tenantId, started);
     let days = 0;
@@ -185,7 +198,7 @@ export class FactsService implements OnModuleInit {
     for (;;) {
       const size = this.chunk.get(tenantId) ?? FACTS.firstChunk;
       const t0 = Date.now();
-      const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size));
+      const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size, now));
       const ms = Date.now() - t0;
       if (!n) break;
       this.took('marks', ms);

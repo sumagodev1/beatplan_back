@@ -4614,7 +4614,7 @@ model KpiDailyFact {
   tasksClosed            Int?     @map("tasks_closed")
   tasksOnTime            Int?     @map("tasks_on_time")
   approvalsDecided       Int?     @map("approvals_decided")
-  approvalMinutes        Int?     @map("approval_minutes")
+  approvalMinutes        Decimal? @map("approval_minutes") @db.Decimal(14, 3)
   distanceKm             Decimal? @map("distance_km") @db.Decimal(14, 3)
   expectedMinutes        Int?     @map("expected_minutes")
   trackedMinutes         Int?     @map("tracked_minutes")
@@ -4658,6 +4658,8 @@ model KpiFactState {
   tenantId    String    @id @map("tenant_id") @db.Uuid
   rolloverDay DateTime? @map("rollover_day") @db.Date
   periodAt    DateTime? @map("period_at") @db.Timestamptz(3)
+  /// last run of the step `today` (tracking, distance and due tasks of today, every 15 minutes)
+  todayAt     DateTime? @map("today_at") @db.Timestamptz(3)
   /// own measures (`field:` / `outcome:`) the stored facts hold; a new one queues every stored day
   dynKeys     String[]  @default([]) @map("dyn_keys")
   updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
