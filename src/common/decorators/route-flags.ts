@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { SetMetadata } from '@nestjs/common';
+import { applyDecorators, SetMetadata } from '@nestjs/common';
+import { ApiExtension } from '@nestjs/swagger';
 import { normalizeIp } from '@nestjs/throttler';
 
 export const IS_PUBLIC = 'beatplan:isPublic';
@@ -10,6 +11,11 @@ export const IDEMPOTENT = 'beatplan:idempotent';
 export const Public = () => SetMetadata(IS_PUBLIC, true);
 /** Authenticated route that runs before a device exists (device registration). */
 export const SkipDevice = () => SetMetadata(SKIP_DEVICE, true);
+/** Response header `true`: this is the stored answer of an earlier request with the same key, nothing was done now. */
+export const REPLAYED_HEADER = 'Idempotent-Replayed';
+/** Marks the operation for the OpenAPI document, which turns it into the documented response header. */
+export const IDEMPOTENT_EXTENSION = 'x-idempotent';
+
 export type IdempotentOptions = {
   /**
    * The handler recognises a repetition by the ids in the body (operationId, batchId, fileId, …): running it again after
@@ -18,7 +24,8 @@ export type IdempotentOptions = {
   repeatable?: boolean;
 };
 /** Honour the Idempotency-Key header (replay the stored response for the same key + same body). */
-export const Idempotent = (options: IdempotentOptions = {}) => SetMetadata(IDEMPOTENT, options);
+export const Idempotent = (options: IdempotentOptions = {}) =>
+  applyDecorators(SetMetadata(IDEMPOTENT, options), ApiExtension(IDEMPOTENT_EXTENSION, true));
 
 export const IS_PLATFORM = 'beatplan:isPlatform';
 export const ALLOW_ARCHIVED_WRITE = 'beatplan:allowArchivedWrite';

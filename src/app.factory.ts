@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
+import { REPLAYED_HEADER } from './common/decorators/route-flags.js';
 import { requestContextMiddleware } from './common/context/request-context.middleware.js';
 import { httpLogger } from './common/logging/http-logger.js';
 import { APP_CONFIG } from './config/config.module.js';
@@ -54,7 +55,7 @@ export function configureApp(app: INestApplication): AppConfig {
       'X-Organization-Code',
       'X-Device-Id',
     ],
-    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+    exposedHeaders: ['X-Request-Id', 'Retry-After', REPLAYED_HEADER],
   });
   app.setGlobalPrefix(API_PREFIX);
   app.enableShutdownHooks();
