@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { inject, vi } from 'vitest';
 import { AuditService } from '../../src/common/audit/audit.service.js';
+import { CommitOutcomeUnknownError } from '../../src/common/prisma-errors.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
@@ -134,6 +135,34 @@ describeDb('What a 503 says about the saved data', () => {
     const r = await create();
     expect([r.status, r.body.error.details?.reason, r.body.error.retryable]).toEqual([503, 'RESULT_UNKNOWN', false]);
     expect(await tasks()).toBe(before + 1);
+  });
+
+  it('bulk action, no answer to the COMMIT of one item: that item may be done, not "could not be processed"', async () => {
+    const prisma = h.app.get(PrismaService);
+    const orig = prisma.withTenant.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+    const fail = (e: Error) =>
+      vi
+        .spyOn(prisma, 'withTenant')
+        .mockImplementation((...a: unknown[]) =>
+          String(a[1]).includes('planReassign') ? Promise.reject(e) : orig(...a),
+        );
+    const act = async () => {
+      const items = [{ id: randomUUID(), version: 1 }];
+      const r = await h
+        .http()
+        .post(`${api}/admin/exceptions/bulk-actions`)
+        .set(admin.headers)
+        .send({ action: 'CANCEL', reason: 'CUSTOMER_REFUSED', items });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.data[0] as object;
+    };
+    fail(new CommitOutcomeUnknownError(new Error('read ECONNRESET')));
+    expect(await act()).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', details: { reason: 'RESULT_UNKNOWN' } },
+    });
+    fail(new Error('x'));
+    expect(await act()).toMatchObject({ ok: false, error: { message: 'This item could not be processed' } });
   });
 
   it('Redis or the file storage refuses the connection: an unexpected error, not a busy database', async () => {

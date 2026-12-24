@@ -532,7 +532,8 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
             unchangedCount: 0,
             failedCount: 0,
           };
-          for (let after = 0; ;) {
+          let after = 0;
+          for (;;) {
             const rows = await this.rowsOf(tx, jobId, after, ['PENDING', 'VALID']);
             if (!rows.length) break;
             const patches = await this.enrich(h, state, rows);
@@ -545,7 +546,8 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
             for (const k of Object.keys(total) as (keyof Counts)[]) total[k] += counts[k];
             after = rows[rows.length - 1]!.rowNo;
           }
-          await this.own(tx, run, { ...total });
+          // no open rows: an earlier attempt saved everything but got no answer to its COMMIT; its counts are right
+          await this.own(tx, run, after ? { ...total } : {});
         },
         { timeoutMs: ATOMIC_TIMEOUT_MS },
       );

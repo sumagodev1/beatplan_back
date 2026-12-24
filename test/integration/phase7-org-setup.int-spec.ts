@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { vi } from 'vitest';
 import {
   createHarness,
@@ -361,6 +362,36 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
         vi.useRealTimers();
         spy.mockRestore();
       }
+    }
+  });
+
+  it('all-or-nothing import, the server goes away while it answers the COMMIT: DONE with the right counts, once', async () => {
+    const query = pg.Client.prototype.query as unknown as (...a: unknown[]) => unknown;
+    const armed = new WeakSet<object>();
+    let lost = 0;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...a: unknown[]) {
+      const text = typeof a[0] === 'string' ? a[0] : ((a[0] as { text?: string } | null)?.text ?? '');
+      if (!lost && /INSERT INTO "public"."holidays"/.test(text)) armed.add(this);
+      const r = query.apply(this, a);
+      if (lost || !armed.has(this) || text !== 'COMMIT') return r as never;
+      lost++;
+      return Promise.resolve(r).then(() => {
+        throw Object.assign(new Error('terminating connection due to administrator command'), {
+          code: '57P01',
+          severity: 'FATAL', // as PostgreSQL sends it: the driver wraps it
+        });
+      }) as never;
+    });
+    try {
+      const file = 'Date,Name,Type,Optional,territory_code\n2028-12-28,Lost answer,NATIONAL,no,\n';
+      const r = await upload('holiday', file, 'text/csv', 'fileName=c.csv&mode=COMMIT&partial=false').expect(202);
+      const job = () => h.owner.importJob.findUniqueOrThrow({ where: { id: r.body.data.id as string } });
+      await vi.waitFor(async () => expect((await job()).status).toMatch(/DONE|FAILED/), 20_000);
+      expect(lost).toBe(1);
+      expect(await job()).toMatchObject({ status: 'DONE', validRows: 1, createdCount: 1, failedCount: 0 });
+      expect(await h.owner.holiday.count({ where: { tenantId: A.tenantId, name: 'Lost answer' } })).toBe(1);
+    } finally {
+      spy.mockRestore();
     }
   });
 
