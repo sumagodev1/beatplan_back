@@ -194,6 +194,8 @@ export const ConfigSchema = z
     STORAGE_LOCAL_DIR: z.string().default('.local/files'),
     /** Signing key of local blob links; unset = derived from JWT_ACCESS_SECRET (separate HMAC domain). */
     FILES_SIGNING_SECRET: secret.optional(),
+    /** Key of the hashes in client_requests; unset = derived from JWT_ACCESS_SECRET. May change at any time. */
+    CLIENT_REQUEST_HASH_SECRET: secret.optional(),
     /**
      * Prefix of local blob links. Links handed to clients are ALWAYS absolute (simulator H2: a phone cannot resolve a
      * relative upload URL): an absolute value is used as is; a path (default `/api/v1`) is joined to API_PUBLIC_URL,

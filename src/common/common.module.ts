@@ -1,5 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { AuditService } from './audit/audit.service.js';
+import { ClientRequests } from './idempotency/client-requests.js';
 import { ConsoleEmailAdapter } from './email/console-email.adapter.js';
 import { EmailAdapter } from './email/email.adapter.js';
 import { ConsoleNotificationAdapter } from './notify/console-notification.adapter.js';
@@ -13,6 +14,7 @@ import { PlatformExportService } from '../platform/platform-export.service.js';
 @Module({
   providers: [
     AuditService,
+    ClientRequests,
     OutboxService,
     // Only the console adapter exists today; config validation forbids it in production (see GAPS).
     { provide: EmailAdapter, useClass: ConsoleEmailAdapter },
@@ -24,6 +26,7 @@ import { PlatformExportService } from '../platform/platform-export.service.js';
   ],
   exports: [
     AuditService,
+    ClientRequests,
     OutboxService,
     EmailAdapter,
     NotificationAdapter,

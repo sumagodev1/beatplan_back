@@ -226,6 +226,7 @@ describeDb('Phase 3 close-out — E1…E9', () => {
           lockoutMinutes: 15,
         }),
         'quota.alerts': { thresholdsPct: [80, 90, 100] },
+        'client.requests': { retentionDays: 730 },
       });
       await get('/settings', viewer).expect(200);
       await get('/settings', support).expect(403);

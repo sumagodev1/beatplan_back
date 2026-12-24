@@ -7,7 +7,12 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 /** Documents the standard success envelope around a contract schema (+ the standard error envelope). */
 export function ApiEnvelope(
   dataSchema: string,
-  opts?: { paginated?: boolean; array?: boolean; /** data may be null (e.g. "none yet") */ nullable?: boolean },
+  opts?: {
+    paginated?: boolean;
+    array?: boolean;
+    /** data may be null (e.g. "none yet") */ nullable?: boolean;
+    /** another shape data may have */ or?: string;
+  },
 ) {
   return applyDecorators(
     ApiOkResponse({
@@ -20,7 +25,9 @@ export function ApiEnvelope(
             ? { type: 'array', items: ref(dataSchema) }
             : opts?.nullable
               ? { allOf: [ref(dataSchema)], nullable: true }
-              : ref(dataSchema),
+              : opts?.or
+                ? { anyOf: [ref(dataSchema), ref(opts.or)] }
+                : ref(dataSchema),
           meta: ref('ResponseMeta'),
           ...(opts?.paginated ? { pagination: ref('Pagination') } : {}),
         },

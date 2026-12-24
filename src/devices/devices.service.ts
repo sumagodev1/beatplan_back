@@ -7,7 +7,7 @@ import {
 } from '../people/employee-profile.js';
 import { attPolicy } from '../attendance/attendance-context.js';
 import { deviceClockAudit, deviceMoment } from '../common/device-moment.js';
-import { claimClientRequest } from '../common/idempotency/client-requests.js';
+import { ClientRequests } from '../common/idempotency/client-requests.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AppVersionService } from '../app-config/app-version.service.js';
@@ -58,6 +58,7 @@ export class DevicesService {
     private readonly outbox: OutboxService,
     private readonly entitlements: EntitlementService,
     private readonly policy: PolicyService,
+    private readonly clientRequests: ClientRequests,
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
@@ -214,7 +215,7 @@ export class DevicesService {
       const c = input.correction;
       const known =
         input.clientId &&
-        !(await claimClientRequest(tx, {
+        !(await this.clientRequests.claim(tx, {
           tenantId: auth.tenantId,
           userId: auth.userId,
           kind: 'PROFILE_CONFIRM',

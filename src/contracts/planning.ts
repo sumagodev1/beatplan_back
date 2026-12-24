@@ -1438,6 +1438,8 @@ export const IssueDetail = IssueSummary.extend({
       body: z.string(),
       metadata: z.record(z.string(), z.unknown()),
       createdAt: z.string(),
+      /** P11-K40: a COMMENT sent with an `operationId` that is a UUID — that id; null on other rows */
+      clientId: z.uuid().nullable(),
     }),
   ),
 }).meta({ id: 'IssueDetail' });
@@ -1475,7 +1477,11 @@ export const IssueCreateRequest = z
   .strict()
   .meta({ id: 'IssueCreateRequest' });
 export const IssueCommentRequest = z
-  .object({ body: z.string().trim().min(1).max(4000), operationId: z.string().max(100).optional() })
+  .object({
+    body: z.string().trim().min(1).max(4000),
+    /** P11-K40: the client's id of this comment; sent again after any time it is not posted twice */
+    operationId: z.string().max(100).optional(),
+  })
   .strict()
   .meta({ id: 'IssueCommentRequest' });
 export const IssueTransitionRequest = z

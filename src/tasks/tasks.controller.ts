@@ -191,9 +191,13 @@ export class MobileTasksController {
   @Post(':id/comments')
   @HttpCode(200)
   @Idempotent({ repeatable: hasClientId })
-  @ApiOperation({ summary: 'Comment on a task I see' })
+  @ApiOperation({
+    summary:
+      'Comment on a task I see. A repetition (same clientId) changes nothing and answers 200; SavedComment when the ' +
+      'task is no longer mine to see. The same clientId with other content: 409 CLIENT_ID_USED',
+  })
   @ApiZodBody('TaskCommentRequest')
-  @ApiEnvelope('TaskRow')
+  @ApiEnvelope('TaskRow', { or: 'SavedComment' })
   comment(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     assertAnyHeld(req, ANY);
     return this.tasks.comment(auth, uuidParam(id), parseOrThrow(TaskCommentRequest, body), 'MOBILE');

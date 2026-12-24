@@ -29359,7 +29359,14 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/IssueDetail"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/IssueDetail"
+                        },
+                        {
+                          "$ref": "#/components/schemas/SavedComment"
+                        }
+                      ]
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -29396,7 +29403,7 @@
             "bearer": []
           }
         ],
-        "summary": "Reply (Idempotency-Key = the operationId)",
+        "summary": "Reply (Idempotency-Key = the operationId). A repetition (same operationId) changes nothing and answers 200; SavedComment when the issue is no longer mine to see. The same operationId with other content: 409 CLIENT_ID_USED",
         "tags": [
           "mobile"
         ]
@@ -36802,7 +36809,14 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TaskRow"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/TaskRow"
+                        },
+                        {
+                          "$ref": "#/components/schemas/SavedComment"
+                        }
+                      ]
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -36839,7 +36853,7 @@
             "bearer": []
           }
         ],
-        "summary": "Comment on a task I see",
+        "summary": "Comment on a task I see. A repetition (same clientId) changes nothing and answers 200; SavedComment when the task is no longer mine to see. The same clientId with other content: 409 CLIENT_ID_USED",
         "tags": [
           "mobile"
         ]
@@ -41910,6 +41924,44 @@
         "required": [
           "nextCursor",
           "hasMore"
+        ]
+      },
+      "SavedComment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "alreadySaved": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "comment": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "savedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "savedAt"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "alreadySaved",
+          "comment"
         ]
       },
       "ErrorBody": {
@@ -53230,6 +53282,12 @@
             "items": {
               "$ref": "#/components/schemas/BootstrapForm"
             }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -58547,6 +58605,20 @@
         ],
         "additionalProperties": false
       },
+      "ClientRequestsSetting": {
+        "type": "object",
+        "properties": {
+          "retentionDays": {
+            "type": "integer",
+            "minimum": 90,
+            "maximum": 3650
+          }
+        },
+        "required": [
+          "retentionDays"
+        ],
+        "additionalProperties": false
+      },
       "SystemSettings": {
         "type": "object",
         "properties": {
@@ -58566,12 +58638,16 @@
               },
               "quota.alerts": {
                 "$ref": "#/components/schemas/QuotaAlertsSetting"
+              },
+              "client.requests": {
+                "$ref": "#/components/schemas/ClientRequestsSetting"
               }
             },
             "required": [
               "billing.policy",
               "platform.security",
-              "quota.alerts"
+              "quota.alerts",
+              "client.requests"
             ]
           },
           "updatedAt": {
@@ -58613,7 +58689,8 @@
             "enum": [
               "billing.policy",
               "platform.security",
-              "quota.alerts"
+              "quota.alerts",
+              "client.requests"
             ]
           },
           "value": {},
@@ -74874,6 +74951,12 @@
                 },
                 "createdAt": {
                   "type": "string"
+                },
+                "clientId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                 }
               },
               "required": [
@@ -74882,7 +74965,8 @@
                 "author",
                 "body",
                 "metadata",
-                "createdAt"
+                "createdAt",
+                "clientId"
               ]
             }
           }

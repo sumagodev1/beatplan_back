@@ -27,6 +27,12 @@ import { IssuesService } from './issues.service.js';
 import { PLANNING_MODULE } from './plan-store.js';
 import { ReplanningService } from './replanning.service.js';
 
+/** A reply with an `operationId` is recognised by the handler itself, without a key and after any time. */
+const hasOperationId = (body: unknown) => {
+  const id = (body as { operationId?: unknown } | null)?.operationId;
+  return typeof id === 'string' && id !== '';
+};
+
 const perms = (req: Request) => authzOf(req).permissions;
 
 /** PHASE8_CONTRACT §5.4 / §11.5 — absence replanning (manager, web). */
@@ -181,7 +187,7 @@ export class IssuesController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequireAnyPermission(PERM.issueView, PERM.issueCreate, PERM.issueRespond)
   @ApiOperation({ summary: 'Reply on an issue I can see' })
   @ApiZodBody('IssueCommentRequest')
@@ -258,13 +264,17 @@ export class MobileIssuesController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
-  @ApiOperation({ summary: 'Reply (Idempotency-Key = the operationId)' })
+  @Idempotent({ repeatable: hasOperationId })
+  @ApiOperation({
+    summary:
+      'Reply (Idempotency-Key = the operationId). A repetition (same operationId) changes nothing and answers 200; ' +
+      'SavedComment when the issue is no longer mine to see. The same operationId with other content: 409 CLIENT_ID_USED',
+  })
   @ApiZodBody('IssueCommentRequest')
-  @ApiEnvelope('IssueDetail')
+  @ApiEnvelope('IssueDetail', { or: 'SavedComment' })
   async comment(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.issues));
-    return this.s.comment(auth, perms(req), uuidParam(id), parseOrThrow(IssueCommentRequest, body));
+    return this.s.comment(auth, perms(req), uuidParam(id), parseOrThrow(IssueCommentRequest, body), 'MOBILE');
   }
 
   @Post(':id/transitions')

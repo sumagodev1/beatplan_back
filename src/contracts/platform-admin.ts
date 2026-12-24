@@ -149,12 +149,19 @@ export const QuotaAlertsSetting = z
   .strict()
   .meta({ id: 'QuotaAlertsSetting' });
 export type QuotaAlertsSetting = z.infer<typeof QuotaAlertsSetting>;
-export const SYSTEM_SETTING_KEYS = ['billing.policy', 'platform.security', 'quota.alerts'] as const;
+/** How long the ids that phones give to what they send are remembered (a repetition after that is saved again). */
+export const ClientRequestsSetting = z
+  .object({ retentionDays: z.number().int().min(90).max(3650) })
+  .strict()
+  .meta({ id: 'ClientRequestsSetting' });
+export type ClientRequestsSetting = z.infer<typeof ClientRequestsSetting>;
+export const SYSTEM_SETTING_KEYS = ['billing.policy', 'platform.security', 'quota.alerts', 'client.requests'] as const;
 export type SystemSettingKey = (typeof SYSTEM_SETTING_KEYS)[number];
 export const SYSTEM_SETTING_SCHEMAS = {
   'billing.policy': BillingPolicySetting,
   'platform.security': PlatformSecuritySetting,
   'quota.alerts': QuotaAlertsSetting,
+  'client.requests': ClientRequestsSetting,
 } as const;
 export const SystemSettings = z
   .object({
@@ -164,6 +171,7 @@ export const SystemSettings = z
       'billing.policy': BillingPolicySetting,
       'platform.security': PlatformSecuritySetting,
       'quota.alerts': QuotaAlertsSetting,
+      'client.requests': ClientRequestsSetting,
     }),
     updatedAt: z.string().nullable(),
     updatedBy: z.object({ id: z.uuid(), name: z.string().nullable() }).nullable(),

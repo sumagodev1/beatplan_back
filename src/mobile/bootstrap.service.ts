@@ -2,7 +2,7 @@ import { WORK_FORM_PURPOSES } from '../forms/work-forms.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
-import type { BootstrapResponse } from '../contracts/bootstrap.js';
+import { type BootstrapResponse, SERVER_CAPABILITIES } from '../contracts/bootstrap.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
 import { PolicyService } from '../policy/policy.service.js';
@@ -113,6 +113,7 @@ export class BootstrapService {
             ? await this.tracking.configIn(tx, tenant.id, user.id)
             : null,
         forms: await this.formsFor(tx, modules, authz.permissions),
+        capabilities: [...SERVER_CAPABILITIES],
       };
     });
   }

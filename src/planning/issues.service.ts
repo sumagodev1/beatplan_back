@@ -1,9 +1,11 @@
 import { onUsersBeatSql } from '../beats/beat-records.js';
+import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { AppError, invalid } from '../common/errors/app-error.js';
+import { AppError, invalid, isNotFound } from '../common/errors/app-error.js';
+import { ClientRequests, savedComment, uuidOfOperation } from '../common/idempotency/client-requests.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type {
   IssueCommentRequest,
@@ -47,6 +49,7 @@ export class IssuesService implements OnModuleInit {
     private readonly job: PlanningMaintenanceJob,
     private readonly generation: PlanGenerationService,
     private readonly hub: VisitEventsHub,
+    private readonly clientRequests: ClientRequests,
   ) {}
 
   onModuleInit(): void {
@@ -136,6 +139,8 @@ export class IssuesService implements OnModuleInit {
       select: { id: true, name: true },
     });
     const un = new Map(users.map((u) => [u.id, u.name]));
+    const said = cs.filter((x) => x.kind === 'COMMENT').map((x) => x.id);
+    const clientIds = await this.clientRequests.idsOf(tx, 'ISSUE_COMMENT', said);
     const wf = await loadPublishedWorkflow(tx, 'issue');
     const actions = (wf?.definition.transitions ?? [])
       .filter((t) => t.from === i.status && this.canRun(i, t, actorId, perms))
@@ -156,6 +161,7 @@ export class IssuesService implements OnModuleInit {
         body: x.body,
         metadata: (x.metadata ?? {}) as Record<string, unknown>,
         createdAt: x.createdAt.toISOString(),
+        clientId: clientIds.get(x.id) ?? null,
       })),
     };
   }
@@ -318,16 +324,41 @@ export class IssuesService implements OnModuleInit {
     return Number(pol.issueSlaHours) || 0;
   }
 
-  async comment(auth: AuthContext, perms: ReadonlySet<string>, id: string, input: In<typeof IssueCommentRequest>) {
+  /** `source` MOBILE: the phone repeats what got no answer, so a repetition is also answered without the issue. */
+  async comment(
+    auth: AuthContext,
+    perms: ReadonlySet<string>,
+    id: string,
+    input: In<typeof IssueCommentRequest>,
+    source: 'WEB' | 'MOBILE' = 'WEB',
+  ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, ISSUE_PERMS);
-      const issue = await this.load(tx, c, id, true);
+      const recordId = randomUUID();
+      const sent = input.operationId
+        ? {
+            tenantId: c.tenantId,
+            userId: c.actorId,
+            kind: 'ISSUE_COMMENT' as const,
+            clientId: uuidOfOperation(input.operationId),
+            content: [id, input.body],
+          }
+        : null;
+      const earlier = sent && (await this.clientRequests.earlier(tx, sent));
+      const issue = await this.load(tx, c, id, true).catch((e: unknown) => {
+        if (earlier && source === 'MOBILE' && isNotFound(e)) return null;
+        throw e;
+      });
+      if (!issue) return savedComment(id, earlier!);
+      if (earlier) return this.detailOf(tx, issue, perms, c.actorId);
       if (!this.canComment(issue, c.actorId, perms))
         throw new AppError('FORBIDDEN', 'You may not reply on this issue', {
           permission: PERM.issueRespond,
           anyOf: [PERM.issueCreate, PERM.issueRespond],
         });
-      await this.thread(tx, issue, 'COMMENT', c.actorId, input.body, {});
+      if (sent && !(await this.clientRequests.claim(tx, { ...sent, recordId })))
+        return this.detailOf(tx, issue, perms, c.actorId);
+      await this.thread(tx, issue, 'COMMENT', c.actorId, input.body, {}, recordId);
       const saved = await tx.issue.update({
         where: { id: issue.id },
         data: { commentCount: { increment: 1 }, version: { increment: 1 }, updatedAt: new Date() },
@@ -508,9 +539,11 @@ export class IssuesService implements OnModuleInit {
     author: string | null,
     body: string,
     metadata: Record<string, unknown>,
+    id: string = randomUUID(),
   ) {
     await tx.issueComment.create({
       data: {
+        id,
         tenantId: issue.tenantId,
         issueId: issue.id,
         kind,

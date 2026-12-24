@@ -994,22 +994,24 @@ model IdempotencyRecord {
   @@map("idempotency_records")
 }
 
-/// Ids that clients gave to what they sent (P11-K38). Outlives the record: a repetition is recognised after any time and
-/// brings nothing back. Append-only.
+/// Ids that clients gave to what they sent (P11-K38). Outlives the record: a repetition is recognised for as long as the
+/// platform setting client.requests says and brings nothing back. Append-only but for that clean-up.
 model ClientRequest {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   userId      String   @map("user_id") @db.Uuid
-  /// TASK_COMMENT | PROFILE_CONFIRM
+  /// TASK_COMMENT | PROFILE_CONFIRM | ISSUE_COMMENT
   kind        String
   clientId    String   @map("client_id") @db.Uuid
-  /// task_history.id, or the user for a profile confirmation
+  /// task_history.id, issue_comments.id, or the user for a profile confirmation
   recordId    String   @map("record_id") @db.Uuid
+  /// <key id>:<HMAC-SHA-256>
   contentHash String   @map("content_hash")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, kind, clientId])
   @@index([tenantId, recordId])
+  @@index([tenantId, createdAt])
   @@map("client_requests")
 }
 
