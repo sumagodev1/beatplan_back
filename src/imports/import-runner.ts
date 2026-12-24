@@ -1,6 +1,7 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { AuditService } from '../common/audit/audit.service.js';
+import { detached } from '../common/context/detached.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { AuthzService } from '../rbac/authz.service.js';
 import { grantFor, type ScopeGrant } from '../rbac/scope.js';
@@ -110,7 +111,8 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   /** Queues a job for this instance (after upload / commit). */
   kick(tenantId: string, jobId: string): void {
     if (!this.queue.some((q) => q.jobId === jobId)) this.queue.push({ tenantId, jobId });
-    if (!this.running) this.running = this.drain();
+    // the runner goes on with jobs of other organizations: never in the context of this request
+    if (!this.running) this.running = detached(() => this.drain());
   }
 
   /** Resolves when the queue is empty (tests, shutdown). */

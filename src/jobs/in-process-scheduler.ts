@@ -1,4 +1,5 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { detached } from '../common/context/detached.js';
 import { dateToDay, dayToDate, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { logger } from '../common/logging/logger.js';
@@ -239,7 +240,12 @@ export class InProcessJobScheduler extends JobScheduler implements OnApplication
     });
   }
 
-  private async execute(run: PlatformJobRun, job: ScheduledJob, ctx: JobContext): Promise<JobRunView> {
+  /** The same context for a run by hand as for one by the clock: none (who started it is in the ledger and the audit). */
+  private execute(run: PlatformJobRun, job: ScheduledJob, ctx: JobContext): Promise<JobRunView> {
+    return detached(() => this.work(run, job, ctx));
+  }
+
+  private async work(run: PlatformJobRun, job: ScheduledJob, ctx: JobContext): Promise<JobRunView> {
     const heartbeat = setInterval(() => {
       const now = Date.now();
       void this.prisma.client.platformJobRun
