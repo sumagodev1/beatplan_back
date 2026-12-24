@@ -24,6 +24,8 @@ const PLATFORM_TABLES_WITH_TENANT_REFERENCE: Record<string, string> = {
 
 /** Allowed RLS policy names: the tenant policy and the platform read/write boundary (withPlatform). */
 const KNOWN_POLICIES = new Set(['tenant_isolation_policy', 'platform_access']);
+/** Further policies of one table. RESTRICTIVE only (they take rights away, never give any). */
+const RESTRICTIVE_POLICIES = new Set(['client_requests.client_requests_keep_policy']);
 
 type Row = { table: string; rls: boolean; force: boolean; policies: string[] | null };
 
@@ -38,7 +40,8 @@ describeDb('RLS catalogue — every tenant_id table is FORCE-RLS isolated', () =
         SELECT cls.relname AS "table",
                cls.relrowsecurity AS rls,
                cls.relforcerowsecurity AS force,
-               (SELECT array_agg(p.polname::text ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = cls.oid) AS policies
+               (SELECT array_agg(p.polname::text || CASE WHEN p.polpermissive THEN '' ELSE ' (restrictive)' END ORDER BY p.polname)
+                  FROM pg_policy p WHERE p.polrelid = cls.oid) AS policies
           FROM information_schema.columns col
           JOIN pg_namespace ns ON ns.nspname = col.table_schema
           JOIN pg_class cls ON cls.relname = col.table_name AND cls.relnamespace = ns.oid
@@ -72,7 +75,10 @@ describeDb('RLS catalogue — every tenant_id table is FORCE-RLS isolated', () =
       .map((r) => r.table);
     expect(missing).toEqual([]);
     const unknown = tenantTables.flatMap((r) =>
-      (r.policies ?? []).filter((p) => !KNOWN_POLICIES.has(p)).map((p) => `${r.table}.${p}`),
+      (r.policies ?? [])
+        .filter((p) => !KNOWN_POLICIES.has(p))
+        .map((p) => `${r.table}.${p}`)
+        .filter((p) => !(p.endsWith(' (restrictive)') && RESTRICTIVE_POLICIES.has(p.replace(' (restrictive)', '')))),
     );
     expect(unknown).toEqual([]);
   });
