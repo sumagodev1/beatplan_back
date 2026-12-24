@@ -1,3 +1,4 @@
+import { queueNewDynKeys } from '../facts/dyn-keys.js';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service.js';
@@ -345,6 +346,8 @@ export class KpiDefinitionsService {
         reason: input.reason,
         metadata: { code: input.code, effectiveFrom: start },
       });
+      // §2.3 (v2.2): days without a key the definitions need now are queued in this transaction
+      await queueNewDynKeys(tx, auth.tenantId, dynMeasuresOf(await this.load(tx)));
       return this.one(tx, input.code, today);
     });
   }
@@ -481,6 +484,7 @@ export class KpiDefinitionsService {
             : {}),
         },
       });
+      await queueNewDynKeys(tx, auth.tenantId, dynMeasuresOf(await this.load(tx)));
       return this.one(tx, code, today);
     });
   }

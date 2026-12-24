@@ -43,6 +43,37 @@ import {
 
 type ActionPayload = ReturnType<typeof VisitActionPayload.parse>;
 const uniq = (a: string[]) => [...new Set(a)];
+/**
+ * Whether a completed visit is productive (policy `visit.productiveRule`): an outcome whose master value says so, else a
+ * submitted visit form or a closed linked task as the rule allows. Exported so that test fixtures let the real rule
+ * decide instead of setting the flag by hand (B3b review).
+ */
+export async function decideProductive(
+  tx: Tx,
+  rule: VisitPolicy['productiveRule'],
+  codes: string[],
+  form: boolean,
+  visitId: string,
+): Promise<boolean> {
+  for (const code of codes) {
+    const [r] = await tx.$queryRaw<{ metadata: unknown }[]>`
+      SELECT mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'visit_outcome' AND mv.code = ${code} AND mv.active LIMIT 1`;
+    if (r && obj(r.metadata).productive === true) return true;
+  }
+  if ((rule === 'OUTCOME_OR_FORM' || rule === 'OUTCOME_OR_FORM_OR_TASK') && form) return true;
+  if (rule === 'OUTCOME_OR_TASK' || rule === 'OUTCOME_OR_FORM_OR_TASK') {
+    // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
+    const wf = await loadPublishedWorkflow(tx, 'task');
+    const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
+    return (
+      done.length > 0 &&
+      !!(await tx.task.findFirst({ where: { visitId, deletedAt: null, status: { in: done } }, select: { id: true } }))
+    );
+  }
+  return false;
+}
+
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const TECHNICAL = new Set(['join', 'leave_joint']);
@@ -526,7 +557,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         flags.add('SHORT_DURATION');
       }
       const codes = uniq([...(p.outcome ? [p.outcome] : []), ...outcomes.map((o) => o.code)]);
-      const productive = await this.productive(tx, pol, codes, !!formSubmissionId, before.id);
+      const productive = await decideProductive(tx, pol.productiveRule, codes, !!formSubmissionId, before.id);
       if (pending) mark('EVIDENCE_PENDING_UPLOAD');
       Object.assign(patch, {
         completedAt: rt.at.toISOString(),
@@ -768,31 +799,6 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
 
   private outcomesOf(p: ActionPayload) {
     return (p.outcomes ?? []).map((o) => ({ code: o.code, value: o.value ?? null, note: o.note ?? null }));
-  }
-
-  private async productive(
-    tx: Tx,
-    pol: VisitPolicy,
-    codes: string[],
-    form: boolean,
-    visitId: string,
-  ): Promise<boolean> {
-    for (const code of codes) if ((await this.masterMeta(tx, 'visit_outcome', code))?.productive === true) return true;
-    const rule = pol.productiveRule;
-    if ((rule === 'OUTCOME_OR_FORM' || rule === 'OUTCOME_OR_FORM_OR_TASK') && form) return true;
-    if (rule === 'OUTCOME_OR_TASK' || rule === 'OUTCOME_OR_FORM_OR_TASK') {
-      // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
-      const wf = await loadPublishedWorkflow(tx, 'task');
-      const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
-      return (
-        done.length > 0 &&
-        !!(await tx.task.findFirst({
-          where: { visitId, deletedAt: null, status: { in: done } },
-          select: { id: true },
-        }))
-      );
-    }
-    return false;
   }
 
   /** References the evidence files of an action to the visit (unknown ids → PENDING_UPLOAD); true when any pends. */

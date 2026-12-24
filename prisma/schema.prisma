@@ -4063,16 +4063,16 @@ model LocationDisclosure {
 
 /// Append-only consent log: disclosure text version + hash of the employee's effective tracking policy.
 model LocationDisclosureAcceptance {
-  id                String   @id @default(uuid()) @db.Uuid
-  tenantId          String   @map("tenant_id") @db.Uuid
-  userId            String   @map("user_id") @db.Uuid
-  disclosureVersion String   @map("disclosure_version")
-  policyHash        String   @map("policy_hash")
-  acceptedAt        DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  disclosureVersion String    @map("disclosure_version")
+  policyHash        String    @map("policy_hash")
+  acceptedAt        DateTime  @default(now()) @map("accepted_at") @db.Timestamptz(3)
   /// The same moment on the phone's own clock (unverified; P11-K37)
   deviceAcceptedAt  DateTime? @map("device_accepted_at") @db.Timestamptz(3)
-  deviceId          String?  @map("device_id") @db.Uuid
-  appVersion        String?  @map("app_version")
+  deviceId          String?   @map("device_id") @db.Uuid
+  appVersion        String?   @map("app_version")
   ip                String?
 
   @@index([tenantId, userId, acceptedAt])
@@ -4571,4 +4571,156 @@ model PushHintMark {
   @@id([tenantId, userId, hint])
   @@index([dueAt], map: "push_hint_marks_due_idx")
   @@map("push_hint_marks")
+}
+
+/// Phase 11 B3b (PHASE11_CONTRACT §2.6): (person, day) to calculate again. Written by statement-level triggers in the
+/// transaction of every counted change; append-only (the facts job deletes what it read). No unique key on purpose.
+model KpiDirtyMark {
+  id       BigInt   @id @default(autoincrement())
+  tenantId String   @map("tenant_id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  date     DateTime @db.Date
+  reason   String
+  markedAt DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
+
+  @@index([tenantId, id], map: "kpi_dirty_marks_tenant_id_idx")
+  @@index([tenantId, userId, date], map: "kpi_dirty_marks_tenant_user_date_idx")
+  @@map("kpi_dirty_marks")
+}
+
+/// Phase 11 B3b (§2.4): measures of one person on one organization day; monthly partitions (RANGE on date).
+/// NULL in a measure = not known (not calculated by its module yet, or deleted by retention); 0 = nothing.
+/// edition LIVE, or CLOSED (B4b: frozen copy of a closed week, never changed).
+model KpiDailyFact {
+  tenantId               String   @map("tenant_id") @db.Uuid
+  userId                 String   @map("user_id") @db.Uuid
+  date                   DateTime @db.Date
+  edition                String   @default("LIVE")
+  orgNodeId              String?  @map("org_node_id") @db.Uuid
+  territoryNodeId        String?  @map("territory_node_id") @db.Uuid
+  workingDay             Decimal? @map("working_day") @db.Decimal(14, 3)
+  attendedDays           Decimal? @map("attended_days") @db.Decimal(14, 3)
+  halfDays               Decimal? @map("half_days") @db.Decimal(14, 3)
+  absentDays             Decimal? @map("absent_days") @db.Decimal(14, 3)
+  leaveDays              Decimal? @map("leave_days") @db.Decimal(14, 3)
+  lateDays               Decimal? @map("late_days") @db.Decimal(14, 3)
+  earlyExitDays          Decimal? @map("early_exit_days") @db.Decimal(14, 3)
+  lateMinutes            Int?     @map("late_minutes")
+  workedMinutes          Int?     @map("worked_minutes")
+  workedOffDays          Decimal? @map("worked_off_days") @db.Decimal(14, 3)
+  plannedVisits          Int?     @map("planned_visits")
+  plannedToDate          Int?     @map("planned_to_date")
+  completedVisits        Int?     @map("completed_visits")
+  completedPlannedVisits Int?     @map("completed_planned_visits")
+  unplannedVisits        Int?     @map("unplanned_visits")
+  productiveVisits       Int?     @map("productive_visits")
+  missedVisits           Int?     @map("missed_visits")
+  pendingVisits          Int?     @map("pending_visits")
+  carryForwardCount      Int?     @map("carry_forward_count")
+  rescheduledVisits      Int?     @map("rescheduled_visits")
+  reassignedVisits       Int?     @map("reassigned_visits")
+  plannedActivities      Int?     @map("planned_activities")
+  activitiesDone         Int?     @map("activities_done")
+  newCustomers           Int?     @map("new_customers")
+  tasksDue               Int?     @map("tasks_due")
+  tasksClosed            Int?     @map("tasks_closed")
+  tasksOnTime            Int?     @map("tasks_on_time")
+  approvalsDecided       Int?     @map("approvals_decided")
+  approvalMinutes        Int?     @map("approval_minutes")
+  distanceKm             Decimal? @map("distance_km") @db.Decimal(14, 3)
+  expectedMinutes        Int?     @map("expected_minutes")
+  trackedMinutes         Int?     @map("tracked_minutes")
+  expenseApproved        Decimal? @map("expense_approved") @db.Decimal(18, 2)
+  trackingRule           Json?    @map("tracking_rule")
+  dyn                    Json     @default("{}")
+  computedAt             DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@id([date, tenantId, userId, edition])
+  @@index([tenantId, orgNodeId, date], map: "kpi_daily_facts_tenant_org_node_date_idx")
+  @@index([tenantId, territoryNodeId, date], map: "kpi_daily_facts_tenant_territory_node_date_idx")
+  @@index([tenantId, userId, date], map: "kpi_daily_facts_tenant_user_date_idx")
+  @@map("kpi_daily_facts")
+}
+
+/// Phase 11 B3b (§2.4): coverage per week / month, assigned person (or none) and customer territory (or none), both
+/// on the last day of the period. Unique on (tenant, period, edition, person, territory) through an expression index
+/// (`kpi_period_facts_key`, NULL as the zero uuid).
+model KpiPeriodFact {
+  id                      String   @id @default(uuid()) @db.Uuid
+  tenantId                String   @map("tenant_id") @db.Uuid
+  periodId                String   @map("period_id") @db.Uuid
+  userId                  String?  @map("user_id") @db.Uuid
+  customerTerritoryNodeId String?  @map("customer_territory_node_id") @db.Uuid
+  edition                 String   @default("LIVE")
+  orgNodeId               String?  @map("org_node_id") @db.Uuid
+  coverageDue             Int      @default(0) @map("coverage_due")
+  coverageVisited         Int      @default(0) @map("coverage_visited")
+  coveragePlanned         Int      @default(0) @map("coverage_planned")
+  visitedNotDue           Int      @default(0) @map("visited_not_due")
+  noFrequency             Int      @default(0) @map("no_frequency")
+  computedAt              DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@index([tenantId, periodId, orgNodeId], map: "kpi_period_facts_tenant_period_org_node_idx")
+  @@index([tenantId, periodId, customerTerritoryNodeId], map: "kpi_period_facts_tenant_period_territory_idx")
+  @@map("kpi_period_facts")
+}
+
+/// Phase 11 B3b: progress of the insights.facts steps per organization.
+model KpiFactState {
+  tenantId    String    @id @map("tenant_id") @db.Uuid
+  rolloverDay DateTime? @map("rollover_day") @db.Date
+  periodAt    DateTime? @map("period_at") @db.Timestamptz(3)
+  /// own measures (`field:` / `outcome:`) the stored facts hold; a new one queues every stored day
+  dynKeys     String[]  @default([]) @map("dyn_keys")
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("kpi_fact_state")
+}
+
+/// Phase 11 B3b review: many people × days to calculate again, expanded by the job into kpi_dirty_marks (newest first).
+model KpiRangeMark {
+  id         BigInt   @id @default(autoincrement())
+  tenantId   String   @map("tenant_id") @db.Uuid
+  /// null = everybody (only_stored: the people with a LIVE fact row on the day)
+  userId     String?  @map("user_id") @db.Uuid
+  fromDay    DateTime @map("from_day") @db.Date
+  toDay      DateTime @map("to_day") @db.Date
+  onlyStored Boolean  @default(true) @map("only_stored")
+  reason     String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, id], map: "kpi_range_marks_tenant_id_idx")
+  @@map("kpi_range_marks")
+}
+
+/// Phase 11 B3b review: periods whose coverage is calculated again by the next period step.
+model KpiPeriodMark {
+  tenantId String   @map("tenant_id") @db.Uuid
+  periodId String   @map("period_id") @db.Uuid
+  markedAt DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
+
+  @@id([tenantId, periodId])
+  @@map("kpi_period_marks")
+}
+
+/// Phase 11 §2.4 (v2.2): coverage inputs of a customer kept at the end of a period (active, interval).
+model KpiPeriodInput {
+  tenantId   String  @map("tenant_id") @db.Uuid
+  periodId   String  @map("period_id") @db.Uuid
+  customerId String  @map("customer_id") @db.Uuid
+  active     Boolean
+  everyDays  Int?    @map("every_days")
+
+  @@id([tenantId, periodId, customerId])
+  @@map("kpi_period_inputs")
+}
+
+/// Phase 11 §2.4 (v2.2): the inputs of this period are complete.
+model KpiPeriodKept {
+  tenantId String   @map("tenant_id") @db.Uuid
+  periodId String   @map("period_id") @db.Uuid
+  keptAt   DateTime @default(now()) @map("kept_at") @db.Timestamptz(3)
+
+  @@id([tenantId, periodId])
+  @@map("kpi_period_kept")
 }

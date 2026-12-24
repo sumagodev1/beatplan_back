@@ -576,13 +576,15 @@ export class RestructureService {
           to: null,
           userId: r.user_id,
         });
-        existing.splice(existing.indexOf(e), 1);
         rest.push({
           r: { ...r, role_id: e.role, is_primary: false },
           start: e.from > start ? e.from : start,
           end: e.to,
           target,
         });
+        // its days before the primary stay in the database, so they still count
+        if (e.from < start) e.to = addDays(start, -1);
+        else existing.splice(existing.indexOf(e), 1);
       }
       place(r.user_id, r.user_name, target, r.role_id, true, start, end);
     }

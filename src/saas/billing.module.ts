@@ -8,6 +8,7 @@ import {
   TrackingMaintenanceJob,
 } from '../jobs/field-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
+import { InsightsFactsJob } from '../jobs/insights-jobs.js';
 import { JobScheduler, SCHEDULED_JOBS, type ScheduledJob } from '../jobs/scheduled-job.js';
 import { PlanningMaintenanceJob } from '../planning/planning-job.js';
 import { TenantsModule } from '../tenants/tenants.module.js';
@@ -53,6 +54,7 @@ import { SubscriptionsService } from './subscriptions.service.js';
         FilesMaintenanceJob,
         LeaveAccrualJob,
         TrackingMaintenanceJob,
+        InsightsFactsJob,
       ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },

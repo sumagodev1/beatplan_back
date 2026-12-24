@@ -1,6 +1,7 @@
 import { Global, Injectable, Module } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
+import { InsightsFactsJob } from './insights-jobs.js';
 import { TenantStepsJob } from './tenant-steps.job.js';
 
 /**
@@ -54,7 +55,7 @@ export class TrackingMaintenanceJob extends TenantStepsJob {
 
 @Global()
 @Module({
-  providers: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob],
-  exports: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob],
+  providers: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob, InsightsFactsJob],
+  exports: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob, InsightsFactsJob],
 })
 export class FieldJobsModule {}
