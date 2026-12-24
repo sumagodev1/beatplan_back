@@ -1,6 +1,8 @@
 import type { MeEmployeeProfile } from '../contracts/people.js';
 import { dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import type { AttendanceContext } from '../attendance/attendance-context.js';
+import { officeGeofences } from '../attendance/office-geofences.js';
 import type { Tx } from '../prisma/prisma.service.js';
 
 /** Employee self-view helpers (no DI: used by /auth/me and the mobile profile confirmation). */
@@ -17,6 +19,7 @@ export async function employeeProfileOf(
   tenantId: string,
   userId: string,
   timezone: string,
+  calendar: Pick<AttendanceContext, 'classify'>,
 ): Promise<MeEmployeeProfile> {
   const today = todayIn(timezone);
   const [p, user, team, terr] = await Promise.all([
@@ -34,6 +37,10 @@ export async function employeeProfileOf(
       ? tx.user.findUnique({ where: { id: user.reportsToUserId }, select: { id: true, name: true } })
       : null,
   ]);
+  // as attendance uses them today, so that the profile never says something else
+  const shiftId = (await calendar.classify(tx, today, [userId])).get(userId)?.shift?.id;
+  const shift = shiftId ? await tx.shift.findUnique({ where: { id: shiftId } }) : null;
+  const offices = await officeGeofences(tx, userId, terr?.nodeId ?? null);
   return {
     departmentCode: p?.departmentCode ?? null,
     designationCode: p?.designationCode ?? null,
@@ -44,6 +51,18 @@ export async function employeeProfileOf(
     territory: n ? { nodeId: n.id, code: n.code, name: n.name } : null,
     manager: m,
     correctionRequest: p?.correctionRequest ? correctionView(obj(p.correctionRequest)) : null,
+    status: user.status,
+    shift: shift
+      ? {
+          id: shift.id,
+          code: shift.code,
+          name: shift.name,
+          labels: obj(shift.labels) as Record<string, string>,
+          start: shift.startTime,
+          end: shift.endTime,
+        }
+      : null,
+    offices: offices.map((g) => ({ id: g.id, code: g.code, name: g.name })),
   };
 }
 

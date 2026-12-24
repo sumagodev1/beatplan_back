@@ -1,3 +1,4 @@
+import { officeGeofences } from './office-geofences.js';
 import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
 import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
 import { randomUUID } from 'node:crypto';
@@ -805,31 +806,7 @@ export class AttendanceService implements OnModuleInit {
         ? [{ kind, name: v.name, geofenceId: null, customerId: v.customer_id, lat: v.lat, lng: v.lng, radiusM }]
         : [];
     }
-    const prof = await tx.employeeProfile.findFirst({ where: { userId }, select: { officeGeofenceId: true } });
-    let rows = prof?.officeGeofenceId
-      ? await tx.geofence.findMany({ where: { id: prof.officeGeofenceId, active: true, deletedAt: null } })
-      : [];
-    if (!rows.length) {
-      const nodeId = cls?.nodeId ?? null;
-      const types = await tx.$queryRaw<{ code: string }[]>`
-        SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
-         WHERE l.key = 'geofence_type' AND l.deleted_at IS NULL AND v.deleted_at IS NULL AND v.active
-           AND (v.metadata->>'attendanceAnchor')::boolean IS TRUE`;
-      if (nodeId && types.length) {
-        const anc = await tx.hierarchyClosure.findMany({
-          where: { descendantId: nodeId },
-          select: { ancestorId: true },
-        });
-        rows = await tx.geofence.findMany({
-          where: {
-            active: true,
-            deletedAt: null,
-            typeCode: { in: types.map((t) => t.code) },
-            territoryNodeId: { in: anc.map((a) => a.ancestorId) },
-          },
-        });
-      }
-    }
+    const rows = await officeGeofences(tx, userId, cls?.nodeId ?? null);
     return rows.map((g) => ({
       kind,
       name: g.name,

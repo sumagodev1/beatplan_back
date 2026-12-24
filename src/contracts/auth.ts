@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MeEmployeeProfile, ProfileCorrection } from './people.js';
+import { DeviceLimit, MeEmployeeProfile, ProfileCorrection } from './people.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
 
@@ -296,6 +296,8 @@ export const AdminDevice = z
     revokeReason: z.string().nullable(),
     /** A remote wipe is pending / was ordered with the revoke (cleared by reactivate). */
     wipeRequested: z.boolean(),
+    /** Effective limit of this device's person (role / employee overrides and the plan included) */
+    deviceLimit: DeviceLimit,
   })
   .meta({ id: 'AdminDevice' });
 export const AdminDeviceList = z.array(AdminDevice).meta({ id: 'AdminDeviceList' });

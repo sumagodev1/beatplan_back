@@ -18,7 +18,9 @@ import { RequestContext } from '../common/context/request-context.js';
 import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { EntitlementService } from '../saas/entitlement.service.js';
+import { EntitlementService, type TenantRef } from '../saas/entitlement.service.js';
+import type { DeviceLimit } from '../contracts/people.js';
+import type { resolvePolicy } from '../policy/policy-engine.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tenant } from '../generated/prisma/client.js';
 
@@ -33,9 +35,35 @@ export async function deviceLimitFor(
   tenant: Tenant,
   userId: string,
 ) {
-  const { effective } = await policy.effectiveFor(tx, tenant.id, userId);
+  return limitOf(await policy.effectiveFor(tx, tenant.id, userId), entitlements, tenant);
+}
+
+const LIMIT_PATH = 'device.maxDevicesPerUser';
+async function limitOf(
+  { effective }: Pick<ReturnType<typeof resolvePolicy>, 'effective'>,
+  entitlements: EntitlementService,
+  tenant: TenantRef,
+) {
   const v = Number(effective.device?.maxDevicesPerUser);
   return entitlements.maxDevicesPerUser(tenant, Number.isInteger(v) && v >= 1 ? v : 1);
+}
+
+/** The same limit for display, of many people at once, with the policy layer it comes from. */
+export async function deviceLimitsFor(
+  tx: Tx,
+  policy: PolicyService,
+  entitlements: EntitlementService,
+  tenant: TenantRef,
+  userIds: readonly string[],
+): Promise<Map<string, DeviceLimit>> {
+  const out = new Map<string, DeviceLimit>();
+  for (const [id, p] of await policy.effectiveForMany(tx, tenant.id, userIds))
+    out.set(id, {
+      ...(await limitOf(p, entitlements, tenant)),
+      // the role's key is not told: seeing a device does not mean seeing the roles
+      policySource: (p.sources[LIMIT_PATH] ?? 'DEFAULT').split(':')[0] as DeviceLimit['policySource'],
+    });
+  return out;
 }
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 

@@ -1,5 +1,6 @@
 import { ORG_SETTINGS_DEFAULTS } from '../org-setup/org-defaults.js';
 import { readBranding } from '../tenants/branding.js';
+import { AttendanceContext } from '../attendance/attendance-context.js';
 import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { scopesView } from '../rbac/scope.js';
 import { randomUUID } from 'node:crypto';
@@ -62,6 +63,7 @@ export class AuthService {
     private readonly authz: AuthzService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly hierarchy: HierarchyService,
+    private readonly attendance: AttendanceContext,
   ) {}
 
   /** SUSPENDED / EXPIRED block login (TENANT_SUSPENDED); ARCHIVED may log in to read. */
@@ -841,7 +843,7 @@ export class AuthService {
         scopesByPermission: scopesView(authz.scopes),
         authzVersion: authz.authzVersion,
         hierarchy: await this.hierarchy.summary(tx, user.id),
-        employeeProfile: await employeeProfileOf(tx, tenant.id, user.id, tenant.timezone),
+        employeeProfile: await employeeProfileOf(tx, tenant.id, user.id, tenant.timezone, this.attendance),
       };
     });
   }

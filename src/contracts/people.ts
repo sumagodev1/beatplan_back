@@ -49,6 +49,17 @@ export const ProfileCorrection = z
   })
   .meta({ id: 'ProfileCorrection' });
 
+/** Active phones a person may have: the smaller one of the person's effective policy and the plan. */
+export const DeviceLimit = z.object({
+  maxDevices: z.number().int(),
+  policyLimit: z.number().int(),
+  /** null = the plan sets no limit */
+  entitlementLimit: z.number().int().nullable(),
+  /** Which layer gave the policy value */
+  policySource: z.enum(['DEFAULT', 'ORG', 'ROLE', 'USER']),
+});
+export type DeviceLimit = z.infer<typeof DeviceLimit>;
+
 const Ref = z.object({ id: z.uuid(), name: z.string() });
 const NodeRef = z.object({ nodeId: z.uuid(), code: z.string(), name: z.string() });
 
@@ -114,6 +125,8 @@ export const EmployeeDetail = EmployeeRow.extend({
   /** Current and future territory assignments (history: GET …/territories?history=true) */
   territories: z.array(EmployeeTerritory),
   teams: z.array(EmployeeTeam),
+  /** Phones this person may have active; null = the caller lacks `device.record.view` for this person */
+  deviceLimit: DeviceLimit.extend({ activeDevices: z.number().int() }).nullable(),
   /** users.version — send it back on PATCH */
   version: z.number().int(),
 }).meta({ id: 'EmployeeDetail' });
@@ -277,6 +290,21 @@ export const MeEmployeeProfile = EmployeeProfileFields.extend({
   territory: NodeRef.nullable(),
   manager: Ref.nullable(),
   correctionRequest: ProfileCorrection.nullable(),
+  /** Employment status (users.status) */
+  status: z.enum(['ACTIVE', 'INACTIVE', 'LOCKED', 'SUSPENDED', 'EXITED']),
+  /** Shift of today (shift of the calendar in force for this person); null = the calendar has none */
+  shift: z
+    .object({
+      id: z.uuid(),
+      code: z.string(),
+      name: z.string(),
+      labels: z.record(z.string(), z.string()),
+      start: z.string(),
+      end: z.string(),
+    })
+    .nullable(),
+  /** Offices = geofences where attendance of the kind OFFICE is expected (own office, else those of the territory) */
+  offices: z.array(z.object({ id: z.uuid(), code: z.string(), name: z.string() })),
 }).meta({ id: 'MeEmployeeProfile' });
 export type MeEmployeeProfile = z.infer<typeof MeEmployeeProfile>;
 

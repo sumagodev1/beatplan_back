@@ -48,7 +48,7 @@ export class MobileLeaveController {
   @ApiEnvelope('MobileLeave')
   async mine(@Auth() auth: AuthContext, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.leave));
-    return this.admin.mobile(auth);
+    return this.admin.mine(auth);
   }
 
   @Get('preview')
@@ -80,6 +80,29 @@ export class MobileLeaveController {
   async cancel(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.leave));
     return this.leave.cancel(auth, uuidParam(id), parseOrThrow(LeaveCancelRequest, body));
+  }
+}
+
+/** An employee's own leave on the web, like `me/attendance`: no manager rights, no parameters. */
+@ApiTags('leave')
+@ApiBearerAuth()
+@Controller('me/leave')
+@SkipDevice()
+@RequireChannel('WEB')
+@RequiresModule(LEAVE_MODULE)
+@RequireAnyPermission(PERM.leaveRequestCreate, PERM.attendanceMark)
+export class MyLeaveController {
+  constructor(private readonly admin: LeaveAdminService) {}
+
+  @Get()
+  @ApiOperation({
+    summary:
+      'My leave (web): balances of the current leave year, my requests (12 months + pending), leave types, policy. ' +
+      'Apply / preview / cancel: /admin/leave/…',
+  })
+  @ApiEnvelope('MobileLeave')
+  mine(@Auth() auth: AuthContext) {
+    return this.admin.mine(auth);
   }
 }
 

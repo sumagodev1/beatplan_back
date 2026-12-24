@@ -182,7 +182,8 @@ export class LeaveAdminService implements OnModuleInit {
     });
   }
 
-  async mobile(auth: AuthContext) {
+  /** The caller's own leave (phone and web): the person is the signed-in one, nothing else can be asked for. */
+  async mine(auth: AuthContext) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const pol = await this.leave.policyOf(tx, auth.tenantId, auth.userId);
       const tz = await this.att.tz(tx, auth.tenantId);

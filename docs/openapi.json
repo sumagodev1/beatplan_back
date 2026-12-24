@@ -30752,7 +30752,7 @@
             "bearer": []
           }
         ],
-        "summary": "My language (null = organization default)",
+        "summary": "My language (null = organization default) and the languages the organization offers",
         "tags": [
           "me"
         ]
@@ -30816,7 +30816,7 @@
             "bearer": []
           }
         ],
-        "summary": "Set my language (notifications + UI); null = organization default",
+        "summary": "Set my language (notifications + UI); null = organization default; 400 NOT_IN_LANGUAGES when not offered",
         "tags": [
           "me"
         ]
@@ -33474,6 +33474,62 @@
         "summary": "Withdraw my pending leave, or cancel approved leave before it starts (403 LEAVE_STARTED)",
         "tags": [
           "mobile"
+        ]
+      }
+    },
+    "/api/v1/me/leave": {
+      "get": {
+        "operationId": "MyLeaveController_mine",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MobileLeave"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My leave (web): balances of the current leave year, my requests (12 months + pending), leave types, policy. Apply / preview / cancel: /admin/leave/…",
+        "tags": [
+          "leave"
         ]
       }
     },
@@ -42616,6 +42672,49 @@
               "$ref": "#/components/schemas/EmployeeTeam"
             }
           },
+          "deviceLimit": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "maxDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policyLimit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entitlementLimit": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policySource": {
+                "type": "string",
+                "enum": [
+                  "DEFAULT",
+                  "ORG",
+                  "ROLE",
+                  "USER"
+                ]
+              },
+              "activeDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "maxDevices",
+              "policyLimit",
+              "entitlementLimit",
+              "policySource",
+              "activeDevices"
+            ]
+          },
           "version": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -42648,6 +42747,7 @@
           "correctionRequest",
           "territories",
           "teams",
+          "deviceLimit",
           "version"
         ]
       },
@@ -43334,6 +43434,77 @@
                 "$ref": "#/components/schemas/ProfileCorrection"
               }
             ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "INACTIVE",
+              "LOCKED",
+              "SUSPENDED",
+              "EXITED"
+            ]
+          },
+          "shift": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "labels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name",
+              "labels",
+              "start",
+              "end"
+            ]
+          },
+          "offices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "code",
+                "name"
+              ]
+            }
           }
         },
         "required": [
@@ -43345,7 +43516,10 @@
           "team",
           "territory",
           "manager",
-          "correctionRequest"
+          "correctionRequest",
+          "status",
+          "shift",
+          "offices"
         ]
       },
       "DependentGroup": {
@@ -48287,6 +48461,42 @@
           },
           "wipeRequested": {
             "type": "boolean"
+          },
+          "deviceLimit": {
+            "type": "object",
+            "properties": {
+              "maxDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policyLimit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entitlementLimit": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policySource": {
+                "type": "string",
+                "enum": [
+                  "DEFAULT",
+                  "ORG",
+                  "ROLE",
+                  "USER"
+                ]
+              }
+            },
+            "required": [
+              "maxDevices",
+              "policyLimit",
+              "entitlementLimit",
+              "policySource"
+            ]
           }
         },
         "required": [
@@ -48302,7 +48512,8 @@
           "createdAt",
           "revokedAt",
           "revokeReason",
-          "wipeRequested"
+          "wipeRequested",
+          "deviceLimit"
         ]
       },
       "AdminDeviceList": {
@@ -59317,10 +59528,21 @@
           "language": {
             "nullable": true,
             "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultLanguage": {
+            "type": "string"
           }
         },
         "required": [
-          "language"
+          "language",
+          "languages",
+          "defaultLanguage"
         ]
       },
       "PushTokenRequest": {

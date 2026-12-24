@@ -81,14 +81,16 @@ export class MeNotificationsController {
   }
 
   @Get('preferences')
-  @ApiOperation({ summary: 'My language (null = organization default)' })
+  @ApiOperation({ summary: 'My language (null = organization default) and the languages the organization offers' })
   @ApiEnvelope('MePreferences')
   myPrefs(@Auth() auth: AuthContext) {
     return this.s.myLanguage(auth);
   }
 
   @Patch('preferences')
-  @ApiOperation({ summary: 'Set my language (notifications + UI); null = organization default' })
+  @ApiOperation({
+    summary: 'Set my language (notifications + UI); null = organization default; 400 NOT_IN_LANGUAGES when not offered',
+  })
   @ApiZodBody('MePreferencesUpdate')
   @ApiEnvelope('MePreferences')
   setPrefs(@Auth() auth: AuthContext, @Body() body: unknown) {

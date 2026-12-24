@@ -92,7 +92,14 @@ export const MePreferencesUpdate = z
   })
   .strict()
   .meta({ id: 'MePreferencesUpdate' });
-export const MePreferences = z.object({ language: z.string().nullable() }).meta({ id: 'MePreferences' });
+export const MePreferences = z
+  .object({
+    language: z.string().nullable(),
+    /** Languages the organization offers; PATCH accepts these, null, and the one already stored */
+    languages: z.array(z.string()),
+    defaultLanguage: z.string(),
+  })
+  .meta({ id: 'MePreferences' });
 
 export const PushTokenRequest = z
   .object({ provider: z.enum(['FCM', 'APNS', 'EXPO', 'MOCK']), token: z.string().trim().min(8).max(4096) })
