@@ -10,6 +10,8 @@ export type JobContext = {
   trigger: JobTrigger;
   /** Manual run scoped to one organization (undefined / null = all) */
   tenantId?: string | null;
+  /** The platform user who started a MANUAL run */
+  triggeredBy?: string | null;
 };
 
 /**

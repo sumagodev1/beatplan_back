@@ -178,6 +178,7 @@ export class InProcessJobScheduler extends JobScheduler implements OnApplication
       asOfFixed: opts.asOf !== undefined,
       trigger: opts.trigger,
       tenantId: opts.tenantId ?? null,
+      triggeredBy: opts.triggeredBy ?? null,
     };
     if (opts.trigger === 'MANUAL' && !opts.wait) {
       const p = this.execute(run, job, ctx).finally(() => this.inflight.delete(p));
