@@ -53,6 +53,14 @@ export const ConfigSchema = z
     PORT: z.coerce.number().int().positive().default(3000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     DATABASE_URL: z.url(),
+    /**
+     * Connections of this instance (instances × DB_POOL_MAX stays below max_connections of PostgreSQL) and how long a
+     * request waits for a free one before it answers 503.
+     */
+    DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+    DB_POOL_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
+    /** A second connection inside a transaction: `strict` = error (default in tests), `warn` = logged (default elsewhere). */
+    DB_TX_GUARD: z.enum(['strict', 'warn']).optional(),
     JWT_ACCESS_SECRET: secret,
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(180).default(30),

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { DISCLOSURE_VERSION_KEY } from './disclosure-version.js';
 
 export { DISCLOSURE_VERSION_KEY } from './disclosure-version.js';
@@ -13,21 +14,24 @@ const TTL_MS = 30_000;
  */
 @Injectable()
 export class DisclosureService {
-  private cache: { at: number; version: string | null } | null = null;
+  private readonly cache: SharedCache<'version', string | null>;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(prisma: PrismaService) {
+    this.cache = new SharedCache(prisma, {
+      ttlMs: TTL_MS,
+      load: async (db) => {
+        const v = (await db.platformSetting.findUnique({ where: { key: DISCLOSURE_VERSION_KEY } }))?.value;
+        return typeof v === 'string' && v.trim() ? v.trim() : null;
+      },
+    });
+  }
 
-  async currentVersion(): Promise<string | null> {
-    if (this.cache && Date.now() - this.cache.at < TTL_MS) return this.cache.version;
-    const row = await this.prisma.client.platformSetting.findUnique({ where: { key: DISCLOSURE_VERSION_KEY } });
-    const v = row?.value;
-    const version = typeof v === 'string' && v.trim() ? v.trim() : null;
-    this.cache = { at: Date.now(), version };
-    return version;
+  currentVersion(): Promise<string | null> {
+    return this.cache.get('version');
   }
 
   invalidate(): void {
-    this.cache = null;
+    this.cache.invalidate();
   }
 
   async accepted(user: { locationDisclosureAcceptedAt: Date | null; locationDisclosureVersion: string | null }) {

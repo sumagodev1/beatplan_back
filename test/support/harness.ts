@@ -78,6 +78,8 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
       await app.close();
       await owner.$disconnect();
       assertContracts(contracts.mismatches());
+      const { txGuardViolations } = await import('../../src/prisma/tx-scope.js');
+      if (txGuardViolations.length) throw new Error(txGuardViolations.splice(0).join('\n'));
     },
   };
 }

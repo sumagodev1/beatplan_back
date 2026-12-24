@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { LanguageLabels } from '../contracts/common.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { type ChannelEntry, channelOf, type PermissionChannel, type RoleChannel } from './channel.js';
 
 export type CatalogueEntry = {
@@ -34,12 +35,18 @@ const asLabels = (v: unknown): LanguageLabels => (v && typeof v === 'object' ? v
  */
 @Injectable()
 export class PermissionCatalogueService {
-  private cached: { at: number; value: Promise<Catalogue> } | null = null;
-  /** Last platform catalogue that is completely read (a promise still waiting for a connection is never in here) */
-  private ready: { at: number; value: Catalogue } | null = null;
-  private readonly tenantCache = new Map<string, { at: number; version?: number; value: Promise<Catalogue> }>();
+  private readonly platform: SharedCache<'platform', Catalogue>;
+  private readonly tenants: SharedCache<string, Catalogue>;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(prisma: PrismaService) {
+    this.platform = new SharedCache(prisma, { ttlMs: CACHE_MS, load: (db) => this.read(db) });
+    this.tenants = new SharedCache(prisma, {
+      ttlMs: CACHE_MS,
+      max: 2000,
+      tenantOf: (id) => id,
+      load: (tx) => this.loadTx(tx),
+    });
+  }
 
   /**
    * The platform catalogue, or — with `tenantId` — the platform catalogue plus the organization's generated permissions
@@ -47,65 +54,22 @@ export class PermissionCatalogueService {
    * at once in this process by invalidate(tenantId) when an entity is published / (de)activated.
    */
   load(tenantId?: string, authzVersion?: number): Promise<Catalogue> {
-    if (tenantId) return this.loadTenant(tenantId, authzVersion);
-    return this.loadPlatform();
+    // With the caller's tenant `authzVersion` (L5/L6): an entry is reused only for the same version — generating /
+    // (de)activating entity permissions bumps it in the same transaction, so every process sees the change from the
+    // first request after the commit (a reload that raced the commit is cached under the OLD version only).
+    return tenantId ? this.tenants.get(tenantId, authzVersion) : this.platform.get('platform');
   }
 
   /** Uncached merge inside the caller's tenant transaction (authorization resolution sees new keys at once). */
   async loadTx(tx: Tx): Promise<Catalogue> {
-    // on the caller's connection only (never a second one while a transaction is open, see EntitlementService.load)
-    const fresh = this.ready && Date.now() - this.ready.at < CACHE_MS ? this.ready.value : null;
-    const base = fresh ?? (await this.read(tx));
+    const base = await this.platform.get('platform');
     return merge(base, await tx.tenantPermission.findMany({ orderBy: { key: 'asc' } }));
-  }
-
-  /**
-   * With the caller's tenant `authzVersion` (L5/L6): an entry is reused only for the same version — generating /
-   * (de)activating entity permissions bumps it in the same transaction, so every process sees the change from the
-   * first request after the commit (a reload that raced the commit is cached under the OLD version only).
-   */
-  private loadTenant(tenantId: string, authzVersion?: number): Promise<Catalogue> {
-    const now = Date.now();
-    const hit = this.tenantCache.get(tenantId);
-    if (hit && now - hit.at < CACHE_MS && (authzVersion === undefined || hit.version === authzVersion))
-      return hit.value;
-    const value = Promise.all([
-      this.loadPlatform(),
-      this.prisma.withTenant(tenantId, (tx) => tx.tenantPermission.findMany({ orderBy: { key: 'asc' } })),
-    ]).then(([base, rows]) => merge(base, rows));
-    if (this.tenantCache.size > 2000) this.tenantCache.clear();
-    this.tenantCache.set(tenantId, { at: now, version: authzVersion, value });
-    value.catch(() => {
-      if (this.tenantCache.get(tenantId)?.value === value) this.tenantCache.delete(tenantId);
-    });
-    return value;
-  }
-
-  private loadPlatform(): Promise<Catalogue> {
-    const now = Date.now();
-    if (this.cached && now - this.cached.at < CACHE_MS) return this.cached.value;
-    const value = this.read(this.prisma.client);
-    this.cached = { at: now, value };
-    value.then(
-      (c) => {
-        if (this.cached?.value === value) this.ready = { at: now, value: c };
-      },
-      () => {
-        if (this.cached?.value === value) this.cached = null;
-      },
-    );
-    return value;
   }
 
   /** Drops the in-memory copy (tests / catalogue release); with a tenant id only that organization's merge. */
   invalidate(tenantId?: string): void {
-    if (tenantId) {
-      this.tenantCache.delete(tenantId);
-      return;
-    }
-    this.cached = null;
-    this.ready = null;
-    this.tenantCache.clear();
+    this.tenants.invalidate(tenantId);
+    if (!tenantId) this.platform.invalidate();
   }
 
   private async read(db: Pick<Tx, 'permissionGroup' | 'permissionCatalogue'>): Promise<Catalogue> {

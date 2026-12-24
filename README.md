@@ -278,7 +278,7 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Group | Variables |
 |---|---|
 | Runtime | `NODE_ENV` (required), `PORT`, `LOG_LEVEL` |
-| Database | `DATABASE_URL` (restricted API role, RLS applies), `MIGRATION_DATABASE_URL` (owner, migrations + seed), `TEST_DATABASE_URL` |
+| Database | `DATABASE_URL` (restricted API role, RLS applies), `MIGRATION_DATABASE_URL` (owner, migrations + seed), `TEST_DATABASE_URL`; `DB_POOL_MAX` (connections per instance, 20), `DB_POOL_TIMEOUT_MS` (wait for a free one before 503, 3000), `DB_TX_GUARD` (`strict` = a second connection inside a transaction is an error, default in tests; `warn` = logged, default elsewhere) |
 | Tenant auth | `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL_SECONDS` (900 = 15 min), `REFRESH_TOKEN_TTL_DAYS`, `REFRESH_REUSE_GRACE_SECONDS`, `PASSWORD_RESET_MAX_PER_DAY` |
 | OTP / SMS | `OTP_PEPPER`, `OTP_TTL_SECONDS`, `OTP_RESEND_SECONDS`, `OTP_MAX_ATTEMPTS`, `OTP_MAX_PER_WINDOW`, `OTP_DEV_FIXED_CODE` (dev only), `SMS_PROVIDER` (`console` in dev) |
 | Platform (Super Admin) | `PLATFORM_JWT_ACCESS_SECRET` (must differ from the tenant secret), `PLATFORM_REFRESH_TOKEN_TTL_DAYS`, `PLATFORM_RESET_TOKEN_TTL_MINUTES`, `PLATFORM_INVITE_TTL_HOURS` (platform-user invitation link, default 72), `EXPORT_MAX_ROWS` (CSV export cap, default 10 000), `PLATFORM_WEB_URL`, `EMAIL_PROVIDER`, `EMAIL_FROM`, `SEED_SUPERADMIN_PASSWORD` (dev seed only) |

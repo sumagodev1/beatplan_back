@@ -4,7 +4,8 @@ import { addDays, dateToDay, todayIn } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { ErrorCode } from '../contracts/error-codes.js';
 import type { Tenant } from '../generated/prisma/client.js';
-import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
 import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
 
@@ -23,7 +24,7 @@ export type RuntimeSnapshot = EntitlementSnapshot & {
   /** Modules of the subscription the organization switched off */
   orgDisabled: string[];
 };
-type Cached = { version: number; loadedAt: number; snapshot: RuntimeSnapshot; policy: BillingPolicy };
+type Cached = { snapshot: RuntimeSnapshot; policy: BillingPolicy };
 
 /** Applies the organization's module switches (off only; a switch never turns on a module outside the plan). */
 export function applyOrgModuleSwitches(snapshot: EntitlementSnapshot, offKeys: string[]): RuntimeSnapshot {
@@ -65,55 +66,44 @@ const MAX_AGE_MS = 5 * 60_000;
  */
 @Injectable()
 export class EntitlementService {
-  private readonly cache = new Map<string, Cached>();
+  private readonly cache: SharedCache<string, Cached>;
 
-  constructor(private readonly prisma: PrismaService) {}
-
-  /**
-   * `tx` = the caller's open tenant transaction: a cold cache is then read on that connection. Taking a second one while
-   * holding the first blocks the whole pool as soon as every connection is held by such a caller (e.g. everybody signs
-   * in after a restart). That result is not kept, because the caller's transaction may still be rolled back.
-   */
-  private async load(tenant: TenantRef, tx?: Tx): Promise<Cached> {
-    const hit = this.cache.get(tenant.id);
-    if (hit && hit.version === tenant.entitlementVersion && Date.now() - hit.loadedAt < MAX_AGE_MS) return hit;
-    const read = async (t: Tx) => {
-      const base = await loadEntitlements(t, tenant.id);
-      const off = await t.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
-      return applyOrgModuleSwitches(
-        base,
-        off.map((o) => o.moduleKey),
-      );
-    };
-    const snapshot = tx ? await read(tx) : await this.prisma.withTenant(tenant.id, read);
-    const policyRow = await (tx ?? this.prisma.client).platformSetting.findUnique({
-      where: { key: BILLING_POLICY_KEY },
+  constructor(private readonly prisma: PrismaService) {
+    this.cache = new SharedCache(prisma, {
+      ttlMs: MAX_AGE_MS,
+      tenantOf: (id) => id,
+      load: async (tx, tenantId) => {
+        const base = await loadEntitlements(tx, tenantId);
+        const off = await tx.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
+        const policy = await tx.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } });
+        return {
+          snapshot: applyOrgModuleSwitches(
+            base,
+            off.map((o) => o.moduleKey),
+          ),
+          policy: parseBillingPolicy(policy?.value ?? DEFAULT_BILLING_POLICY),
+        };
+      },
     });
-    const entry: Cached = {
-      version: tenant.entitlementVersion,
-      loadedAt: Date.now(),
-      snapshot,
-      policy: parseBillingPolicy(policyRow?.value ?? DEFAULT_BILLING_POLICY),
-    };
-    if (tx) return entry;
-    this.cache.set(tenant.id, entry);
-    if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value as string);
-    return entry;
+  }
+
+  private load(tenant: TenantRef): Promise<Cached> {
+    return this.cache.get(tenant.id, tenant.entitlementVersion);
   }
 
   /** Drops the cached entry (the version check makes this optional; used right after a local change). */
   invalidate(tenantId: string): void {
-    this.cache.delete(tenantId);
+    this.cache.invalidate(tenantId);
   }
 
   /** Drops every cached entry (platform billing policy changed, close-out E3). */
   invalidateAll(): void {
-    this.cache.clear();
+    this.cache.invalidate();
   }
 
   private async ref(tenant: TenantRef | string): Promise<TenantRef> {
     if (typeof tenant !== 'string') return tenant;
-    const t = await this.prisma.client.tenant.findUnique({
+    const t = await this.prisma.db.tenant.findUnique({
       where: { id: tenant },
       select: { id: true, entitlementVersion: true, timezone: true },
     });
@@ -122,9 +112,9 @@ export class EntitlementService {
   }
 
   /** Effective entitlements + subscription of a tenant (cached by version). */
-  async snapshot(tenant: TenantRef | string, tx?: Tx): Promise<RuntimeSnapshot & { subscriptionActive: boolean }> {
+  async snapshot(tenant: TenantRef | string): Promise<RuntimeSnapshot & { subscriptionActive: boolean }> {
     const t = await this.ref(tenant);
-    const c = await this.load(t, tx);
+    const c = await this.load(t);
     return { ...c.snapshot, subscriptionActive: this.subscriptionActive(c, t.timezone) };
   }
 
