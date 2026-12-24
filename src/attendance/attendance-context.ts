@@ -6,6 +6,7 @@ import { weeklyOffOn } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
+import { leaveHalves } from '../leave/leave-rules.js';
 import { computeStatus, isStatusKind, shiftWindow, type StatusKind } from './attendance-rules.js';
 
 type Labels = Record<string, string>;
@@ -295,10 +296,7 @@ export class AttendanceContext {
           });
       for (const { date, amount } of days) {
         if (date < from || date > to) continue;
-        const afternoonOnly = date === first && r.from_half === 'SECOND';
-        const morningOnly = date === last && r.to_half === 'FIRST';
-        const morning = amount >= 1 || !afternoonOnly || morningOnly;
-        const afternoon = amount >= 1 || !morningOnly || afternoonOnly;
+        const { morning, afternoon } = leaveHalves(date, first, last, r.from_half, r.to_half, amount);
         const k = `${r.user_id}|${date}`;
         const a = acc.get(k) ?? { morning: false, afternoon: false, typeCode: r.type_code };
         a.morning ||= morning;
