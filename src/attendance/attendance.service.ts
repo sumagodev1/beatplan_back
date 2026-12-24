@@ -286,8 +286,9 @@ export class AttendanceService implements OnModuleInit {
     const revive = own && !!same.deletedAt && !same.checkInAt && PLACEHOLDER_SOURCES.has(same.source);
     const inPlace = own && !same.checkInAt && same.source !== 'CORRECTION' && (!same.deletedAt || revive);
     // (no details: the same answer as an id of another organization, refused by the unique key in sync-push).
-    // Phase 11 (SEC10-4 L1): answered after the payload checks below, so a payload refused anyway gets the same answer
-    // for a colleague's row id as for an unknown id; before the evidence is referenced (nothing is written for it).
+    // Phase 11 (SEC10-4 L1): answered after every payload and evidence check below (selfie included), so a payload
+    // refused anyway gets the same answer for a colleague's row id as for an unknown id. A selfie referenced on the way
+    // is rolled back with the refused operation (savepoint).
     const idClash = !!same && !inPlace && !(own && !same.deletedAt);
     const open = await tx.attendanceDay.findFirst({
       where: {
@@ -393,7 +394,6 @@ export class AttendanceService implements OnModuleInit {
         flags.push('OUTSIDE_GEOFENCE');
       }
     }
-    if (idClash) throw reject('DUPLICATE', 'Record already exists');
     let selfiePending = false;
     if (p.selfieFileId) {
       if (!this.files) throw reject('VALIDATION_FAILED', 'payload.selfieFileId: files are not available');
@@ -413,6 +413,7 @@ export class AttendanceService implements OnModuleInit {
         throw reject('EVIDENCE_REQUIRED', 'Take a selfie to check in', { missing: ['selfie'] });
       flags.push('SELFIE_MISSING');
     }
+    if (idClash) throw reject('DUPLICATE', 'Record already exists');
     // A placeholder of the day close (ABSENT / WEEKLY_OFF / HOLIDAY without a check-in) or approved leave is replaced
     // by the phone's record (its id is the phone's entity id); its events stay in the log (user + date).
     // soft delete: the phone's attendance pull gets a tombstone for the placeholder (one live row per user + date)

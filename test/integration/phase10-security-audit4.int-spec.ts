@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { dayToDate, startOfDayIn } from '../../src/common/dates.js';
+import { addDays, dayToDate, startOfDayIn } from '../../src/common/dates.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import {
   createHarness,
@@ -186,6 +186,77 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       expect(known.error?.code).toBe(unknown.error?.code);
     });
 
+    // Phase 11 review of B0 (#1): the selfie checks come before the id clash too
+    it('SEC10-4 L1: the sender’s own selfie of another day, or no selfie where one is required, answers a colleague’s row id like an unknown one', async () => {
+      const tenant = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+      const pd = (tenant.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+      const setSelfie = (action: 'BLOCK' | 'FLAG') =>
+        h.owner.tenant.update({
+          where: { id: A.tenantId },
+          data: {
+            policyDefaults: {
+              ...pd,
+              attendance: { ...(pd.attendance ?? {}), selfieRequired: true, selfieMissingAction: action },
+            } as never,
+          },
+        });
+      const same = (a: Res, b: Res) => {
+        expect(a.status).toBe('REJECTED');
+        expect(b.status).toBe('REJECTED');
+        expect({ code: a.error?.code, details: a.error?.details }).toEqual({
+          code: b.error?.code,
+          details: b.error?.details,
+        });
+      };
+      const selfie = async (parentId: string | null) =>
+        (
+          await h.owner.fileMetadata.create({
+            data: {
+              id: randomUUID(),
+              tenantId: A.tenantId,
+              purpose: 'ATTENDANCE_SELFIE',
+              ownerUserId: A.userId,
+              parentType: parentId ? 'attendance_day' : null,
+              parentId,
+              storageKey: `t/${A.tenantId}/selfie/${randomUUID()}`,
+              status: 'READY',
+            },
+          })
+        ).id;
+      try {
+        await setSelfie('BLOCK');
+        // a) the sender's own selfie, already attached to their check-in of another day
+        const otherDay = await dayRow(A.tenantId, A.userId, { date: dayToDate(addDays(A.today, -3)) });
+        const used = await selfie(otherDay);
+        const mateRow = await dayRow(A.tenantId, mateId);
+        const a1 = await push(field, checkIn(mateRow, A.today, { selfieFileId: used }));
+        const a2 = await push(field, checkIn(randomUUID(), A.today, { selfieFileId: used }));
+        same(a1, a2);
+        expect(a1.error?.code).toBe('CONFLICT');
+        // b) no selfie although the policy requires one
+        const b1 = await push(field, checkIn(mateRow, A.today));
+        const b2 = await push(field, checkIn(randomUUID(), A.today));
+        same(b1, b2);
+        expect(b1.error?.code).toBe('EVIDENCE_REQUIRED');
+        // c) a valid payload with a colleague's row id is still DUPLICATE, and the fresh selfie stays unattached
+        const fresh = await selfie(null);
+        const c1 = await push(field, checkIn(mateRow, A.today, { selfieFileId: fresh }));
+        expect(c1).toMatchObject({ status: 'REJECTED', error: { code: 'DUPLICATE' } });
+        expect(c1.error?.details ?? {}).toEqual({});
+        expect(await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: fresh } })).toMatchObject({
+          parentType: null,
+          parentId: null,
+        });
+        expect((await row(mateRow)).userId).toBe(mateId);
+        await h.owner.fileMetadata.deleteMany({ where: { id: { in: [used, fresh] } } });
+        await h.owner.attendanceDay.delete({ where: { id: otherDay } });
+      } finally {
+        await h.owner.tenant.update({ where: { id: A.tenantId }, data: { policyDefaults: pd as never } });
+        await clear(mateId);
+        await clear(A.userId);
+      }
+    });
+
     it('safe: refusal details name only the person’s own day; the date is never put into SQL as text', async () => {
       await clear(A.userId);
       const mine = await dayRow(A.tenantId, A.userId, { source: 'CORRECTION', statusCode: 'PRESENT' });
@@ -273,10 +344,10 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       for (const s of [field, fieldB, adminB, stranger, mate])
         for (const st of await tryAll(s)) expect([401, 403, 404, 409]).toContain(st);
       expect(JSON.stringify(await row(dayId))).toBe(before);
-      // counted in this organization only (other spec files of a full run write such rows too)
-      expect(
-        await h.owner.auditLog.count({ where: { action: 'attendance.leave_recomputed', tenantId: A.tenantId } }),
-      ).toBe(0);
+      // counted in this spec's organizations A and B (other spec files of a full run write such rows too); a refused
+      // attempt from B writes nothing in B either
+      const inAB = { action: 'attendance.leave_recomputed', tenantId: { in: [A.tenantId, B.tenantId] } };
+      expect(await h.owner.auditLog.count({ where: inAB })).toBe(0);
       const ok = rq
         ? await post(`/approvals/requests/${rq.id}/actions`, mgr, {
             action: 'APPROVE',
@@ -288,9 +359,7 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       const after = await row(dayId);
       expect(after.leaveTypeCode).toBe('CASUAL');
       expect(after.checkInAt?.toISOString()).toBe((JSON.parse(before) as { checkInAt: string }).checkInAt);
-      const audits = await h.owner.auditLog.findMany({
-        where: { action: 'attendance.leave_recomputed', tenantId: A.tenantId },
-      });
+      const audits = await h.owner.auditLog.findMany({ where: inAB });
       expect(audits).toHaveLength(1);
       expect(audits[0]).toMatchObject({ tenantId: A.tenantId, entityId: dayId, actorUserId: A.managerId });
       expect(await h.owner.attendanceEvent.findFirst({ where: { dayId, kind: 'LEAVE_APPLIED' } })).toMatchObject({
@@ -322,6 +391,9 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
         operationId: randomUUID(),
       });
       expect(d.status, JSON.stringify(d.body)).toBe(201);
+      // Phase 11 review of B0 (#2): the decided approver who still has the person in scope reads the stops
+      const decided = (await get(`/approvals/requests/${requestId}`, mgr).expect(200)).body.data;
+      expect((decided.planStops as { customerId: string }[]).map((x) => x.customerId)).toEqual([A.customerIds[0]]);
       // the person moves to another manager; the plan gets another customer afterwards
       const placed = await h.owner.nodeUserAssignment.findMany({ where: { userId: A.userId, effectiveTo: null } });
       await h.owner.nodeUserAssignment.deleteMany({ where: { id: { in: placed.map((p) => p.id) } } });
@@ -332,6 +404,19 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       expect([403, 404], 'the manager no longer sees the plan itself').toContain(gone.status);
       const stops = (seen.body.data?.planStops ?? []) as { customerId: string }[];
       expect(stops.map((x) => x.customerId)).not.toContain(A.customerIds[1]);
+      expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+      expect(seen.body.data.planStops).toBeNull();
+      // review of B0 (#2): only the owner skips the scope check — a requester who submitted for the person (requester ≠
+      // owner) reads no stops either once the person left their scope
+      await h.owner.approvalRequest.update({ where: { id: requestId }, data: { requesterUserId: A.managerId } });
+      try {
+        const asRequester = await get(`/approvals/requests/${requestId}`, mgr);
+        expect(asRequester.status, JSON.stringify(asRequester.body)).toBe(200);
+        expect(asRequester.body.data.requester.id).toBe(A.managerId);
+        expect(asRequester.body.data.planStops).toBeNull();
+      } finally {
+        await h.owner.approvalRequest.update({ where: { id: requestId }, data: { requesterUserId: A.userId } });
+      }
       // Phase 11: the person themselves still reads their plan's stops as they are now
       const own = (await get(`/approvals/requests/${requestId}`, field).expect(200)).body.data;
       expect((own.planStops as { customerId: string }[]).map((x) => x.customerId)).toEqual([A.customerIds[1]]);
