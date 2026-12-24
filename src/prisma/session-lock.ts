@@ -18,6 +18,8 @@ type Held = {
   /** A write was refused because the lock was lost */
   refused: boolean;
   ended: boolean;
+  /** The last question on this connection: they go one after another */
+  asked: Promise<unknown>;
 };
 const als = new AsyncLocalStorage<Held>();
 
@@ -42,9 +44,30 @@ export function assertSessionLock(): void {
  */
 export async function confirmSessionLock(): Promise<void> {
   for (const l of held()) {
-    if (!l.lost) await l.conn.query('SELECT 1').catch((e: unknown) => (l.lost ??= e as Error));
+    // several transactions of the job may commit at the same time, but a connection answers one question at a time
+    const ask = async () => {
+      if (!l.lost) await l.conn.query('SELECT 1').catch((e: unknown) => (l.lost ??= e as Error));
+    };
+    await (l.asked = l.asked.then(ask));
     if (l.lost) refuse(l);
   }
+}
+
+/**
+ * A network that goes silent closes nothing: with the defaults of the operating system PostgreSQL keeps the session,
+ * and so the lock, for more than two hours. With these it asks after 30 seconds of silence and gives up within a minute.
+ */
+const KEEPALIVE = { idleS: 30, intervalS: 10, count: 3 };
+
+/** A lock that is busy this many times in a row is worth a look: a run that never ends, or a connection left behind. */
+const SKIPS_TO_WARN = 3;
+const skipped = new Map<string, { times: number; since: Date }>();
+function noteSkip(key: string): void {
+  const s = skipped.get(key) ?? { times: 0, since: new Date() };
+  s.times++;
+  skipped.set(key, s);
+  if (s.times >= SKIPS_TO_WARN)
+    logger.warn({ lock: key, times: s.times, since: s.since }, 'skipped again: somebody else still holds the lock');
 }
 
 /** See PrismaService.withSessionLock. */
@@ -57,8 +80,17 @@ export async function runWithSessionLock<T>(
     connectionTimeoutMillis: o.timeoutMs,
     query_timeout: o.timeoutMs,
     keepAlive: true,
+    keepAliveInitialDelayMillis: KEEPALIVE.idleS * 1000,
   });
-  const lock: Held = { key: o.key, conn, outer: als.getStore(), lost: null, refused: false, ended: false };
+  const lock: Held = {
+    key: o.key,
+    conn,
+    outer: als.getStore(),
+    lost: null,
+    refused: false,
+    ended: false,
+    asked: Promise.resolve(),
+  };
   // Without a listener the 'error' of a connection the database closes (restart, failover, idle timeout) ends the
   // whole process. Registered before connect(), and never removed: end() can still report one.
   conn.on('error', (err) => {
@@ -71,11 +103,19 @@ export async function runWithSessionLock<T>(
       throw markDatabaseError(e);
     });
     const r = await conn
-      .query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [o.key])
+      .query<{ ok: boolean }>(
+        `SELECT set_config('tcp_keepalives_idle', $2, false), set_config('tcp_keepalives_interval', $3, false),
+                set_config('tcp_keepalives_count', $4, false), pg_try_advisory_lock(hashtext($1)) AS ok`,
+        [o.key, String(KEEPALIVE.idleS), String(KEEPALIVE.intervalS), String(KEEPALIVE.count)],
+      )
       .catch((e: unknown) => {
         throw markDatabaseError(e);
       });
-    if (!r.rows[0]?.ok) return { locked: false };
+    if (!r.rows[0]?.ok) {
+      noteSkip(o.key);
+      return { locked: false };
+    }
+    skipped.delete(o.key);
     const value = await als.run(lock, fn);
     // work that went on after a refusal (a step that failed on its own) is not the work of a whole run
     if (lock.refused) refuse(lock);
@@ -83,6 +123,7 @@ export async function runWithSessionLock<T>(
   } finally {
     lock.ended = true;
     // given back before the connection closes: the next run must not find it still held
+    await lock.asked;
     if (!lock.lost) await conn.query('SELECT pg_advisory_unlock_all()').catch(() => undefined);
     await conn.end().catch(() => undefined);
   }
