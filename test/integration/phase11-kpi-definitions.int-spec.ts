@@ -695,6 +695,20 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       const back = (await patch(code, { replaceScheduled: true })).body.data as Row;
       expect(back).toMatchObject({ formula: old, thresholds: t, effectiveFrom: A.today });
       expect(back.versionInForce).toBe(back.version);
+
+      // the scheduled day has begun: nothing is waiting any more, and the client is told so instead of a silent 200
+      const begun = (await patch(code, { formula: later, effectiveFrom: day(5) })).body.data as Row;
+      await h.owner.$executeRaw`
+        UPDATE kpi_versions SET effective_from = effective_from - 7
+         WHERE tenant_id = ${A.tenantId}::uuid AND kpi_id = ${k.id as string}::uuid AND version = ${begun.version}`;
+      for (const more of [{}, { labels: { en: 'Renamed' } }]) {
+        const r = await patch(code, { replaceScheduled: true, ...more });
+        expect([r.status, codes(r)]).toEqual([400, ['replaceScheduled:NOTHING_TO_CHANGE']]);
+      }
+      const same = (await patch(code, {})).body.data as Row;
+      expect(same).toMatchObject({ formula: later, labels: { en: 'Productive' } });
+      // together with a real change it stays allowed
+      expect((await patch(code, { replaceScheduled: true, formula: old })).status).toBe(200);
     });
 
     it('restateFrom without a formula: the formula of that day, never a scheduled one or an old one unnoticed', async () => {

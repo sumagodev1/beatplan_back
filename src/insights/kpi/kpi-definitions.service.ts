@@ -393,6 +393,10 @@ export class KpiDefinitionsService {
       const writes = redefined || restated || cancels;
       if (input.effectiveFrom && !writes)
         throw invalid('Nothing changes on this day', [{ path: 'effectiveFrom', code: 'NOTHING_TO_CHANGE' }]);
+      // The scheduled change has begun meanwhile (or never was): there is nothing to take back, and an answer of 200
+      // would say that it is gone.
+      if (input.replaceScheduled && !writes)
+        throw invalid('No scheduled change is waiting', [{ path: 'replaceScheduled', code: 'NOTHING_TO_CHANGE' }]);
       if (restated && !formula)
         throw invalid('Please define this figure again', [{ path: 'formula', code: 'REQUIRED' }]);
       if (writes && waiting.length && !input.replaceScheduled)
