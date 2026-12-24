@@ -4,6 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
 import { countedItemSql, livePlanKeys } from '../../planning/kpi-engine.js';
+import { type ChunkLimits, nextChunk } from './chunk-size.js';
 import { lockFactPeople } from './facts-locks.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 
@@ -16,7 +17,8 @@ import type { Tx } from '../../prisma/prisma.service.js';
  */
 export type PeriodRow = { id: string; kind: string; start: IsoDay; end: IsoDay };
 
-export const PERIOD_FACTS = { firstBlock: 500, minBlock: 20, maxBlock: 5_000, goalMs: 1_000 } as const;
+/** Block limits when no configuration is given (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX otherwise). */
+export const PERIOD_FACTS: ChunkLimits = { first: 200, min: 20, max: 2_000, goalMs: 500 };
 
 @Injectable()
 export class PeriodFactsService {
@@ -39,7 +41,8 @@ export class PeriodFactsService {
     tenantId: string,
     today: IsoDay,
     _now: Date,
-    took: (ms: number) => void,
+    took: (ms: number, n: number) => void,
+    limits: ChunkLimits = PERIOD_FACTS,
   ): Promise<Record<string, number>> {
     const periods = await inTx(async (tx) => {
       const on = await this.periodsOn(tx, today);
@@ -55,7 +58,7 @@ export class PeriodFactsService {
     for (const p of periods) {
       // the mark goes first: a change that commits while the period is calculated leaves a new one
       await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE period_id = ${p.id}::uuid`);
-      rows += await this.writePeriod(inTx, tenantId, p, today, took);
+      rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
     }
     return { periodFacts: rows, periods: periods.length };
   }
@@ -66,7 +69,8 @@ export class PeriodFactsService {
     tenantId: string,
     p: PeriodRow,
     today: IsoDay,
-    took: (ms: number) => void = () => {},
+    took: (ms: number, n: number) => void = () => {},
+    limits: ChunkLimits = PERIOD_FACTS,
   ): Promise<number> {
     const last = p.end < today ? p.end : today;
     const kept = p.end < today ? await this.keepInputs(inTx, tenantId, p) : false;
@@ -86,17 +90,15 @@ export class PeriodFactsService {
     let i = 0;
     const key = `${tenantId}:period`;
     while (i <= people.length) {
-      const size = this.block.get(key) ?? PERIOD_FACTS.firstBlock;
+      const size = this.block.get(key) ?? limits.first;
       // the last block (i = people.length) holds the customers without a person
       const block = i < people.length ? people.slice(i, i + size) : null;
       const t0 = Date.now();
       written += await inTx((tx) => this.writeBlock(tx, tenantId, p, last, block, kept));
       const ms = Date.now() - t0;
-      took(ms);
+      took(ms, block?.length ?? 0);
       if (block) {
-        const next =
-          ms > PERIOD_FACTS.goalMs ? Math.floor((size * PERIOD_FACTS.goalMs) / ms / 1.2) : ms < 500 ? size * 1.5 : size;
-        this.block.set(key, Math.min(PERIOD_FACTS.maxBlock, Math.max(PERIOD_FACTS.minBlock, Math.ceil(next))));
+        this.block.set(key, nextChunk(block.length, ms, limits));
         i += block.length;
       } else break;
     }

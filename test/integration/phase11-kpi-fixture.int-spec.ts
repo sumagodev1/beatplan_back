@@ -354,6 +354,31 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     expect(await everyDay()).toEqual(DAYS);
   });
 
+  it('the figures do not depend on the chunk size: every day again in chunks of 3 person-days', async () => {
+    const svc = h.app.get(FactsService);
+    const keep = { ...svc.limits };
+    const limits: number[] = [];
+    const spy = vi.spyOn(svc, 'chunkOnce');
+    spy.mockImplementation(async function (this: FactsService, tx, t, d, limit) {
+      limits.push(limit);
+      return FactsService.prototype.chunkOnce.call(this, tx, t, d, limit);
+    });
+    Object.assign(svc.limits, { min: 3, max: 3, first: 3 });
+    try {
+      await withTenantTx(app, f.tenantId, (tx) =>
+        svc.markRange(tx, f.tenantId, 'ALL', '2026-12-01' as never, FIX.today, 'test:chunk-size'),
+      );
+      expect((await runSteps(['marks', 'period'])).stepsFailed ?? 0).toBe(0);
+    } finally {
+      spy.mockRestore();
+      Object.assign(svc.limits, keep);
+    }
+    expect(limits.length).toBeGreaterThan(20);
+    expect(new Set(limits)).toEqual(new Set([3]));
+    expect(await everyDay()).toEqual(DAYS);
+    expect(await cover(NODE('ORG_REPORTING', f.nodes.root))).toEqual([16, 11, 13]);
+  });
+
   it('step 2a: B’s pending visit of Thursday arrives late, completed — marks, job, new values; coverage and sales stay', async () => {
     const { B } = f.users;
     const { north, south, root } = f.nodes;

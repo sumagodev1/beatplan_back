@@ -1,17 +1,70 @@
-import { FACTS, isLockTimeout, nextChunk } from './facts.service.js';
+import { vi } from 'vitest';
+import type { AppConfig } from '../../config/config.schema.js';
+import { type ChunkLimits, chunkLimitsOf, nextChunk } from './chunk-size.js';
+import { FactsService, isLockTimeout } from './facts.service.js';
+
+const L: ChunkLimits = { goalMs: 500, min: 20, max: 2_000, first: 200 };
 
 describe('KPI facts job: chunk size and lock timeout (PHASE11 §2.6)', () => {
-  it('a chunk that took longer than the goal shrinks below it; a fast one grows by half; within limits', () => {
-    expect(nextChunk(500, 2_000)).toBe(Math.floor((500 * 1_000) / 2_000 / 1.2));
-    expect(nextChunk(500, 700)).toBe(500);
-    expect(nextChunk(500, 100)).toBe(750);
-    expect(nextChunk(FACTS.maxChunk, 1)).toBe(FACTS.maxChunk);
-    expect(nextChunk(FACTS.minChunk, 60_000)).toBe(FACTS.minChunk);
-    // converges near the goal for a linear cost (2 ms per person-day)
-    let size: number = FACTS.firstChunk;
-    for (let i = 0; i < 20; i++) size = nextChunk(size, size * 2);
-    expect(size * 2).toBeLessThanOrEqual(FACTS.chunkGoalMs);
-    expect(size * 2).toBeGreaterThan(FACTS.chunkGoalMs / 4);
+  it('a chunk slower than the goal shrinks below it; a fast one grows by half; within the limits', () => {
+    expect(nextChunk(1_000, 2_000, L)).toBe(Math.floor(500 / 2 / 1.2)); // 2 ms per person-day → 208
+    expect(nextChunk(500, 300, L)).toBe(500); // between half the goal and the goal: stays
+    expect(nextChunk(200, 20, L)).toBe(300); // fast: grows by half
+    expect(nextChunk(1_000, 200, L)).toBe(1_500);
+    expect(nextChunk(L.max, 1, L)).toBe(L.max);
+    expect(nextChunk(L.min, 60_000, L)).toBe(L.min);
+    // converges below the goal for a linear cost (2 ms per person-day)
+    let size = L.first;
+    for (let i = 0; i < 20; i++) size = nextChunk(size, size * 2, L);
+    expect(size * 2).toBeLessThanOrEqual(L.goalMs);
+    expect(size * 2).toBeGreaterThan(L.goalMs / 4);
+  });
+
+  it('limits come from the configuration (a swapped pair is put in order)', () => {
+    const c = (g: number, min: number, max: number) =>
+      chunkLimitsOf({ FACTS_TX_GOAL_MS: g, FACTS_CHUNK_MIN: min, FACTS_CHUNK_MAX: max } as AppConfig);
+    expect(c(500, 20, 2_000)).toEqual({ goalMs: 500, min: 20, max: 2_000, first: 200 });
+    expect(c(1_000, 5_000, 50)).toEqual({ goalMs: 1_000, min: 50, max: 5_000, first: 200 });
+    expect(c(500, 1, 100).first).toBe(100);
+  });
+
+  it('the job measures every chunk: on a server that becomes slow the next chunk is smaller and back under the goal', async () => {
+    let clock = 0;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const svc = new FactsService(
+        { FACTS_TX_GOAL_MS: 500, FACTS_CHUNK_MIN: 20, FACTS_CHUNK_MAX: 2_000 } as AppConfig,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+      );
+      vi.spyOn(svc, 'runRanges').mockResolvedValue({});
+      let left = 20_000;
+      let msPerDay = 0.1; // fast at first
+      const sizes: number[] = [];
+      const times: number[] = [];
+      vi.spyOn(svc, 'chunkOnce').mockImplementation(async (_tx, _t, _d, limit) => {
+        const n = Math.min(left, limit);
+        left -= n;
+        if (sizes.length === 6) msPerDay = 0.5; // the server becomes 5 times slower
+        sizes.push(n);
+        times.push(n * msPerDay);
+        clock += n * msPerDay;
+        return n;
+      });
+      const r = await svc.runMarks((fn) => fn(null as never), 't', '2027-01-10' as never);
+      expect(r.factDays).toBe(20_000);
+      expect(sizes[0]).toBe(200);
+      expect(sizes[5]).toBeGreaterThan(sizes[0]!); // it grew while fast
+      expect(times[6]).toBeGreaterThan(500); // the one slow chunk
+      expect(sizes[7]).toBeLessThan(sizes[6]!); // then smaller …
+      expect(Math.max(...times.slice(7))).toBeLessThanOrEqual(500); // … and every later one under the goal
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(2_000);
+      expect(svc.longestTxSize.get('marks')).toBe(sizes[6]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('recognises lock_not_available (55P03) from the driver, Prisma and the message', () => {
