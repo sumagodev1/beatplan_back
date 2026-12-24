@@ -297,10 +297,15 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 1. No migration, no seed, no new package, no required setting.
 2. Before: `max_connections` of PostgreSQL must be above instances × `DB_POOL_MAX` (20; it was 10 before), plus one for
    every background job that is running, plus a reserve for migrations and maintenance. Otherwise set `DB_POOL_MAX` lower.
+   A request waits at most 3 seconds for a free connection (`DB_POOL_TIMEOUT_MS`), then the answer is 503.
 3. Install and restart all API instances together. For a short time old and new ones may run side by side (tested: the
    same `Idempotency-Key` at both saves once), but an old instance gives no sign of life: a request that works longer than
    10 minutes there may be started a second time by a new one.
-4. Going back: install the earlier version and restart; the database needs no step.
+4. Going back: install the earlier version and restart; the database needs no step. A request that was cut off while
+   saving may be answered "still in progress" for up to 24 hours. A task comment caught by this waits and can then appear
+   twice.
+5. Phones that wait with their location points after a lost answer (409) go on by themselves, at the latest 24 hours after
+   that answer: what the earlier version stored for the batch is only forgotten then.
 
 ## Test, build and contract
 
