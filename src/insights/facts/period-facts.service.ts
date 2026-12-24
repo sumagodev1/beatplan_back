@@ -4,6 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
 import { countedItemSql, livePlanKeys } from '../../planning/kpi-engine.js';
+import { lockFactPeople } from './facts-locks.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 
 /**
@@ -40,9 +41,22 @@ export class PeriodFactsService {
     _now: Date,
     took: (ms: number) => void,
   ): Promise<Record<string, number>> {
-    const periods = await inTx((tx) => this.periodsOn(tx, today));
+    const periods = await inTx(async (tx) => {
+      const on = await this.periodsOn(tx, today);
+      // §2.6 "Older periods" (v2.2): the periods a mark reached, however old
+      const marked = await tx.$queryRaw<PeriodRow[]>`
+        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+          FROM kpi_period_marks m JOIN planning_periods pp ON pp.id = m.period_id
+         ORDER BY pp.start_date DESC, pp.kind`;
+      const seen = new Set(on.map((p) => p.id));
+      return [...on, ...marked.filter((p) => !seen.has(p.id))];
+    });
     let rows = 0;
-    for (const p of periods) rows += await this.writePeriod(inTx, tenantId, p, today, took);
+    for (const p of periods) {
+      // the mark goes first: a change that commits while the period is calculated leaves a new one
+      await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE period_id = ${p.id}::uuid`);
+      rows += await this.writePeriod(inTx, tenantId, p, today, took);
+    }
     return { periodFacts: rows, periods: periods.length };
   }
 
@@ -55,6 +69,7 @@ export class PeriodFactsService {
     took: (ms: number) => void = () => {},
   ): Promise<number> {
     const last = p.end < today ? p.end : today;
+    const kept = p.end < today ? await this.keepInputs(inTx, tenantId, p) : false;
     const people = await inTx(async (tx) => {
       const tz = await this.timezone(tx, tenantId);
       const r = await tx.$queryRaw<{ id: string }[]>`
@@ -75,7 +90,7 @@ export class PeriodFactsService {
       // the last block (i = people.length) holds the customers without a person
       const block = i < people.length ? people.slice(i, i + size) : null;
       const t0 = Date.now();
-      written += await inTx((tx) => this.writeBlock(tx, tenantId, p, last, block));
+      written += await inTx((tx) => this.writeBlock(tx, tenantId, p, last, block, kept));
       const ms = Date.now() - t0;
       took(ms);
       if (block) {
@@ -88,6 +103,74 @@ export class PeriodFactsService {
     return written;
   }
 
+  /**
+   * §2.4 (v2.2): the first run after the end of a period keeps, for every customer, whether it was active and its
+   * interval (in chunks of customers, short transactions); the period reads them once they are complete.
+   */
+  async keepInputs(inTx: StepTx, tenantId: string, p: PeriodRow): Promise<boolean> {
+    const done = await inTx(
+      async (tx) =>
+        (
+          await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM kpi_period_kept WHERE period_id = ${p.id}::uuid`
+        )[0]!.n > 0n,
+    );
+    if (done) return true;
+    let after = '00000000-0000-0000-0000-000000000000';
+    const tz = await inTx((tx) => this.timezone(tx, tenantId));
+    const endAt = Prisma.sql`((${p.end}::date + 1)::timestamp AT TIME ZONE ${tz})`;
+    for (;;) {
+      const n = await inTx(async (tx) => {
+        const rows = await tx.$queryRaw<{ id: string }[]>`
+          WITH freq AS (
+            SELECT mv.code, (mv.metadata ->> 'everyNDays')::int AS days FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+             WHERE ml.key = 'visit_frequency' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
+               AND (mv.metadata ->> 'everyNDays') ~ '^[0-9]+$'),
+          cls AS (
+            SELECT mv.code, mv.metadata ->> 'visitFrequency' AS freq FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+             WHERE ml.key = 'customer_class' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL),
+          active AS (
+            SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+             WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
+               AND (mv.metadata ->> 'active')::boolean IS TRUE),
+          -- the customer's own fields as of the end of the period: a change made later is taken back (customer_history)
+          c0 AS (
+            SELECT c.* FROM customers c WHERE c.deleted_at IS NULL AND c.id > ${after}::uuid ORDER BY c.id LIMIT 5000),
+          c AS (
+            SELECT c0.id,
+                   CASE WHEN h.status IS NULL THEN c0.status ELSE h.status #>> '{}' END AS status,
+                   CASE WHEN h.visit_frequency IS NULL THEN c0.visit_frequency ELSE h.visit_frequency #>> '{}' END AS visit_frequency,
+                   CASE WHEN h.visit_every_days IS NULL THEN c0.visit_every_days
+                        ELSE (h.visit_every_days #>> '{}')::int END AS visit_every_days,
+                   CASE WHEN h.customer_class IS NULL THEN c0.customer_class ELSE h.customer_class #>> '{}' END AS customer_class
+              FROM c0 LEFT JOIN LATERAL (
+                SELECT (array_agg(ch -> 'from' ORDER BY x.created_at, x.version) FILTER (WHERE ch ->> 'field' = 'status'))[1] AS status,
+                       (array_agg(ch -> 'from' ORDER BY x.created_at, x.version) FILTER (WHERE ch ->> 'field' = 'visitFrequency'))[1] AS visit_frequency,
+                       (array_agg(ch -> 'from' ORDER BY x.created_at, x.version) FILTER (WHERE ch ->> 'field' = 'visitEveryDays'))[1] AS visit_every_days,
+                       (array_agg(ch -> 'from' ORDER BY x.created_at, x.version) FILTER (WHERE ch ->> 'field' = 'customerClass'))[1] AS customer_class
+                  FROM customer_history x CROSS JOIN LATERAL jsonb_array_elements(
+                         CASE WHEN jsonb_typeof(x.changes) = 'array' THEN x.changes ELSE '[]'::jsonb END) ch
+                 WHERE x.customer_id = c0.id AND x.created_at >= ${endAt}) h ON true),
+          ins AS (
+          INSERT INTO kpi_period_inputs (tenant_id, period_id, customer_id, active, every_days)
+          SELECT ${tenantId}::uuid, ${p.id}::uuid, c.id, c.status IN (SELECT code FROM active),
+                 COALESCE(c.visit_every_days, f1.days, f2.days)
+            FROM c LEFT JOIN freq f1 ON f1.code = c.visit_frequency
+            LEFT JOIN cls ON cls.code = c.customer_class
+            LEFT JOIN freq f2 ON f2.code = cls.freq
+          ON CONFLICT DO NOTHING)
+          SELECT c.id::text FROM c`;
+        if (!rows.length) {
+          await tx.$executeRaw`INSERT INTO kpi_period_kept (tenant_id, period_id) VALUES (${tenantId}::uuid, ${p.id}::uuid)
+                               ON CONFLICT DO NOTHING`;
+          return 0;
+        }
+        after = rows.map((r) => r.id).reduce((a, b) => (a > b ? a : b));
+        return rows.length;
+      });
+      if (!n) return true;
+    }
+  }
+
   private async timezone(tx: Tx, tenantId: string): Promise<string> {
     const [t] = await tx.$queryRaw<{ timezone: string }[]>`SELECT timezone FROM tenants WHERE id = ${tenantId}::uuid`;
     return t?.timezone ?? 'UTC';
@@ -97,7 +180,12 @@ export class PeriodFactsService {
    * (customer, user_id, territory_node_id) at the instant `at` (end of the last day): the assignment history when the
    * customer has one, else the customer's current columns.
    */
-  private assignedSql(at: Prisma.Sql): Prisma.Sql {
+  private assignedSql(at: Prisma.Sql, people: string[] | null = null): Prisma.Sql {
+    // a block of people reads only their customers (the person comes from one of these two places)
+    const only = people
+      ? Prisma.sql`AND (c.assigned_user_id = ANY(${people}::uuid[])
+                        OR EXISTS (SELECT 1 FROM customer_assignments z WHERE z.customer_id = c.id AND z.user_id = ANY(${people}::uuid[])))`
+      : Prisma.empty;
     return Prisma.sql`
       SELECT c.id AS customer_id,
              CASE WHEN h.found THEN ca.user_id ELSE c.assigned_user_id END AS user_id,
@@ -107,11 +195,20 @@ export class PeriodFactsService {
                             WHERE x.customer_id = c.id AND x.valid_from < ${at} AND (x.valid_to IS NULL OR x.valid_to >= ${at})
                             ORDER BY x.valid_from DESC LIMIT 1) ca ON true
         CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM customer_assignments y WHERE y.customer_id = c.id) AS found) h
-       WHERE c.deleted_at IS NULL AND c.created_at < ${at}`;
+       WHERE c.deleted_at IS NULL AND c.created_at < ${at} ${only}`;
   }
 
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */
-  async writeBlock(tx: Tx, tenantId: string, p: PeriodRow, last: IsoDay, people: string[] | null): Promise<number> {
+  async writeBlock(
+    tx: Tx,
+    tenantId: string,
+    p: PeriodRow,
+    last: IsoDay,
+    people: string[] | null,
+    kept = false,
+  ): Promise<number> {
+    // the same lock as every other writer of facts (§2.6): the organization shared, then the block's people
+    await lockFactPeople(tx, tenantId, people ?? []);
     const tz = await this.timezone(tx, tenantId);
     const live = await livePlanKeys(tx);
     const who = people ? Prisma.sql`a.user_id = ANY(${people}::uuid[])` : Prisma.sql`a.user_id IS NULL`;
@@ -134,8 +231,16 @@ export class PeriodFactsService {
       done AS (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
-      a AS (${this.assignedSql(Prisma.sql`(SELECT at FROM e)`)}),
-      cc AS (
+      a AS (${this.assignedSql(Prisma.sql`(SELECT at FROM e)`, people)}),
+      cc AS (${
+        kept
+          ? Prisma.sql`
+        SELECT a.user_id, a.territory_node_id, c.id, k.every_days AS every,
+               c.created_at < (SELECT end_at FROM e) AS exists_in_period
+          FROM a JOIN customers c ON c.id = a.customer_id
+          JOIN kpi_period_inputs k ON k.period_id = ${p.id}::uuid AND k.customer_id = c.id
+         WHERE ${who} AND k.active`
+          : Prisma.sql`
         SELECT a.user_id, a.territory_node_id, c.id,
                COALESCE(c.visit_every_days, f1.days, f2.days) AS every,
                c.created_at < (SELECT end_at FROM e) AS exists_in_period
@@ -143,21 +248,25 @@ export class PeriodFactsService {
           LEFT JOIN freq f1 ON f1.code = c.visit_frequency
           LEFT JOIN cls ON cls.code = c.customer_class
           LEFT JOIN freq f2 ON f2.code = cls.freq
-         WHERE ${who} AND c.status IN (SELECT code FROM active)),
+         WHERE ${who} AND c.status IN (SELECT code FROM active)`
+      }),
       dv AS (
         SELECT v.customer_id, v.planned_date FROM visits v JOIN cc ON cc.id = v.customer_id
          WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags)) AND v.planned_date <= ${p.end}::date
            AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)),
+      -- one pass over the DONE visits per customer (the perf run: a sub-select per customer read them all again)
+      dg AS (
+        SELECT customer_id, max(planned_date) FILTER (WHERE planned_date < ${p.start}::date) AS last_before,
+               bool_or(planned_date >= ${p.start}::date) AS visited
+          FROM dv GROUP BY customer_id),
       m AS (
-        SELECT cc.*,
-               (SELECT max(dv.planned_date) FROM dv WHERE dv.customer_id = cc.id AND dv.planned_date < ${p.start}::date) AS last_before,
-               EXISTS (SELECT 1 FROM dv WHERE dv.customer_id = cc.id AND dv.planned_date >= ${p.start}::date) AS visited,
+        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited,
                EXISTS (SELECT 1 FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                          AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
                          AND (pl.workflow_version || ':' || pl.status) = ANY(${live}::text[])
                         WHERE i.customer_id = cc.id AND i.item_type = 'VISIT' AND i.deleted_at IS NULL
                           AND i.state <> 'CANCELLED' AND i.date BETWEEN ${p.start}::date AND ${p.end}::date) AS planned
-          FROM cc),
+          FROM cc LEFT JOIN dg ON dg.customer_id = cc.id),
       d AS (
         SELECT m.*, (m.every IS NOT NULL AND m.exists_in_period
                      AND (m.last_before IS NULL OR m.last_before + m.every <= ${p.end}::date)) AS due

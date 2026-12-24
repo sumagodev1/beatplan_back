@@ -8,6 +8,8 @@ import { livePlanKeys } from '../../planning/kpi-engine.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { dynMeasuresOf } from '../kpi/definitions.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { queueNewDynKeys } from './dyn-keys.js';
+import { lockFactPeople, orgFactsKey, sortIds } from './facts-locks.js';
 import { type FactContext, writeFactsSql } from './facts-sql.js';
 import { PeriodFactsService } from './period-facts.service.js';
 
@@ -33,11 +35,14 @@ export const FACTS = {
   rolloverAt: '00:10',
   /** months of partitions kept ahead of today */
   partitionsAhead: 3,
+  /** person-days one transaction of the range expansion writes into the marks (about a second) */
+  rangeChunk: 20_000,
+  /** days a rollover that missed days catches up at most (the backfill covers older days) */
+  rolloverCatchUpDays: 400,
 } as const;
 
 /** Advisory lock keys (one namespace per organization; persons inside it). */
-const orgKey = (tenantId: string) => Prisma.sql`hashtextextended(${`kpi-facts:${tenantId}`}, 0)`;
-const sortIds = (ids: Iterable<string>) => [...new Set(ids)].map((x) => x.toLowerCase()).sort();
+const orgKey = orgFactsKey;
 
 export type FactPairs = { userIds: string[]; days: IsoDay[] };
 export type RefreshResult = { fresh: true } | { fresh: false; asOf: Date | null };
@@ -118,11 +123,7 @@ export class FactsService implements OnModuleInit {
 
   /** Job and request: the organization SHARED, then each person in id order (deadlock-free between them). */
   async lockPeople(tx: Tx, tenantId: string, userIds: string[]): Promise<void> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${orgKey(tenantId)})`;
-    const ids = sortIds(userIds);
-    if (ids.length)
-      await tx.$executeRaw`SELECT count(pg_advisory_xact_lock(hashtextextended('kpi-facts:' || ${tenantId} || ':' || u::text, 0)))
-                           FROM unnest(${ids}::uuid[]) WITH ORDINALITY AS x(u, n)`;
+    await lockFactPeople(tx, tenantId, userIds);
   }
 
   /** The week closure (B4b): the organization EXCLUSIVE, which keeps job and requests out. */
@@ -150,12 +151,28 @@ export class FactsService implements OnModuleInit {
       DELETE FROM kpi_dirty_marks m USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
        WHERE m.user_id = x.user_id AND m.date = x.date`;
     await this.write(tx, await this.context(tx, tenantId, today), pairs);
+    await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
+  }
+
+  /**
+   * §2.6 "Older periods" (v2.2): every week and month that contains one of these days, and every later one whose due
+   * rule may read a visit of it, up to today, however old; the LIVE rows of a closed week too (its CLOSED value stays).
+   */
+  async markPeriods(tx: Tx, tenantId: string, today: IsoDay, days: string[]): Promise<void> {
+    if (!days.length) return;
+    const first = days.reduce((a, b) => (a < b ? a : b));
+    await tx.$executeRaw`
+      INSERT INTO kpi_period_marks (tenant_id, period_id)
+      SELECT ${tenantId}::uuid, pp.id FROM planning_periods pp
+       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.end_date >= ${first}::date AND pp.start_date <= ${today}::date
+      ON CONFLICT DO NOTHING`;
   }
 
   /** Step `marks`: chunks until no mark is left or the run budget is spent; no transaction outlives its chunk. */
   async runMarks(inTx: StepTx, tenantId: string, today: IsoDay): Promise<Record<string, number>> {
     const started = Date.now();
+    const ranges = await this.runRanges(inTx, tenantId, started);
     let days = 0;
     let chunks = 0;
     for (;;) {
@@ -170,7 +187,53 @@ export class FactsService implements OnModuleInit {
       chunks++;
       if (Date.now() - started > FACTS.runBudgetMs) break;
     }
-    return { factDays: days, factChunks: chunks };
+    return { factDays: days, factChunks: chunks, ...ranges };
+  }
+
+  /** New own measures, then range marks → marks, newest day first, about {@link FACTS.rangeChunk} person-days a transaction. */
+  async runRanges(inTx: StepTx, tenantId: string, started = Date.now()): Promise<Record<string, number>> {
+    const newKeys = await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))));
+    let marked = 0;
+    for (;;) {
+      const t0 = Date.now();
+      const n = await inTx((tx) => this.expandOnce(tx, tenantId));
+      if (n < 0) break;
+      this.took('ranges', Date.now() - t0);
+      marked += n;
+      if (Date.now() - started > FACTS.runBudgetMs) break;
+    }
+    return newKeys || marked ? { newMeasures: newKeys, rangeMarks: marked } : {};
+  }
+
+  /** One slice (the newest days) of the oldest range mark; -1 when there is none. */
+  async expandOnce(tx: Tx, tenantId: string): Promise<number> {
+    const [r] = await tx.$queryRaw<
+      { id: bigint; user_id: string | null; from_day: string; to_day: string; only_stored: boolean }[]
+    >`
+      SELECT id, user_id::text, from_day::text, to_day::text, only_stored FROM kpi_range_marks
+       ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`;
+    if (!r) return -1;
+    const [c] = r.user_id
+      ? [{ n: 1n }]
+      : await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM users WHERE tenant_id = ${tenantId}::uuid`;
+    const k = Math.max(1, Math.floor(FACTS.rangeChunk / Math.max(1, Number(c?.n ?? 1))));
+    const to = r.to_day;
+    const lo = addDays(to, 1 - k) > r.from_day ? addDays(to, 1 - k) : r.from_day;
+    const who = r.user_id
+      ? Prisma.sql`SELECT ${r.user_id}::uuid AS user_id, d::date AS date
+                     FROM generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d`
+      : r.only_stored
+        ? Prisma.sql`SELECT f.user_id, f.date FROM kpi_daily_facts f
+                      WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${lo}::date AND ${to}::date`
+        : Prisma.sql`SELECT u.id AS user_id, d::date AS date FROM users u
+                      CROSS JOIN generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d
+                      WHERE u.tenant_id = ${tenantId}::uuid`;
+    const n = await tx.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${tenantId}::uuid, w.user_id, w.date, ${`range:${r.id.toString()}`} FROM (${who}) w`;
+    if (lo <= r.from_day) await tx.$executeRaw`DELETE FROM kpi_range_marks WHERE id = ${r.id}`;
+    else await tx.$executeRaw`UPDATE kpi_range_marks SET to_day = ${addDays(lo, -1)}::date WHERE id = ${r.id}`;
+    return n;
   }
 
   /**
@@ -241,7 +304,16 @@ export class FactsService implements OnModuleInit {
         ON CONFLICT (tenant_id) DO UPDATE SET updated_at = kpi_fact_state.updated_at
         RETURNING rollover_day::text`;
       if (s?.rollover_day && s.rollover_day >= day) return 0;
+      // §2.6 (v2.2): it catches up every day from the last day it ran for (at least yesterday) to today
+      const floor = addDays(day, -FACTS.rolloverCatchUpDays);
+      const ran = s?.rollover_day && s.rollover_day < addDays(day, -1) ? s.rollover_day : addDays(day, -1);
+      const from = ran < floor ? floor : ran;
       const n = await this.markRange(tx, tenantId, 'ALL', addDays(day, -1), day, 'rollover');
+      // older days through a range mark (short transactions)
+      if (from < addDays(day, -1))
+        await tx.$executeRaw`
+          INSERT INTO kpi_range_marks (tenant_id, user_id, from_day, to_day, only_stored, reason)
+          VALUES (${tenantId}::uuid, NULL, ${from}::date, ${addDays(day, -2)}::date, false, 'rollover')`;
       await tx.$executeRaw`
         UPDATE kpi_fact_state SET rollover_day = ${day}::date, updated_at = now() WHERE tenant_id = ${tenantId}::uuid`;
       return n;

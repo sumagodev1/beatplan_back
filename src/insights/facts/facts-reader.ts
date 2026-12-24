@@ -34,11 +34,14 @@ export class FactsReader {
     const parts = measures.map((m) => {
       const x = measureOf(m);
       if (!x || x.grain !== 'DAY') throw new Error(`not a daily measure: ${m}`);
+      // a day that does not hold the key is not calculated for it yet (§2.2 v2.2): `building`, never 0
       if (isDynMeasure(m))
-        return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric), 0)::text AS ${Prisma.raw(`"${m}"`)}`;
+        return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric), 0)::text AS ${Prisma.raw(`"${m}"`)},
+                          max(f.date) FILTER (WHERE NOT (f.dyn ? ${m}))::text AS ${Prisma.raw(`"missing:${m}"`)}`;
       if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-      // B3b columns are written for every computed person-day (0 = none); the others stay NULL until their source is
-      // calculated (B3c) or when it has no data that day (GPS): no value is null, never 0
+      // B3b columns are written for every computed person-day (0 = none); the B3c columns stay NULL until their source
+      // is calculated (B3c writes 0 for "nothing", NULL only where retention deleted the source before a value was
+      // stored, §2.6 v2.3): not calculated is null, never 0
       if (!(B3B_COLUMNS as readonly string[]).includes(m))
         return Prisma.sql`sum(f.${Prisma.raw(m)})::text AS ${Prisma.raw(`"${m}"`)}`;
       return Prisma.sql`COALESCE(sum(f.${Prisma.raw(m)}), 0)::text AS ${Prisma.raw(`"${m}"`)}`;
@@ -50,12 +53,21 @@ export class FactsReader {
   async daily(tx: Tx, s: FactSubject, from: IsoDay, to: IsoDay, measures: string[]): Promise<SumsAnswer> {
     const cols = this.select(measures);
     const rows = new Map<string, Sums>();
+    let missing: IsoDay | null = null;
     const put = (list: Record<string, string | null>[]) => {
       for (const r of list) {
         const { k, ...rest } = r;
+        for (const m of measures) {
+          const day = rest[`missing:${m}`];
+          delete rest[`missing:${m}`];
+          if (!day) continue;
+          rest[m] = null;
+          if (!missing || day > missing) missing = day;
+        }
         rows.set(k!, rest);
       }
     };
+    const answer = (): SumsAnswer => (missing ? { building: { from: addDays(missing, 1) }, rows } : { rows });
     if (s.kind === 'ORG') {
       put(
         await tx.$queryRaw`SELECT 'ORG' AS k, ${cols} FROM kpi_daily_facts f
@@ -81,7 +93,7 @@ export class FactsReader {
                               GROUP BY n.id`,
       );
     }
-    return { rows };
+    return answer();
   }
 
   /**
