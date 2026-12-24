@@ -23,6 +23,8 @@ export type IdempotentOptions = {
    * the body, where the id is optional.
    */
   repeatable?: boolean | ((body: unknown) => boolean);
+  /** Fields of the body that differ each time the same request is sent (the clock of the phone): not compared. */
+  volatile?: readonly string[];
 };
 /** `repeatable` where `operationId` is optional: with one, the handler recognises a repetition itself, at any time. */
 export const hasOperationId = (body: unknown): boolean => {

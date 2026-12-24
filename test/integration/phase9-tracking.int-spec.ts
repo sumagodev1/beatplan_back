@@ -379,6 +379,31 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     ).expect(403);
   });
 
+  it('the answer to a batch was lost: the phone sends it again with its new clock and gets the first answer', async () => {
+    const id = randomUUID();
+    const post = (body: object) => send('/mobile/tracking/batches', { batchId: id, ...body }, field, id);
+    const samples = [sample(12.5), sample(12.4)];
+    const meta = { provider: 'expo', droppedOnDevice: 3 };
+    const first = await post({ deviceTime: ago(5), samples, meta }).expect(200);
+    expect(first.body.data).toMatchObject({ received: 2, stored: 2 });
+    const stored = await samplesOf(A.tenantId);
+    const again = await post({ deviceTime: ago(0), samples, meta }).expect(200);
+    expect(again.body.data).toEqual(first.body.data);
+    expect(again.headers['idempotent-replayed']).toBe('true');
+    // other samples or another count under the same id: not the same batch
+    for (const other of [
+      { samples: [samples[0], sample(12.3)], meta },
+      { samples, meta: { ...meta, droppedOnDevice: 4 } },
+    ]) {
+      const r = await post({ deviceTime: ago(0), ...other }).expect(409);
+      expect(r.body.error.code).toBe('CONFLICT');
+    }
+    expect(await samplesOf(A.tenantId)).toBe(stored);
+    expect(await h.owner.trackingBatchReceipt.findMany({ where: { batchId: id } })).toMatchObject([
+      { received: 2, stored: 2, droppedOnDevice: 3 },
+    ]);
+  });
+
   it('jobs: offline episode → manager, closed by the next sample; summaries; retention purge', async () => {
     const job = h.app.get(FieldMaintenanceJob);
     const hhmm = localParts(new Date(), TZ).hhmm;
