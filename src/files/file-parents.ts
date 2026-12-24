@@ -24,6 +24,8 @@ export type FileParentResolver = {
   onReady?(tx: Tx, parentId: string): Promise<void>;
   /** A reference was not uploaded in time (flag EVIDENCE_MISSING). */
   onMissing?(tx: Tx, parentId: string): Promise<void>;
+  /** P10-BF65: clear EVIDENCE_PENDING_UPLOAD left on records whose files all arrived (repeatable). Returns rows fixed. */
+  repairPending?(tx: Tx): Promise<number>;
 };
 
 @Injectable()
@@ -36,5 +38,9 @@ export class FileParents {
 
   get(type: string): FileParentResolver | undefined {
     return this.map.get(type);
+  }
+
+  all(): FileParentResolver[] {
+    return [...this.map.values()];
   }
 }

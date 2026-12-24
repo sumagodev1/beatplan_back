@@ -61,6 +61,20 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P9N');
     B = await seedTestTenant(h, 'P9O');
+    // push must not depend on the time of day (default quiet hours 21:00–07:00); the quiet-hours test sets its own window
+    for (const t of [A, B]) {
+      const row = await h.owner.tenant.findUniqueOrThrow({ where: { id: t.tenantId } });
+      const pd = (row.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+      await h.owner.tenant.update({
+        where: { id: t.tenantId },
+        data: {
+          policyDefaults: {
+            ...pd,
+            notification: { ...(pd.notification ?? {}), quietHoursStart: '00:00', quietHoursEnd: '00:00' },
+          } as never,
+        },
+      });
+    }
     field = await login(h, A.code);
     fieldB = await login(h, B.code);
     mgr = await webLogin(h, A.code, '9876543211');
@@ -151,10 +165,10 @@ describeDb('Phase 9 module 2 — notifications engine (§2 / §11.2)', () => {
       }
     ).data;
     const leave = items.find((n) => n.templateKey === 'leave.decided')!;
-    expect(leave.body).toMatch(/^तुमची रजा \(नैमित्तिक\) 29 \S+ 2026: मंजूर$/);
+    expect(leave.body).toMatch(/^तुमची रजा \(नैमित्तिक\) 29 \S+ 2026: मंजूर\.$/); // round 3: `. {{comment}}` (no reason given here)
     expect(leave.title).toBe('रजेवर निर्णय');
-    expect(leave.bodyLabels).toMatchObject({ en: 'Your leave (Casual) 29 Dec 2026: Approved' });
-    expect(leave.bodyLabels.hi).toMatch(/^आपकी छुट्टी \(आकस्मिक\) 29 \S+ 2026: स्वीकृत$/);
+    expect(leave.bodyLabels).toMatchObject({ en: 'Your leave (Casual) 29 Dec 2026: Approved.' });
+    expect(leave.bodyLabels.hi).toMatch(/^आपकी छुट्टी \(आकस्मिक\) 29 \S+ 2026: स्वीकृत।$/);
     expect(leave.titleLabels).toMatchObject({ en: 'Leave decided', hi: 'छुट्टी पर निर्णय', mr: 'रजेवर निर्णय' });
     const replan = items.find((n) => n.templateKey === 'planning.absence_replanning')!;
     expect(replan.bodyLabels.en).toBe('Planned work from 29 Dec 2026 to 31 Dec 2026 was replanned during your absence');

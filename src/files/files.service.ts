@@ -62,6 +62,9 @@ export type FileRefResult = { ids: string[]; pending: boolean };
  * its parent record (FileParents); the owner (uploader) always sees their own files. A record may reference a file id
  * before the upload (offline): the reference is a PENDING_UPLOAD row owned by the actor.
  */
+
+/** The purpose of files answered in a dynamic form (forms.service references them with it). */
+const FORM_FILE_PURPOSE = 'FORM_FILE';
 @Injectable()
 export class FilesService {
   private purposes: Map<string, FilePurpose> | null = null;
@@ -125,6 +128,23 @@ export class FilesService {
     if (!ok) throw new AppError('NOT_FOUND', 'Record not found', { path: 'parent.id' });
   }
 
+  /**
+   * Simulator run 2 C1: a file of a form answered inside a visit completion or a record transition is reserved for the
+   * form submission, while the phone uploads it with the visit / record as parent. The upload is accepted (the file
+   * keeps its submission parent) when the submission was made by the same person (this organization: RLS) and is bound
+   * to exactly that visit / record.
+   */
+  private async submissionOf(tx: Tx, userId: string, f: FileMetadata, parent: FileParentRef): Promise<boolean> {
+    if (f.parentType !== 'form_submission' || !f.parentId) return false;
+    if (parent.type !== 'visit' && parent.type !== 'entity_record') return false;
+    const s = await tx.formSubmission.findUnique({
+      where: { id: f.parentId },
+      select: { submittedBy: true, entityKey: true, recordId: true },
+    });
+    if (!s || s.submittedBy !== userId || s.recordId !== parent.id || !s.entityKey) return false;
+    return parent.type === 'visit' ? s.entityKey === 'visit' : s.entityKey !== 'visit';
+  }
+
   // ───────────────────────────── upload ─────────────────────────────
 
   async presignUpload(auth: AuthContext, input: FilePresignUploadRequest) {
@@ -151,7 +171,12 @@ export class FilesService {
             status: f.status,
           });
         if (f.purpose !== purpose.key) throw invalid('purpose', 'MISMATCH', { expected: f.purpose });
-        if (input.parent && f.parentId && (f.parentType !== input.parent.type || f.parentId !== input.parent.id))
+        if (
+          input.parent &&
+          f.parentId &&
+          (f.parentType !== input.parent.type || f.parentId !== input.parent.id) &&
+          !(await this.submissionOf(tx, auth.userId, f, input.parent))
+        )
           throw invalid('parent', 'MISMATCH');
         await this.assertQuota(tx, auth.tenantId, Math.max(0, input.sizeBytes - Number(f.sizeBytes ?? 0)));
         f = await tx.fileMetadata.update({
@@ -397,6 +422,56 @@ export class FilesService {
     });
   }
 
+  /**
+   * Phase 10 (PHASE10_CONTRACT §11.9.2): the READY images of one parent the caller may see (the parent's visibility rule;
+   * otherwise 404 `notFound`), newest first, each with a 5-minute download link (sensitive purposes audited as on
+   * POST /files/:id/presign-download).
+   */
+  async parentImages(auth: AuthContext, parentType: string, parentId: string, notFound: string, limit = 50) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const resolver = this.parents.get(parentType);
+      if (!resolver || !(await resolver.visible(tx, auth, [parentId])).has(parentId))
+        throw new AppError('NOT_FOUND', notFound);
+      const rows = await tx.fileMetadata.findMany({
+        where: {
+          parentType,
+          parentId,
+          deletedAt: null,
+          status: 'READY',
+          mime: { startsWith: 'image/' },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      });
+      const items = [];
+      for (const f of rows) {
+        if ((await this.purpose(f.purpose))?.sensitive)
+          await this.audit.record(tx, {
+            tenantId: auth.tenantId,
+            actorUserId: auth.userId,
+            action: 'file.download',
+            entity: 'file',
+            entityId: f.id,
+            metadata: { purpose: f.purpose, parent: { type: parentType, id: parentId } },
+          });
+        const s = await this.storage.presignGet(
+          { tenantId: auth.tenantId, key: f.storageKey, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
+          DOWNLOAD_TTL_S,
+        );
+        items.push({
+          fileId: f.id,
+          purpose: f.purpose,
+          contentType: f.mime ?? 'image/jpeg',
+          sizeBytes: f.sizeBytes == null ? null : Number(f.sizeBytes),
+          createdAt: f.createdAt.toISOString(),
+          downloadUrl: s.url,
+          expiresAt: s.expiresAt.toISOString(),
+        });
+      }
+      return { items };
+    });
+  }
+
   /** Files of one parent the caller may see (detail screens: evidence, receipts, attachments). */
   async ofParent(tx: Tx, type: string, parentId: string): Promise<FileMeta[]> {
     const rows = await tx.fileMetadata.findMany({
@@ -486,10 +561,18 @@ export class FilesService {
   }
 
   /** Attaches already-checked references (parent null) to the record created after the check. */
-  async attach(tx: Tx, ids: readonly string[], parent: FileParentRef): Promise<void> {
+  async attach(tx: Tx, ids: readonly string[], parent: FileParentRef, from?: FileParentRef): Promise<void> {
     if (!ids.length) return;
     await tx.fileMetadata.updateMany({
-      where: { id: { in: [...ids] }, parentId: null },
+      where: {
+        id: { in: [...ids] },
+        OR: [
+          { parentId: null },
+          // C1: a form file the phone uploaded earlier with the visit as parent moves to the submission.
+          // Security audit 3 F3: only a FORM_FILE — the visit's evidence photo stays where it is (the form refers to it).
+          ...(from ? [{ parentType: from.type, parentId: from.id, purpose: FORM_FILE_PURPOSE }] : []),
+        ],
+      },
       data: { parentType: parent.type, parentId: parent.id },
     });
   }
@@ -622,6 +705,13 @@ export class FilesService {
     return rows.length;
   }
 
+  /** P10-BF65: every parent type's repair of EVIDENCE_PENDING_UPLOAD left behind (code review 3 C). */
+  async repairPendingFlags(tx: Tx): Promise<number> {
+    let n = 0;
+    for (const p of this.parents.all()) if (p.repairPending) n += await p.repairPending(tx);
+    return n;
+  }
+
   /**
    * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
    * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.
@@ -636,8 +726,13 @@ export class FilesService {
       UPDATE file_metadata f SET deleted_at = ${now}, status = 'DELETED'
        WHERE f.id IN (
          SELECT m.id FROM file_metadata m JOIN file_purposes p ON p.key = m.purpose
-          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL AND m.created_at < ${cut}
+          WHERE m.parent_id IS NULL AND m.deleted_at IS NULL
+            -- review M5: the age counts from the detach (a photo removed from an old record), else from the upload
+            AND COALESCE(m.detached_at, m.created_at) < ${cut}
             AND cardinality(p.parent_types) > 0 AND NOT p.system_only
+            -- review M5: never a file a live custom record still names (ambiguous / former owner's files)
+            AND NOT EXISTS (SELECT 1 FROM entity_record_files rf JOIN entity_records r ON r.id = rf.record_id
+                             WHERE rf.tenant_id = m.tenant_id AND rf.file_id = m.id AND r.deleted_at IS NULL)
           LIMIT 5000)`;
   }
 

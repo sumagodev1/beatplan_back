@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { io } from 'socket.io-client';
-import { addDays } from '../../src/common/dates.js';
+import { addDays, dateToDay } from '../../src/common/dates.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { localParts } from '../../src/tracking/tracking-policy.js';
@@ -402,10 +402,15 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     expect(live.find((x) => x.userId === A.userId)).toMatchObject({ status: 'OFFLINE', notTrackingReason: 'OFFLINE' });
     await batch([sample(0.5)]);
     expect(await h.owner.trackingAlert.count({ where: { userId: A.userId, kind: 'OFFLINE', endedAt: null } })).toBe(0);
-    // summaries of "yesterday" = today when run for tomorrow
+    // summaries of "yesterday" = today when run for tomorrow. The samples of this file are "minutes ago": from 00:00
+    // IST the older ones belong to yesterday's organization day, were uploaded late and marked (user, day) dirty
+    // (review M9) — the same run summarizes those too, one summary each, and clears the marks
+    const lateDays = await h.owner.locationSummaryDirty.findMany({ where: { tenantId: A.tenantId } });
+    expect(lateDays.every((d) => d.userId === A.userId && dateToDay(d.date) < A.today)).toBe(true);
     const maint = h.app.get(TrackingMaintenanceJob);
     const m = await maint.runTenant(A.tenantId, { only: ['summaries'], day: addDays(A.today, 1) });
-    expect(m.summaries).toBe(1);
+    expect(m.summaries).toBe(1 + lateDays.length);
+    expect(await h.owner.locationSummaryDirty.count({ where: { tenantId: A.tenantId } })).toBe(0);
     const dist = (
       await get(`/admin/tracking/distance?userId=${A.userId}&from=${A.today}&to=${A.today}`, mgr).expect(200)
     ).body.data;

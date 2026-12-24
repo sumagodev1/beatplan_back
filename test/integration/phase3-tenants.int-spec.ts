@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ORG_ADMIN_PERMISSIONS, seedPlatformCatalogue, SYSTEM_ROLES } from '../../prisma/seed-catalogue.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import type { ConsoleNotificationAdapter } from '../../src/common/notify/console-notification.adapter.js';
 import { NotificationAdapter } from '../../src/common/notify/notification.adapter.js';
@@ -37,6 +38,68 @@ describeDb('Phase 3 — organizations: onboarding wizard, lifecycle state machin
     if (key) r.set('Idempotency-Key', key);
     return r.send(body as object);
   };
+
+  it('after an upgrade seed, a new organization gets the current system role permissions', async () => {
+    const owner = createPrismaClient(process.env.TEST_DATABASE_URL!);
+    try {
+      // An older release: unedited template (version 1) with short role permission lists.
+      const t = await owner.tenantTemplate.findUniqueOrThrow({ where: { key: 'STANDARD' } });
+      const bundle = t.bundle as { roles: { key: string; permissionKeys: string[] }[] };
+      const roles = bundle.roles.map((r) => ({ ...r, permissionKeys: r.permissionKeys.slice(0, 4) }));
+      await owner.tenantTemplate.update({
+        where: { key: 'STANDARD' },
+        data: { version: 1, bundle: { ...bundle, roles } as never },
+      });
+      await seedPlatformCatalogue(owner);
+
+      const r = await onboard(wizardPayload()).expect(200);
+      const created = await withTenantTx(app, r.body.data.tenant.id as string, (tx) =>
+        tx.role.findMany({ select: { key: true, permissionKeys: true } }),
+      );
+      const byKey = new Map(created.map((x) => [x.key, x.permissionKeys]));
+      expect(byKey.get('ORG_ADMIN')).toEqual([...ORG_ADMIN_PERMISSIONS].sort());
+      for (const role of SYSTEM_ROLES) expect(byKey.get(role.key)).toEqual([...role.permissionKeys].sort());
+      // security audit L8: the role sync left a platform audit row; a second seed changes nothing
+      const synced = await owner.platformAuditLog.findMany({
+        where: { action: 'template.roles_synced', entityId: t.id },
+      });
+      expect(synced.length).toBeGreaterThanOrEqual(1);
+      const t2 = await owner.tenantTemplate.findUniqueOrThrow({ where: { key: 'STANDARD' } });
+      await seedPlatformCatalogue(owner);
+      expect((await owner.tenantTemplate.findUniqueOrThrow({ where: { key: 'STANDARD' } })).updatedAt).toEqual(
+        t2.updatedAt,
+      );
+      expect(await owner.platformAuditLog.count({ where: { action: 'template.roles_synced', entityId: t.id } })).toBe(
+        synced.length,
+      );
+      // an edit saved by a Super Admin while the seed runs (version raised after the seed read it) is never overwritten
+      await owner.tenantTemplate.update({
+        where: { key: 'STANDARD' },
+        data: { version: 1, bundle: { ...bundle, roles } as never },
+      });
+      const read = await owner.tenantTemplate.findUniqueOrThrow({ where: { key: 'STANDARD' } });
+      const racing = owner.$extends({
+        query: {
+          tenantTemplate: {
+            async updateMany({ args, query }) {
+              // the Super Admin's save lands between the seed's read and its write
+              await owner.tenantTemplate.update({ where: { key: 'STANDARD' }, data: { version: 2, name: read.name } });
+              return query(args);
+            },
+          },
+        },
+      });
+      await seedPlatformCatalogue(racing as unknown as PrismaClient);
+      const after = await owner.tenantTemplate.findUniqueOrThrow({ where: { key: 'STANDARD' } });
+      expect(after.version).toBe(2);
+      expect((after.bundle as { roles: { permissionKeys: string[] }[] }).roles[0]!.permissionKeys).toHaveLength(4);
+      // back to the current template for the rest of the file
+      await owner.tenantTemplate.update({ where: { key: 'STANDARD' }, data: { version: 1 } });
+      await seedPlatformCatalogue(owner);
+    } finally {
+      await owner.$disconnect();
+    }
+  });
 
   it('the wizard creates a usable organization in one request (template, admin, subscription, snapshot, audit)', async () => {
     const body = wizardPayload({

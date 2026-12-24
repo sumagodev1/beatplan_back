@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { visitPlannedSql } from './visit-counts.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, todayIn } from '../common/dates.js';
@@ -57,7 +58,7 @@ export class VisitsAdminService {
         return {
           code: s.code,
           category: s.category,
-          labels: (s.labels ?? {}),
+          labels: s.labels ?? {},
           color: s.color ?? null,
           initial: !!s.initial,
           terminal: !!s.terminal,
@@ -200,6 +201,7 @@ export class VisitsAdminService {
         outcomeCodes: [...new Set(outcomes.filter((o) => o.visitId === v.id).map((o) => o.code))],
         productive: v.productive,
         radiusResult: v.radiusResult,
+        noFixReason: v.noFixReason,
         checkInDistanceM: v.checkInDistanceM,
         flags: v.flags,
         participantCount: pn.get(v.id) ?? 0,
@@ -227,17 +229,19 @@ export class VisitsAdminService {
           out_radius: boolean;
           ev_missing: boolean;
           missed: boolean;
+          linked: boolean;
           n: number;
         }[]
       >`
         SELECT vi.user_id::text, u.full_name AS name, vi.status, vi.source, vi.productive,
                ('OUT_OF_RADIUS' = ANY(vi.flags)) AS out_radius, ('EVIDENCE_MISSING' = ANY(vi.flags)) AS ev_missing,
                (vi.missed_reason IS NOT NULL OR EXISTS (SELECT 1 FROM plan_items pi WHERE pi.id = vi.plan_item_id AND pi.state = 'MISSED')) AS missed,
+               ${visitPlannedSql(Prisma.sql`vi`)} AS linked,
                count(*)::int AS n
           FROM visits vi JOIN users u ON u.id = vi.user_id
          WHERE vi.deleted_at IS NULL AND vi.planned_date = ${date}::date AND ${this.visibleSql(v)}
                ${this.teamNodeSql(q, Prisma.sql`vi.user_id`)}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`;
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
       const done = new Set(cat('DONE'));
       const prog = new Set(cat('IN_PROGRESS'));
       const open = new Set(cat('OPEN'));
@@ -252,11 +256,14 @@ export class VisitsAdminService {
           userName: r.name,
           planned: 0,
           completed: 0,
+          plannedDone: 0,
+          unplannedDone: 0,
           missed: 0,
           productive: 0,
         };
         if (r.source === 'PLANNED') u.planned += r.n;
         if (done.has(r.status)) u.completed += r.n;
+        if (done.has(r.status)) u[r.linked ? 'plannedDone' : 'unplannedDone'] += r.n;
         if (cancelled.has(r.status) && r.missed) u.missed += r.n;
         if (r.productive) u.productive += r.n;
         users.set(r.user_id, u);
@@ -265,6 +272,8 @@ export class VisitsAdminService {
         date,
         planned: sum((r) => r.source === 'PLANNED'),
         completed: sum((r) => done.has(r.status)),
+        plannedDone: sum((r) => done.has(r.status) && r.linked),
+        unplannedDone: sum((r) => done.has(r.status) && !r.linked),
         inProgress: sum((r) => prog.has(r.status)),
         missed: sum((r) => cancelled.has(r.status) && r.missed),
         pending: sum((r) => open.has(r.status)),

@@ -81,6 +81,8 @@ export const PERM = {
   planCreate: 'plan.record.create',
   planEdit: 'plan.record.edit',
   planSubmit: 'plan.record.submit',
+  /** Phase 10 (§11.9.1): create / edit / submit / withdraw my own daily plan on the phone */
+  planOwnCreate: 'plan.own.create',
   planApprove: 'plan.record.approve',
   planPublish: 'plan.record.publish',
   planChangeRequest: 'plan.change.request',
@@ -142,6 +144,7 @@ export const GATE = {
   targets: 'mobile.targets',
   issues: 'mobile.issues',
   planChange: 'mobile.plan.change',
+  planOwn: 'mobile.plan.own',
   // Phase 9 (§10.5)
   attendanceCorrection: 'mobile.attendance.correction',
   leave: 'mobile.leave',
@@ -150,6 +153,9 @@ export const GATE = {
   taskExecute: 'mobile.task.execute',
   expenses: 'mobile.expenses',
   expenseSubmit: 'mobile.expense.submit',
+  // Phase 10 (PHASE10_CONTRACT §7.3)
+  records: 'mobile.records',
+  forms: 'mobile.forms',
 } as const;
 export type GateKey = (typeof GATE)[keyof typeof GATE];
 
@@ -201,6 +207,9 @@ export const SYNC_PUSH_GATES: Record<SyncEntity, Record<string, GateKey>> = {
     DELETE: GATE.expenseSubmit,
     ACTION: GATE.expenseSubmit,
   },
+  // Phase 10: the gate opens the entity (any entity.<key>.* key); the handler checks entity.<key>.<action> itself
+  entity_record: { CREATE: GATE.records, UPDATE: GATE.records, DELETE: GATE.records, ACTION: GATE.records },
+  form_submission: { CREATE: GATE.forms, UPDATE: GATE.forms, DELETE: GATE.forms, ACTION: GATE.forms },
 };
 /** Gate of each scoped sync pull dataset (masters / terminology need only portal.mobile.access). */
 export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
@@ -212,6 +221,7 @@ export const SYNC_PULL_GATES: Partial<Record<string, GateKey>> = {
   leave: GATE.leave,
   tasks: GATE.tasks,
   expenses: GATE.expenses,
+  entity_records: GATE.records,
 };
 
 /**

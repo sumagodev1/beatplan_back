@@ -29,7 +29,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
-import { conflictWith, reject } from '../sync/sync-outcome.js';
+import { conflictWith, reject, syncDetails } from '../sync/sync-outcome.js';
 import { PullProviders } from '../sync/visit-events.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import type { Candidate } from '../planning/generation-rules.js';
@@ -488,7 +488,8 @@ export class TasksService implements OnModuleInit {
       OR ${this.scope.sql(v, Prisma.sql`t.assignee_user_id`)})`;
   }
 
-  async list(auth: AuthContext, q: In<typeof TasksQuery>) {
+  /** `othersOnly` (Phase 10 mobile scope=team): tasks of other people (not assigned to me). */
+  async list(auth: AuthContext, q: In<typeof TasksQuery>, opts: { othersOnly?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const wf = await this.wf(tx);
       const conds: Prisma.Sql[] = [Prisma.sql`t.deleted_at IS NULL`, this.visibleSql(auth)];
@@ -496,6 +497,7 @@ export class TasksService implements OnModuleInit {
       if (q.category) conds.push(Prisma.sql`t.category_code = ${q.category}`);
       if (q.assigneeUserId) conds.push(Prisma.sql`t.assignee_user_id = ${q.assigneeUserId}::uuid`);
       if (q.mine) conds.push(Prisma.sql`t.assignee_user_id = ${auth.userId}::uuid`);
+      if (opts.othersOnly) conds.push(Prisma.sql`t.assignee_user_id <> ${auth.userId}::uuid`);
       if (q.createdByMe) conds.push(Prisma.sql`t.assigned_by_user_id = ${auth.userId}::uuid`);
       if (q.overdue !== undefined)
         conds.push(
@@ -505,8 +507,10 @@ export class TasksService implements OnModuleInit {
         );
       if (q.customerId) conds.push(Prisma.sql`t.customer_id = ${q.customerId}::uuid`);
       if (q.batchId) conds.push(Prisma.sql`t.batch_id = ${q.batchId}::uuid`);
-      if (q.dueFrom) conds.push(Prisma.sql`t.due_at >= ${q.dueFrom}::date`);
-      if (q.dueTo) conds.push(Prisma.sql`t.due_at < (${q.dueTo}::date + 1)`);
+      // review re-check S4: due days are the organization's days (a session runs in UTC)
+      const orgTz = Prisma.sql`(SELECT tz.timezone FROM tenants tz WHERE tz.id = t.tenant_id)`;
+      if (q.dueFrom) conds.push(Prisma.sql`t.due_at >= (${q.dueFrom}::date::timestamp AT TIME ZONE ${orgTz})`);
+      if (q.dueTo) conds.push(Prisma.sql`t.due_at < ((${q.dueTo}::date + 1)::timestamp AT TIME ZONE ${orgTz})`);
       if (q.q) {
         const like = `%${q.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
         conds.push(Prisma.sql`t.title ILIKE ${like}`);
@@ -1073,11 +1077,12 @@ export class TasksService implements OnModuleInit {
     });
   }
 
-  async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>) {
+  /** `source` MOBILE for the phone's POST /mobile/tasks/:id/comments (PHASE10_CONTRACT §11.9.3). */
+  async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>, source: 'WEB' | 'MOBILE' = 'WEB') {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const t = await this.load(tx, auth, id);
       const saved = await tx.task.update({ where: { id }, data: { version: { increment: 1 }, updatedAt: new Date() } });
-      await this.history(tx, saved, { kind: 'COMMENT', comment: input.body, actorUserId: auth.userId, source: 'WEB' });
+      await this.history(tx, saved, { kind: 'COMMENT', comment: input.body, actorUserId: auth.userId, source });
       void t;
       return (await this.rows(tx, [saved]))[0]!;
     });
@@ -1123,8 +1128,7 @@ export class TasksService implements OnModuleInit {
       } else throw reject('FORBIDDEN', 'Tasks are created on the web');
       return { ...(await this.records(tx, [saved]))[0]!, deletedAt: null };
     } catch (e) {
-      if (e instanceof AppError && e.code !== 'INTERNAL_ERROR')
-        throw reject(e.code, e.message, (e.details ?? undefined) as never);
+      if (e instanceof AppError && e.code !== 'INTERNAL_ERROR') throw reject(e.code, e.message, syncDetails(e.details));
       throw e;
     }
   }
@@ -1220,7 +1224,7 @@ export class TasksService implements OnModuleInit {
       comment?: string | null;
       evidence?: Record<string, unknown>;
       actorUserId: string | null;
-      source: 'WEB' | 'SYNC' | 'JOB' | 'SYSTEM';
+      source: 'WEB' | 'MOBILE' | 'SYNC' | 'JOB' | 'SYSTEM';
       operationId?: string;
       data?: Record<string, unknown>;
     },

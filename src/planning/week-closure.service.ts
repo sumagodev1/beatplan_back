@@ -12,11 +12,12 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { ExceptionsService } from './exceptions.service.js';
-import { KpiEngine } from './kpi-engine.js';
+import { countedItemSql, KpiEngine, livePlanKeys, plannedOnceSql } from './kpi-engine.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
+import { PLAN_ORIGIN_OWN } from './plans.service.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
 import { targetInForceSql } from './target-workflow.js';
@@ -138,7 +139,14 @@ export class WeekClosureService implements OnModuleInit {
        WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK' AND pp.status = 'OPEN'
          AND (pp.end_date < ${day}::date OR (pp.end_date = ${day}::date AND ${now} >= ${closeAt}))
          AND pp.end_date >= ${day}::date - ${intPolicy(pol, 'closureLookbackDays')}::int
-         AND EXISTS (SELECT 1 FROM plans p WHERE p.period_id = pp.id AND p.deleted_at IS NULL)
+         AND (EXISTS (SELECT 1 FROM plans p WHERE p.period_id = pp.id AND p.deleted_at IS NULL)
+              -- P10-T3: a week where people only planned their own days (in force) is closed too; a week without any
+              -- plan still gets no closure
+              OR EXISTS (SELECT 1 FROM plans d JOIN planning_periods dp ON dp.id = d.period_id
+                          WHERE d.tenant_id = ${tenantId}::uuid AND d.kind = 'DAY' AND d.origin = ${PLAN_ORIGIN_OWN}
+                            AND d.deleted_at IS NULL
+                            AND d.published_at IS NOT NULL AND dp.kind = 'DAY'
+                            AND dp.start_date BETWEEN pp.start_date AND pp.end_date))
          AND NOT EXISTS (SELECT 1 FROM week_closures w WHERE w.period_id = pp.id)
        ORDER BY pp.start_date`;
     let closed = 0;
@@ -355,28 +363,28 @@ export class WeekClosureService implements OnModuleInit {
       .map((v) => v.code);
     // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
     // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
-    const liveStates = await tx.$queryRaw<{ k: string }[]>`
-      SELECT wd.version || ':' || (st ->> 'code') AS k
-        FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
-       WHERE wd.key = 'plan' AND st ->> 'category' IN ('IN_PROGRESS', 'DONE')`;
-    const liveKeys = liveStates.map((r) => r.k);
+    const liveKeys = await livePlanKeys(tx);
     const n = await tx.$executeRaw`
       WITH live AS NOT MATERIALIZED (
         -- weekly plans that were approved / ran (draft, pending-approval and cancelled plans are not summarised)
-        SELECT p.id, p.owner_user_id FROM plans p
+        SELECT p.id, p.owner_user_id, p.kind, p.origin FROM plans p
          WHERE p.tenant_id = ${tenantId}::uuid AND p.period_id = ${period.id}::uuid AND p.kind = 'WEEK'
+           AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
+           AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
+           ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}
+        UNION ALL
+        -- SEC10-2 M2: own daily plans of the week's days that went into force (their items are in no weekly plan)
+        SELECT p.id, p.owner_user_id, p.kind, p.origin FROM plans p JOIN planning_periods dp ON dp.id = p.period_id
+         WHERE p.tenant_id = ${tenantId}::uuid AND p.kind = 'DAY' AND p.origin = ${PLAN_ORIGIN_OWN}
+           AND dp.kind = 'DAY' AND dp.start_date BETWEEN ${from}::date AND ${to}::date
            AND p.deleted_at IS NULL AND p.owner_user_id IS NOT NULL
            AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
            ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}),
       emp AS MATERIALIZED (SELECT DISTINCT owner_user_id AS user_id FROM live),
       items AS (
         SELECT i.user_id,
-               -- planned work once: a moved item counts unless its follow-up is in the same weekly plan
-               count(*) FILTER (WHERE i.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
-                 OR (i.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED') AND NOT EXISTS (
-                      SELECT 1 FROM plan_items f WHERE f.origin_item_id = COALESCE(i.origin_item_id, i.id)
-                         AND f.plan_id = i.plan_id AND f.id <> i.id AND f.deleted_at IS NULL
-                         AND f.created_at >= i.created_at))) AS planned,
+               -- planned work once: the KPI engine's definition (P10-T1 / T2)
+               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`p`, liveKeys)}) AS planned,
                count(*) FILTER (WHERE i.state = 'EXECUTED') AS completed_planned,
                count(*) FILTER (WHERE i.state = 'MISSED') AS missed,
                count(*) FILTER (WHERE i.state = 'PENDING') AS pending,
@@ -389,7 +397,7 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE i.state = 'CANCELLED') AS cancelled,
                count(DISTINCT i.customer_id) FILTER (WHERE i.state <> 'CANCELLED') AS customers_planned
           FROM plan_items i JOIN live p ON p.id = i.plan_id
-         WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT'
+         WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`p`)}
          GROUP BY i.user_id),
       done AS (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s

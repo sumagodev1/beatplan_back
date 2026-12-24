@@ -29,6 +29,7 @@ function toPolicy(row: AppVersion, minimumSupportedBuild: number): PlatformPolic
     maintenanceMode: row.maintenanceMode,
     ...(row.message && message.success ? { message: message.data } : {}),
     configurationVersion: row.configurationVersion,
+    deviceTimeRequiredFromBuild: row.deviceTimeRequiredFromBuild ?? null,
   };
 }
 

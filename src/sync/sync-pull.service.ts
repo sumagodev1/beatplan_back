@@ -42,6 +42,9 @@ const labels = (j: unknown): Record<string, string> =>
  */
 const SCOPED_DATASETS: ReadonlySet<PullDataset> = new Set(['customers', 'visits', 'attendance']);
 
+/** Record-shape revision per pull dataset (P10-BF64: visits gained `customerName`). Raise it to resend a dataset. */
+export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '2' };
+
 @Injectable()
 export class SyncPullService {
   constructor(
@@ -68,10 +71,21 @@ export class SyncPullService {
     // The cursor is bound to the scope + the caller's scope_version (M4): when the visible set changes in a way that
     // matters (role scope change, a user WITH records moved into / out of the subtree) the client gets resetRequired
     // and pulls the dataset again, so newly visible history is never skipped.
-    const binding = visible
-      ? await this.prisma.withTenant(auth.tenantId, (tx) => this.scope.cursorBinding(tx, visible))
-      : null;
-    const boundDataset: CursorCheck['dataset'] = binding ? `${dataset}|${binding}` : dataset;
+    // Review H4: a provider dataset may bind its cursor too (entity_records: the set of entities it delivers)
+    const own = this.providers.binding(dataset);
+    const binding =
+      visible || own
+        ? await this.prisma.withTenant(auth.tenantId, async (tx) =>
+            [visible ? await this.scope.cursorBinding(tx, visible) : null, own ? await own(tx, auth) : null]
+              .filter((b) => b !== null)
+              .join('|'),
+          )
+        : null;
+    // P10-BF64: a dataset whose record gained a field the phone needs for rows it already holds names a shape revision;
+    // older cursors then get resetRequired once and the phone re-pulls the dataset (no record version is raised)
+    const shape = RECORD_SHAPE[dataset];
+    const bound = [binding, shape ? `shape:${shape}` : null].filter((b) => !!b).join('|');
+    const boundDataset: CursorCheck['dataset'] = bound ? `${dataset}|${bound}` : dataset;
     const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
     let position: CursorPosition = null;
     if (cursor) {
@@ -126,11 +140,19 @@ export class SyncPullService {
           ? Prisma.sql`(${this.scope.sql(visible, col)} OR EXISTS (SELECT 1 FROM customers c
               WHERE c.id = t.customer_id AND ${this.scope.customerSql(visible, 'c')}))`
           : this.scope.sql(visible, col);
-    // Phase 9 (§6.3): visits where the caller is a JOINT participant (read-only on the phone)
+    // Phase 9 (§6.3): visits where the caller is a JOINT participant (read-only on the phone) — Phase 10 (§11.8): only
+    // while joined; a visit the caller LEFT is selected on an incremental pull too and goes out as a tombstone
     const joint =
       table === 'visits'
         ? Prisma.sql`OR EXISTS (SELECT 1 FROM visit_participants vp
-              WHERE vp.visit_id = t.id AND vp.user_id = ${visible.actorId}::uuid AND vp.role = 'JOINT')`
+              WHERE vp.visit_id = t.id AND vp.user_id = ${visible.actorId}::uuid AND vp.role = 'JOINT'
+                AND vp.left_at IS NULL)`
+        : Prisma.empty;
+    const leftJoint =
+      table === 'visits' && pos
+        ? Prisma.sql`OR EXISTS (SELECT 1 FROM visit_participants vp
+              WHERE vp.visit_id = t.id AND vp.user_id = ${visible.actorId}::uuid AND vp.role = 'JOINT'
+                AND vp.left_at IS NOT NULL)`
         : Prisma.empty;
     const after = afterSql('t', pos);
     // Review H1: on an incremental pull a customer that LEFT the caller's scope (reassigned away, transferred, moved to
@@ -149,7 +171,7 @@ export class SyncPullService {
         : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string; x: string; visible: boolean }[]>`
       SELECT t.id::text AS id, t.sync_xid::text AS x, (${scope} ${joint}) AS visible FROM ${t} t
-      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${joint} ${left})
+      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${joint} ${left} ${leftJoint})
       ORDER BY t.sync_xid ASC, t.id ASC
       LIMIT ${take}`;
     return {
@@ -232,9 +254,11 @@ export class SyncPullService {
         };
       }
       case 'visits': {
-        const { ids, xs } = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, take);
+        const { ids, xs, gone } = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, take);
         const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
-        const live = rows.filter((r) => !r.deletedAt).map(visitRow);
+        // a visit out of the caller's sight (a joint visit they left) goes out as a tombstone, like a deleted one
+        const isGone = (r: { id: string; deletedAt: Date | null }) => !!r.deletedAt || gone.has(r.id);
+        const live = rows.filter((r) => !isGone(r)).map(visitRow);
         const rich = new Map(
           (this.visitHub?.rules ? await this.visitHub.rules.enrich(tx, live, auth.userId) : live).map(
             (v) => [v.id, v] as const,
@@ -245,10 +269,10 @@ export class SyncPullService {
             entity: 'visit',
             id: r.id,
             version: r.version,
-            deleted: !!r.deletedAt,
+            deleted: isGone(r),
             _x: xs.get(r.id)!,
             // userId: whose visit (a manager pulls the team's records)
-            ...(r.deletedAt ? {} : { record: { ...toClientRecord(rich.get(r.id) ?? visitRow(r)), userId: r.userId } }),
+            ...(isGone(r) ? {} : { record: { ...toClientRecord(rich.get(r.id) ?? visitRow(r)), userId: r.userId } }),
           })),
         };
       }
@@ -258,6 +282,24 @@ export class SyncPullService {
           ids,
           ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
         );
+        // simulator report C2a / contract test: the same fields as the push answer (status labels, shift code)
+        const shiftIds = [...new Set(rows.map((r) => r.shiftId).filter((x): x is string => !!x))];
+        const shifts = new Map(
+          (shiftIds.length
+            ? await tx.shift.findMany({ where: { id: { in: shiftIds } }, select: { id: true, code: true } })
+            : []
+          ).map((x) => [x.id, x.code]),
+        );
+        const codes = [...new Set(rows.map((r) => r.statusCode).filter((x): x is string => !!x))];
+        const labels = new Map(
+          (codes.length
+            ? await tx.$queryRaw<{ code: string; labels: Record<string, string> }[]>`
+                SELECT v.code, v.labels FROM master_values v JOIN master_lists l ON l.id = v.list_id
+                 WHERE l.key = 'attendance_status' AND l.deleted_at IS NULL AND v.deleted_at IS NULL
+                   AND v.code = ANY(${codes}::text[])`
+            : []
+          ).map((x) => [x.code, x.labels]),
+        );
         return {
           changes: rows.map((r) => ({
             entity: 'attendance',
@@ -265,7 +307,16 @@ export class SyncPullService {
             version: r.version,
             deleted: !!r.deletedAt,
             _x: xs.get(r.id)!,
-            ...(r.deletedAt ? {} : { record: { ...toClientRecord(attendanceRow(r)), userId: r.userId } }),
+            ...(r.deletedAt
+              ? {}
+              : {
+                  record: {
+                    ...toClientRecord(attendanceRow(r)),
+                    statusLabels: r.statusCode ? (labels.get(r.statusCode) ?? null) : null,
+                    shiftCode: r.shiftId ? (shifts.get(r.shiftId) ?? null) : null,
+                    userId: r.userId,
+                  },
+                }),
           })),
         };
       }
@@ -331,7 +382,8 @@ export class SyncPullService {
       case 'plans':
       case 'leave':
       case 'tasks':
-      case 'expenses': {
+      case 'expenses':
+      case 'entity_records': {
         const provider = this.providers.get(dataset);
         if (!provider) return { changes: [] };
         const rows = await provider(tx, auth, pos, take);

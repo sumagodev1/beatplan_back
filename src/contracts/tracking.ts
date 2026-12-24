@@ -64,6 +64,12 @@ export const TrackingConfig = z
     uploadEveryMinutes: z.number().int(),
     batchMaxSamples: z.number().int(),
     serverTime: z.string(),
+    rawRetentionDays: z
+      .number()
+      .int()
+      .describe(
+        "Review H1 #6 (additive): a sample recorded more than this many days before the upload is dropped as tooOld (organization policy gps.rawRetentionDays, default 90). A sample is stored only if it lies inside a check-in → check-out interval of a live attendance day at upload time (a day corrected later included): hold a day's points while its check-in or correction is pending.",
+      ),
   })
   .meta({ id: 'TrackingConfig' });
 
@@ -85,11 +91,24 @@ export const TrackingSample = z.object({
   activity: z.enum(['STILL', 'WALKING', 'VEHICLE', 'UNKNOWN']).optional(),
   trigger: z.enum(['PERIODIC', 'LIVE', 'GEOFENCE', 'CHECK_IN', 'CHECK_OUT', 'VISIT']).optional(),
 });
+/** Phase 10 (§7.4, D-9): location providers the phone reports (technical enum) */
+export const TRACKING_PROVIDERS = ['expo', 'licensed', 'mock'] as const;
 export const TrackingBatch = z
   .object({
     batchId: z.uuid(),
     deviceTime: z.iso.datetime({ offset: true }),
     samples: z.array(TrackingSample).min(1).max(500),
+    /**
+     * Phase 10 (optional): `droppedOnDevice` = samples the phone dropped since the last accepted batch (buffer cap
+     * 20 000, oldest first); `provider` = the location provider in use. Stored per batch, shown in compliance.
+     */
+    meta: z
+      .object({
+        droppedOnDevice: z.number().int().min(0).max(1_000_000).optional(),
+        provider: z.enum(TRACKING_PROVIDERS).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .meta({ id: 'TrackingBatch' });
 
@@ -143,7 +162,13 @@ export const LivePosition = z
     batteryPct: z.number().nullable(),
     isMock: z.boolean(),
     currentVisit: z.object({ visitId: z.uuid(), customerId: z.uuid(), customerName: z.string() }).nullable(),
-    visits: z.object({ done: z.number().int(), planned: z.number().int() }),
+    /** done = plannedDone + unplannedDone (§11.11, `visitPlannedSql`) */
+    visits: z.object({
+      done: z.number().int(),
+      planned: z.number().int(),
+      plannedDone: z.number().int(),
+      unplannedDone: z.number().int(),
+    }),
     speedKmh: z.number().nullable(),
   })
   .meta({ id: 'LivePosition' });
@@ -159,6 +184,8 @@ export const TrackingTimeline = z
         checkInAt: z.string().nullable(),
         checkOutAt: z.string().nullable(),
         statusCode: z.string().nullable(),
+        /** Phase 10 (§11.8): when the person tapped Start field work that day (null = not started / step off) */
+        fieldWorkStartedAt: z.string().nullable().optional(),
       })
       .nullable(),
     points: z.array(
@@ -268,6 +295,10 @@ export const TrackingComplianceRow = z
     expectedMinutes: z.number().int(),
     coveragePct: z.number().nullable(),
     mockCount: z.number().int(),
+    /** Phase 10: samples the phone reported as dropped on the device that day (sum of batch meta), 0 = none */
+    droppedOnDevice: z.number().int().optional(),
+    /** Phase 10: location providers the phone reported that day (sorted) */
+    providers: z.array(z.string()).optional(),
   })
   .meta({ id: 'TrackingComplianceRow' });
 

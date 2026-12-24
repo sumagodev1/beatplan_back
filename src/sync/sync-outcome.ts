@@ -33,14 +33,32 @@ export const PERMANENT_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   'OUTSIDE_GEOFENCE',
   'MOCK_LOCATION',
   'OFFLINE_NOT_ALLOWED',
+  // Phase 10 (§7.3)
+  'STALE_VERSION',
+  'RECORD_LOCKED',
+  'NOT_FROM_STATE',
+  'GUARD_FAILED',
+  // Phase 10 (simulator H8, §11.8): the same check-in without a position can never pass; the phone checks in again
+  'NO_FIX',
 ]);
 const isPermanent = (details?: Details) =>
   typeof details?.reason === 'string' && PERMANENT_REFUSAL_REASONS.has(details.reason);
 const withPermanent = (details?: Details): Details | undefined =>
   isPermanent(details) ? { ...details, permanent: true } : details;
 
+/**
+ * Details of a business error as the sync contract allows them (an object): validation issues (an array) go under
+ * `issues`, anything else that is not an object is dropped (contract check, Phase 10 test review).
+ */
+export const syncDetails = (raw: unknown): Details | undefined =>
+  Array.isArray(raw)
+    ? { issues: raw as Record<string, unknown>[] }
+    : raw && typeof raw === 'object'
+      ? (raw as Details)
+      : undefined;
+
 export const reject = (code: ErrorCode, message: string, details?: Details) => {
-  const d = withPermanent(details);
+  const d = withPermanent(syncDetails(details));
   return new OpOutcome({ status: 'REJECTED', error: { code, message, ...(d ? { details: d } : {}) } });
 };
 

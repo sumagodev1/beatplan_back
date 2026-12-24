@@ -6,6 +6,7 @@ import request from 'supertest';
 import { inject } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
+import { assertContracts, installContractCheck } from './contract-check.js';
 import {
   seedAppVersions,
   seedPlatformCatalogue,
@@ -58,7 +59,10 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false, logger: false });
   configureApp(app);
+  // test-only: JSON success answers are checked against their documented contract (contract-check.ts)
+  const contracts = installContractCheck(app);
   await app.init();
+  contracts.ready(app);
   const owner = createPrismaClient(inject('ownerUrl'));
   await seedAppVersions(owner);
   await seedPlatformSettings(owner);
@@ -71,6 +75,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     close: async () => {
       await app.close();
       await owner.$disconnect();
+      assertContracts(contracts.mismatches());
     },
   };
 }

@@ -23,6 +23,7 @@ import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
 import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { seedDemoField } from './seed-demo-field.js';
+import { seedDemoEntities, seedDemoTeamDay } from './seed-demo-phase10.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
@@ -258,6 +259,9 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
       deletedAt: null,
       isSystem: true,
     };
+    // a system role a person edited (role history row with an actor; release migrations write none) is kept as it is:
+    // a re-run never undoes an Org Admin's edit
+    if (await roleEditedByPerson(prisma, id)) continue;
     await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: data });
   }
 
@@ -936,7 +940,8 @@ export async function seedAppVersions(prisma: PrismaClient) {
   ];
   for (const r of rows) {
     const data = {
-      latestBuild: 1,
+      // Phase 10 (N.16): build 2 is the Phase 10 app (beatplan_mobileapp/version.json); build 1 stays supported
+      latestBuild: 2,
       minimumSupportedBuild: 1,
       blockedBuilds: [],
       latestVersionName: '1.0.0',
@@ -949,6 +954,11 @@ export async function seedAppVersions(prisma: PrismaClient) {
       where: { platform: r.platform },
       create: { platform: r.platform, ...data },
       update: {},
+    });
+    // existing databases: raise the latest build to 2 once (a Super Admin value of 2 or more is kept)
+    await prisma.appVersion.updateMany({
+      where: { platform: r.platform, latestBuild: { lt: 2 } },
+      data: { latestBuild: 2, updatedAt: new Date() },
     });
   }
 }
@@ -992,6 +1002,14 @@ export async function seedPlatformUser(
  * BUILD_GUIDE A2.4 example roles in one organization (demo data, idempotent): custom (non-system) roles, ACTIVE with
  * confirmed = calculated channel — as if the Org Admin had created and confirmed them. Returns role ids by key.
  */
+/** A role a person changed through the app (role_versions row with an actor); release migrations / seeds write none. */
+export async function roleEditedByPerson(prisma: Pick<PrismaClient, 'roleVersion'>, roleId: string): Promise<boolean> {
+  return !!(await prisma.roleVersion.findFirst({
+    where: { roleId, actorUserId: { not: null } },
+    select: { id: true },
+  }));
+}
+
 export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   for (const r of DEMO_ROLES) {
@@ -1019,6 +1037,34 @@ export async function seedDemoRoles(prisma: PrismaClient, tenantId: string): Pro
   return ids;
 }
 
+/** DEMO only: role SELF_PLANNER (plan.own.create, MOBILE) for the field user — create / edit / submit own daily plans. */
+async function seedDemoSelfPlanner(prisma: PrismaClient, tenantId: string, userId: string): Promise<void> {
+  const key = 'SELF_PLANNER';
+  const id = await liveRoleId(prisma, tenantId, key, seedUuid(`${tenantId}:demo-role:${key}`));
+  const data = {
+    tenantId,
+    key,
+    name: 'Self planner',
+    description: 'Plans own daily visits on the phone (demo data)',
+    permissionKeys: ['plan.own.create'],
+    dataScope: 'OWN' as const,
+    scopeMaxDepth: null,
+    status: 'ACTIVE' as const,
+    calculatedChannel: 'MOBILE',
+    confirmedChannel: 'MOBILE',
+    confirmedAt: new Date(),
+    deletedAt: null,
+    isSystem: false,
+  };
+  // create-only after the first run: an organization edit of the role stays
+  await prisma.role.upsert({ where: { id }, create: { id, ...data }, update: {} });
+  await prisma.userRole.upsert({
+    where: { tenantId_userId_roleId: { tenantId, userId, roleId: id } },
+    create: { tenantId, userId, roleId: id },
+    update: {},
+  });
+}
+
 export async function seedDemo(prisma: PrismaClient) {
   await seedPlatformCatalogue(prisma);
   await seedAppVersions(prisma);
@@ -1034,11 +1080,12 @@ export async function seedDemo(prisma: PrismaClient) {
     domain: DEMO.domain,
     adminEmail: DEMO.adminEmail,
     hierarchy: 'demo',
-    // Simulator H3: the phone has no camera until Phase 10 — a missing visit photo is FLAGGED (EVIDENCE_MISSING),
-    // not refused, so field users are not dead-ended. Revert to the default (BLOCK) when Phase 10 ships the camera.
-    visitPolicy: { evidenceMissingAction: 'FLAG' },
+    // Phase 10 (N.16): the phone has a camera now — visit evidence is back to the platform default (BLOCK); the
+    // Phase 9 simulator FLAG override is gone (policyDefaults are rewritten on every seed run).
   });
   await seedDemoRoles(prisma, demo.tenantId);
+  // Phase 10 (PHASE10_CONTRACT §11.9.1): Rahul may plan his own days on the phone (plan.own.create is in no template)
+  await seedDemoSelfPlanner(prisma, demo.tenantId, demo.userId);
   // DEMO only: databases seeded before NSK-B3 moved to Rahul's team (beats are create-only) — 2026-12-17
   const nskB3 = await upgradeDemoBeatTeamAssignment(prisma, {
     tenantId: demo.tenantId,
@@ -1052,5 +1099,10 @@ export async function seedDemo(prisma: PrismaClient) {
   const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
   // Phase 9: Rahul's field day — attendance + GPS trail, visits with evidence, tasks, a claim two levels up, leave
   const field = await seedDemoField(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field };
+  // Phase 10 (N.16): Asset + offline shelf-check entities, the manager's team in today's field day
+  const k10 = (s: string) => seedUuid(`${DEMO.orgCode}:${s}`);
+  const ctx10 = { ...demo, password: DEMO.password };
+  const entities = await seedDemoEntities(prisma, ctx10, k10);
+  const team = await seedDemoTeamDay(prisma, ctx10, k10);
+  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field, phase10: { ...entities, ...team } };
 }

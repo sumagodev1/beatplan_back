@@ -21,7 +21,7 @@ import { EntitlementService } from './entitlement.service.js';
 import { type EffectiveEntitlements, enabledModules, resolveEntitlements } from './entitlements.js';
 import { QuotaAlertsService } from './quota-alerts.service.js';
 import { loadCurrentSubscription } from './subscription-view.js';
-import { currentUsage, treeLevelSource, type TenantUsage, usedFor } from './usage.js';
+import { currentUsage, shownUsed, treeLevelSource, type TenantUsage, usedFor } from './usage.js';
 
 type Actor = { type: 'PLATFORM_USER'; id: string };
 
@@ -132,7 +132,7 @@ export class QuotasService {
           labels: labelsOf(c.labels),
           enabled: kind === 'LIMIT' ? limit === null || limit > 0 : v === true,
           limit,
-          used: kind === 'LIMIT' ? usedFor(c.key, usage) : null,
+          used: kind === 'LIMIT' ? shownUsed(c.key, usage) : null,
           source: source,
         };
       });
@@ -261,9 +261,10 @@ export class QuotasService {
     const usage = await currentUsage(tx);
     const violations = [];
     for (const [key, limit] of Object.entries(after.limits)) {
-      const used = usedFor(key, usage);
-      if (used === null || limit === null || used <= limit) continue;
+      const exact = usedFor(key, usage);
+      if (exact === null || limit === null || exact <= limit) continue;
       if (before.limits[key] !== null && (before.limits[key] ?? 0) <= limit) continue; // not lowered by this change
+      const used = shownUsed(key, usage)!; // compared exactly above; shown as an integer (P10-T5)
       violations.push({
         featureKey: key,
         kind: 'LIMIT' as const,

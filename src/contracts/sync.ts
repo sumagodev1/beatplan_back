@@ -3,6 +3,10 @@ import { z } from 'zod';
 export const SYNC_MAX_OPERATIONS = 100;
 export const SYNC_ENTITIES = [
   'customer',
+  // Phase 10 (PHASE10_CONTRACT §7.3): custom records + standalone form submissions (phone order: after customer,
+  // before visit — a visit form may look a record up)
+  'entity_record',
+  'form_submission',
   'visit',
   'attendance',
   'attendance_correction',
@@ -30,6 +34,8 @@ export const PULL_DATASETS = [
   'leave',
   'tasks',
   'expenses',
+  // Phase 10 (§7.3): own records of entities marked mobileOffline
+  'entity_records',
 ] as const;
 
 export const SyncEntity = z.enum(SYNC_ENTITIES);
@@ -96,6 +102,16 @@ export const SYNC_ERROR_REASONS = [
   'GUARD_FAILED',
   'DUPLICATE',
   'VERSION_CONFLICT',
+  // Phase 10 (§7.3): a form submission against a form / version that is no longer published (permanent)
+  'STALE_VERSION',
+  // Phase 10 (§7.3): the record waits for an approval (entity_record UPDATE / transition)
+  'PENDING_APPROVAL',
+  // Phase 10 (§7.3): the record's state no longer allows edits (permanent)
+  'RECORD_LOCKED',
+  // Phase 10 (§7.4): visit before "Start field work" with attendance.startFieldWorkStep (liftable, not permanent)
+  'FIELD_WORK_NOT_STARTED',
+  // Phase 10 (§7.3): the transition is not possible from the record's current state / its guard fails (permanent)
+  'NOT_FROM_STATE',
 ] as const;
 export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 
@@ -169,6 +185,26 @@ export const PullChange = z
     version: z.number().int(),
     deleted: z.boolean(),
     record: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §11.9.7), dataset `plans` only: why this plan left the pull — set on the tombstone of
+     * a plan that was cancelled / rejected (a cancelled-category state), absent for a deleted one and on older servers.
+     */
+    cancellation: z
+      .object({
+        /** state code it ended in (plan workflow, e.g. CANCELLED, REJECTED) */
+        status: z.string(),
+        /**
+         * Reason code of the system (WEEK_PLAN_COVERS | NON_WORKING_DAY | NO_VALID_ITEMS | DAY_PASSED), or the comment
+         * a person gave; null without one
+         */
+        reason: z.string().nullable(),
+        kind: z.string(),
+        /** first day of the plan's period (YYYY-MM-DD) */
+        date: z.string(),
+        /** WEEK_PLAN_COVERS: my weekly plan that covers the day (null otherwise) */
+        weekPlanId: z.uuid().nullable(),
+      })
+      .optional(),
   })
   .meta({ id: 'PullChange' });
 export type PullChange = z.infer<typeof PullChange>;

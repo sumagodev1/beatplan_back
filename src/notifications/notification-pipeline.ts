@@ -20,7 +20,9 @@ import {
   resolveTemplateKey,
   scalar,
 } from './catalogue.js';
-import { ChannelRegistry } from './channels.js';
+import { ChannelRegistry } from './channel-registry.js';
+import { type ChannelMessage, maskSecrets, type SendResult } from './channels.js';
+import { pushUid } from './push/push-adapters.js';
 import { type FormatContext, formatVars, type LabelLookup, type Labels, labelCodes } from './notification-format.js';
 
 export type EventMeta = {
@@ -33,6 +35,17 @@ export type EventMeta = {
   version: number;
 };
 type Recipient = { id: string; name: string; email: string | null; mobile: string; language: string | null };
+/** A delivery leased by `claimDue`, ready to send outside any transaction. */
+export type ClaimedDelivery = { id: string; attempts: number; tokenId: string | null; message: ChannelMessage };
+
+/**
+ * Lease of a claimed delivery (review H1). Longer than one send round can take (200 messages, 8 in flight per
+ * adapter, 15 s timeout each ≈ 6 min worst case). Delivery guarantee: at least once — a worker that dies after the
+ * provider accepted a message and before step 3 recorded it leaves the lease to expire, and the message is sent again
+ * (rare: only a crash or a lost database connection in that window).
+ */
+export const DELIVERY_LEASE_MS = 10 * 60_000;
+
 export type Delivered = { notificationIds: string[]; userIds: string[]; skipped: { dedupe: number; disabled: number } };
 
 const DEDUPE_WINDOW_MS = 24 * 3_600_000;
@@ -336,14 +349,17 @@ export class NotificationPipeline {
     return out;
   }
 
-  /** Sends due deliveries (claimed with SKIP LOCKED). Returns counts. */
-  async sendDue(tx: Tx, tenantId: string, now = new Date(), limit = 200) {
+  /**
+   * Review H1 / security audit M4 — step 1 of 3, a short transaction: claims up to `limit` due deliveries (SKIP LOCKED)
+   * and leases them (`next_attempt_at = now + DELIVERY_LEASE_MS`), so no other worker picks them while they are sent
+   * outside any transaction. Deliveries that cannot be sent (no token / address, person inactive) are SUPPRESSED here.
+   */
+  async claimDue(tx: Tx, tenantId: string, now = new Date(), limit = 200): Promise<ClaimedDelivery[]> {
     const due = await tx.$queryRaw<{ id: string }[]>`
       SELECT id::text FROM notification_deliveries
        WHERE status IN ('QUEUED', 'DEFERRED', 'FAILED') AND next_attempt_at <= ${now}
        ORDER BY next_attempt_at LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
-    const res = { sent: 0, failed: 0, dead: 0 };
-    if (!due.length) return res;
+    if (!due.length) return [];
     const rows = await tx.notificationDelivery.findMany({ where: { id: { in: due.map((d) => d.id) } } });
     const users = new Map(
       (
@@ -363,29 +379,26 @@ export class NotificationPipeline {
         })
       ).map((n) => [n.id, n]),
     );
+    const out: ClaimedDelivery[] = [];
+    const suppressed: { id: string; reason: string }[] = [];
     for (const d of rows) {
-      const adapter = this.channels.get(d.channel);
       const u = users.get(d.userId);
       const tok = d.targetRef ? tokens.get(d.targetRef) : undefined;
       let to: string | null = null;
       if (d.channel === 'PUSH') to = tok && !tok.invalidatedAt ? this.openToken(tok.tokenEnc) : null;
       else if (d.channel === 'EMAIL') to = u?.email ?? null;
       else to = u?.mobile ?? null;
-      if (!adapter || !u || u.status !== 'ACTIVE' || !to) {
-        await tx.notificationDelivery.update({
-          where: { id: d.id },
-          data: {
-            status: 'SUPPRESSED',
-            suppressedReason: d.channel === 'PUSH' ? 'NO_TOKEN' : 'NO_ADDRESS',
-            updatedAt: now,
-          },
-        });
+      if (!this.channels.get(d.channel) || !u || u.status !== 'ACTIVE' || !to) {
+        suppressed.push({ id: d.id, reason: d.channel === 'PUSH' ? 'NO_TOKEN' : 'NO_ADDRESS' });
         continue;
       }
       const n = notes.get(d.notificationId);
-      let r: Awaited<ReturnType<typeof adapter.send>>;
-      try {
-        r = await adapter.send({
+      const link = (n?.link as { route: string; params: Record<string, string> } | null) ?? null;
+      out.push({
+        id: d.id,
+        attempts: d.attempts,
+        tokenId: tok?.id ?? null,
+        message: {
           tenantId,
           deliveryId: d.id,
           userId: d.userId,
@@ -394,37 +407,111 @@ export class NotificationPipeline {
           pushProvider: tok?.provider,
           title: d.title,
           body: d.body,
-          link: (n?.link as { route: string; params: Record<string, string> } | null) ?? null,
+          link,
           urgent: n?.urgent ?? false,
           templateKey: d.templateKey,
+          // Phase 10 (§7.5): data v1 — the phone opens `route` (+ marks the notification read) for the same user only
+          data: {
+            v: 1,
+            kind: 'notification',
+            notificationId: d.notificationId,
+            eventCode: d.eventCode,
+            route: link?.route ?? null,
+            params: link?.params ?? {},
+            uid: pushUid(tenantId, d.userId),
+          },
+        },
+      });
+    }
+    for (const r of ['NO_TOKEN', 'NO_ADDRESS']) {
+      const ids = suppressed.filter((x) => x.reason === r).map((x) => x.id);
+      if (ids.length)
+        await tx.notificationDelivery.updateMany({
+          where: { id: { in: ids } },
+          data: { status: 'SUPPRESSED', suppressedReason: r, updatedAt: now },
         });
-      } catch (e) {
-        r = { ok: false, error: e instanceof Error ? e.message : String(e) };
-      }
-      const attempts = d.attempts + 1;
+    }
+    if (out.length)
+      await tx.notificationDelivery.updateMany({
+        where: { id: { in: out.map((c) => c.id) } },
+        data: { nextAttemptAt: new Date(now.getTime() + DELIVERY_LEASE_MS), updatedAt: now },
+      });
+    return out;
+  }
+
+  /** Step 2 of 3, no transaction: one batch per channel (and per push provider), channels in parallel. */
+  async sendClaimed(claimed: ClaimedDelivery[]): Promise<SendResult[]> {
+    const out = new Array<SendResult>(claimed.length);
+    const groups = new Map<string, number[]>();
+    claimed.forEach((c, i) => groups.set(c.message.channel, [...(groups.get(c.message.channel) ?? []), i]));
+    await Promise.all(
+      [...groups].map(async ([channel, idx]) => {
+        const a = this.channels.get(channel)!;
+        let rs: SendResult[];
+        try {
+          rs = await a.sendMany(idx.map((i) => claimed[i]!.message));
+        } catch (e) {
+          rs = idx.map(() => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
+        }
+        idx.forEach((i, k) => (out[i] = rs[k] ?? { ok: false, error: `${channel}: missing result` }));
+      }),
+    );
+    return out;
+  }
+
+  /**
+   * Step 3 of 3, a short transaction: records each result on its delivery — only while the row is still the one this
+   * worker leased (same attempts, not yet SENT), so a late result never overwrites a newer attempt.
+   */
+  async recordResults(tx: Tx, claimed: ClaimedDelivery[], results: SendResult[], now = new Date()) {
+    const res = { sent: 0, failed: 0, dead: 0 };
+    const invalid = new Set<string>();
+    for (const [i, c] of claimed.entries()) {
+      const r = results[i] ?? { ok: false as const, error: 'missing result' };
+      const attempts = c.attempts + 1;
+      const where = {
+        id: c.id,
+        attempts: c.attempts,
+        status: { in: ['QUEUED' as const, 'DEFERRED' as const, 'FAILED' as const] },
+      };
       if (r.ok) {
-        res.sent++;
-        await tx.notificationDelivery.update({
-          where: { id: d.id },
-          data: { status: 'SENT', attempts, sentAt: now, nextAttemptAt: null, lastError: null, updatedAt: now },
+        const u = await tx.notificationDelivery.updateMany({
+          where,
+          data: {
+            status: 'SENT',
+            attempts,
+            sentAt: now,
+            nextAttemptAt: null,
+            lastError: null,
+            updatedAt: now,
+            // Phase 10: provider message / ticket id (Expo receipts are checked later by the pushReceipts step)
+            providerRef: r.providerId?.slice(0, 200) ?? null,
+          },
         });
+        if (u.count) res.sent++;
         continue;
       }
-      if (r.invalidToken && tok) await tx.pushToken.update({ where: { id: tok.id }, data: { invalidatedAt: now } });
-      const dead = r.permanent || attempts > DELIVERY_BACKOFF_MS.length;
-      if (dead) res.dead++;
-      else res.failed++;
-      await tx.notificationDelivery.update({
-        where: { id: d.id },
+      if (r.invalidToken && c.tokenId) invalid.add(c.tokenId);
+      const dead = !!r.permanent || attempts > DELIVERY_BACKOFF_MS.length;
+      const u = await tx.notificationDelivery.updateMany({
+        where,
         data: {
           status: dead ? 'DEAD' : 'FAILED',
           attempts,
-          lastError: r.error.slice(0, 500),
+          lastError: maskSecrets(r.error).slice(0, 500),
           nextAttemptAt: dead ? null : new Date(now.getTime() + DELIVERY_BACKOFF_MS[attempts - 1]!),
           updatedAt: now,
         },
       });
+      if (!u.count) continue;
+      if (dead) res.dead++;
+      else res.failed++;
     }
+    if (invalid.size)
+      await tx.pushToken.updateMany({
+        where: { id: { in: [...invalid] }, invalidatedAt: null },
+        data: { invalidatedAt: now },
+      });
     return res;
   }
 

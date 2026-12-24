@@ -4,6 +4,7 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AttendanceContext } from '../attendance/attendance-context.js';
+import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
@@ -20,6 +21,7 @@ import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { ExceptionsService } from '../planning/exceptions.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { applyFlagChange, flagChange, repairPendingFlag } from '../common/flag-set.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { grantFor } from '../rbac/scope.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
@@ -82,13 +84,14 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     this.files.parents.register({
       type: 'visit',
       module: 'visits',
-      // the owner, a participant, or visit.record.view in scope of the owner
+      // the owner, an active participant (audit 3 F1: not one who left), or visit.record.view in scope of the owner
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`
             SELECT v.id::text FROM visits v WHERE v.id = ANY(${list}::uuid[])
                AND (v.user_id = ${auth.userId}::uuid
-                 OR EXISTS (SELECT 1 FROM visit_participants p WHERE p.visit_id = v.id AND p.user_id = ${auth.userId}::uuid)
+                 OR EXISTS (SELECT 1 FROM visit_participants p WHERE p.visit_id = v.id AND p.user_id = ${auth.userId}::uuid
+                              AND p.left_at IS NULL)
                  OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)})`,
         ),
       canAttach: async (tx, auth, id) =>
@@ -99,7 +102,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         return c?.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
       },
       onReady: async (tx, id) => {
-        const v = await tx.visit.findUnique({ where: { id } });
+        // P10-BF65: lock the visit first, then judge the files (a writer references files before it updates the visit)
+        const v = await this.locked(tx, id);
         if (!v) return;
         // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
         const drop = [
@@ -115,12 +119,19 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
             tx,
             v,
             v.flags.filter((f) => !drop.includes(f)),
+            false,
           );
       },
+      repairPending: (tx) => repairPendingFlag(tx, 'visits', 'visit'),
       onMissing: async (tx, id) => {
-        const v = await tx.visit.findUnique({ where: { id } });
+        const v = await this.locked(tx, id);
         if (v && !v.flags.includes('EVIDENCE_MISSING'))
-          await this.setFlags(tx, v, [...v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING']);
+          await this.setFlags(
+            tx,
+            v,
+            [...v.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
+            false,
+          );
       },
     });
   }
@@ -157,10 +168,11 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         purposeCode,
         source: unplanned ? 'UNPLANNED' : 'PLANNED',
         customData: customData as Prisma.InputJsonObject,
-        flags,
         unplannedApprovalRequestId: requestId,
       },
     });
+    // P10-BF65: added to what the create wrote (never a whole list)
+    await applyFlagChange(tx, 'visits', row.id, flagChange([], flags));
     await this.event(tx, c, row.id, 'CREATED', {
       toState: row.status,
       data: { source: unplanned ? 'UNPLANNED' : 'PLANNED' },
@@ -308,6 +320,12 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     const p = VisitActionPayload.parse(raw);
     const pol = await this.policyOf(tx, tenantId, before.userId);
     const flags = new Set(before.flags ?? []);
+    // P10-BF65: evidence flags this transition established itself (always set, see flagChange)
+    const asserted = new Set<string>();
+    const mark = (f: string) => {
+      flags.add(f);
+      asserted.add(f);
+    };
     const lat = p.lat ?? p.checkInLat ?? null;
     const lng = p.lng ?? p.checkInLng ?? null;
     const hasFix = lat != null && lng != null;
@@ -341,8 +359,30 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
           checkInAt: { lte: rt.at },
           OR: [{ checkOutAt: null }, { checkOutAt: { gte: rt.at } }],
         },
-        select: { id: true },
+        select: {
+          id: true,
+          date: true,
+          checkInAt: true,
+          checkOutAt: true,
+          fieldWorkStartedAt: true,
+          source: true,
+          flags: true,
+        },
       });
+      // Phase 10 (§7.4, review H5): with the start-field-work step, the day must have field work started. The block is
+      // liftable: once the person taps Start field work, the SAME queued operation (its recorded time unchanged) goes
+      // through; a visit recorded before the start is accepted and flagged BEFORE_FIELD_WORK for review.
+      // Review M2: a past day or a day an approved correction made, without a start, opens at its check-in (the step
+      // can no longer be recorded for it).
+      if (covered && pol.requireAttendance && pol.startFieldWorkStep) {
+        const opened = fieldWorkOpenedAt(covered, true, todayIn(await this.ctx.tz(tx, tenantId), new Date()));
+        if (!opened)
+          throw blocked('Start field work before starting a visit', {
+            reason: 'FIELD_WORK_NOT_STARTED',
+            dayId: covered.id,
+          });
+        if (opened > rt.at) flags.add('BEFORE_FIELD_WORK');
+      }
       if (!covered) {
         if (pol.requireAttendance) {
           // simulator re-test: "the day is already closed" is its own reason (the phone says so instead of "check in")
@@ -379,15 +419,31 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         flags.add('OUT_OF_RADIUS');
       }
       if (rr === 'NO_CUSTOMER_LOCATION') flags.add('NO_CUSTOMER_LOCATION');
+      // Phase 10 (simulator H8, §11.8): a check-in without a position never passes the radius check silently. With a
+      // customer location and a radius, visit.outOfRadiusAction applies: BLOCK refuses (reason NO_FIX) only when the
+      // phone sent noFixReason (a build that knows the rule and blocks on the phone too); an older build's check-in —
+      // possibly made offline long ago — is accepted and flagged for review, so finished field work is never lost.
+      if (!hasFix) {
+        if (rr === 'NO_FIX' && pol.radiusM > 0 && pol.outOfRadiusAction === 'BLOCK' && p.noFixReason)
+          throw blocked('Your location is needed to check in at this customer', {
+            reason: 'NO_FIX',
+            radiusM: pol.radiusM,
+            noFixReason: p.noFixReason,
+          });
+        flags.add('NO_FIX');
+      }
       Object.assign(patch, {
         checkInAt: rt.at.toISOString(),
         clientCheckInAt: new Date(c.op.clientTime),
         checkInAccuracyM: p.accuracyM ?? null,
         checkInDistanceM: dist,
         radiusResult: rr,
+        noFixReason: hasFix ? null : (p.noFixReason ?? null),
       });
     } else {
-      if (hasFix) patch.checkOutAt = rt.at.toISOString();
+      // simulator report (low): a visit that was checked in gets its check-out time even without a location (the time
+      // is not location evidence; "Out —" on the manager's day otherwise)
+      if (hasFix || before.checkInAt) patch.checkOutAt = rt.at.toISOString();
       patch.clientCheckOutAt = new Date(c.op.clientTime);
     }
 
@@ -414,8 +470,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         ...(pol.evidenceMissingAction === 'BLOCK' ? soft : []),
       ];
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      if (soft.length) flags.add('EVIDENCE_MISSING');
-      if (pendingUpload) flags.add('EVIDENCE_PENDING_UPLOAD');
+      if (soft.length) mark('EVIDENCE_MISSING');
+      if (pendingUpload) mark('EVIDENCE_PENDING_UPLOAD');
       if (formSubmissionId !== (before.formSubmissionId ?? null)) patch.formSubmissionId = formSubmissionId;
     }
 
@@ -449,7 +505,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       // visit.evidenceMissingAction (BLOCK → refused, FLAG → completed with EVIDENCE_MISSING)
       const missing = [...miss.hard, ...(pol.evidenceMissingAction === 'BLOCK' ? miss.soft : [])];
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      if (miss.soft.length) flags.add('EVIDENCE_MISSING');
+      if (miss.soft.length) mark('EVIDENCE_MISSING');
       // duration (server-corrected times); visit.shortDurationAction BLOCK → refused, FLAG → SHORT_DURATION
       const minDur = purpose.minDurationMin ?? pol.minDurationMin;
       const durationMin = before.checkInAt
@@ -471,7 +527,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       }
       const codes = uniq([...(p.outcome ? [p.outcome] : []), ...outcomes.map((o) => o.code)]);
       const productive = await this.productive(tx, pol, codes, !!formSubmissionId, before.id);
-      if (pending) flags.add('EVIDENCE_PENDING_UPLOAD');
+      if (pending) mark('EVIDENCE_PENDING_UPLOAD');
       Object.assign(patch, {
         completedAt: rt.at.toISOString(),
         outcome: p.outcome ?? before.outcome ?? codes[0] ?? null,
@@ -481,6 +537,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       });
     }
     patch.flags = [...flags];
+    patch.flagsBase = before.flags ?? [];
+    patch.flagsAsserted = [...asserted];
     return patch;
   }
 
@@ -625,10 +683,10 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
           operationId: c.op.operationId,
           formVersion: form.formVersion,
           values: form.values,
-          customerId: null,
           clientTime: c.op.clientTime,
         },
-        { entityKey: 'visit', recordId: v.id },
+        // simulator round 3 S1: the visit's customer is stored with its form submission
+        { entityKey: 'visit', recordId: v.id, customerId: v.customerId },
       );
       return s.id;
     } catch (e) {
@@ -648,7 +706,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   async enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]> {
     if (!rows.length) return rows;
     const ids = rows.map((r) => r.id);
-    const [outcomes, files, parts] = await Promise.all([
+    const [outcomes, files, parts, customers] = await Promise.all([
       tx.visitOutcome.findMany({ where: { visitId: { in: ids } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
       tx.fileMetadata.findMany({
         where: { parentType: 'visit', parentId: { in: ids }, deletedAt: null, status: { not: 'DELETED' } },
@@ -656,7 +714,13 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
       tx.visitParticipant.findMany({ where: { visitId: { in: ids }, leftAt: null }, orderBy: { joinedAt: 'asc' } }),
+      // P10-BF64: the customer's name only (a manager's phone may not hold the team's customers), one query per page
+      tx.customer.findMany({
+        where: { id: { in: uniq(rows.map((r) => r.customerId)) } },
+        select: { id: true, name: true },
+      }),
     ]);
+    const customerNames = new Map(customers.map((c) => [c.id, c.name] as const));
     const names = new Map(
       (
         await tx.user.findMany({
@@ -669,6 +733,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       const fs = files.filter((f) => f.parentId === r.id);
       return {
         ...r,
+        customerName: customerNames.get(r.customerId) ?? null,
         outcomes: outcomes
           .filter((o) => o.visitId === r.id)
           .map((o) => ({ code: o.code, value: o.value === null ? null : Number(o.value), note: o.note })),
@@ -678,7 +743,13 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         participants: parts
           .filter((p) => p.visitId === r.id)
           .map((p) => ({ userId: p.userId, name: names.get(p.userId) ?? null, role: p.role as 'PRIMARY' | 'JOINT' })),
-        role: r.userId === viewerId ? 'OWNER' : 'JOINT',
+        // Simulator run 2 H1: JOINT only for a real, active joint participant; a manager's team visit has no role
+        // (the field is left out — the contract's `role` is optional OWNER | JOINT)
+        ...(r.userId === viewerId
+          ? { role: 'OWNER' as const }
+          : parts.some((p) => p.visitId === r.id && p.userId === viewerId && p.role === 'JOINT')
+            ? { role: 'JOINT' as const }
+            : {}),
       };
     });
   }
@@ -799,11 +870,19 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       });
   }
 
-  private async setFlags(tx: Tx, v: Visit, flags: string[]): Promise<void> {
-    await tx.visit.update({
-      where: { id: v.id },
-      data: { flags: uniq(flags), version: { increment: 1 }, updatedAt: new Date() },
-    });
+  /**
+   * `bump` false (simulator run 2 C2): evidence bookkeeping of a file upload / give-up is not an edit of the visit — the
+   * version (the optimistic lock of the phone's queued actions) stays; `updatedAt` moves so the change is pulled.
+   */
+  /** P10-BF65: a change of `v.flags` (as read) applied to the current list; `bump` false = bookkeeping, not an edit. */
+  private async setFlags(tx: Tx, v: Visit, flags: string[], bump = true): Promise<void> {
+    await applyFlagChange(tx, 'visits', v.id, flagChange(v.flags, flags), { touch: new Date(), bump });
+  }
+
+  /** The visit row under a row lock (FOR UPDATE), so file states read afterwards are not older than its flags. */
+  private async locked(tx: Tx, id: string): Promise<Visit | null> {
+    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.visit.findUnique({ where: { id } });
   }
 
   private async event(

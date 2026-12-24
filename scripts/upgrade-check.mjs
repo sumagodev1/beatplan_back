@@ -97,7 +97,68 @@ try {
   run(tree, 'npx', ['tsx', 'prisma/seed.ts']);
   const [before] = await query(`SELECT count(*)::int AS n FROM visits`);
   log(`base seeded (${before.n} visits)`);
+  // Phase 10 N.16: people the organization added in the app before the upgrade hold the employee code / the active
+  // mobile the Phase 10 DEMO team would use — the seed must reuse them as they are (no duplicate, no overwrite)
+  const appMade = await query(`
+    INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
+    SELECT gen_random_uuid(), t.id, v.code, v.name, v.mobile, now()
+      FROM tenants t, (VALUES ('EMP-0002', 'App-made Employee', '9000000002'),
+                              ('APP-0099', 'App-made Mobile Holder', '9876543214')) v(code, name, mobile)
+     WHERE t.tenant_code = 'DEMO'
+    RETURNING id::text, employee_code, full_name, mobile`);
+  log(`app-made people with the Phase 10 DEMO code / mobile: ${appMade.length}`);
+  // Phase 10 review H6: an organization created from a stale template (its MANAGER role misses a key, nobody edited it)
+  // and an Org Admin role a person edited (history row with an actor) that misses another key
+  const [staleMgr] = await query(`
+    UPDATE roles r SET permission_keys = array_remove(r.permission_keys, 'task.record.escalate')
+      FROM tenants t WHERE t.id = r.tenant_id AND t.tenant_code = 'DEMO' AND r.key = 'MANAGER' AND r.is_system_role
+       AND r.deleted_at IS NULL
+    RETURNING r.id::text`);
+  const [editedAdmin] = await query(`
+    UPDATE roles r SET permission_keys = array_remove(r.permission_keys, 'leave.balance.manage'), version = r.version + 1
+      FROM tenants t WHERE t.id = r.tenant_id AND t.tenant_code = 'DEMO' AND r.key = 'ORG_ADMIN' AND r.is_system_role
+       AND r.deleted_at IS NULL
+    RETURNING r.id::text, r.tenant_id::text, r.version`);
+  await query(
+    `INSERT INTO role_versions (id, tenant_id, role_id, version, action, snapshot, actor_user_id, reason)
+     SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, 'permissions_changed', '{}'::jsonb,
+            (SELECT u.id FROM users u WHERE u.tenant_id = $1::uuid ORDER BY u.created_at LIMIT 1), 'org edit'`,
+    [editedAdmin.tenant_id, editedAdmin.id, editedAdmin.version],
+  );
+  log(
+    'stale-template organization: MANAGER without task.record.escalate, ORG_ADMIN edited without leave.balance.manage',
+  );
+  // Phase 10 §11.9.4: the DEMO organization saved its own Marathi term for `attendance` — the upgrade changes only the
+  // platform default (उपस्थिती → हजेरी), never the organization's own term
+  const [ownTerm] = await query(`
+    INSERT INTO tenant_terminology (id, tenant_id, term_key, labels)
+    SELECT gen_random_uuid(), t.id, 'attendance', '{"en":"Attendance","mr":"उपस्थिती"}'::jsonb FROM tenants t
+     WHERE t.tenant_code = 'DEMO'
+       AND NOT EXISTS (SELECT 1 FROM tenant_terminology x WHERE x.tenant_id = t.id AND x.term_key = 'attendance')
+    RETURNING id::text`);
+  log(`organization term for attendance saved: ${ownTerm ? 'yes' : 'already there'}`);
+  // Phase 10 §11.9.6: in the customized scenario the organization already saved its own `plan_daily_own` rule (inactive,
+  // two levels up) — the migration and the seed must keep it; otherwise the default arrives
+  let ownRule = null;
+  if (customized) {
+    [ownRule] = await query(`
+      WITH r AS (
+        INSERT INTO approval_rules (id, tenant_id, key, labels, entity_key, status, published_version, draft, draft_dirty, updated_at)
+        SELECT gen_random_uuid(), t.id, 'plan_daily_own', '{"en":"Our own daily plan rule"}'::jsonb, 'plan', 'INACTIVE', 1,
+               '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
+               false, now()
+          FROM tenants t WHERE t.tenant_code = 'DEMO'
+        RETURNING id, tenant_id, key)
+      INSERT INTO approval_rule_versions (id, tenant_id, rule_id, rule_key, version, definition, reason)
+      SELECT gen_random_uuid(), r.tenant_id, r.id, r.key, 1,
+             '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
+             'organization rule'
+        FROM r RETURNING rule_id::text AS id`);
+    log('scenario customized: organization rule plan_daily_own saved before the upgrade');
+  }
   let own = null;
+  let ownClaim = null;
+  let claimRunnable = false;
   if (customized) {
     [own] =
       await query(`UPDATE workflow_definitions d SET published_by = (SELECT u.id FROM users u WHERE u.tenant_id = d.tenant_id
@@ -111,6 +172,19 @@ try {
                            ORDER BY u.created_at LIMIT 1)
                           WHERE d.key = 'expense_claim' AND d.is_published RETURNING d.id::text, d.version`);
     if (claimWf) log(`scenario customized: expense_claim workflow v${claimWf.version} published by a person`);
+    // Phase 10: from a phase-09 base the organization's expense_claim already carries every action the code runs —
+    // then the upgrade keeps it published (like the task workflow); the M13 replacement applies to older shapes only
+    if (claimWf) {
+      const [r] = await query(
+        `SELECT NOT EXISTS (SELECT 1 FROM unnest(ARRAY['submit','withdraw','approve','reject','mark_paid']) a(action)
+                   WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.definition -> 'transitions') x
+                                      WHERE x ->> 'action' = a.action)) AS ok
+           FROM workflow_definitions d WHERE d.id = $1::uuid`,
+        [claimWf.id],
+      );
+      claimRunnable = !!r?.ok;
+      ownClaim = claimWf;
+    }
   }
 
   log('current migrations');
@@ -149,9 +223,17 @@ try {
                       WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.definition -> 'transitions') x
                                          WHERE x ->> 'action' = a.action))`);
     if (broken.length) problems.push(`expense_claim workflows the code cannot run: ${JSON.stringify(broken)}`);
-    const kept = await query(`SELECT count(*)::int AS n FROM workflow_definitions
-                               WHERE key = 'expense_claim' AND published_by IS NOT NULL AND NOT is_published`);
-    if (!kept[0]?.n) problems.push('customized expense_claim version not kept in the history');
+    if (claimRunnable) {
+      const [now] = await query(
+        `SELECT id::text FROM workflow_definitions WHERE key = 'expense_claim' AND is_published AND id = $1::uuid`,
+        [ownClaim.id],
+      );
+      if (!now) problems.push('customized (runnable) expense_claim workflow replaced');
+    } else {
+      const kept = await query(`SELECT count(*)::int AS n FROM workflow_definitions
+                                 WHERE key = 'expense_claim' AND published_by IS NOT NULL AND NOT is_published`);
+      if (!kept[0]?.n) problems.push('customized expense_claim version not kept in the history');
+    }
     // a claim left in RETURNED (a state of the customized v1) is moved to DRAFT, where its owner edits and resubmits
     const [claim] = await query(`
       INSERT INTO expense_claims (id, tenant_id, number, user_id, period_from, period_to, status, currency)
@@ -163,6 +245,73 @@ try {
     if (after?.status !== 'DRAFT') problems.push(`RETURNED claim not remapped: ${JSON.stringify(after)}`);
     await query(`DELETE FROM expense_claims WHERE id = $1`, [claim.id]);
   }
+  const [term] = await query(`SELECT labels ->> 'mr' AS mr FROM terminology_terms WHERE key = 'attendance'`);
+  if (term?.mr !== 'हजेरी') problems.push(`platform default of attendance (mr) not updated: ${term?.mr}`);
+  if (ownTerm) {
+    const [kept] = await query(`SELECT labels ->> 'mr' AS mr FROM tenant_terminology WHERE id = $1::uuid`, [
+      ownTerm.id,
+    ]);
+    if (kept?.mr !== 'उपस्थिती') problems.push(`organization term for attendance changed: ${kept?.mr}`);
+  }
+  const dailyRules = await query(`
+    SELECT r.id::text, r.status, r.labels ->> 'en' AS en, v.definition -> 'steps' -> 0 -> 'route' ->> 'levels' AS levels,
+           v.definition ->> 'priority' AS priority
+      FROM approval_rules r JOIN tenants t ON t.id = r.tenant_id
+      LEFT JOIN approval_rule_versions v ON v.rule_id = r.id AND v.version = r.published_version
+     WHERE t.tenant_code = 'DEMO' AND r.key = 'plan_daily_own'`);
+  if (dailyRules.length !== 1) problems.push(`plan_daily_own rules on DEMO: ${dailyRules.length}`);
+  else if (ownRule) {
+    const r = dailyRules[0];
+    if (r.id !== ownRule.id || r.status !== 'INACTIVE' || r.levels !== '2')
+      problems.push(`organization rule plan_daily_own changed: ${JSON.stringify(r)}`);
+  } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1' || dailyRules[0].priority !== '-1000')
+    problems.push(`default rule plan_daily_own missing or wrong: ${JSON.stringify(dailyRules[0])}`);
+  // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
+  // once and left as the organization saved it (also by the seed)
+  const [repaired] = await query(
+    `SELECT count(*)::int AS n FROM audit_logs WHERE entity_id = $1 AND action = 'role.permissions_repaired'
+        AND metadata -> 'addedKeys' ? 'task.record.escalate'`,
+    [staleMgr.id],
+  );
+  const [mgrHist] = await query(
+    `SELECT count(*)::int AS n FROM role_versions WHERE role_id = $1::uuid AND actor_user_id IS NULL
+        AND reason LIKE 'Sumago release (Phase 10)%'`,
+    [staleMgr.id],
+  );
+  if (!repaired?.n || !mgrHist?.n) problems.push('stale MANAGER role not repaired with history + audit');
+  const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
+  if (adm.permission_keys.includes('leave.balance.manage'))
+    problems.push('edited ORG_ADMIN role changed by the upgrade');
+  const listed = await query(
+    `SELECT metadata FROM audit_logs WHERE entity_id = $1 AND action = 'role.repair_skipped'`,
+    [editedAdmin.id],
+  );
+  if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('leave.balance.manage'))
+    problems.push(`edited ORG_ADMIN role not listed once: ${JSON.stringify(listed)}`);
+  // Phase 10 N.16: the app-made people are kept as they were, nobody duplicated
+  for (const u of appMade) {
+    const [now] = await query(
+      `SELECT employee_code, full_name, mobile, status::text,
+              (SELECT count(*)::int FROM user_credentials c WHERE c.user_id = users.id) AS creds,
+              (SELECT count(*)::int FROM user_roles r WHERE r.user_id = users.id) AS roles
+         FROM users WHERE id = $1::uuid`,
+      [u.id],
+    );
+    if (!now || now.full_name !== u.full_name || now.employee_code !== u.employee_code || now.creds || now.roles)
+      problems.push(`app-made person changed by the seed: ${JSON.stringify({ before: u, now })}`);
+  }
+  const dupPeople = await query(`
+    SELECT tenant_id, lower(employee_code) AS code, count(*)::int FROM users GROUP BY 1, 2 HAVING count(*) > 1
+    UNION ALL
+    SELECT tenant_id, mobile, count(*)::int FROM users WHERE status = 'ACTIVE' GROUP BY 1, 2 HAVING count(*) > 1`);
+  if (dupPeople.length) problems.push(`duplicate people: ${JSON.stringify(dupPeople)}`);
+  // Phase 10 N.1: every policy field labelled in hi / mr; Home and Sync pinned mobile tabs
+  const unlabelled = await query(
+    `SELECT path FROM policy_fields WHERE is_active AND NOT (labels ? 'hi' AND labels ? 'mr')`,
+  );
+  if (unlabelled.length) problems.push(`policy fields without hi / mr: ${JSON.stringify(unlabelled)}`);
+  const pinned = await query(`SELECT key FROM navigation_items WHERE surface = 'MOBILE_TAB' AND pinned ORDER BY key`);
+  if (pinned.map((r) => r.key).join(',') !== 'home,sync') problems.push(`pinned tabs: ${JSON.stringify(pinned)}`);
   const missing =
     await query(`SELECT t.id, w.key FROM tenants t CROSS JOIN (VALUES ('visit'), ('task'), ('expense_claim'),
        ('leave_request'), ('attendance_correction')) w(key)

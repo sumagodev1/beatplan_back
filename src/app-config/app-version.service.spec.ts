@@ -67,6 +67,8 @@ describe('AppVersionService', () => {
       maintenanceMode: false,
       message: { en: 'Down', hi: 'बंद' },
       configurationVersion: 7,
+      // Phase 10 (D-12): no deviceTime requirement on this row
+      deviceTimeRequiredFromBuild: null,
     });
   });
   it('FORCE_UPDATE_REQUIRED = HTTP 426, not retryable, with store details', async () => {

@@ -1,4 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
+import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -297,6 +299,7 @@ export class TrackingAdminService implements OnModuleInit {
           customer_name: string | null;
           planned: number;
           done: number;
+          planned_done: number;
         }[]
       >`
         SELECT u.id::text, u.full_name AS name, u.employee_code AS code,
@@ -314,7 +317,10 @@ export class TrackingAdminService implements OnModuleInit {
                (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
                   AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
                (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done
+                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done,
+               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
+                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})
+                  AND ${visitPlannedSql(Prisma.sql`vv`)}) AS planned_done
           FROM users u
           LEFT JOIN location_latest l ON l.user_id = u.id
           LEFT JOIN attendance_days d ON d.user_id = u.id AND d.date = ${today}::date AND d.deleted_at IS NULL
@@ -369,7 +375,7 @@ export class TrackingAdminService implements OnModuleInit {
               r.visit_id && r.customer_id
                 ? { visitId: r.visit_id, customerId: r.customer_id, customerName: r.customer_name ?? '' }
                 : null,
-            visits: { done: r.done, planned: r.planned },
+            visits: { done: r.done, planned: r.planned, ...doneSplit(r.done, r.planned_done) },
             speedKmh: r.speed === null ? null : Math.round(r.speed * 3.6 * 10) / 10,
           };
         })
@@ -461,7 +467,12 @@ export class TrackingAdminService implements OnModuleInit {
         userName: user.name,
         date: q.date,
         attendance: day
-          ? { checkInAt: iso(day.checkInAt), checkOutAt: iso(day.checkOutAt), statusCode: day.statusCode ?? null }
+          ? {
+              checkInAt: iso(day.checkInAt),
+              checkOutAt: iso(day.checkOutAt),
+              statusCode: day.statusCode ?? null,
+              fieldWorkStartedAt: iso(day.fieldWorkStartedAt),
+            }
           : null,
         points: downsample(f.kept, 2000).map((k) => ({
           t: new Date(k.t).toISOString(),
@@ -697,8 +708,11 @@ export class TrackingAdminService implements OnModuleInit {
         const raw = await this.samples(tx, u.id, from, to);
         let expected = 0;
         let tracked = 0;
-        if (day?.checkInAt && p.mode !== 'DISABLED') {
-          const start = day.checkInAt.getTime();
+        // Phase 10 (§7.4): with the start-field-work step the expected window opens at FIELD_WORK_STARTED
+        // review M2: past / corrected days without a start fall back to check-in; max(check-in, start) otherwise
+        const opened = day ? fieldWorkOpenedAt(day, p.fieldWorkStep, todayIn(tz, now)) : null;
+        if (day && opened && p.mode !== 'DISABLED') {
+          const start = opened.getTime();
           const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
           expected = Math.max(0, Math.round((end - start) / 60_000));
           const cap = 2 * expectedIntervalSec(p) * 1000;
@@ -723,11 +737,27 @@ export class TrackingAdminService implements OnModuleInit {
           expectedMinutes: expected,
           coveragePct: expected ? Math.round((tracked / expected) * 1000) / 10 : null,
           mockCount: raw.filter((r) => r.mock).length,
+          ...(await this.deviceDrops(tx, u.id, from, to)),
         });
       }
       await this.access(tx, auth, 'DAY_DETAIL', null, { from: date, to: date }, users.length);
       return paged(items, q.page, q.pageSize, Number(n));
     });
+  }
+
+  /**
+   * Phase 10 (D-9): what the phone itself dropped / which provider it used, from the batch receipts whose samples fall on
+   * the day (a batch spanning midnight counts for both days).
+   */
+  private async deviceDrops(tx: Tx, userId: string, from: Date, to: Date) {
+    const [r] = await tx.$queryRaw<{ dropped: number; providers: string[] | null }[]>`
+      SELECT COALESCE(sum(dropped_on_device), 0)::int AS dropped,
+             array_agg(DISTINCT provider ORDER BY provider) FILTER (WHERE provider IS NOT NULL) AS providers
+        FROM tracking_batches
+       WHERE user_id = ${userId}::uuid
+         -- review M7: the day of the samples (rows written before carry no span: the upload time)
+         AND COALESCE(last_sample_at, received_at) >= ${from} AND COALESCE(first_sample_at, received_at) < ${to}`;
+    return { droppedOnDevice: r?.dropped ?? 0, providers: r?.providers ?? [] };
   }
 
   async accessAudit(auth: AuthContext, q: In<typeof LocationAccessAuditQuery>) {
@@ -972,7 +1002,7 @@ export class TrackingAdminService implements OnModuleInit {
     return ids.length;
   }
 
-  /** Retention (§5.3): raw samples + geofence events older than gps.rawRetentionDays, summaries older than N months. */
+  /** Retention (§5.3): raw samples + geofence events (+ Phase 10 batch receipts) older than gps.rawRetentionDays, summaries older than N months. */
   async retention(tx: Tx, tenantId: string, day: IsoDay): Promise<Record<string, number>> {
     const p = await this.orgPolicy(tx, tenantId);
     const tz = await this.att.tz(tx, tenantId);
@@ -981,12 +1011,15 @@ export class TrackingAdminService implements OnModuleInit {
     const samples =
       await tx.$executeRaw`DELETE FROM location_samples WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}`;
     const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });
+    // Phase 10: batch receipts follow the raw samples
+    const batches = await tx.trackingBatchReceipt.deleteMany({ where: { receivedAt: { lt: cut } } });
     const sumCut = new Date(`${day}T00:00:00Z`);
     sumCut.setUTCMonth(sumCut.getUTCMonth() - p.summaryRetentionMonths);
     const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
     return {
       purgedSamples: samples,
       purgedEvents: events.count,
+      purgedBatches: batches.count,
       purgedSummaries: summaries.count,
     };
   }

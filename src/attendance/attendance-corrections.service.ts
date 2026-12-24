@@ -1,3 +1,4 @@
+import { applyFlagChange } from '../common/flag-set.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -399,16 +400,17 @@ export class AttendanceCorrectionsService implements OnModuleInit {
   }
 
   private async apply(tx: Tx, c: AttendanceCorrection, actor: string | null): Promise<string> {
+    const day = dateToDay(c.date);
+    // review re-check S3: the day lock first — a check-in replacing a placeholder or a leave decision of the same day
+    // has committed (or waits), so the row read below is the live one and stays it
+    await this.ctx.lockDay(tx, c.userId, day);
     const tz = await this.ctx.tz(tx, c.tenantId);
     const policy = await this.ctx.policyOf(tx, c.tenantId, c.userId);
     const masters = await this.ctx.masters(tx);
-    const day = dateToDay(c.date);
     const cls = (await this.ctx.classify(tx, day, [c.userId])).get(c.userId);
     const now = new Date();
-    let row = await tx.attendanceDay.findFirst({ where: { userId: c.userId, date: c.date, deletedAt: null } });
-    const patch: Prisma.AttendanceDayUpdateInput = {
-      flags: { set: [...new Set([...(row?.flags ?? []), 'CORRECTED'])] },
-    };
+    let row = await this.ctx.liveDay(tx, c.userId, day);
+    const patch: Prisma.AttendanceDayUpdateInput = {};
     if (c.requestedCheckInAt) patch.checkInAt = c.requestedCheckInAt;
     if (c.requestedCheckOutAt) patch.checkOutAt = c.requestedCheckOutAt;
     if (c.requestedWorkTypeCode) patch.workTypeCode = c.requestedWorkTypeCode;
@@ -441,6 +443,9 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         where: { id: row.id },
         data: { ...patch, version: { increment: 1 }, updatedBy: actor, updatedAt: now },
       });
+      // P10-BF65: CORRECTED added to the current list (never the whole list written back)
+      const flags = await applyFlagChange(tx, 'attendance_days', row.id, { add: ['CORRECTED'], remove: [] });
+      if (flags) row = { ...row, flags };
     }
     const closed = row.checkOutAt !== null || day < todayIn(tz);
     const done = await this.ctx.recompute(tx, row, { tz, policy, masters, cls, closed, now });
@@ -482,7 +487,8 @@ export class AttendanceCorrectionsService implements OnModuleInit {
         templateKey: 'attendance.correction_decided',
         recipients: [c.userId],
         data: { date: dateToDay(c.date), status: c.status, workflowKey: 'attendance_correction' },
-        link: { route: 'attendance', params: { id: c.id } },
+        // simulator round 3: the link opens the corrected day (the correction's id stays as a param)
+        link: { route: 'attendance', params: { date: dateToDay(c.date), id: c.id } },
       },
     });
   }

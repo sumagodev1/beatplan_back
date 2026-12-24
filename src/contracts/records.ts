@@ -82,6 +82,8 @@ export const VisitRecord = z
     planItemId: z.uuid().nullable().optional(),
     /** INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX */
     radiusResult: z.string().nullable().optional(),
+    /** Phase 10 (§11.8): why the phone had no position at check-in, as it sent it (null: had one / older build) */
+    noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable().optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     durationMin: z.number().int().nullable().optional(),
@@ -99,7 +101,9 @@ export const VisitRecord = z
     /** OUT_OF_RADIUS, MOCK_LOCATION, LOW_ACCURACY, SHORT_DURATION, OFFLINE, CLOCK_SKEW, EVIDENCE_PENDING_UPLOAD, … */
     flags: z.array(z.string()).optional(),
     customData: z.record(z.string(), z.unknown()).optional(),
-    /** my role on this visit: OWNER, or JOINT (read-only on the phone) */
+    /** the visit's customer name (P10-BF64): shown when the customer is not on this phone (a manager's team visit) */
+    customerName: z.string().nullable().optional(),
+    /** my role on this visit: OWNER, or JOINT (read-only on the phone); absent = neither (e.g. a manager's team visit) */
     role: z.enum(['OWNER', 'JOINT']).optional(),
     version: z.number().int(),
   })
@@ -130,6 +134,8 @@ export const AttendanceRecord = z
     workedMinutes: z.number().int().nullable().optional(),
     breakMinutes: z.number().int().optional(),
     onBreakSince: z.string().nullable().optional(),
+    /** Phase 10 (§7.4): when "Start field work" was recorded (attendance.startFieldWorkStep); null = not yet */
+    fieldWorkStartedAt: z.string().nullable().optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     checkOutAccuracyM: z.number().nullable().optional(),
     /** `{ result: INSIDE | OUTSIDE | NO_ANCHOR | NO_FIX | SKIPPED, anchor, geofenceId, customerId, distanceM, radiusM }` */
@@ -284,6 +290,11 @@ export const VisitActionPayload = z.object({
   // Phase 9 (§6.3)
   accuracyM: z.number().min(0).max(100_000).nullish(),
   isMock: z.boolean().nullish(),
+  /**
+   * Phase 10 (§11.8): sent by builds that know the no-position rule when a check-in has no position. Its presence
+   * means "the phone applied visit.outOfRadiusAction itself"; without it (older builds) the server never refuses.
+   */
+  noFixReason: z.enum(['PERMISSION_DENIED', 'UNAVAILABLE', 'SKIPPED']).nullish(),
   outcomes: z
     .array(
       z
@@ -329,5 +340,5 @@ export const AttendanceUpdatePayload = z.object({
   ...PositionEvidence,
   note: z.string().max(1000).nullish(),
 });
-/** ACTION break_start / break_end (policy attendance.trackBreaks) */
+/** ACTION break_start / break_end (policy attendance.trackBreaks); Phase 10: start_field_work (attendance.startFieldWorkStep) */
 export const AttendanceActionPayload = z.object({ lat: Lat.nullish(), lng: Lng.nullish(), ...PositionEvidence });

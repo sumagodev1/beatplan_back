@@ -26,7 +26,7 @@ export class VisitsAdminController {
   @Get()
   @ApiOperation({ summary: 'Visits of the people in my scope (date or from/to ≤ 31 days; mine=true = my own)' })
   @ApiZodQuery(VisitsQuery)
-  @ApiEnvelope('VisitRow', { paginated: true })
+  @ApiEnvelope('VisitRow', { paginated: true, array: true })
   list(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.visits.list(auth, parseOrThrow(VisitsQuery, q));
   }

@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -25,6 +26,8 @@ import {
   tenantToday,
 } from '../forms-runtime/form-runtime.service.js';
 import { type EntityRecord, Prisma } from '../generated/prisma/client.js';
+import { fileIdsInValues } from '../files/content.js';
+import { FilesService } from '../files/files.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
@@ -42,7 +45,7 @@ import {
   toCsvCell,
   uniqueValues,
 } from './entity-definition.js';
-import { type EntityAction, entityPermissionKey } from './entity-permissions.js';
+import { ENTITY_MODULE, type EntityAction, entityPermissionKey } from './entity-permissions.js';
 import { asDefinition } from './entity-studio.service.js';
 import { publishedWorkflowView } from '../workflows/workflow-spec.js';
 import { formatNumber, periodKey } from './auto-number.js';
@@ -91,14 +94,120 @@ function decodeCursor(c: string): { u: Date; id: string } {
   }
 }
 
+// ───────────────────────────── Phase 10: server-side sort (PHASE10_CONTRACT §7.2) ─────────────────────────────
+
+/** Field types a records list can be sorted by, and how their JSON value is compared. */
+const SORT_CAST: Record<string, 'text' | 'numeric' | 'timestamptz' | 'date'> = {
+  text: 'text',
+  qr: 'text',
+  dropdown: 'text',
+  radio: 'text',
+  number: 'numeric',
+  decimal: 'numeric',
+  currency: 'numeric',
+  rating: 'numeric',
+  date: 'date',
+  datetime: 'timestamptz',
+};
+export type SortSpec = {
+  key: string;
+  order: 'asc' | 'desc';
+  cast: 'text' | 'numeric' | 'timestamptz' | 'date';
+  expr: Prisma.Sql;
+};
+
+/** Sort key + order → SQL expression over `r` (400 NOT_SORTABLE for an unknown / non-sortable field). */
+export function sortSpec(def: EntityDefinition, sort = 'updatedAt', order: 'asc' | 'desc' = 'desc'): SortSpec {
+  if (sort === 'updatedAt') return { key: sort, order, cast: 'timestamptz', expr: Prisma.sql`r.updated_at` };
+  if (sort === 'createdAt') return { key: sort, order, cast: 'timestamptz', expr: Prisma.sql`r.created_at` };
+  if (sort === 'status') return { key: sort, order, cast: 'text', expr: Prisma.sql`r.state_key` };
+  // top-level fields only (a field inside a repeat / section has no single value)
+  const f = def.schema.fields.find((x) => x.key === sort);
+  const cast = f ? SORT_CAST[f.type] : undefined;
+  if (!f || !cast) throw invalid('This field cannot be sorted', [{ path: 'sort', code: 'NOT_SORTABLE' }]);
+  const raw = Prisma.sql`(r.data ->> ${sort})`;
+  // a value that does not parse as the field type sorts as empty (never a query error). Review L1: `[.]`, not `\.`
+  // (a tagged template drops the backslash); dates / times are also checked with pg_input_is_valid (2027-02-31).
+  const expr =
+    cast === 'text'
+      ? Prisma.sql`NULLIF(${raw}, '')`
+      : cast === 'numeric'
+        ? Prisma.sql`(CASE WHEN ${raw} ~ '^-?[0-9]+([.][0-9]+)?$' THEN ${raw}::numeric END)`
+        : cast === 'date'
+          ? Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pg_input_is_valid(${raw}, 'date') THEN ${raw}::date END)`
+          : Prisma.sql`(CASE WHEN ${raw} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' AND pg_input_is_valid(${raw}, 'timestamptz') THEN ${raw}::timestamptz END)`;
+  return { key: sort, order, cast, expr };
+}
+
+type SortCursor = { n: boolean; v: string | null; id: string };
+/** Whether a cursor value casts to the sort type (the same forms the sort expression accepts). */
+function castable(cast: SortSpec['cast'], v: string): boolean {
+  if (cast === 'text') return true;
+  if (cast === 'numeric') return /^-?[0-9]+([.][0-9]+)?$/.test(v);
+  if (cast === 'date') {
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v)) return false;
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }
+  // timestamptz::text ("2027-01-10 09:00:00.123+05:30", offset possibly "+00") or ISO from the data
+  const m =
+    /^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?)(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$/.exec(
+      v,
+    );
+  if (!m) return false;
+  const off = m[5] === undefined ? 'Z' : /^[+-][0-9]{2}$/.test(m[5]) ? `${m[5]}:00` : m[5];
+  const t = Date.parse(`${m[1]}T${m[2]}${off}`);
+  return !Number.isNaN(t) && castable('date', m[1]!);
+}
+export function encodeSortCursor(s: SortSpec, n: boolean, v: string | null, id: string): string {
+  return 's.' + Buffer.from(JSON.stringify([s.key, s.order, n, v, id])).toString('base64url');
+}
+export function decodeSortCursor(c: string, s: SortSpec): SortCursor {
+  try {
+    if (!c.startsWith('s.')) throw new Error('bad');
+    const [k, o, n, v, id] = JSON.parse(Buffer.from(c.slice(2), 'base64url').toString('utf8')) as unknown[];
+    if (k !== s.key || o !== s.order || typeof n !== 'boolean') throw new Error('bad');
+    if (!(v === null || typeof v === 'string') || typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
+      throw new Error('bad');
+    if (!n && v === null) throw new Error('bad');
+    // review L2: the value must cast to the sort type (a hand-edited cursor is a 400, never a query error)
+    if (typeof v === 'string' && !castable(s.cast, v)) throw new Error('bad');
+    return { n, v, id };
+  } catch {
+    throw invalid('Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
+  }
+}
+/** Keyset predicate "after the cursor row" for ORDER BY (expr IS NULL) ASC, expr <order>, id <order>. */
+export function sortAfter(s: SortSpec, c: SortCursor): Prisma.Sql {
+  const cmp = Prisma.raw(s.order === 'asc' ? '>' : '<');
+  const id = Prisma.sql`r.id ${cmp} ${c.id}::uuid`;
+  if (c.n) return Prisma.sql`(${s.expr} IS NULL AND ${id})`;
+  const v = Prisma.sql`${c.v}::${Prisma.raw(s.cast)}`;
+  return Prisma.sql`(${s.expr} IS NULL OR ${s.expr} ${cmp} ${v} OR (${s.expr} = ${v} AND ${id}))`;
+}
+
 /**
  * Records of organization entities (PHASE6_CONTRACT §2). Permission = generated entity.<key>.<action> (checked here:
  * the key depends on the path), with its login channel; scope per permission: OWN = owner, subtree = owner in the
  * reporting subtree OR record node in the node subtree, ORG = all. Data is cleaned + validated by the shared engine,
  * then AJV; unique fields are enforced by entity_record_unique_keys (DB). Audit + outbox on every write.
  */
+/** List / export filters and sort (RecordListQuery without paging). */
+export type RecordFilterQuery = {
+  state?: string;
+  ownerUserId?: string;
+  nodeId?: string;
+  search?: string;
+  ids?: string[];
+  nearLat?: number;
+  nearLng?: number;
+  radiusM?: number;
+  sort?: string;
+  order?: 'asc' | 'desc';
+};
+
 @Injectable()
-export class EntityRecordsService {
+export class EntityRecordsService implements OnModuleInit {
   private workflow: RecordWorkflowHook | null = null;
 
   constructor(
@@ -110,7 +219,148 @@ export class EntityRecordsService {
     private readonly catalogue: PermissionCatalogueService,
     private readonly gates: GatesService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Optional() private readonly files?: FilesService,
   ) {}
+
+  /**
+   * Phase 10: files of a record (photo / file / signature values, workflow evidence) follow the record exactly as the
+   * web does (security audit L1 / L3 / L4): reading needs entity.<key>.view with its login channel and the record in
+   * that permission's data scope (the uploader keeps their own file — FilesService); attaching needs entity.<key>.update
+   * in scope on an editable record not waiting for an approval; the entity module must be on.
+   */
+  onModuleInit(): void {
+    this.files?.parents.register({
+      type: 'entity_record',
+      module: ENTITY_MODULE,
+      visible: (tx, auth, list) => this.recordsFor(tx, auth, list, 'view'),
+      canAttach: async (tx, auth, id) => {
+        if (!(await this.recordsFor(tx, auth, [id], 'update')).has(id)) return false;
+        const r = await tx.entityRecord.findUniqueOrThrow({ where: { id } });
+        try {
+          this.assertNotPending(r);
+          await this.assertEditable(tx, await this.published(tx, r.entityKey), r);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+  }
+
+  /**
+   * SQL "record `alias` is visible to the request's caller for `action`" over the given entity keys (permission held
+   * with its channel, published entity, data scope); FALSE when none. Permissions = the request's per-permission scopes.
+   */
+  async visibleAmong(tx: Tx, auth: AuthContext, keys: readonly string[], action: EntityAction, alias = 'r') {
+    const scopes = RequestContext.get()?.scopes;
+    if (!scopes) return Prisma.sql`FALSE`;
+    const authz: Authz = { permissions: new Set(scopes.keys()) };
+    const parts: Prisma.Sql[] = [];
+    for (const key of [...new Set(keys)]) {
+      if (!(await this.can(auth, authz, key, action))) continue;
+      let p: Published;
+      try {
+        p = await this.published(tx, key);
+      } catch {
+        continue;
+      }
+      const v = this.scope.visible(auth, entityPermissionKey(key, action));
+      parts.push(Prisma.sql`(${Prisma.raw(alias)}.entity_key = ${key} AND ${this.visibleSql(v, p.def, alias)})`);
+    }
+    return parts.length ? Prisma.sql`(${Prisma.join(parts, ' OR ')})` : Prisma.sql`FALSE`;
+  }
+
+  /** Records among `list` the caller reaches for `action` (the web rule; outside a request: none). */
+  private async recordsFor(tx: Tx, auth: AuthContext, list: string[], action: EntityAction): Promise<Set<string>> {
+    if (!list.length) return new Set();
+    const keys = (
+      await tx.entityRecord.findMany({
+        where: { id: { in: list }, deletedAt: null },
+        select: { entityKey: true },
+        distinct: ['entityKey'],
+      })
+    ).map((r) => r.entityKey);
+    if (!keys.length) return new Set();
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT r.id::text FROM entity_records r
+       WHERE r.id = ANY(${list}::uuid[]) AND r.deleted_at IS NULL
+         AND ${await this.visibleAmong(tx, auth, keys, action)}`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /**
+   * Phase 10: file ids in the record's photo / file / signature values are linked to the record (access then follows
+   * the record). Each newly named file must be of this organization, owned by the writer (or already on this record),
+   * of a purpose that may belong to a record, and — online — finished (READY); offline (phone sync) an id not uploaded
+   * yet becomes a PENDING_UPLOAD reference of the writer, as for form submissions.
+   */
+  /**
+   * File ids given as workflow evidence of the record (transition photos / signature, security audit M3): they stay on
+   * the record for good — never accepted as field values, never detached by an edit.
+   */
+  private async evidenceIds(tx: Tx, recordId: string): Promise<Set<string>> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT lower(x.v) AS id FROM workflow_transitions_log l,
+             LATERAL jsonb_array_elements_text(
+               CASE WHEN jsonb_typeof(l.evidence -> 'photos') = 'array' THEN l.evidence -> 'photos' ELSE '[]'::jsonb END
+               || CASE WHEN jsonb_typeof(l.evidence -> 'signature') = 'string'
+                       THEN jsonb_build_array(l.evidence -> 'signature') ELSE '[]'::jsonb END) x(v)
+       WHERE l.record_id = ${recordId}::uuid`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Review M5: the file ids the record's values name (the orphan clean-up keeps them while the record lives). */
+  private async keepFileRefs(tx: Tx, tenantId: string, recordId: string, ids: readonly string[]) {
+    await tx.entityRecordFile.deleteMany({
+      where: { recordId, ...(ids.length ? { fileId: { notIn: [...ids] } } : {}) },
+    });
+    if (ids.length)
+      await tx.entityRecordFile.createMany({
+        data: ids.map((fileId) => ({ tenantId, recordId, fileId })),
+        skipDuplicates: true,
+      });
+  }
+
+  private async linkFiles(tx: Tx, auth: AuthContext, recordId: string, ids: string[], offline: boolean) {
+    if (!this.files || !ids.length) return;
+    const rows = await tx.fileMetadata.findMany({ where: { id: { in: ids } } });
+    const by = new Map(rows.map((f) => [f.id, f]));
+    const evidence = await this.evidenceIds(tx, recordId);
+    for (const id of ids) {
+      if (evidence.has(id))
+        throw invalid('Workflow evidence cannot be used as a field value', [
+          { path: 'data', code: 'NOT_ALLOWED', params: { fileId: id, reason: 'EVIDENCE' } },
+        ]);
+      const f = by.get(id);
+      if (!f) {
+        // unknown here (or another organization's, invisible under RLS): online it was never uploaded
+        if (!offline)
+          throw new AppError('FORBIDDEN', 'This file belongs to someone else', {
+            reason: 'FILE_NOT_OWNED',
+            fileId: id,
+          });
+        continue;
+      }
+      if (f.parentType === 'entity_record' && f.parentId === recordId) continue;
+      if (f.ownerUserId !== auth.userId)
+        throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED', fileId: id });
+      const purpose = await this.files.purpose(f.purpose);
+      if (!purpose?.parentTypes.includes('entity_record'))
+        throw invalid('This file cannot be attached here', [
+          { path: 'data', code: 'NOT_ALLOWED', params: { fileId: id, purpose: f.purpose } },
+        ]);
+      if (!offline && (f.status !== 'READY' || f.deletedAt))
+        throw new AppError('CONFLICT', 'This file cannot be used', {
+          reason: 'FILE_NOT_USABLE',
+          fileId: id,
+          status: f.status,
+        });
+    }
+    await this.files.reference(tx, auth.tenantId, auth.userId, ids, 'FORM_FILE', {
+      type: 'entity_record',
+      id: recordId,
+    });
+  }
 
   /** Workflow engine registers itself (avoids a module cycle). */
   setWorkflowHook(hook: RecordWorkflowHook): void {
@@ -232,6 +482,13 @@ export class EntityRecordsService {
         SELECT u.id FROM users u WHERE u.id = ${list} AND ${this.scope.sql(v, Prisma.raw('u.id'))}`;
       return new Set(rows.map((r) => r.id));
     }
+    if (target === 'visit') {
+      // Simulator run 2 C1: a visit purpose form's submission is readable by whoever sees the visit (visit.record.view
+      // + scope on the visit's owner), and by the owner
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT x.id FROM visits x WHERE x.id = ${list} AND ${this.visitSeenSql(auth, authz, 'x')}`;
+      return new Set(rows.map((r) => r.id));
+    }
     if (!(await this.can(auth, authz, target, 'view'))) return new Set();
     let p: Published;
     try {
@@ -257,6 +514,9 @@ export class EntityRecordsService {
     key: string,
     column: Prisma.Sql,
   ): Promise<Prisma.Sql | null> {
+    // Simulator part 2 N2: the list of a visit form's submissions follows the same rule as one submission
+    if (key === 'visit')
+      return Prisma.sql`${column} IN (SELECT x.id FROM visits x WHERE ${this.visitSeenSql(auth, authz, 'x')})`;
     if (!(await this.can(auth, authz, key, 'view'))) return null;
     let p: Published;
     try {
@@ -267,6 +527,14 @@ export class EntityRecordsService {
     const v = this.scope.visible(auth, entityPermissionKey(key, 'view'));
     return Prisma.sql`${column} IN (SELECT r.id FROM entity_records r
       WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${this.visibleSql(v, p.def)})`;
+  }
+
+  /** A visit the caller sees: its owner, or visit.record.view in scope of the owner (one rule for list and detail). */
+  private visitSeenSql(auth: AuthContext, authz: Authz, alias: string): Prisma.Sql {
+    const x = Prisma.raw(alias);
+    const v = authz.permissions.has(PERM.visitView) ? this.scope.visible(auth, PERM.visitView) : null;
+    return Prisma.sql`(${x}.deleted_at IS NULL AND (${x}.user_id = ${auth.userId}::uuid
+      OR ${v ? this.scope.sql(v, Prisma.sql`${x}.user_id`) : Prisma.sql`FALSE`}))`;
   }
 
   /** Lookup check of the form runtime bound to the caller. */
@@ -310,18 +578,7 @@ export class EntityRecordsService {
     auth: AuthContext,
     authz: Authz,
     key: string,
-    q: {
-      state?: string;
-      ownerUserId?: string;
-      nodeId?: string;
-      search?: string;
-      ids?: string[];
-      nearLat?: number;
-      nearLng?: number;
-      radiusM?: number;
-      cursor?: string;
-      limit: number;
-    },
+    q: RecordFilterQuery & { cursor?: string; limit: number },
     filters: Record<string, string>,
   ) {
     const perm = await this.need(auth, authz, key, 'view');
@@ -333,30 +590,29 @@ export class EntityRecordsService {
         Prisma.sql`r.deleted_at IS NULL`,
         this.visibleSql(v, p.def),
       ];
-      if (q.state) conds.push(Prisma.sql`r.state_key = ${q.state}`);
-      if (q.ownerUserId) conds.push(Prisma.sql`r.owner_user_id = ${q.ownerUserId}::uuid`);
-      if (q.nodeId) conds.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
-      if (q.ids) conds.push(Prisma.sql`r.id = ANY(${q.ids}::uuid[])`);
-      if (q.nearLat !== undefined && q.nearLng !== undefined) {
-        const radius = q.radiusM ?? 1000;
-        const dLat = (radius / 6_371_000) * (180 / Math.PI);
-        const dLng = dLat / Math.max(Math.cos((q.nearLat * Math.PI) / 180), 0.01);
-        conds.push(Prisma.sql`r.lat BETWEEN ${q.nearLat - dLat} AND ${q.nearLat + dLat}
-          AND r.lng BETWEEN ${q.nearLng - dLng} AND ${q.nearLng + dLng}
-          AND 2 * 6371000 * asin(sqrt(power(sin(radians(r.lat - ${q.nearLat}) / 2), 2)
-              + cos(radians(${q.nearLat})) * cos(radians(r.lat)) * power(sin(radians(r.lng - ${q.nearLng}) / 2), 2))) <= ${radius}`);
-      }
-      if (q.search) conds.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
-      const searchable = new Set(p.def.searchFields);
-      const idx = fieldIndex(p.def.schema);
-      for (const [f, val] of Object.entries(filters)) {
-        if (!searchable.has(f)) {
-          throw invalid('Filter on a field that is not a search field', [{ path: `f.${f}`, code: 'NOT_FILTERABLE' }]);
-        }
-        // Containment (@>) with the typed value: served by the jsonb_path_ops GIN index (L9 / M14).
-        const typed = filterValue(idx.get(f)?.type, val);
-        if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
-        conds.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
+      conds.push(...this.listConds(p, q, filters));
+      // Phase 10 (§7.2): an explicit sort (anything but the default updatedAt desc) pages on (sort value, id)
+      const sorted = q.sort !== undefined || q.order !== undefined ? sortSpec(p.def, q.sort, q.order) : null;
+      if (sorted && !(sorted.key === 'updatedAt' && sorted.order === 'desc')) {
+        if (q.cursor) conds.push(sortAfter(sorted, decodeSortCursor(q.cursor, sorted)));
+        const dir = Prisma.raw(sorted.order === 'asc' ? 'ASC' : 'DESC');
+        const ids = await tx.$queryRaw<{ id: string; n: boolean; v: string | null }[]>`
+          SELECT r.id, (${sorted.expr} IS NULL) AS n, (${sorted.expr})::text AS v
+            FROM entity_records r WHERE ${Prisma.join(conds, ' AND ')}
+           ORDER BY (${sorted.expr} IS NULL) ASC, ${sorted.expr} ${dir}, r.id ${dir} LIMIT ${q.limit + 1}`;
+        const page = ids.slice(0, q.limit);
+        const rows = page.length
+          ? await tx.entityRecord.findMany({ where: { id: { in: page.map((r) => r.id) } } })
+          : [];
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const items = page.map((r) => byId.get(r.id)!).filter(Boolean);
+        const last = page.at(-1);
+        const hasMore = ids.length > q.limit;
+        return {
+          items: await this.withSla(tx, items),
+          nextCursor: hasMore && last ? encodeSortCursor(sorted, last.n, last.v, last.id) : null,
+          hasMore,
+        };
       }
       if (q.cursor) {
         const c = decodeCursor(q.cursor);
@@ -377,6 +633,40 @@ export class EntityRecordsService {
         hasMore,
       };
     });
+  }
+
+  /**
+   * The list's filters (state, owner, node, ids, near me, full-text search, f.<searchField>) as SQL over `r`, validated
+   * the same way for the list and the CSV export (400 NOT_FILTERABLE / TYPE). Scope is added by the caller.
+   */
+  private listConds(p: Published, q: RecordFilterQuery, filters: Record<string, string>): Prisma.Sql[] {
+    const out: Prisma.Sql[] = [];
+    if (q.state) out.push(Prisma.sql`r.state_key = ${q.state}`);
+    if (q.ownerUserId) out.push(Prisma.sql`r.owner_user_id = ${q.ownerUserId}::uuid`);
+    if (q.nodeId) out.push(Prisma.sql`r.node_id = ${q.nodeId}::uuid`);
+    if (q.ids) out.push(Prisma.sql`r.id = ANY(${q.ids}::uuid[])`);
+    if (q.nearLat !== undefined && q.nearLng !== undefined) {
+      const radius = q.radiusM ?? 1000;
+      const dLat = (radius / 6_371_000) * (180 / Math.PI);
+      const dLng = dLat / Math.max(Math.cos((q.nearLat * Math.PI) / 180), 0.01);
+      out.push(Prisma.sql`r.lat BETWEEN ${q.nearLat - dLat} AND ${q.nearLat + dLat}
+        AND r.lng BETWEEN ${q.nearLng - dLng} AND ${q.nearLng + dLng}
+        AND 2 * 6371000 * asin(sqrt(power(sin(radians(r.lat - ${q.nearLat}) / 2), 2)
+            + cos(radians(${q.nearLat})) * cos(radians(r.lat)) * power(sin(radians(r.lng - ${q.nearLng}) / 2), 2))) <= ${radius}`);
+    }
+    if (q.search) out.push(Prisma.sql`r.search_text @@ plainto_tsquery('simple', ${q.search})`);
+    const searchable = new Set(p.def.searchFields);
+    const idx = fieldIndex(p.def.schema);
+    for (const [f, val] of Object.entries(filters)) {
+      if (!searchable.has(f)) {
+        throw invalid('Filter on a field that is not a search field', [{ path: `f.${f}`, code: 'NOT_FILTERABLE' }]);
+      }
+      // Containment (@>) with the typed value: served by the jsonb_path_ops GIN index (L9 / M14).
+      const typed = filterValue(idx.get(f)?.type, val);
+      if (typed === undefined) throw invalid('Invalid filter value', [{ path: `f.${f}`, code: 'TYPE' }]);
+      out.push(Prisma.sql`r.data @> ${JSON.stringify({ [f]: typed })}::jsonb`);
+    }
+    return out;
   }
 
   async get(auth: AuthContext, authz: Authz, key: string, id: string) {
@@ -545,7 +835,7 @@ export class EntityRecordsService {
     p: Published,
     v: Visible,
     input: In<typeof RecordCreateRequest>,
-    opts: { audit?: boolean; prepared?: Record<string, unknown> } = {},
+    opts: { audit?: boolean; prepared?: Record<string, unknown>; id?: string; offline?: boolean } = {},
   ) {
     await this.checkNode(tx, p, v, input.nodeId);
     await this.checkOwner(tx, p, v, auth, input.ownerUserId);
@@ -564,6 +854,8 @@ export class EntityRecordsService {
     const title = recordTitle(p.def, data);
     const r = await tx.entityRecord.create({
       data: {
+        // Phase 10: the phone names its record (sync entity_record CREATE: entityId)
+        id: opts.id ?? randomUUID(),
         tenantId: auth.tenantId,
         entityKey: p.key,
         entityVersion: p.version,
@@ -581,6 +873,9 @@ export class EntityRecordsService {
     });
     await this.writeUnique(tx, auth.tenantId, p, r.id, data);
     await this.index(tx, p, r.id, title, data);
+    const named = fileIdsInValues(p.def.schema.fields, data);
+    await this.linkFiles(tx, auth, r.id, named, !!opts.offline);
+    await this.keepFileRefs(tx, auth.tenantId, r.id, named);
     if (opts.audit !== false) {
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -613,7 +908,26 @@ export class EntityRecordsService {
     const perm = await this.need(auth, authz, key, 'update');
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const p = await this.published(tx, key);
-      const v = this.scope.visible(auth, perm);
+      return this.view(await this.updateIn(tx, auth, authz, p, this.scope.visible(auth, perm), id, input));
+    });
+  }
+
+  /**
+   * Update inside an open tenant transaction (records API, phone sync entity_record UPDATE — Phase 10). The record must
+   * be visible for `v` (404), at `input.version` (409 VERSION_CONFLICT), not waiting for an approval and editable.
+   */
+  async updateIn(
+    tx: Tx,
+    auth: AuthContext,
+    authz: Authz,
+    p: Published,
+    v: Visible,
+    id: string,
+    input: In<typeof RecordUpdateRequest>,
+    opts: { offline?: boolean } = {},
+  ): Promise<EntityRecord> {
+    const key = p.key;
+    {
       const cur = await this.loadVisible(tx, p, v, id, true);
       if (cur.version !== input.version) throw conflict(cur.version);
       this.assertNotPending(cur);
@@ -665,6 +979,25 @@ export class EntityRecordsService {
       });
       await this.writeUnique(tx, auth.tenantId, p, id, data);
       await this.index(tx, p, id, title, data);
+      // files: newly named ones are linked; ones no longer in the values are detached (as expense receipts) — the
+      // audit keeps the old values, the orphan clean-up removes the file after files.orphanDays
+      const was = new Set(fileIdsInValues(p.def.schema.fields, before));
+      const now = fileIdsInValues(p.def.schema.fields, data);
+      const evidence = await this.evidenceIds(tx, id);
+      const gone = [...was].filter((f) => !now.includes(f) && !evidence.has(f));
+      if (gone.length)
+        await tx.fileMetadata.updateMany({
+          where: { id: { in: gone }, parentType: 'entity_record', parentId: id },
+          data: { parentType: null, parentId: null, detachedAt: new Date() },
+        });
+      await this.keepFileRefs(tx, auth.tenantId, id, now);
+      await this.linkFiles(
+        tx,
+        auth,
+        id,
+        now.filter((f) => !was.has(f)),
+        !!opts.offline,
+      );
       const changedKeys = [...new Set([...Object.keys(before), ...Object.keys(data)])].filter(
         (k) => JSON.stringify(before[k]) !== JSON.stringify(data[k]),
       );
@@ -684,8 +1017,8 @@ export class EntityRecordsService {
         eventType: 'entity.record.updated',
         payload: { entityKey: key, recordId: id, changed: changedKeys },
       });
-      return this.view(saved);
-    });
+      return saved;
+    }
   }
 
   async remove(auth: AuthContext, authz: Authz, key: string, id: string, input: In<typeof RecordDeleteRequest>) {
@@ -701,6 +1034,12 @@ export class EntityRecordsService {
         data: { deletedAt: now, updatedAt: now, version: { increment: 1 } },
       });
       await tx.entityRecordUniqueKey.deleteMany({ where: { recordId: id } });
+      // review L7: the deleted record's files leave it (the orphan clean-up removes them after files.orphanDays)
+      await tx.fileMetadata.updateMany({
+        where: { parentType: 'entity_record', parentId: id },
+        data: { parentType: null, parentId: null, detachedAt: now },
+      });
+      await tx.entityRecordFile.deleteMany({ where: { recordId: id } });
       await tx.entityRelation.updateMany({
         where: { OR: [{ fromRecordId: id }, { toId: id }], deletedAt: null },
         data: { deletedAt: now },
@@ -844,14 +1183,30 @@ export class EntityRecordsService {
    * CSV export: records inside the scope of BOTH entity.<key>.view and entity.<key>.export (H3, intersection — one
    * permission's wide scope never widens the other). One raw query streams the columns (no id IN list, M24).
    */
-  async exportCsv(auth: AuthContext, authz: Authz, key: string) {
+  async exportCsv(
+    auth: AuthContext,
+    authz: Authz,
+    key: string,
+    q: RecordFilterQuery = {},
+    filters: Record<string, string> = {},
+  ) {
     const exp = await this.need(auth, authz, key, 'export');
     const view = await this.need(auth, authz, key, 'view');
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
         const p = await this.published(tx, key);
-        const vis = this.visibleSql(this.scope.visible(auth, [view, exp], 'all'), p.def);
+        // Phase 10 (web ask, §11.8): the list's search / state / filters / sort, validated and applied the same way
+        const sorted = q.sort !== undefined || q.order !== undefined ? sortSpec(p.def, q.sort, q.order) : null;
+        const vis = Prisma.join(
+          [this.visibleSql(this.scope.visible(auth, [view, exp], 'all'), p.def), ...this.listConds(p, q, filters)],
+          ' AND ',
+        );
+        const dir = Prisma.raw(sorted?.order === 'asc' ? 'ASC' : 'DESC');
+        // no sort asked: creation order (unchanged); a sort: exactly the list's order (empty values last, then id)
+        const orderBy = sorted
+          ? Prisma.sql`(${sorted.expr} IS NULL) ASC, ${sorted.expr} ${dir}, r.id ${dir}`
+          : Prisma.sql`r.created_at, r.id`;
         const [cnt] = await tx.$queryRaw<{ n: bigint }[]>`
           SELECT count(*) AS n FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}`;
         assertExportSize(Number(cnt?.n ?? 0), this.config.EXPORT_MAX_ROWS);
@@ -868,7 +1223,7 @@ export class EntityRecordsService {
         >`
           SELECT r.id, r.title, r.state_key, r.node_id, r.owner_user_id, r.data, r.updated_at
             FROM entity_records r WHERE r.entity_key = ${key} AND r.deleted_at IS NULL AND ${vis}
-           ORDER BY r.created_at, r.id`;
+           ORDER BY ${orderBy}`;
         const fields = [...fieldIndex(p.def.schema).values()].filter((f) => f.type !== 'section');
         const headers = ['id', 'title', 'state', 'node_id', 'owner_user_id', ...fields.map((f) => f.key), 'updated_at'];
         const body = toCsv(
@@ -891,9 +1246,15 @@ export class EntityRecordsService {
           actorUserId: auth.userId,
           action: 'entity_record.exported',
           entity: `entity_record:${key}`,
-          metadata: { rows: rows.length },
+          metadata: {
+            rows: rows.length,
+            ...(q.search || q.state || Object.keys(filters).length || sorted
+              ? { query: { search: q.search ?? null, state: q.state ?? null, filters, sort: sorted?.key ?? null } }
+              : {}),
+          },
         });
-        return { filename: `${key}-${new Date().toISOString().slice(0, 10)}.csv`, body };
+        // named after the organization's day (not the UTC date)
+        return { filename: `${key}-${await tenantToday(tx, auth.tenantId)}.csv`, body };
       },
       { timeoutMs: 60_000 },
     );

@@ -4,7 +4,8 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import type { IsoDay } from '../common/dates.js';
+import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
+import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type {
   CustomerCreateRequest,
@@ -656,7 +657,9 @@ export class CustomersService implements OnModuleInit {
         })),
         ...[...recent, ...upcoming].map((v) => ({
           id: `v:${v.id}`,
-          at: (v.completedAt ?? v.checkInAt ?? v.plannedDate).toISOString(),
+          // a visit not started yet: the start of its day in the organization's timezone (the date as UTC midnight put
+          // today's plan above what just happened between 00:00 and 05:30 IST)
+          at: (v.completedAt ?? v.checkInAt ?? startOfDayIn(dateToDay(v.plannedDate), ctx.timezone)).toISOString(),
           kind: 'VISIT' as const,
           title: v.status,
           actorName: uname.get(v.userId) ?? null,
@@ -694,6 +697,101 @@ export class CustomersService implements OnModuleInit {
         timeline,
         tasks: await this.tasksOf(tx, auth, authz, id),
         modules: { orders: false, collections: false },
+      };
+    });
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.2): the customer's history for the phone, newest first, keyset (at, kind, refId):
+   * my visits and the visits I see (visit.record.view scope, SEC10-L7), tasks I see, notes, coordination issues I see,
+   * verification decisions. Visits of others / tasks / issues appear only with their permission (which already implies
+   * the module). Orders / collections come with Phase 13.
+   */
+  async timeline(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    id: string,
+    q: { cursor?: string; limit: number },
+  ): Promise<{ items: CustomerTimelineRow[]; nextCursor: string | null }> {
+    const after = q.cursor ? decodeTimelineCursor(q.cursor) : null;
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await this.load(tx, auth, id, PERM.customerView);
+      const { timezone: tz } = await tx.tenant.findUniqueOrThrow({
+        where: { id: auth.tenantId },
+        select: { timezone: true },
+      });
+      const held = (keys: string[]) => keys.some((k) => authz.permissions.has(k));
+      // security audit L7: visits like tasks / issues — the caller's own visits, plus (with visit.record.view, which
+      // implies the visits module) the visits of people in that permission's data scope
+      const visitScope = held([PERM.visitView])
+        ? Prisma.sql`OR ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`v.user_id`)}`
+        : Prisma.empty;
+      const parts: Prisma.Sql[] = [
+        // a visit not started yet sorts at the start of its day in the organization's timezone (date::timestamptz
+        // took the session's timezone)
+        Prisma.sql`SELECT 'VISIT' AS kind, COALESCE(v.completed_at, v.check_in_at, v.planned_date::timestamp AT TIME ZONE ${tz}) AS at,
+                COALESCE(v.purpose_code, v.status) AS title, v.status AS status_code, v.user_id AS actor_id, v.id AS ref_id,
+                (v.completed_at IS NULL AND v.check_in_at IS NULL) AS date_only, v.planned_date AS day
+           FROM visits v WHERE v.customer_id = ${id}::uuid AND v.deleted_at IS NULL
+            AND (v.user_id = ${auth.userId}::uuid ${visitScope})`,
+        Prisma.sql`SELECT 'NOTE', n.created_at, left(n.text, 200), NULL, n.author_user_id, n.id, FALSE, NULL::date
+           FROM customer_notes n WHERE n.customer_id = ${id}::uuid`,
+        Prisma.sql`SELECT 'VERIFICATION', h.created_at, h.action, h.action, h.actor_user_id, h.id, FALSE, NULL::date
+           FROM customer_history h WHERE h.customer_id = ${id}::uuid AND h.action IN ('VERIFIED', 'REJECTED')`,
+      ];
+      if (held([PERM.taskView, PERM.taskCreate, PERM.taskClose, PERM.taskExecute])) {
+        const v = this.scope.visible(auth, PERM.taskView);
+        parts.push(Prisma.sql`SELECT 'TASK', COALESCE(t.closed_at, t.created_at), t.title, t.status, t.assignee_user_id, t.id, FALSE, NULL::date
+           FROM tasks t WHERE t.customer_id = ${id}::uuid AND t.deleted_at IS NULL
+            AND (t.assignee_user_id = ${auth.userId}::uuid OR t.assigned_by_user_id = ${auth.userId}::uuid
+                 OR ${this.scope.sql(v, Prisma.sql`t.assignee_user_id`)})`);
+      }
+      if (held([PERM.issueView, PERM.issueCreate, PERM.issueRespond])) {
+        const v = this.scope.visible(auth, [PERM.issueView, PERM.issueCreate, PERM.issueRespond], 'any');
+        parts.push(Prisma.sql`SELECT 'ISSUE', i.created_at, i.title, i.status, i.raised_by_user_id, i.id, FALSE, NULL::date
+           FROM issues i WHERE i.customer_id = ${id}::uuid
+            AND (i.raised_by_user_id = ${auth.userId}::uuid OR i.owner_user_id = ${auth.userId}::uuid
+                 OR ${this.scope.sql(v, Prisma.sql`i.raised_by_user_id`)} OR ${this.scope.sql(v, Prisma.sql`i.owner_user_id`)})`);
+      }
+      const rows = await tx.$queryRaw<
+        {
+          kind: string;
+          at: Date;
+          title: string;
+          status_code: string | null;
+          actor_id: string | null;
+          ref_id: string;
+          date_only: boolean;
+          day: Date | null;
+        }[]
+      >`SELECT x.kind, x.at, x.title, x.status_code, x.actor_id::text AS actor_id, x.ref_id::text AS ref_id, x.date_only,
+               x.day
+          FROM (${Prisma.join(parts, ' UNION ALL ')}) x
+         ${after ? Prisma.sql`WHERE (x.at, x.kind, x.ref_id) < (${after.at}::timestamptz, ${after.kind}, ${after.id}::uuid)` : Prisma.empty}
+         ORDER BY x.at DESC, x.kind DESC, x.ref_id DESC LIMIT ${q.limit + 1}`;
+      const page = rows.slice(0, q.limit);
+      const actors = [...new Set(page.map((r) => r.actor_id).filter((x): x is string => !!x))];
+      const users = actors.length
+        ? await tx.user.findMany({ where: { id: { in: actors } }, select: { id: true, name: true } })
+        : [];
+      const name = new Map(users.map((u) => [u.id, u.name]));
+      const last = page.at(-1);
+      return {
+        items: page.map((r) => ({
+          kind: r.kind as CustomerTimelineRow['kind'],
+          at: r.at.toISOString(),
+          // simulator part 2: a planned visit not started yet has a day, not a time
+          dateOnly: r.date_only && !!r.day,
+          date: r.date_only && r.day ? r.day.toISOString().slice(0, 10) : null,
+          title: r.title,
+          statusCode: r.status_code,
+          actorName: r.actor_id ? (name.get(r.actor_id) ?? null) : null,
+          refId: r.ref_id,
+        })),
+        nextCursor:
+          rows.length > q.limit && last
+            ? Buffer.from(JSON.stringify([last.at.toISOString(), last.kind, last.ref_id])).toString('base64url')
+            : null,
       };
     });
   }
@@ -1080,9 +1178,10 @@ export class CustomersService implements OnModuleInit {
         entityId: null,
         metadata: { rows: data.length, format: q.format, filters: { ...q, format: undefined } },
       });
-      return { header, data };
+      return { header, data, stamp: await tenantToday(tx, auth.tenantId) };
     });
-    const stamp = new Date().toISOString().slice(0, 10);
+    // the file is named after the organization's day (the UTC date is a day behind 00:00-05:30 IST)
+    const stamp = out.stamp;
     // Security M9: the workbook is zipped in a worker thread, never on the event loop (CSV is linear and cheap)
     if (q.format === 'xlsx')
       return {
@@ -1098,5 +1197,33 @@ export class CustomersService implements OnModuleInit {
       contentType: 'text/csv; charset=utf-8',
       body: toCsv(out.header, out.data),
     };
+  }
+}
+
+type CustomerTimelineRow = {
+  kind: 'VISIT' | 'TASK' | 'NOTE' | 'ISSUE' | 'VERIFICATION';
+  at: string;
+  title: string;
+  statusCode: string | null;
+  actorName: string | null;
+  refId: string;
+};
+
+/** Phase 10 timeline cursor [at ISO, kind, refId] (base64url JSON); anything else → 400 cursor INVALID. */
+export function decodeTimelineCursor(c: string): { at: string; kind: string; id: string } {
+  try {
+    const [at, kind, id] = JSON.parse(Buffer.from(c, 'base64url').toString('utf8')) as unknown[];
+    if (
+      typeof at !== 'string' ||
+      Number.isNaN(Date.parse(at)) ||
+      typeof kind !== 'string' ||
+      !/^[A-Z]{1,20}$/.test(kind) ||
+      typeof id !== 'string' ||
+      !/^[0-9a-f-]{36}$/i.test(id)
+    )
+      throw new Error('bad');
+    return { at, kind, id };
+  } catch {
+    throw invalid('Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
   }
 }

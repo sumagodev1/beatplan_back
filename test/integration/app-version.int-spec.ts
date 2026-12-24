@@ -44,6 +44,8 @@ describeDb('App config + AppVersionGuard (integer build numbers from app_version
       [
         'blockedBuilds',
         'configurationVersion',
+        // Phase 10 (N.1): the build from which sync push requires deviceTime (null = not required)
+        'deviceTimeRequiredFromBuild',
         'latestBuild',
         'latestVersionName',
         'maintenanceMode',

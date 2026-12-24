@@ -464,9 +464,33 @@ export async function seedPlatformCatalogue(prisma: PrismaClient) {
   await mergeStandardTemplate(prisma);
 }
 
+type TemplateRole = { key: string; permissionKeys: string[] };
+
+/**
+ * System roles of an upgraded STANDARD template. A template no Super Admin has edited (version 1: only
+ * `PATCH /platform/templates/:key` with a bundle raises it) follows the current role templates, so new organizations get
+ * the same roles as on a fresh database. An edited template is returned unchanged: a permission removed on purpose must
+ * not come back. Roles that are not system roles are never touched. Returns null when nothing changes.
+ */
+export function syncTemplateRoles<R extends TemplateRole>(stored: R[], version: number): (R | TemplateRole)[] | null {
+  if (version > 1) return null;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((k) => b.includes(k));
+  const current = new Map<string, TemplateRole>(STANDARD_TEMPLATE_BUNDLE.roles.map((x) => [x.key, x]));
+  let changed = false;
+  const roles: (R | TemplateRole)[] = stored.map((role) => {
+    const want = current.get(role.key);
+    current.delete(role.key);
+    if (!want || same(role.permissionKeys, want.permissionKeys)) return role;
+    changed = true;
+    return { ...role, permissionKeys: [...want.permissionKeys] };
+  });
+  return changed || current.size ? [...roles, ...current.values()] : null;
+}
+
 /**
  * Phase 6: an existing STANDARD template keeps every Super Admin edit; only master lists (and terminology keys) it does
- * not have yet are appended, so organizations created afterwards start with all D.2 lists.
+ * not have yet are appended, so organizations created afterwards start with all D.2 lists. The system roles of an
+ * unedited template follow the role templates (`syncTemplateRoles`).
  */
 async function mergeStandardTemplate(prisma: PrismaClient) {
   const t = await prisma.tenantTemplate.findUnique({ where: { key: 'STANDARD' } });
@@ -475,6 +499,7 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
     masters?: { key: string }[];
     terminology?: { key: string }[];
     workflows?: { key: string }[];
+    roles?: TemplateRole[];
     orgSetup?: unknown;
   };
   const masters = bundle.masters ?? [];
@@ -484,17 +509,46 @@ async function mergeStandardTemplate(prisma: PrismaClient) {
   const addT = STANDARD_TEMPLATE_BUNDLE.terminology.filter((m) => !terminology.some((x) => x.key === m.key));
   const addW = STANDARD_TEMPLATE_BUNDLE.workflows.filter((m) => !workflows.some((x) => x.key === m.key));
   const addOrgSetup = bundle.orgSetup === undefined;
-  if (!addM.length && !addT.length && !addW.length && !addOrgSetup) return;
-  await prisma.tenantTemplate.update({
-    where: { key: 'STANDARD' },
+  const roles = syncTemplateRoles(bundle.roles ?? [], t.version);
+  if (t.version > 1) {
+    // review: an edited template keeps its roles; say which permissions of this release its system roles miss
+    const want = new Map(STANDARD_TEMPLATE_BUNDLE.roles.map((x) => [x.key, x.permissionKeys]));
+    for (const r of bundle.roles ?? []) {
+      const miss = (want.get(r.key) ?? []).filter((k) => !r.permissionKeys.includes(k));
+      if (miss.length)
+        console.warn(`[seed] STANDARD template v${t.version} (edited): role ${r.key} misses ${miss.join(', ')}`);
+    }
+  }
+  if (!addM.length && !addT.length && !addW.length && !addOrgSetup && !roles) return;
+  // security audit L8: written only while the template is still the version read (a Super Admin edit saved meanwhile
+  // wins; the next seed reads it again), and a role change leaves a platform audit row
+  const r = await prisma.tenantTemplate.updateMany({
+    where: { key: 'STANDARD', version: t.version, updatedAt: t.updatedAt },
     data: {
       bundle: {
         ...bundle,
         masters: [...masters, ...addM],
         terminology: [...terminology, ...addT],
         workflows: [...workflows, ...addW],
+        ...(roles ? { roles } : {}),
         ...(addOrgSetup ? { orgSetup: STANDARD_TEMPLATE_BUNDLE.orgSetup } : {}),
       } as never,
     },
   });
+  if (!r.count) {
+    console.warn('[seed] STANDARD template changed while the seed ran: left as saved');
+    return;
+  }
+  if (roles)
+    await prisma.platformAuditLog.create({
+      data: {
+        actorPlatformUserId: null,
+        action: 'template.roles_synced',
+        entity: 'tenant_template',
+        entityId: t.id,
+        reason: 'Sumago release: system roles of the unedited STANDARD template follow the role templates',
+        before: { roles: (bundle.roles ?? []).map((x) => ({ key: x.key, permissionKeys: x.permissionKeys })) },
+        after: { roles: roles.map((x) => ({ key: x.key, permissionKeys: x.permissionKeys })) },
+      },
+    });
 }

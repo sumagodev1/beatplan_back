@@ -77,7 +77,9 @@ describe('seeded catalogue consistency', () => {
     for (const g of Object.values(SYNC_PULL_GATES)) expect(seeded.has(g!), g).toBe(true);
     for (const [g, anyOf] of seeded) {
       expect(anyOf.length, g).toBeGreaterThan(0);
-      for (const k of anyOf) expect(keys.has(k), `${g}:${k}`).toBe(true);
+      // Phase 10: `entity.*.<action>` = any organization entity (gate mobile.records)
+      for (const k of anyOf)
+        expect(keys.has(k) || /^entity\.\*\.(view|create|update)$/.test(k), `${g}:${k}`).toBe(true);
     }
   });
   it('navigation (review M5): surfaces = the contract enum, items use seeded gates, access keys exist', () => {
@@ -89,7 +91,9 @@ describe('seeded catalogue consistency', () => {
         expect(gates.has(n.gate), n.key).toBe(true);
         expect(n.perms, `${n.key}: gate OR perms, never both`).toBeUndefined();
       }
-      for (const k of n.perms ?? []) expect(keys.has(k), `${n.key}:${k}`).toBe(true);
+      // Phase 10: `entity.*.<action>` = the generated key of any organization entity (records item, D-8)
+      for (const k of n.perms ?? [])
+        expect(keys.has(k) || /^entity\.\*\.(view|create|update)$/.test(k), `${n.key}:${k}`).toBe(true);
     }
   });
   it('grantedChannel = confirmed ∩ calculated (review M8: a plan change can only shrink a confirmed channel)', () => {

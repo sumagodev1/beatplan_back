@@ -14,7 +14,9 @@ import type {
   FormSubmissionListQuery,
   FormSubmitRequest,
   FormUpdateRequest,
+  MyFormSubmissionQuery,
 } from '../contracts/forms.js';
+import type { LanguageLabels } from '../contracts/common.js';
 import { diffDefinitions, EMPTY_DEFINITION } from '../entities/entity-definition.js';
 import { EntityRecordsService } from '../entities/entity-records.service.js';
 import { type FormSchema, migrate } from '../form-engine/index.js';
@@ -44,9 +46,13 @@ const conflict = (current: number) =>
 const encodeCursor = (d: Date, id: string) => Buffer.from(JSON.stringify([d.toISOString(), id])).toString('base64url');
 function decodeCursor(c: string): { d: Date; id: string } {
   try {
-    const [d, id] = JSON.parse(Buffer.from(c, 'base64url').toString('utf8')) as [string, string];
+    const [d, id] = JSON.parse(Buffer.from(c, 'base64url').toString('utf8')) as [unknown, unknown];
+    // SEC10-2 L2: an ISO time PostgreSQL can hold and a real uuid — anything else is a forged cursor (400, not 500)
+    if (typeof d !== 'string' || typeof id !== 'string') throw new Error('bad');
     const at = new Date(d);
-    if (Number.isNaN(at.getTime()) || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('bad');
+    const y = at.getUTCFullYear();
+    if (Number.isNaN(at.getTime()) || y < 2000 || y > 9999) throw new Error('bad');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('bad');
     return { d: at, id };
   } catch {
     throw new AppError('VALIDATION_FAILED', 'Invalid cursor', [{ path: 'cursor', code: 'INVALID' }]);
@@ -58,6 +64,17 @@ function decodeCursor(c: string): { d: Date; id: string } {
  * with the shared engine; submissions are validated by the same engine + AJV against the version the client filled
  * and keep form key + version. Submissions are append-only and idempotent on operationId.
  */
+/**
+ * The form exists but its entity's view permission is missing (L2). On the wire exactly the 404 of an unknown form
+ * (same message and details: no existence signal); the phone's sync keeps such a submission queued instead of refusing
+ * it (review M6).
+ */
+export class FormNotVisible extends AppError {
+  constructor() {
+    super('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+  }
+}
+
 @Injectable()
 export class FormsService {
   constructor(
@@ -355,6 +372,24 @@ export class FormsService {
     return !f.entityKey || this.records.can(auth, authz, f.entityKey, 'view');
   }
 
+  /**
+   * A submission of form `key` at `version` that the caller may read: in form.submission.view scope (GET
+   * /forms/:key/submissions), or their own (my submissions) — and about a record they see.
+   */
+  private async readsSubmissionOf(tx: Tx, auth: AuthContext, authz: Authz, key: string, version: number) {
+    const who = authz.permissions.has(PERM.formSubmissionView)
+      ? Prisma.sql`(s.submitted_by = ${auth.userId}::uuid OR ${this.scope.sql(
+          this.scope.visible(auth, PERM.formSubmissionView),
+          Prisma.raw('s.submitted_by'),
+        )})`
+      : Prisma.sql`s.submitted_by = ${auth.userId}::uuid`;
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM form_submissions s
+        WHERE s.form_key = ${key} AND s.form_version = ${version} AND ${who}
+          AND ${await this.aboutVisibleRecord(tx, auth, authz, key)}) AS ok`;
+    return r?.ok === true;
+  }
+
   /** ACTIVE published forms (current versions), optionally of one purpose. */
   async publishedList(auth: AuthContext, authz: Authz, purpose?: string) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -377,25 +412,108 @@ export class FormsService {
   }
 
   /** Current (or a given older) published version; unknown / draft / inactive form → 404. */
-  private async publishedIn(tx: Tx, key: string, version?: number) {
-    const f = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
-    if (!f?.publishedVersion) throw new AppError('NOT_FOUND', 'Form not found');
-    const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion } });
-    if (!v) throw new AppError('NOT_FOUND', 'Form version not found', { version });
+  /**
+   * `visible`: may the caller see this form? Judged BEFORE the version (security audit 3 W1): a form the caller may not
+   * see answers exactly like a missing one, with or without `?version=`.
+   */
+  private async publishedIn(
+    tx: Tx,
+    key: string,
+    version: number | undefined,
+    visible: (form: FormDefinition) => Promise<boolean>,
+    /** may the caller read this older version? (viewers only; answered like a missing version) */
+    olderAllowed?: (version: number) => Promise<boolean>,
+    /**
+     * Reads only (simulator round 3 W1): may the caller read `version` of a deactivated / withdrawn form? (a submission
+     * they can read was made with it). Never passed by submit: new submissions stay impossible.
+     */
+    closedAllowed?: (version: number) => Promise<boolean>,
+  ) {
+    const active = await tx.formDefinition.findFirst({ where: { key, status: 'ACTIVE' } });
+    // review M6: structured reasons (the phone's sync maps withdrawn / gone to STALE_VERSION, never by message text)
+    const withdrawn = () => new AppError('NOT_FOUND', 'Form not found', { reason: 'FORM_WITHDRAWN' });
+    const f = active?.publishedVersion ? active : null;
+    if (!f) {
+      const closed =
+        closedAllowed && version !== undefined ? await tx.formDefinition.findFirst({ where: { key } }) : null;
+      if (!closed || !(await visible(closed)) || !(await closedAllowed!(version!))) throw withdrawn();
+      const v = await tx.formVersion.findFirst({ where: { formKey: key, version } });
+      if (!v) throw withdrawn();
+      return { form: closed, v };
+    }
+    if (!(await visible(f))) throw new FormNotVisible();
+    const gone = () => new AppError('NOT_FOUND', 'Form version not found', { reason: 'FORM_VERSION_GONE', version });
+    if (version !== undefined && version !== f.publishedVersion && olderAllowed && !(await olderAllowed(version)))
+      throw gone();
+    const v = await tx.formVersion.findFirst({ where: { formKey: key, version: version ?? f.publishedVersion! } });
+    if (!v) throw gone();
     return { form: f, v };
+  }
+
+  /**
+   * Simulator run 2 H2: the published schema of a work form (purpose visit / task / claim) for the person doing that
+   * work — the caller (controller) already checked the purpose's module and gate; no form.submission.create needed
+   * (the answers go in with the visit / task / claim). Another purpose answers like a missing form.
+   */
+  async publishedForWork(
+    auth: AuthContext,
+    key: string,
+    purposes: (purpose: string) => Promise<boolean>,
+    version?: number,
+    authz?: Authz,
+  ) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // simulator round 3 W1: the version of a submission I can read, also once the form was deactivated / withdrawn
+      const { form, v } = await this.publishedIn(
+        tx,
+        key,
+        version,
+        (f) => purposes(f.purpose),
+        undefined,
+        authz ? (n) => this.readsSubmissionOf(tx, auth, authz, key, n) : undefined,
+      );
+      return this.publishedView(form, v);
+    });
   }
 
   async published(auth: AuthContext, authz: Authz, key: string, version?: number) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { form, v } = await this.publishedIn(tx, key, version);
-      if (!(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
+      // GAPS (web): form.submission.view alone reads the current version, and an older one only when a submission
+      // it may read (scope on the submitter + the record it is about) was made with it
+      const viewerOnly = !authz.permissions.has(PERM.formSubmissionCreate);
+      const { form, v } = await this.publishedIn(
+        tx,
+        key,
+        version,
+        (f) => this.canSee(auth, authz, f),
+        viewerOnly ? (n) => this.readsSubmissionOf(tx, auth, authz, key, n) : undefined,
+        (n) => this.readsSubmissionOf(tx, auth, authz, key, n),
+      );
       return this.publishedView(form, v);
     });
   }
 
   // ───────────────────────────── submissions ─────────────────────────────
 
-  private submissionView(s: FormSubmission, names: Map<string, string>) {
+  /** Views of `rows` with the submitter's and the customer's names (two queries per page). */
+  private async views(tx: Tx, rows: FormSubmission[]) {
+    const names = await this.names(
+      tx,
+      rows.map((r) => r.submittedBy),
+    );
+    const ids = [...new Set(rows.map((r) => r.customerId).filter((x): x is string => !!x))];
+    const customers = ids.length
+      ? new Map(
+          (await tx.customer.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((c) => [
+            c.id,
+            c.name,
+          ]),
+        )
+      : new Map<string, string>();
+    return rows.map((r) => this.submissionView(r, names, customers));
+  }
+
+  private submissionView(s: FormSubmission, names: Map<string, string>, customers = new Map<string, string>()) {
     return {
       id: s.id,
       formKey: s.formKey,
@@ -403,6 +521,8 @@ export class FormsService {
       entityKey: s.entityKey,
       recordId: s.recordId,
       customerId: s.customerId,
+      // simulator round 3 S1: the customer's name for a submission the caller may read (no access of its own)
+      customerName: s.customerId ? (customers.get(s.customerId) ?? null) : null,
       data: s.data as Record<string, unknown>,
       submittedBy: s.submittedBy,
       submittedByName: names.get(s.submittedBy) ?? null,
@@ -443,7 +563,10 @@ export class FormsService {
     authz: Authz,
     key: string,
     input: In<typeof FormSubmitRequest>,
-    bound?: { entityKey: string; recordId: string },
+    /** `customerId`: the record's customer, set by the server (a visit's customer) — trusted, not re-checked */
+    bound?: { entityKey: string; recordId: string; customerId?: string | null },
+    /** Phase 10: the phone names its submission (sync form_submission CREATE: entityId) */
+    opts: { id?: string } = {},
   ) {
     {
       // Idempotent replay: the same operationId returns the first result (same submitter only).
@@ -452,13 +575,15 @@ export class FormsService {
         if (prior.submittedBy !== auth.userId || prior.formKey !== key) {
           throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
         }
-        return this.submissionView(prior, await this.names(tx, [prior.submittedBy]));
+        return (await this.views(tx, [prior]))[0]!;
       }
-      const { form, v } = await this.publishedIn(tx, key, input.formVersion);
-      if (!bound && !(await this.canSee(auth, authz, form))) throw new AppError('NOT_FOUND', 'Form not found');
+      const { form, v } = await this.publishedIn(tx, key, input.formVersion, async (f) =>
+        bound ? true : this.canSee(auth, authz, f),
+      );
       let entityKey: string | null = bound?.entityKey ?? null;
       if (bound) {
         input = { ...input, recordId: bound.recordId };
+        if (bound.customerId) input = { ...input, customerId: undefined };
       } else if (form.purpose === 'entity') {
         if (!input.recordId) {
           throw new AppError('VALIDATION_FAILED', 'Choose the record', [{ path: 'recordId', code: 'REQUIRED' }]);
@@ -491,19 +616,28 @@ export class FormsService {
       // submit() (or the transition) retries once and answers from the stored submission (replay).
       const s = await tx.formSubmission.create({
         data: {
+          ...(opts.id ? { id: opts.id } : {}),
           tenantId: auth.tenantId,
           formKey: key,
           formVersion: v.version,
           entityKey,
           recordId: input.recordId ?? null,
-          customerId: input.customerId ?? null,
+          customerId: bound?.customerId ?? input.customerId ?? null,
           data: data as Prisma.InputJsonValue,
           submittedBy: auth.userId,
           operationId: input.operationId,
           clientTime: input.clientTime ? new Date(input.clientTime) : null,
         },
       });
-      if (fileIds.length) await this.files!.attach(tx, fileIds, { type: 'form_submission', id: s.id });
+      if (fileIds.length)
+        await this.files!.attach(
+          tx,
+          fileIds,
+          { type: 'form_submission', id: s.id },
+          // C1: only a visit's purpose-form files (installed phones upload them with the visit as parent); a record's
+          // files are never taken by its transition form (security audit 3 F3d)
+          bound?.entityKey === 'visit' ? { type: 'visit', id: bound.recordId } : undefined,
+        );
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
@@ -519,7 +653,7 @@ export class FormsService {
         eventType: 'form.submitted',
         payload: { formKey: key, formVersion: v.version, purpose: form.purpose, recordId: s.recordId, entityKey },
       });
-      return this.submissionView(s, await this.names(tx, [s.submittedBy]));
+      return (await this.views(tx, [s]))[0]!;
     }
   }
 
@@ -568,13 +702,50 @@ export class FormsService {
         where: { id: { in: page } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
-      const names = await this.names(
-        tx,
-        rows.map((r) => r.submittedBy),
-      );
       const last = rows.at(-1);
       return {
-        data: rows.map((r) => this.submissionView(r, names)),
+        data: await this.views(tx, rows),
+        nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
+        hasMore: ids.length > q.limit,
+      };
+    });
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §11.9.3): my own submissions across forms (or of one form), newest first. The
+   * submitter is the caller (never from the client); a submission about a record I can no longer see is left out (the
+   * same rule as GET /forms/submissions/:id), so a page may hold fewer than `limit` rows while `hasMore` is true.
+   */
+  async mySubmissions(auth: AuthContext, authz: Authz, q: In<typeof MyFormSubmissionQuery>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const conds: Prisma.Sql[] = [Prisma.sql`s.submitted_by = ${auth.userId}::uuid`];
+      if (q.formKey) conds.push(Prisma.sql`s.form_key = ${q.formKey}`);
+      if (q.cursor) {
+        const c = decodeCursor(q.cursor);
+        conds.push(Prisma.sql`(s.created_at, s.id) < (${c.d}, ${c.id}::uuid)`);
+      }
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT s.id FROM form_submissions s WHERE ${Prisma.join(conds, ' AND ')}
+         ORDER BY s.created_at DESC, s.id DESC LIMIT ${q.limit + 1}`;
+      const rows = await tx.formSubmission.findMany({
+        where: { id: { in: ids.slice(0, q.limit).map((r) => r.id) } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const last = rows.at(-1);
+      const byEntity = new Map<string, string[]>();
+      for (const r of rows)
+        if (r.recordId && r.entityKey) byEntity.set(r.entityKey, [...(byEntity.get(r.entityKey) ?? []), r.recordId]);
+      const seen = new Set<string>();
+      for (const [entityKey, recIds] of byEntity)
+        for (const id of await this.records.visibleTargets(tx, auth, authz, entityKey, recIds)) seen.add(id);
+      const kept = rows.filter((r) => !r.recordId || (r.entityKey && seen.has(r.recordId)));
+      const forms = await tx.formDefinition.findMany({
+        where: { key: { in: [...new Set(kept.map((r) => r.formKey))] } },
+        select: { key: true, labels: true },
+      });
+      const labels = new Map(forms.map((f) => [f.key, f.labels as z.infer<typeof LanguageLabels>]));
+      return {
+        data: (await this.views(tx, kept)).map((v) => ({ ...v, formLabels: labels.get(v.formKey) ?? null })),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
@@ -595,7 +766,7 @@ export class FormsService {
       ) {
         throw new AppError('NOT_FOUND', 'Submission not found');
       }
-      return this.submissionView(s, await this.names(tx, [s.submittedBy]));
+      return (await this.views(tx, [s]))[0]!;
     });
   }
 }

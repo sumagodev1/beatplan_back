@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { maskSecrets } from './channels.js';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import { sha256Hex, type SecretBox } from '../common/crypto/secret-box.js';
@@ -26,13 +27,13 @@ import type {
   PushTokenRequest,
 } from '../contracts/notifications.js';
 import { NOTIFY_CHANNELS } from '../contracts/notifications.js';
-import { Prisma } from '../generated/prisma/client.js';
+import { type Notification, Prisma } from '../generated/prisma/client.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { CATALOGUE_BY_KEY, NOTIFICATION_CATALOGUE, renderText, textVariables } from './catalogue.js';
-import { ChannelRegistry } from './channels.js';
+import { ChannelRegistry } from './channel-registry.js';
 import { channelSwitches, eventMetas, NotificationPipeline, pushBox } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
 
@@ -84,25 +85,48 @@ export class NotificationsService {
         take: q.limit + 1,
       });
       const metas = await eventMetas(tx);
-      const items: NotificationItem[] = rows.slice(0, q.limit).map((n) => ({
-        id: n.id,
-        eventCode: n.eventCode,
-        eventLabels: metas.get(n.eventCode)?.labels ?? { en: n.eventCode },
-        templateKey: n.templateKey,
-        title: n.title,
-        body: n.body,
-        titleLabels: (n.titleLabels as NotificationItem['titleLabels']) ?? {},
-        bodyLabels: (n.bodyLabels as NotificationItem['bodyLabels']) ?? {},
-        link: (n.link as NotificationItem['link']) ?? null,
-        urgent: n.urgent,
-        mandatory: n.mandatory,
-        readAt: iso(n.readAt),
-        createdAt: n.createdAt.toISOString(),
-      }));
+      const items: NotificationItem[] = rows.slice(0, q.limit).map((n) => this.item(n, metas));
       const more = rows.length > q.limit;
       const last = items.at(-1);
       return new Paginated(items, more && last ? encodeCursor(new Date(last.createdAt), last.id) : null, more);
     });
+  }
+
+  /**
+   * Phase 10 (§7.5): the phone opens a push / deep link → the notification (own only; another person's or unknown →
+   * 404, never 403) and marks it read (idempotent: an already read one keeps its first readAt).
+   */
+  async openOne(auth: AuthContext, id: string): Promise<NotificationItem> {
+    const now = new Date();
+    const { item, changed } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const n = await tx.notification.findFirst({ where: { id, userId: auth.userId } });
+      if (!n) throw new AppError('NOT_FOUND', 'Notification not found');
+      const done = n.readAt ? n : await tx.notification.update({ where: { id }, data: { readAt: now } });
+      return { item: this.item(done, await eventMetas(tx)), changed: !n.readAt };
+    });
+    if (changed && this.gateway.hasListeners(auth.tenantId, auth.userId))
+      this.gateway.emitTo(auth.tenantId, auth.userId, 'notification.count', {
+        unread: await this.gateway.unread(auth.tenantId, auth.userId),
+      });
+    return item;
+  }
+
+  private item(n: Notification, metas: Awaited<ReturnType<typeof eventMetas>>): NotificationItem {
+    return {
+      id: n.id,
+      eventCode: n.eventCode,
+      eventLabels: metas.get(n.eventCode)?.labels ?? { en: n.eventCode },
+      templateKey: n.templateKey,
+      title: n.title,
+      body: n.body,
+      titleLabels: (n.titleLabels as NotificationItem['titleLabels']) ?? {},
+      bodyLabels: (n.bodyLabels as NotificationItem['bodyLabels']) ?? {},
+      link: (n.link as NotificationItem['link']) ?? null,
+      urgent: n.urgent,
+      mandatory: n.mandatory,
+      readAt: iso(n.readAt),
+      createdAt: n.createdAt.toISOString(),
+    };
   }
 
   async count(auth: AuthContext) {
@@ -566,7 +590,7 @@ export class NotificationsService {
           status: d.status as 'SENT',
           suppressedReason: (d.suppressedReason as 'PREFERENCE' | null) ?? null,
           attempts: d.attempts,
-          lastError: d.lastError,
+          lastError: d.lastError ? maskSecrets(d.lastError) : null,
           nextAttemptAt: iso(d.nextAttemptAt),
           createdAt: d.createdAt.toISOString(),
           sentAt: iso(d.sentAt),

@@ -39,6 +39,8 @@ export const NOTIFICATION_ROUTES = [
   'expenses',
   'leave',
   'notifications',
+  // Phase 10 (§7.5): a workflow record (entityKey + id; visit / task / custom entity) — the SLA timers already send it
+  'record',
 ] as const;
 
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
@@ -60,6 +62,7 @@ const planLink = { route: 'plans', params: { id: 'planId' } };
 const expLink = { route: 'expenses', params: { id: 'claimId' } };
 const leaveLink = { route: 'leave', params: { id: 'leaveRequestId' } };
 const attLink = { route: 'attendance', params: { date: 'date' } };
+const recordLink = { route: 'record', params: { entityKey: 'entityKey', id: 'recordId' } };
 
 export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   // ── Phase 8 planning producers (planning.notification) ──
@@ -303,11 +306,17 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'approval.decided',
     'APPROVAL_DECIDED',
-    ['entityLabel', 'status'],
+    ['entityLabel', 'detail', 'period', 'status', 'comment'],
     ['entityLabel', 'status'],
     L('Your request was decided', 'आपके अनुरोध पर निर्णय हुआ', 'तुमच्या विनंतीवर निर्णय झाला'),
-    L('{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}', '{{entityLabel}}: {{status}}'),
-    { link: apLink, hint: 'requester' },
+    // simulator part 2 N3: what was asked (leave type), its days, the decision and the decider's reason; the producer
+    // sends the requester's own item as the link (leave, claim, correction, plan, visit, …)
+    L(
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}. {{comment}}',
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}। {{comment}}',
+      '{{entityLabel}} {{detail}} {{period}} — {{status}}. {{comment}}',
+    ),
+    { link: apLink, hint: 'requester (link: their own item, approvalOwnLink)' },
   ),
   e(
     'approval.stuck',
@@ -391,13 +400,14 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'leave.decided',
     'LEAVE_REQUEST',
-    ['leaveType', 'period', 'from', 'to', 'status'],
+    ['leaveType', 'period', 'from', 'to', 'status', 'comment'],
     ['period', 'status'],
     L('Leave decided', 'छुट्टी पर निर्णय', 'रजेवर निर्णय'),
+    // simulator round 3: the one decision notice of a leave request (approval.decided is not sent beside it)
     L(
-      'Your leave ({{leaveType}}) {{period}}: {{status}}',
-      'आपकी छुट्टी ({{leaveType}}) {{period}}: {{status}}',
-      'तुमची रजा ({{leaveType}}) {{period}}: {{status}}',
+      'Your leave ({{leaveType}}) {{period}}: {{status}}. {{comment}}',
+      'आपकी छुट्टी ({{leaveType}}) {{period}}: {{status}}। {{comment}}',
+      'तुमची रजा ({{leaveType}}) {{period}}: {{status}}. {{comment}}',
     ),
     { link: leaveLink, hint: 'requester' },
   ),
@@ -574,10 +584,15 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'expense.decided',
     'EXPENSE',
-    ['number', 'status'],
+    ['number', 'period', 'status', 'comment'],
     ['number', 'status'],
     L('Expense claim decided', 'खर्च दावे पर निर्णय', 'खर्च दाव्यावर निर्णय'),
-    L('Claim {{number}}: {{status}}', 'दावा {{number}}: {{status}}', 'दावा {{number}}: {{status}}'),
+    // simulator round 3: the one decision notice of a claim (approval.decided is not sent beside it)
+    L(
+      'Claim {{number}} ({{period}}): {{status}}. {{comment}}',
+      'दावा {{number}} ({{period}}): {{status}}। {{comment}}',
+      'दावा {{number}} ({{period}}): {{status}}. {{comment}}',
+    ),
     { link: expLink, hint: 'claimant' },
   ),
   e(
@@ -611,6 +626,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     L('Record updated', 'रिकॉर्ड अपडेट', 'नोंद अद्ययावत'),
     L('{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}', '{{title}}: {{action}} → {{state}}'),
     {
+      link: recordLink,
       hint: 'workflow notify side effect (OWNER / ACTOR / MANAGER); a configured template key in this catalogue is used instead',
     },
   ),
@@ -625,7 +641,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{title}} को {{dueAt}} तक {{state}} से आगे बढ़ाना है',
       '{{title}} {{dueAt}} पर्यंत {{state}} मधून पुढे न्यायचे आहे',
     ),
-    { hint: 'record owner (half of the SLA time)' },
+    { link: recordLink, hint: 'record owner (half of the SLA time)' },
   ),
   e(
     'workflow.sla_breached',
@@ -638,7 +654,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{title}} अनुमत समय से अधिक {{state}} में है',
       '{{title}} परवानगीपेक्षा जास्त वेळ {{state}} मध्ये आहे',
     ),
-    { hint: 'record owner + manager' },
+    { link: recordLink, hint: 'record owner + manager' },
   ),
   // ── security / organization / platform ──
   e(
@@ -733,11 +749,31 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'plan.rejected',
     'PLAN_REJECTED',
-    ['date'],
+    ['date', 'comment'],
     ['date'],
     L('Plan rejected', 'प्लान अस्वीकृत', 'प्लॅन नामंजूर'),
-    L('Your plan from {{date}} was rejected', '{{date}} से आपका प्लान अस्वीकृत हुआ', '{{date}} पासूनचा तुमचा प्लॅन नामंजूर झाला'),
-    { link: planLink, hint: 'plan owner when someone else submitted it' },
+    // simulator part 2 N6: with the reason given
+    L(
+      'Your plan from {{date}} was rejected. {{comment}}',
+      '{{date}} से आपका प्लान अस्वीकृत हुआ। {{comment}}',
+      '{{date}} पासूनचा तुमचा प्लॅन नामंजूर झाला. {{comment}}',
+    ),
+    {
+      link: { route: 'plans', params: { id: 'planId', date: 'date' } },
+      hint: 'plan owner when someone else submitted it',
+    },
+  ),
+  e(
+    'plan.cancelled',
+    'WORKFLOW_UPDATE',
+    ['date'],
+    ['date'],
+    L('Plan cancelled', 'प्लान रद्द', 'प्लॅन रद्द'),
+    L('Your plan from {{date}} was cancelled', '{{date}} से आपका प्लान रद्द हुआ', '{{date}} पासूनचा तुमचा प्लॅन रद्द झाला'),
+    {
+      link: planLink,
+      hint: 'owner of an own daily plan the system cancelled (week covers, non-working day, nothing left to visit)',
+    },
   ),
   e(
     'assignment.new',
@@ -750,7 +786,10 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       'आपको नया {{kind}} सौंपा गया: {{name}}',
       'तुम्हाला नवीन {{kind}} सोपवले: {{name}}',
     ),
-    { hint: 'the person (beat assignment, customers reassigned to them, transfer)' },
+    {
+      link: { route: 'plans', params: {} },
+      hint: 'the person (beat assignment, customers reassigned to them, transfer)',
+    },
   ),
   e(
     'target.shortfall',
@@ -763,7 +802,7 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{metric}}: अब तक {{target}} में से {{achieved}}',
       '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}',
     ),
-    { hint: 'no producer yet (KPI threshold job, Phase 11)' },
+    { link: { route: 'targets', params: {} }, hint: 'no producer yet (KPI threshold job, Phase 11)' },
   ),
   e(
     'subscription.expiring',

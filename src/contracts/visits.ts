@@ -56,6 +56,8 @@ export const VisitRow = z
     outcomeCodes: z.array(z.string()),
     productive: z.boolean(),
     radiusResult: z.string().nullable(),
+    /** Phase 10 (§11.8): PERMISSION_DENIED | UNAVAILABLE | SKIPPED when the check-in had no position (flag NO_FIX) */
+    noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable(),
     flags: z.array(z.string()),
     participantCount: z.number().int(),
@@ -88,6 +90,9 @@ export const VisitSummary = z
     date: IsoDate,
     planned: z.number().int(),
     completed: z.number().int(),
+    /** completed = plannedDone + unplannedDone (§11.11: planned = a live plan item points at the visit, as the KPI) */
+    plannedDone: z.number().int(),
+    unplannedDone: z.number().int(),
     inProgress: z.number().int(),
     missed: z.number().int(),
     pending: z.number().int(),
@@ -104,6 +109,8 @@ export const VisitSummary = z
         userName: z.string().nullable(),
         planned: z.number().int(),
         completed: z.number().int(),
+        plannedDone: z.number().int(),
+        unplannedDone: z.number().int(),
         missed: z.number().int(),
         productive: z.number().int(),
       }),

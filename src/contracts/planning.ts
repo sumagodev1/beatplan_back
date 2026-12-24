@@ -29,6 +29,10 @@ export const PLAN_ITEM_SOURCES = [
   'TEMPLATE',
   'COPY',
   'DUE',
+  'TASK',
+  'ISSUE',
+  /** Phase 10 (§11.9.6): next visit asked for when a visit was completed (visit follow-up, carry_forward FOLLOW_UP) */
+  'FOLLOW_UP',
 ] as const;
 /** What happened to the item (technical lifecycle; the visit itself follows the visit workflow). */
 export const PLAN_ITEM_STATES = [
@@ -149,6 +153,8 @@ export const PlanItem = z
     title: z.string().nullable(),
     source: z.enum(PLAN_ITEM_SOURCES),
     originItemId: z.uuid().nullable(),
+    /** Phase 10 (D-13): the plannable issue a `source = ISSUE` item came from */
+    originIssueId: z.uuid().nullable().optional(),
     sourceItemId: z.uuid().nullable(),
     state: z.enum(PLAN_ITEM_STATES),
     visitId: z.uuid().nullable(),
@@ -193,6 +199,24 @@ export const WorkPlanRow = z
     version: z.number().int(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §11.9.1 / §11.9.7): a plan its owner made through the own-plan route
+     * (`POST /mobile/plans/day`) and I am that owner
+     */
+    ownPlan: z.boolean().optional(),
+    /**
+     * Phase 10 (§11.9.7): I may approve / reject this plan NOW. With a waiting approval request: I am a pending approver
+     * of its current step (routed, delegated to me, escalated, fallback), not the requester / owner, and the plan is in
+     * my approval scope — decide through `/approvals/requests/:requestId/actions`. Without a request: the plan's state
+     * has an `approve` transition I hold the permission for (scope included), and it is not my own plan — decide through
+     * the plan transition. Always false in the sync pull (my own plans, which I never decide).
+     */
+    canDecide: z.boolean().optional(),
+    /**
+     * Phase 10 (§11.9.7): how the plan was made, the same for every caller — `OWN` = by its owner through the own-plan
+     * route (`POST /mobile/plans/day`); null = any other way (web, generated, templates)
+     */
+    origin: z.string().nullable().optional(),
   })
   .meta({ id: 'WorkPlanRow' });
 export const WorkPlanList = z.array(WorkPlanRow).meta({ id: 'WorkPlanList' });
@@ -486,8 +510,71 @@ export const PlanChangeCancelRequest = z
 
 /** GET /mobile/plans — my weekly and daily plans covering `date` (default today) with their items. */
 export const MobilePlansQuery = z.object({ date: IsoDate.optional() });
+
+/**
+ * Phase 10 (PHASE10_CONTRACT §11.9.1): POST /mobile/plans/day — my own daily plan (owner = me, never from the client).
+ * Items: VISIT (default) or ACTIVITY; `date` may be left out (= the plan date). `submit` (default true): created and
+ * submitted in one transaction.
+ */
+export const MobileDayPlanCreateRequest = z
+  .object({
+    date: IsoDate,
+    items: z.array(PlanItemInput).min(1).max(100),
+    title: z.string().trim().max(200).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    submit: z.boolean().default(true),
+  })
+  .strict()
+  .meta({ id: 'MobileDayPlanCreateRequest' });
+/**
+ * Simulator part 2 N6: my latest plan of a period that ended without going into force (rejected, cancelled, …: a
+ * state of category CANCELLED), with the reason the decider gave. Shown only while no live plan of that kind covers
+ * the day.
+ */
+export const MobileClosedPlan = z
+  .object({
+    id: z.uuid(),
+    kind: z.enum(['WEEK', 'DAY']),
+    /** Workflow state code (plan workflow, `workflowVersion`) */
+    status: z.string(),
+    workflowVersion: z.number().int(),
+    /** Action that closed it (reject, cancel, withdraw, …) */
+    action: z.string(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    /** Reason / comment given with that action (null when none) */
+    reason: z.string().nullable(),
+    decidedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+    decidedAt: z.string(),
+  })
+  .meta({ id: 'MobileClosedPlan' });
+
+/** Simulator part 2: where "Plan my day" may start (plan.own.create holders; null otherwise). */
+export const MobileOwnDayStart = z
+  .object({
+    /** First day I may create my own daily plan for (not past, not after today's lock time, a working day, no live
+     * weekly or daily plan of mine covering it), within the planning horizon; null when none */
+    firstDay: z.string().nullable(),
+    /** Today's lock time (HH:MM, organization time zone) */
+    lockTime: z.string(),
+    /** true when today is already past the lock time */
+    todayLocked: z.boolean(),
+    /** Last day of the planning horizon */
+    horizonEnd: z.string(),
+  })
+  .meta({ id: 'MobileOwnDayStart' });
+
 export const MobilePlans = z
-  .object({ date: z.string(), week: WorkPlanDetail.nullable(), day: WorkPlanDetail.nullable() })
+  .object({
+    date: z.string(),
+    week: WorkPlanDetail.nullable(),
+    day: WorkPlanDetail.nullable(),
+    /** N6: my rejected / cancelled weekly plan of `date` (only when `week` is null) */
+    closedWeek: MobileClosedPlan.nullable(),
+    /** N6: my rejected / cancelled daily plan of `date` (only when `day` is null) */
+    closedDay: MobileClosedPlan.nullable(),
+    ownDay: MobileOwnDayStart.nullable(),
+  })
   .meta({ id: 'MobilePlans' });
 
 // ───────────────────────────── module 2: generation, daily publish, builder support (§11.2) ─────────────────────────────
@@ -1279,6 +1366,9 @@ export const ReplanningEventDetail = ReplanningEventRow.extend({
   suggestions: z.array(
     z.object({
       exceptionId: z.string(),
+      /** Phase 10 (simulator report M5): the outlet of the exception, so a suggestion names it */
+      customerId: z.string().nullable().optional(),
+      customerName: z.string().nullable().optional(),
       userId: z.string(),
       userName: z.string(),
       date: z.string(),

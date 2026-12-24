@@ -117,6 +117,8 @@ export type WriterContext = {
    */
   see: Visible | null;
   today: IsoDay;
+  /** the organization's timezone (day-only dates → the start of that day there) */
+  timezone: string;
   lists: Map<string, Map<string, ListValue>>;
   rules: DuplicateRules;
   /** policy customer.maxContacts */
@@ -344,6 +346,7 @@ export class CustomerWriter implements OnModuleInit {
       ...a,
       see: a.see === undefined ? a.visible : a.see,
       today: todayIn(t.timezone),
+      timezone: t.timezone,
       lists,
       rules: duplicateRules(cp),
       maxContacts: maxContacts(cp),

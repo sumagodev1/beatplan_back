@@ -157,6 +157,18 @@ describeDb('Phase 8 module 5 — absence replanning, present-no-visit, issues + 
     });
     expect(ev.suggestions.length).toBeGreaterThanOrEqual(1);
     expect(ev.suggestions[0]).toMatchObject({ userId: mateId, date: day1 });
+    // Phase 10 (simulator M5): each suggestion names the outlet of its exception
+    for (const sg of ev.suggestions as {
+      exceptionId: string;
+      customerName: string | null;
+      customerId: string | null;
+    }[]) {
+      const ex = (ev.affected as { id: string; customerId: string | null; customerName: string | null }[]).find(
+        (a) => a.id === sg.exceptionId,
+      )!;
+      expect(sg).toMatchObject({ customerId: ex.customerId, customerName: ex.customerName });
+      expect(sg.customerName).toEqual(expect.any(String));
+    }
     await send('post', '/admin/replanning-events', { userId: A.userId, fromDate: day1, toDate: day1 }, mgr).expect(409);
     // the absent employee was told
     expect(

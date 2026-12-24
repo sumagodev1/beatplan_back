@@ -357,6 +357,34 @@ describe('SyncPushService', () => {
     expect(retry!.status).toBe('ACCEPTED');
   });
 
+  it('review: an operation building on a RETRYABLE_FAILURE of the same batch is held back, never a final NOT_FOUND', async () => {
+    const { push, state } = setup();
+    state.failNext = true;
+    const parent = op({ entity: 'customer', op: 'CREATE', payload: { name: 'Parent' } });
+    const sameEntity = op({
+      entity: 'customer',
+      entityId: parent.entityId,
+      op: 'UPDATE',
+      baseVersion: 1,
+      payload: { name: 'P2' },
+    });
+    const byPayload = op({
+      entity: 'customer',
+      op: 'CREATE',
+      payload: { name: 'Child', parentRef: parent.entityId.toUpperCase() },
+    });
+    const unrelated = op({ entity: 'customer', op: 'CREATE', payload: { name: 'Other' } });
+    const r = await push([parent, sameEntity, byPayload, unrelated]);
+    expect(r.map((x) => x.status)).toEqual(['RETRYABLE_FAILURE', 'RETRYABLE_FAILURE', 'RETRYABLE_FAILURE', 'ACCEPTED']);
+    for (const x of [r[1]!, r[2]!])
+      expect(x.error).toMatchObject({ details: { reason: 'DEPENDENCY_PENDING', dependsOn: parent.operationId } });
+    expect(state.processed.has(sameEntity.operationId)).toBe(false);
+    expect(state.processed.has(byPayload.operationId)).toBe(false);
+    // sent again: the parent goes through, then the dependants in order
+    const again = await push([parent, sameEntity, byPayload]);
+    expect(again.map((x) => x.status)).toEqual(['ACCEPTED', 'ACCEPTED', 'ACCEPTED']);
+  });
+
   it('a concurrent duplicate (unique violation on processed op) resolves to DUPLICATE_ALREADY_PROCESSED', async () => {
     const { push, state } = setup();
     const o = op({ entity: 'customer', op: 'CREATE', payload: { name: 'X' } });

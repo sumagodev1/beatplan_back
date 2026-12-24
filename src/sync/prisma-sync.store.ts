@@ -1,3 +1,4 @@
+import { applyFlagChange, flagChange } from '../common/flag-set.js';
 import { legacyView } from '../policy/policy-engine.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { Injectable, Optional } from '@nestjs/common';
@@ -119,6 +120,7 @@ export const visitRow = (v: Visit): VisitRow => ({
   source: v.source,
   planItemId: v.planItemId,
   radiusResult: v.radiusResult,
+  noFixReason: v.noFixReason,
   checkInDistanceM: v.checkInDistanceM,
   checkInAccuracyM: v.checkInAccuracyM,
   durationMin: v.durationMin,
@@ -151,6 +153,8 @@ export const attendanceRow = (a: AttendanceDay): AttendanceRow => ({
   workedMinutes: a.workedMinutes,
   breakMinutes: a.breakMinutes,
   onBreakSince: iso(a.onBreakSince),
+  // Phase 10 (§7.4; simulator report C2a): without it the phone forgot the start after the next pull
+  fieldWorkStartedAt: iso(a.fieldWorkStartedAt),
   checkInAccuracyM: a.checkInAccuracyM,
   checkOutAccuracyM: a.checkOutAccuracyM,
   checkInGeofence: (a.checkInGeofence as Record<string, unknown> | null) ?? null,
@@ -189,9 +193,33 @@ export class PrismaSyncStore implements SyncStore {
     if (!h) return null;
     return {
       get: (id: string) => h.get(this.tx, id),
+      ...(h.readable ? { readable: (userId: string, id: string) => h.readable!(this.tx, userId, id) } : {}),
       apply: (ctx: Parameters<typeof h.apply>[1]) => h.apply(this.tx, ctx),
     };
   }
+  async readableNow(entity: 'customer' | 'visit' | 'attendance', id: string, anyOf: readonly string[]) {
+    if (!this.scope) return false;
+    const v = this.scope.visible({ userId: this.actorUserId }, anyOf, 'any');
+    // the same rules as the pull of the dataset (sync-pull.service scopedIds)
+    const where =
+      entity === 'customer'
+        ? Prisma.sql`SELECT 1 FROM customers c WHERE c.id = ${id}::uuid AND ${this.scope.customerSql(v, 'c')}`
+        : entity === 'visit'
+          ? Prisma.sql`SELECT 1 FROM visits t WHERE t.id = ${id}::uuid AND (${this.scope.sql(v, Prisma.sql`t.user_id`)}
+              ${
+                v.scope === 'TERRITORY_SUBTREE'
+                  ? Prisma.sql`OR EXISTS (SELECT 1 FROM customers c WHERE c.id = t.customer_id
+                      AND ${this.scope.customerSql(v, 'c')})`
+                  : Prisma.empty
+              }
+              OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = t.id
+                AND vp.user_id = ${this.actorUserId}::uuid AND vp.role = 'JOINT' AND vp.left_at IS NULL))`
+          : Prisma.sql`SELECT 1 FROM attendance_days a WHERE a.id = ${id}::uuid
+              AND ${this.scope.sql(v, Prisma.sql`a.user_id`)}`;
+    const [r] = await this.tx.$queryRaw<{ ok: boolean }[]>`SELECT EXISTS (${where}) AS ok`;
+    return !!r?.ok;
+  }
+
   visitRules() {
     const rules = this.visitEvents?.rules;
     return rules ? { rules, tx: this.tx, tenantId: this.tenantId } : null;
@@ -378,6 +406,9 @@ export class PrismaSyncStore implements SyncStore {
   }
 
   // visits
+  async customerName(id: string) {
+    return (await this.tx.customer.findUnique({ where: { id }, select: { name: true } }))?.name ?? null;
+  }
   async getVisit(id: string) {
     const v = await this.tx.visit.findUnique({ where: { id } });
     return v ? visitRow(v) : null;
@@ -425,6 +456,9 @@ export class PrismaSyncStore implements SyncStore {
       participants: _pa,
       role: _r,
       customData,
+      flags,
+      flagsBase,
+      flagsAsserted,
       ...fields
     } = patch;
     const n = await this.tx.visit.updateMany({
@@ -442,7 +476,14 @@ export class PrismaSyncStore implements SyncStore {
         updatedAt: new Date(),
       },
     });
-    return n.count === 1 ? this.getVisit(id) : null;
+    if (n.count !== 1) return null;
+    if (flags !== undefined) {
+      // P10-BF65: a change against what the writer read; without `flagsBase` the list read now (this row is locked by
+      // the update above) — i.e. the whole list is replaced
+      const base = flagsBase ?? (await this.tx.visit.findUnique({ where: { id }, select: { flags: true } }))?.flags;
+      await applyFlagChange(this.tx, 'visits', id, flagChange(base, flags, flagsAsserted ?? []));
+    }
+    return this.getVisit(id);
   }
 
   // attendance

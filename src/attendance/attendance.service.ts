@@ -1,3 +1,5 @@
+import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
+import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
@@ -32,6 +34,7 @@ import {
   type DayClass,
 } from './attendance-context.js';
 import {
+  correctedDay,
   geofenceCheck,
   isOvernight,
   localInstant,
@@ -54,6 +57,40 @@ export type CheckInListener = (
   e: { tenantId: string; userId: string; date: IsoDay; actorId: string },
 ) => Promise<void>;
 
+/**
+ * Simulator run 2 C2: the person's own field action on their own open day (check-out, break, field work) is judged by
+ * the day's state, not by an exact version, when nobody else changed the day since the phone read it: versions raised
+ * by the server's bookkeeping (evidence flags of an older server, recomputed figures) do not turn a normal offline
+ * check-out into a conflict. Real conflicts stay: a day closed (checked out, also automatically), corrected or written
+ * by someone else (updatedBy), or a base newer than the server's.
+ */
+/** Phone events within an open day that a check-out may not precede (security audit 3 A2). */
+const DAY_PHONE_EVENTS = ['BREAK_START', 'BREAK_END', 'FIELD_WORK_STARTED'] as const;
+
+export function ownStaleBaseOk(
+  row: Pick<
+    AttendanceDay,
+    'version' | 'checkOutAt' | 'autoCheckedOut' | 'updatedBy' | 'source' | 'checkInAt' | 'flags'
+  >,
+  baseVersion: number | null | undefined,
+  actorId: string,
+): boolean {
+  return (
+    baseVersion != null &&
+    baseVersion >= 1 &&
+    baseVersion < row.version &&
+    !!row.checkInAt &&
+    !row.checkOutAt &&
+    !row.autoCheckedOut &&
+    // security audit 3 A1: a day a manager corrected stays a conflict for an older base, even after own actions since
+    !correctedDay(row) &&
+    (row.updatedBy === null || row.updatedBy === actorId)
+  );
+}
+
+/** Rows the server writes for a day without a check-in (day close, calendar, approved leave). */
+const PLACEHOLDER_SOURCES: ReadonlySet<string> = new Set(['JOB', 'CALENDAR', 'LEAVE']);
+
 @Injectable()
 export class AttendanceService implements OnModuleInit {
   private readonly checkInListeners: CheckInListener[] = [];
@@ -73,6 +110,12 @@ export class AttendanceService implements OnModuleInit {
     @Optional() private readonly files?: FilesService,
   ) {}
 
+  /** P10-BF65: the day row under a row lock (FOR UPDATE), so file states read afterwards are not older than its flags. */
+  private async lockedDay(tx: Tx, id: string): Promise<AttendanceDay | null> {
+    await tx.$queryRaw`SELECT 1 FROM attendance_days WHERE id = ${id}::uuid FOR UPDATE`;
+    return tx.attendanceDay.findUnique({ where: { id } });
+  }
+
   onModuleInit(): void {
     // Files (§1): a selfie follows its attendance day; correction evidence follows the correction.
     const ids = (rows: { id: string }[]) => new Set(rows.map((r) => r.id));
@@ -89,7 +132,8 @@ export class AttendanceService implements OnModuleInit {
       canAttach: async (tx, auth, id) =>
         !!(await tx.attendanceDay.findFirst({ where: { id, userId: auth.userId }, select: { id: true } })),
       onReady: async (tx, id) => {
-        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        // P10-BF65: lock the day first, then judge the files (a writer references files before it writes the day)
+        const d = await this.lockedDay(tx, id);
         if (!d) return;
         // review L2: a late upload after MISSING also clears EVIDENCE_MISSING once nothing is outstanding
         const drop = [
@@ -101,27 +145,22 @@ export class AttendanceService implements OnModuleInit {
             ? ['EVIDENCE_MISSING']
             : []),
         ];
+        // C2: evidence bookkeeping is not an edit of the day — the version stays, updatedAt moves (pulled).
+        // P10-BF65: single flags removed from the current list, never the whole list written back
         if (drop.length)
-          await tx.attendanceDay.update({
-            where: { id },
-            data: {
-              flags: d.flags.filter((f) => !drop.includes(f)),
-              version: { increment: 1 },
-              updatedAt: new Date(),
-            },
-          });
+          await applyFlagChange(tx, 'attendance_days', id, { add: [], remove: drop }, { touch: new Date() });
       },
+      repairPending: (tx) => repairPendingFlag(tx, 'attendance_days', 'attendance_day'),
       onMissing: async (tx, id) => {
-        const d = await tx.attendanceDay.findUnique({ where: { id } });
+        const d = await this.lockedDay(tx, id);
         if (d && !d.flags.includes('EVIDENCE_MISSING'))
-          await tx.attendanceDay.update({
-            where: { id },
-            data: {
-              flags: [...d.flags.filter((f) => f !== 'EVIDENCE_PENDING_UPLOAD'), 'EVIDENCE_MISSING'],
-              version: { increment: 1 },
-              updatedAt: new Date(),
-            },
-          });
+          await applyFlagChange(
+            tx,
+            'attendance_days',
+            id,
+            { add: ['EVIDENCE_MISSING'], remove: ['EVIDENCE_PENDING_UPLOAD'] },
+            { touch: new Date() },
+          );
       },
     });
     this.files?.parents.register({
@@ -192,11 +231,18 @@ export class AttendanceService implements OnModuleInit {
       throw blocked('Offline attendance is not allowed by your organization policy', { reason: 'OFFLINE_NOT_ALLOWED' });
     const base = { tz, policy, masters, threshold };
     if (op.op === 'CREATE') return this.checkIn(tx, c, base);
-    const row = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    const found = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    if (!found || found.deletedAt) throw reject('NOT_FOUND', 'Record not found');
+    if (found.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
+    // review re-check S5: the day lock (a leave decision or correction of this day finishes first, then this action
+    // reads its committed row and decides with it), then the row lock
+    await this.ctx.lockDay(tx, found.userId, dateToDay(found.date));
+    const row = await this.lockedDay(tx, found.id);
     if (!row || row.deletedAt) throw reject('NOT_FOUND', 'Record not found');
-    if (row.userId !== actor.userId) throw reject('SCOPE_VIOLATION', 'Record is outside your scope');
-    if (op.baseVersion !== row.version) throw conflictWith(row.version, this.client(row, masters));
+    if (op.baseVersion !== row.version && !ownStaleBaseOk(row, op.baseVersion, actor.userId))
+      throw conflictWith(row.version, this.client(row, masters));
     if (op.op === 'UPDATE') return this.checkOut(tx, c, row, base);
+    if (op.op === 'ACTION' && op.action === 'start_field_work') return this.startFieldWork(tx, c, row, base);
     if (op.op === 'ACTION') return this.breakAction(tx, c, row, base);
     throw reject('FORBIDDEN', `${op.op} is not supported for attendance`);
   }
@@ -225,8 +271,22 @@ export class AttendanceService implements OnModuleInit {
     const { op, now, actor } = c;
     const p = this.payload(AttendanceCreatePayload, op.payload);
     if (p.date > todayIn(b.tz, now)) throw reject('VALIDATION_FAILED', 'payload.date: cannot be in the future');
-    if (await tx.attendanceDay.findUnique({ where: { id: op.entityId } }))
-      throw reject('DUPLICATE', 'Record already exists');
+    // Review H1 #4: one writer at a time per person and day (check-in, leave approve / cancel): every read below
+    // sees the committed state of the other writer.
+    await this.ctx.lockDay(tx, actor.userId, p.date);
+    // Phase 10 H1: the phone may check in with the id of the server's own row it pulled for that day (approved leave,
+    // day close ABSENT / WEEKLY_OFF / HOLIDAY): accepted IN PLACE when it is the actor's own row of the same date
+    // without a check-in that the code below would replace (not a correction; past closed days still refused there).
+    // Review H1 #4: that placeholder may have been removed meanwhile (leave cancelled, replaced by a newer
+    // placeholder): the check-in still lands on it (revived), any newer placeholder of the date is replaced.
+    // Any other existing id is refused as before (another person's / organization's / a removed punch alike); the
+    // actor's own live row of the date with a check-in or a correction gets the date answer below (with details).
+    const same = await tx.attendanceDay.findUnique({ where: { id: op.entityId } });
+    const own = !!same && same.userId === actor.userId && dateToDay(same.date) === p.date;
+    const revive = own && !!same.deletedAt && !same.checkInAt && PLACEHOLDER_SOURCES.has(same.source);
+    const inPlace = own && !same.checkInAt && same.source !== 'CORRECTION' && (!same.deletedAt || revive);
+    // (no details: the same answer as an id of another organization, refused by the unique key in sync-push)
+    if (same && !inPlace && !(own && !same.deletedAt)) throw reject('DUPLICATE', 'Record already exists');
     const open = await tx.attendanceDay.findFirst({
       where: {
         userId: actor.userId,
@@ -252,8 +312,22 @@ export class AttendanceService implements OnModuleInit {
         where: { userId: actor.userId, date: dayToDate(p.date), deletedAt: { not: null }, checkInAt: { not: null } },
         select: { id: true },
       }));
-    if (removedPunch || (existing && (existing.checkInAt || existing.source === 'CORRECTION')))
-      throw reject('DUPLICATE', 'Attendance already marked for this date');
+    if (removedPunch || (existing && (existing.checkInAt || existing.source === 'CORRECTION'))) {
+      // Review H1 #5: a day marked present by a correction without times is not a check-in of the phone
+      const byCorrection = !!existing && !existing.checkInAt && existing.source === 'CORRECTION';
+      throw reject(
+        'DUPLICATE',
+        byCorrection
+          ? 'Attendance for this date was marked by a correction. Request a correction with your times instead.'
+          : 'Attendance already marked for this date',
+        {
+          reason: byCorrection ? 'MARKED_BY_CORRECTION' : 'ALREADY_CHECKED_IN',
+          date: p.date,
+          // the live row of that day (own); none for a removed punch
+          ...(existing ? { dayId: existing.id } : {}),
+        },
+      );
+    }
     if (p.workTypeCode && !b.masters.workTypes.has(p.workTypeCode))
       throw reject('VALIDATION_FAILED', `payload.workTypeCode: unknown value "${p.workTypeCode}"`);
     const flags = this.evidenceFlags(p, b.policy);
@@ -339,36 +413,70 @@ export class AttendanceService implements OnModuleInit {
     // A placeholder of the day close (ABSENT / WEEKLY_OFF / HOLIDAY without a check-in) or approved leave is replaced
     // by the phone's record (its id is the phone's entity id); its events stay in the log (user + date).
     // soft delete: the phone's attendance pull gets a tombstone for the placeholder (one live row per user + date)
-    if (existing)
-      await tx.attendanceDay.update({
-        where: { id: existing.id },
-        data: { deletedAt: now, version: { increment: 1 }, updatedAt: now, updatedBy: actor.userId },
+    // Phase 10 H1: the phone sent the placeholder's own id → that row takes the check-in in place (version bumped).
+    // Review H1 #4: every write below only lands on the row as it was read (version, no check-in, live / removed);
+    // under the day lock it always does — otherwise the phone gets the current row and decides again.
+    const guarded = async (
+      id: string,
+      version: number,
+      removed: boolean,
+      data: Prisma.AttendanceDayUpdateManyMutationInput,
+    ) => {
+      const n = await tx.attendanceDay.updateMany({
+        where: { id, version, checkInAt: null, deletedAt: removed ? { not: null } : null },
+        data,
       });
-    const row = await tx.attendanceDay.create({
-      data: {
-        id: op.entityId,
-        tenantId: actor.tenantId,
-        userId: actor.userId,
-        date: dayToDate(p.date),
-        checkInAt: t.at,
-        checkInLat: lat,
-        checkInLng: lng,
-        checkInAccuracyM: p.accuracyM ?? null,
-        checkInGeofence: geo,
-        workTypeCode: p.workTypeCode ?? null,
-        selfieFileId: p.selfieFileId ?? null,
-        clientCheckInAt: new Date(op.clientTime),
-        note: p.note ?? null,
-        source: 'SYNC',
-        leaveTypeCode: existing?.leaveTypeCode ?? null,
-        flags: [...new Set(flags)],
-        version: 1,
-        createdBy: actor.userId,
-        updatedBy: actor.userId,
-        createdAt: now,
+      if (n.count !== 1) {
+        const fresh = await tx.attendanceDay.findUnique({ where: { id } });
+        throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
+      }
+    };
+    const reuse = inPlace;
+    if (existing && existing.id !== op.entityId)
+      await guarded(existing.id, existing.version, false, {
+        deletedAt: now,
+        version: { increment: 1 },
         updatedAt: now,
-      },
-    });
+        updatedBy: actor.userId,
+      });
+    const checkInFields = {
+      checkInAt: t.at,
+      checkInLat: lat,
+      checkInLng: lng,
+      checkInAccuracyM: p.accuracyM ?? null,
+      checkInGeofence: geo,
+      workTypeCode: p.workTypeCode ?? null,
+      selfieFileId: p.selfieFileId ?? null,
+      clientCheckInAt: new Date(op.clientTime),
+      note: p.note ?? null,
+      source: 'SYNC',
+      // review H1 #3: the approved leave of the day as classified now (the same whichever came first)
+      leaveTypeCode: cls?.leave?.typeCode ?? null,
+      flags: [...new Set(flags)],
+      updatedBy: actor.userId,
+      updatedAt: now,
+    };
+    if (reuse)
+      await guarded(same.id, same.version, !!same.deletedAt, {
+        ...checkInFields,
+        checkInGeofence: geo,
+        deletedAt: null,
+        version: { increment: 1 },
+      });
+    const row = reuse
+      ? await tx.attendanceDay.findUniqueOrThrow({ where: { id: same.id } })
+      : await tx.attendanceDay.create({
+          data: {
+            id: op.entityId,
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            date: dayToDate(p.date),
+            ...checkInFields,
+            version: 1,
+            createdBy: actor.userId,
+            createdAt: now,
+          },
+        });
     const done = await this.ctx.recompute(tx, row, {
       tz: b.tz,
       policy: b.policy,
@@ -390,9 +498,14 @@ export class AttendanceService implements OnModuleInit {
       source: 'SYNC',
       actorUserId: actor.userId,
       operationId: op.operationId,
-      data: { flags: done.flags, ...(existing ? { replaced: existing.id } : {}) },
+      data: {
+        flags: done.flags,
+        ...(existing ? { replaced: existing.id } : {}),
+        ...(reuse ? { inPlace: true } : {}),
+        ...(revive ? { revived: true } : {}),
+      },
     });
-    await this.written(tx, actor, op, 'attendance.check_in', null, done, b.masters);
+    await this.written(tx, actor, op, 'attendance.check_in', reuse ? same : null, done, b.masters);
     if (done.lateMinutes && done.lateMinutes > 0) await this.notifyLate(tx, actor.tenantId, done);
     for (const l of this.checkInListeners)
       await l(tx, { tenantId: actor.tenantId, userId: actor.userId, date: p.date, actorId: actor.userId });
@@ -420,6 +533,23 @@ export class AttendanceService implements OnModuleInit {
       previous: row.onBreakSince ?? row.checkInAt,
     });
     flags.push(...t.flags);
+    // security audit 3 A2: a check-out never ends the day before an event the server already recorded for it (a break,
+    // field work) — refused with the time of that event, so the phone can show it; the day stays open
+    const last = await tx.attendanceEvent.findFirst({
+      where: { dayId: row.id, kind: { in: [...DAY_PHONE_EVENTS] } },
+      orderBy: { at: 'desc' },
+      select: { at: true, kind: true },
+    });
+    if (last && t.at < last.at)
+      throw reject('VALIDATION_FAILED', 'The check-out is earlier than an event already recorded for the day', {
+        issues: [
+          {
+            path: 'clientTime',
+            code: 'BEFORE_LAST_EVENT',
+            params: { lastEventAt: last.at.toISOString(), lastEventKind: last.kind, checkOutAt: t.at.toISOString() },
+          },
+        ],
+      });
     const day = dateToDay(row.date);
     const cls = (await this.ctx.classify(tx, day, [actor.userId])).get(actor.userId);
     const lat = p.checkOutLat ?? null;
@@ -447,7 +577,6 @@ export class AttendanceService implements OnModuleInit {
         breakMinutes: row.breakMinutes + breakAdd,
         onBreakSince: null,
         ...(p.note ? { note: p.note } : {}),
-        flags: [...new Set([...row.flags, ...flags])],
         version: { increment: 1 },
         updatedBy: actor.userId,
         updatedAt: now,
@@ -457,6 +586,8 @@ export class AttendanceService implements OnModuleInit {
       const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
       throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
     }
+    // P10-BF65: the check-out's flags are added to the current list (the row is locked by the update above)
+    await applyFlagChange(tx, 'attendance_days', row.id, flagChange(row.flags, [...row.flags, ...flags]));
     const updated = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
     const done = await this.ctx.recompute(tx, updated, {
       tz: b.tz,
@@ -483,6 +614,65 @@ export class AttendanceService implements OnModuleInit {
     });
     await this.written(tx, actor, op, 'attendance.check_out', row, done, b.masters);
     return this.ctx.view(done, b.masters, cls?.shift?.code ?? null);
+  }
+
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.4, S04-457): "Start field work" on an open day → FIELD_WORK_STARTED event and
+   * `fieldWorkStartedAt` (recorded time, skew-corrected like every attendance action). Only with the policy
+   * `attendance.startFieldWorkStep`; once per day.
+   */
+  private async startFieldWork(
+    tx: Tx,
+    c: SyncHandlerContext,
+    row: AttendanceDay,
+    b: { tz: string; policy: AttPolicy; masters: AttMasters; threshold: number },
+  ) {
+    const { op, now, actor } = c;
+    if (!b.policy.startFieldWorkStep)
+      throw reject('VALIDATION_FAILED', 'Your organization does not use the start field work step', {
+        issues: [{ path: 'action', code: 'NOT_ALLOWED' }],
+      });
+    const p = this.payload(AttendanceActionPayload, op.payload);
+    if (!row.checkInAt || row.checkOutAt) throw reject('INVALID_TRANSITION', 'Not checked in');
+    if (row.fieldWorkStartedAt) throw reject('INVALID_TRANSITION', 'Field work already started');
+    if (p.isMock && b.policy.mockLocationAction === 'BLOCK')
+      throw blocked('Mock locations are not allowed', { reason: 'MOCK_LOCATION' });
+    const t = recordedTime({
+      clientTime: new Date(op.clientTime),
+      now,
+      skewMs: c.skewMs,
+      toleranceMin: b.policy.clockSkewToleranceMin,
+      offlineThresholdMs: b.threshold,
+      previous: row.checkInAt,
+    });
+    const n = await tx.attendanceDay.updateMany({
+      where: { id: row.id, version: row.version },
+      data: { fieldWorkStartedAt: t.at, version: { increment: 1 }, updatedBy: actor.userId, updatedAt: now },
+    });
+    if (n.count !== 1) {
+      const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
+      throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
+    }
+    const done = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
+    const flags = [...t.flags];
+    if (p.isMock) flags.push('MOCK_LOCATION');
+    if (p.accuracyM != null && p.accuracyM > b.policy.accuracyThresholdM) flags.push('LOW_ACCURACY');
+    await this.ctx.event(tx, {
+      tenantId: actor.tenantId,
+      day: done,
+      kind: 'FIELD_WORK_STARTED',
+      at: t.at,
+      clientAt: new Date(op.clientTime),
+      lat: p.lat ?? null,
+      lng: p.lng ?? null,
+      accuracyM: p.accuracyM ?? null,
+      source: 'SYNC',
+      actorUserId: actor.userId,
+      operationId: op.operationId,
+      data: { flags },
+    });
+    await this.written(tx, actor, op, 'attendance.start_field_work', row, done, b.masters);
+    return this.ctx.view(done, b.masters);
   }
 
   private async breakAction(
@@ -523,7 +713,10 @@ export class AttendanceService implements OnModuleInit {
         updatedAt: now,
       },
     });
-    if (n.count !== 1) throw conflictWith(undefined, undefined);
+    if (n.count !== 1) {
+      const fresh = await tx.attendanceDay.findUnique({ where: { id: row.id } });
+      throw conflictWith(fresh?.version, fresh ? this.client(fresh, b.masters) : undefined);
+    }
     const done = await tx.attendanceDay.findUniqueOrThrow({ where: { id: row.id } });
     await this.ctx.event(tx, {
       tenantId: actor.tenantId,
@@ -765,12 +958,14 @@ export class AttendanceService implements OnModuleInit {
         cls: cls.get(`${dateToDay(row.date)}|${row.userId}`),
         closed: true,
       });
-      return { row, at, next, st };
+      // P10-BF65: written as a change of the list read (evidence hooks may have changed it meanwhile)
+      return { row, at, next, st, fc: flagChange(row.flags, st?.flags ?? next.flags) };
     });
     const updated = await tx.$queryRaw<{ id: string }[]>`
       UPDATE attendance_days a SET
         check_out_at = v.at, auto_checked_out = true, on_break_since = NULL, break_minutes = v.brk,
-        flags = v.flags, status_code = COALESCE(v.st, a.status_code),
+        flags = ${flagMergeSql(Prisma.sql`a.flags`, Prisma.sql`v.fadd`, Prisma.sql`v.frem`)},
+        status_code = COALESCE(v.st, a.status_code),
         status_codes = CASE WHEN v.keep THEN a.status_codes ELSE v.sts END,
         late_minutes = CASE WHEN v.keep THEN a.late_minutes ELSE v.late END,
         early_exit_minutes = CASE WHEN v.keep THEN a.early_exit_minutes ELSE v.early END,
@@ -780,14 +975,14 @@ export class AttendanceService implements OnModuleInit {
         version = a.version + 1, updated_at = ${now}
         FROM (VALUES ${Prisma.join(
           values.map(
-            ({ row, at, next, st }) =>
+            ({ row, at, next, st, fc }) =>
               Prisma.sql`(${row.id}::uuid, ${row.version}::int, ${at}::timestamptz, ${next.breakMinutes}::int,
-                ${st?.flags ?? next.flags}::text[], ${st?.statusCode ?? null}::text, ${st?.statusCodes ?? []}::text[],
+                ${fc.add}::text[], ${fc.remove}::text[], ${st?.statusCode ?? null}::text, ${st?.statusCodes ?? []}::text[],
                 ${st?.lateMinutes ?? null}::int, ${st?.earlyExitMinutes ?? null}::int, ${st?.workedMinutes ?? null}::int,
                 ${st?.expectedStart ?? null}::timestamptz, ${st?.expectedEnd ?? null}::timestamptz,
                 ${st?.shiftId ?? null}::uuid, ${!st}::boolean)`,
           ),
-        )}) AS v(id, ver, at, brk, flags, st, sts, late, early, worked, es, ee, shift, keep)
+        )}) AS v(id, ver, at, brk, fadd, frem, st, sts, late, early, worked, es, ee, shift, keep)
        WHERE a.id = v.id AND a.version = v.ver AND a.check_out_at IS NULL
        RETURNING a.id::text`;
     const ok = new Set(updated.map((u) => u.id));
@@ -899,11 +1094,24 @@ export class AttendanceService implements OnModuleInit {
              NOT EXISTS (SELECT 1 FROM attendance_days a
                           WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL) AS missing
         FROM users u
-       WHERE u.status = 'ACTIVE' AND u.created_at < ${dayToDate(addDays(day, 1))} AND u.id > ${after}::uuid
+       WHERE u.status = 'ACTIVE' AND u.created_at < ${startOfDayIn(addDays(day, 1), tz)} AND u.id > ${after}::uuid
          AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}
        ORDER BY u.id LIMIT ${STEP_CHUNK}`;
     const last = people.length === STEP_CHUNK ? people[people.length - 1]!.id : null;
-    const ids = people.filter((p) => p.missing).map((p) => p.id);
+    const candidates = people.filter((p) => p.missing).map((p) => p.id);
+    if (!candidates.length) return { created: 0, last };
+    // review re-check S2: under the day lock of each candidate (a check-in / leave decision of the day waits or has
+    // committed), people who have a live row by now are skipped; one person never fails the chunk
+    await this.ctx.lockDays(tx, candidates, day);
+    const live = new Set(
+      (
+        await tx.attendanceDay.findMany({
+          where: { userId: { in: candidates }, date: dayToDate(day), deletedAt: null },
+          select: { userId: true },
+        })
+      ).map((r) => r.userId),
+    );
+    const ids = candidates.filter((u) => !live.has(u));
     if (!ids.length) return { created: 0, last };
     const [cls, policies, masters, gone] = await Promise.all([
       this.ctx.classify(tx, day, ids),
@@ -935,9 +1143,11 @@ export class AttendanceService implements OnModuleInit {
       const st = this.ctx.statusFields(base, { tz, policy: policies.get(userId)!, masters, cls: c, closed: true })!;
       return { base, st, prev };
     });
+    const written = new Set<string>();
     const fresh = rows.filter((r) => !r.prev);
     if (fresh.length)
-      await tx.attendanceDay.createMany({
+      for (const r of await tx.attendanceDay.createManyAndReturn({
+        select: { id: true },
         data: fresh.map(({ base, st }) => ({
           id: base.id,
           tenantId,
@@ -950,10 +1160,12 @@ export class AttendanceService implements OnModuleInit {
           updatedAt: now,
         })),
         skipDuplicates: true,
-      });
-    for (const { base, st, prev } of rows.filter((r) => r.prev))
-      await tx.attendanceDay.update({
-        where: { id: prev!.id },
+      }))
+        written.add(r.id);
+    // a removed row comes back only as it was read: still removed, same version, no check-in
+    for (const { base, st, prev } of rows.filter((r) => r.prev)) {
+      const n = await tx.attendanceDay.updateMany({
+        where: { id: prev!.id, version: prev!.version, deletedAt: { not: null }, checkInAt: null },
         data: {
           deletedAt: null,
           source: base.source,
@@ -966,18 +1178,22 @@ export class AttendanceService implements OnModuleInit {
           updatedAt: now,
         },
       });
+      if (n.count === 1) written.add(base.id);
+    }
     await this.ctx.events(
       tx,
-      rows.map(({ base, st }) => ({
-        tenantId,
-        day: base,
-        kind: 'DAY_CLOSED',
-        at: now,
-        source: 'JOB',
-        data: { statusCode: st.statusCode },
-      })),
+      rows
+        .filter(({ base }) => written.has(base.id))
+        .map(({ base, st }) => ({
+          tenantId,
+          day: base,
+          kind: 'DAY_CLOSED',
+          at: now,
+          source: 'JOB',
+          data: { statusCode: st.statusCode },
+        })),
     );
-    return { created: rows.length, last };
+    return { created: written.size, last };
   }
 
   // ───────────────────────────── phone reads ─────────────────────────────
@@ -1036,8 +1252,10 @@ export class AttendanceService implements OnModuleInit {
       const cat = new Map(wf?.definition.states.map((s) => [s.code, s.category]) ?? []);
       const visits = await tx.visit.findMany({
         where: { userId: auth.userId, plannedDate: dayToDate(day), deletedAt: null },
-        select: { status: true, outcome: true, sequence: true },
+        select: { id: true, status: true, outcome: true, sequence: true },
       });
+      const doneIds = visits.filter((v) => cat.get(v.status) === 'DONE').map((v) => v.id);
+      const linkedDone = await plannedVisitIds(tx, doneIds);
       const productive = new Set(
         (
           await tx.$queryRaw<{ code: string }[]>`
@@ -1077,7 +1295,8 @@ export class AttendanceService implements OnModuleInit {
         workedMinutes: worked,
         visits: {
           planned: visits.filter((v) => v.sequence !== null).length,
-          completed: visits.filter((v) => cat.get(v.status) === 'DONE').length,
+          completed: doneIds.length,
+          ...doneSplit(doneIds.length, linkedDone.size),
           missed: visits.filter((v) => cat.get(v.status) === 'CANCELLED').length,
           pending: visits.filter((v) => cat.get(v.status) === 'OPEN' || cat.get(v.status) === 'IN_PROGRESS').length,
           unplanned: visits.filter((v) => v.sequence === null).length,

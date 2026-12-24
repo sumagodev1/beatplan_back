@@ -455,7 +455,8 @@ export const PERMISSIONS: PermRow[] = [
   P(
     'approval',
     'approval.request.bulk_act',
-    'WEB',
+    // Phase 10 (simulator report C1): bulk approval is on the phone too
+    'BOTH',
     'approvals',
     L('Bulk approve / reject', 'एक साथ स्वीकृत / अस्वीकृत करें', 'एकत्र मंजूर / नामंजूर करणे'),
   ),
@@ -724,7 +725,7 @@ export const PERMISSIONS: PermRow[] = [
   P(
     'bpl',
     'replan.record.manage',
-    'WEB',
+    'BOTH',
     'beat_planning',
     L('Absence replanning', 'अनुपस्थिति पुनर्योजना', 'गैरहजेरी पुनर्नियोजन'),
   ),
@@ -755,6 +756,15 @@ export const PERMISSIONS: PermRow[] = [
       'छुट्टी शेष प्रबंधित करें (प्रारंभिक, समायोजन)',
       'रजा शिल्लक व्यवस्थापन (प्रारंभिक, समायोजन)',
     ),
+  ),
+  // Phase 10 (PHASE10_CONTRACT §11.9.1, J.3-12): create / edit / submit / withdraw my OWN daily plan on the phone. In no
+  // template ("if permitted"): the Org Admin adds it to the roles whose people plan their own days.
+  P(
+    'bpl',
+    'plan.own.create',
+    'MOBILE',
+    'beat_planning',
+    L('Create own daily plan', 'अपना दैनिक प्लान बनाएँ', 'स्वतःचा दैनंदिन प्लॅन तयार करणे'),
   ),
 ];
 
@@ -1393,6 +1403,11 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     description: 'Raise issues to my manager and read the replies',
   },
   {
+    key: 'mobile.plan.own',
+    anyOf: ['plan.own.create'],
+    description: 'Create, edit, submit and withdraw my own daily plan (online; PHASE10_CONTRACT §11.9.1)',
+  },
+  {
     key: 'mobile.plan.change',
     anyOf: ['plan.change.request', 'visit.record.create'],
     description: 'Propose a change to my approved plan (online; organization policy planning.fieldCanProposeChanges)',
@@ -1432,6 +1447,18 @@ export const PERMISSION_GATES: { key: string; anyOf: string[]; description: stri
     key: 'mobile.task.execute',
     anyOf: ['task.record.execute'],
     description: 'Accept / start / submit my tasks, progress notes (sync entity task)',
+  },
+  // Phase 10 (PHASE10_CONTRACT §7.3): offline custom records (`*` = any organization entity key; the sync handler
+  // and the pull check entity.<key>.<action> of the record's own entity) and standalone form submissions
+  {
+    key: 'mobile.records',
+    anyOf: ['entity.*.view', 'entity.*.create', 'entity.*.update'],
+    description: 'Custom records on the phone: pull dataset entity_records, sync entity entity_record',
+  },
+  {
+    key: 'mobile.forms',
+    anyOf: ['form.submission.create'],
+    description: 'Fill custom forms on the phone (sync entity form_submission)',
   },
   // PHASE5_CONTRACT §11: which keys open a hierarchy tree for node reads / node writes (hierarchy.tree.<KEY>.<action>).
   // A tree without a gate is opened by hierarchy.node.view / hierarchy.node.manage alone (ORG_REPORTING).
@@ -1474,6 +1501,8 @@ type NavSeed = {
   /** Shared any-of set (PERMISSION_GATES key) — replaces `perms` (single source with sync push / pull). */
   gate?: string;
   module?: string;
+  /** Capped surface (mobile tabs): the item always keeps its slot (Phase 10, §7.1) */
+  pinned?: boolean;
 };
 const N = (
   surface: NavSeed['surface'],
@@ -1967,6 +1996,14 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['exp.claim.view', 'exp.claim.approve'],
     module: 'expenses',
   }),
+  // Phase 10 (web review H5): the team's custom records — same gate as the phone's Records hub (`*` = any entity)
+  N('WEB_MANAGER', 'mgr-records', L('Records', 'रिकॉर्ड', 'नोंदी'), {
+    parent: 'mgr.work',
+    icon: 'Database',
+    route: '/mgr/records',
+    perms: ['entity.*.view'],
+    module: 'dynamic_entities',
+  }),
   N('WEB_MANAGER', 'mgr.performance', L('Performance', 'प्रदर्शन', 'कामगिरी')),
   N('WEB_MANAGER', 'mgr-perf', L('Employee performance', 'कर्मचारी प्रदर्शन', 'कर्मचारी कामगिरी'), {
     parent: 'mgr.performance',
@@ -2044,7 +2081,21 @@ export const NAVIGATION: NavSeed[] = [
     route: '/me/profile',
   }),
   // Mobile (max 4 tabs; the rest is the drawer)
-  N('MOBILE_TAB', 'home', L('Home', 'होम', 'मुख्यपृष्ठ'), { icon: 'home', route: 'home' }),
+  // Phase 10 (PHASE10_CONTRACT §7.1): Home and Sync are pinned; a manager's Team + Approvals come before Today /
+  // Outlets, so a manager gets Home · Team · Approvals · Sync and a field user Home · Today · Outlets · Sync (the rest
+  // overflows to the top of the drawer).
+  N('MOBILE_TAB', 'home', L('Home', 'होम', 'मुख्यपृष्ठ'), { icon: 'home', route: 'home', pinned: true }),
+  N('MOBILE_TAB', 'team', L('Team', 'टीम', 'टीम'), {
+    icon: 'people',
+    route: 'team',
+    perms: ['gps.live.view', 'att.record.view', 'visit.record.view'],
+  }),
+  N('MOBILE_TAB', 'approvals', L('Approvals', 'अनुमोदन', 'मंजुरी'), {
+    icon: 'checkmark-done',
+    route: 'approvals',
+    perms: ['approval.inbox.view'],
+    module: 'approvals',
+  }),
   N('MOBILE_TAB', 'today', L('Today', 'आज', 'आज'), {
     icon: 'today',
     route: 'today',
@@ -2057,7 +2108,7 @@ export const NAVIGATION: NavSeed[] = [
     gate: 'mobile.customers',
     module: 'customers',
   }),
-  N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync' }),
+  N('MOBILE_TAB', 'sync', L('Sync', 'सिंक', 'सिंक'), { icon: 'sync', route: 'sync', pinned: true }),
   N('MOBILE_DRAWER', 'profile', L('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'), { icon: 'person', route: 'profile' }),
   // Phase 9 (§10.2): in-app notifications list (every signed-in user; /me/notifications needs no key)
   N('MOBILE_DRAWER', 'notifications', L('Notifications', 'सूचनाएँ', 'सूचना'), {
@@ -2100,6 +2151,62 @@ export const NAVIGATION: NavSeed[] = [
     gate: 'mobile.issues',
     module: 'beat_planning',
   }),
+  // Phase 10 (PHASE10_CONTRACT §1.4 / §7.1): field screens, records + forms, manager screens, device screens
+  N('MOBILE_DRAWER', 'tasks', L('Tasks', 'कार्य', 'कामे'), {
+    icon: 'checkbox',
+    route: 'tasks',
+    gate: 'mobile.tasks',
+    module: 'tasks',
+  }),
+  N('MOBILE_DRAWER', 'expenses', L('Expenses', 'खर्च', 'खर्च'), {
+    icon: 'receipt',
+    route: 'expenses',
+    gate: 'mobile.expenses',
+    module: 'expenses',
+  }),
+  N('MOBILE_DRAWER', 'leave', L('Leave', 'छुट्टी', 'रजा'), {
+    icon: 'airplane',
+    route: 'leave',
+    gate: 'mobile.leave',
+    module: 'attendance',
+  }),
+  // one Records item (D-8): visible with the view key of any organization entity (`*` = any entity key)
+  N('MOBILE_DRAWER', 'records', L('Records', 'रिकॉर्ड', 'नोंदी'), {
+    icon: 'albums',
+    route: 'records',
+    perms: ['entity.*.view'],
+    module: 'dynamic_entities',
+  }),
+  N('MOBILE_DRAWER', 'forms', L('Forms', 'फ़ॉर्म', 'फॉर्म'), {
+    icon: 'document-text',
+    route: 'forms',
+    perms: ['form.submission.create'],
+    module: 'dynamic_entities',
+  }),
+  N('MOBILE_DRAWER', 'team-exceptions', L('Team exceptions', 'टीम अपवाद', 'टीम अपवाद'), {
+    icon: 'alert-circle',
+    route: 'team-exceptions',
+    perms: ['exception.record.view', 'exception.record.action'],
+    module: 'beat_planning',
+  }),
+  N('MOBILE_DRAWER', 'team-tasks', L('Team tasks', 'टीम के कार्य', 'टीमची कामे'), {
+    icon: 'list',
+    route: 'team-tasks',
+    perms: ['task.record.create', 'task.record.close'],
+    module: 'tasks',
+  }),
+  N('MOBILE_DRAWER', 'map', L('My day map', 'मेरे दिन का नक्शा', 'माझ्या दिवसाचा नकाशा'), {
+    icon: 'navigate',
+    route: 'map',
+    gate: 'mobile.tracking',
+    module: 'gps_tracking',
+  }),
+  N('MOBILE_DRAWER', 'activity', L('My activity', 'मेरी गतिविधि', 'माझी कृती'), { icon: 'time', route: 'activity' }),
+  N('MOBILE_DRAWER', 'permissions', L('App permissions', 'ऐप अनुमतियाँ', 'ॲप परवानग्या'), {
+    icon: 'key',
+    route: 'permissions',
+  }),
+  N('MOBILE_DRAWER', 'settings', L('Settings', 'सेटिंग्स', 'सेटिंग्ज'), { icon: 'settings', route: 'settings' }),
   N('MOBILE_DRAWER', 'language', L('Language', 'भाषा', 'भाषा'), { icon: 'language', route: 'language' }),
   N('MOBILE_DRAWER', 'security', L('Security', 'सुरक्षा', 'सुरक्षा'), { icon: 'shield', route: 'security' }),
   N('MOBILE_DRAWER', 'updates', L('Updates', 'अपडेट', 'अपडेट'), { icon: 'download', route: 'updates' }),
@@ -2158,6 +2265,7 @@ export function navigationRows() {
       permissionKeys: n.gate ? [] : (n.perms ?? []),
       gateKey: n.gate ?? null,
       moduleKey: n.module ?? null,
+      pinned: n.pinned ?? false,
     };
   });
 }

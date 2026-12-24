@@ -19,7 +19,8 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { PERM, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
+import { holdsKey } from '../rbac/navigation.js';
+import { PERM, SYNC_PULL_GATES, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
@@ -41,6 +42,7 @@ type Actor = {
     gates: ReadonlyMap<string, readonly string[]>;
   };
 };
+const DATASET_OF = { customer: 'customers', visit: 'visits', attendance: 'attendance' } as const;
 type Row = CustomerRow | VisitRow | AttendanceRow | SyncHandlerRow;
 /** Subscription + module state of the organization, read once per push. */
 type PushPolicy = { subscriptionActive: boolean; modules: ReadonlySet<string> };
@@ -90,6 +92,25 @@ export function todayIn(timezone: string, at: Date): string {
  * Offline sync push (F.7). One result per operation, same order. Each operation runs in its own tenant transaction:
  * idempotency record + business change + audit + outbox commit together. Server time wins for timestamps.
  */
+/** The operation id of a not-applied earlier operation this raw operation builds on, if any. */
+function dependencyIn(raw: unknown, pending: Map<string, string>, created: Map<string, string>): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { entity?: unknown; entityId?: unknown; payload?: unknown };
+  if (typeof r.entityId === 'string') {
+    const hit = pending.get(`${String(r.entity)}:${r.entityId.toLowerCase()}`);
+    if (hit) return hit;
+  }
+  if (!created.size) return null;
+  let text: string;
+  try {
+    text = JSON.stringify(r.payload ?? null).toLowerCase();
+  } catch {
+    return null;
+  }
+  for (const [id, opId] of created) if (text.includes(id)) return opId;
+  return null;
+}
+
 @Injectable()
 export class SyncPushService {
   constructor(
@@ -113,8 +134,39 @@ export class SyncPushService {
     const received = now();
     const skewMs = opts.deviceTime ? Date.parse(opts.deviceTime) - received.getTime() : null;
     const results: SyncPushResult[] = [];
+    // Review (missing test): a later operation of the same batch that builds on an entity whose operation was not
+    // applied for a passing reason (RETRYABLE_FAILURE / BLOCKED_BY_POLICY) is not applied either — it would end in a
+    // final NOT_FOUND and be lost. It is answered RETRYABLE_FAILURE (reason DEPENDENCY_PENDING) and sent again later.
+    // "Builds on" = same entityId, or the id appears in its payload (the wire carries no dependsOn).
+    // same entity (type + id): any not-applied earlier op (order); payload reference: only a not-applied CREATE (the entity does
+    // not exist yet — a reference to an existing entity whose change is held does not need to wait)
+    const pending = new Map<string, string>();
+    const created = new Map<string, string>();
     for (const raw of operations) {
-      results.push(await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null));
+      const dep = pending.size ? dependencyIn(raw, pending, created) : null;
+      const r = raw as { operationId?: unknown; entityId?: unknown; op?: unknown; entity?: unknown };
+      const id = typeof r.entityId === 'string' ? r.entityId.toLowerCase() : null;
+      const key = id ? `${String(r.entity)}:${id}` : null;
+      if (dep) {
+        if (key && !pending.has(key)) pending.set(key, String(r.operationId));
+        if (id && r.op === 'CREATE' && !created.has(id)) created.set(id, String(r.operationId));
+        results.push({
+          operationId: String(r.operationId),
+          status: 'RETRYABLE_FAILURE',
+          error: {
+            code: 'CONFLICT',
+            message: 'Waiting for an earlier change of this batch',
+            details: { reason: 'DEPENDENCY_PENDING', dependsOn: dep },
+          },
+        });
+        continue;
+      }
+      const res = await this.pushOne(actor, raw, now(), policy, Number.isFinite(skewMs) ? skewMs : null);
+      if ((res.status === 'RETRYABLE_FAILURE' || res.status === 'BLOCKED_BY_POLICY') && key) {
+        pending.set(key, res.operationId);
+        if (r.op === 'CREATE' && id) created.set(id, res.operationId);
+      }
+      results.push(res);
     }
     return results;
   }
@@ -159,7 +211,7 @@ export class SyncPushService {
     const gate = SYNC_PUSH_GATES[op.entity][op.op];
     // Unknown gate / empty set: nobody passes (fail closed).
     const anyOf = (gate && actor.authz.gates.get(gate)) || [];
-    if (!anyOf.some((k) => actor.authz!.permissions.has(k))) {
+    if (!anyOf.some((k) => holdsKey(actor.authz!.permissions, k))) {
       return {
         operationId: op.operationId,
         status: 'BLOCKED_BY_POLICY',
@@ -208,51 +260,13 @@ export class SyncPushService {
     const op = parsed.data;
 
     try {
-      return await this.uow.run(actor.tenantId, actor.userId, async (store) => {
-        // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
-        //    earlier is a duplicate even if its module has been switched off since (review L12).
-        const seen = await store.findProcessed(op.operationId);
-        if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
-        if (seen) return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion);
-        // 2. Subscription / module (nothing written, nothing recorded).
-        const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
-        if (blocked) return blocked;
-        // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
-        //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
-        await store.lockOperation(op.operationId);
-        const prior = await store.findProcessed(op.operationId);
-        if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-        if (prior) return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion);
-        // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
-        await store.savepoint?.();
-        try {
-          const row = await this.apply(store, actor, op, now, skewMs);
-          await store.insertProcessed({
-            operationId: op.operationId,
-            entity: op.entity,
-            entityId: op.entityId,
-            serverVersion: row.version,
-            userId: actor.userId,
-            op: op.op,
-            action: op.action ?? null,
-            status: 'ACCEPTED',
-            clientTime: new Date(op.clientTime),
-          });
-          return {
-            operationId: op.operationId,
-            status: 'ACCEPTED' as const,
-            serverVersion: row.version,
-            serverRecord: toClientRecord(row),
-          };
-        } catch (e) {
-          if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
-            await store.rollbackToSavepoint?.();
-            const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
-            return { operationId: op.operationId, ...r };
-          }
-          throw e;
-        }
-      });
+      return await this.uow.run(actor.tenantId, actor.userId, async (store) =>
+        this.withCustomerName(
+          store,
+          op.entity,
+          await this.guardRecord(store, actor, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+        ),
+      );
     } catch (e) {
       if (isUniqueViolation(e)) {
         // Either a concurrent request processed the same operationId, or the entityId / natural key is taken
@@ -262,7 +276,11 @@ export class SyncPushService {
             const prior = await store.findProcessed(op.operationId);
             if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
             return prior
-              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion)
+              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
+                  op,
+                  actor,
+                  policy,
+                })
               : null;
           });
           if (dup) return dup;
@@ -284,21 +302,136 @@ export class SyncPushService {
     }
   }
 
+  /** One operation inside its transaction (steps 1–5 of `push`). */
+  private async process(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    policy: PushPolicy | null,
+    skewMs: number | null,
+  ): Promise<SyncPushResult> {
+    // 1. Already processed? Answered BEFORE the subscription / module check: an operation the server accepted
+    //    earlier is a duplicate even if its module has been switched off since (review L12).
+    const seen = await store.findProcessed(op.operationId);
+    if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
+    if (seen)
+      return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion, {
+        op,
+        actor,
+        policy,
+      });
+    // 2. Subscription / module (nothing written, nothing recorded).
+    const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
+    if (blocked) return blocked;
+    // 3. Serialize concurrent re-sends of the same operation (transaction advisory lock per tenant + operationId),
+    //    then re-check: a copy that waited for the lock sees the committed result → DUPLICATE_ALREADY_PROCESSED.
+    await store.lockOperation(op.operationId);
+    const prior = await store.findProcessed(op.operationId);
+    if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
+    if (prior)
+      return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
+        op,
+        actor,
+        policy,
+      });
+    // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
+    await store.savepoint?.();
+    try {
+      const row = await this.apply(store, actor, op, now, skewMs);
+      await store.insertProcessed({
+        operationId: op.operationId,
+        entity: op.entity,
+        entityId: op.entityId,
+        serverVersion: row.version,
+        userId: actor.userId,
+        op: op.op,
+        action: op.action ?? null,
+        status: 'ACCEPTED',
+        clientTime: new Date(op.clientTime),
+      });
+      return {
+        operationId: op.operationId,
+        status: 'ACCEPTED' as const,
+        serverVersion: row.version,
+        serverRecord: toClientRecord(row),
+      };
+    } catch (e) {
+      if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
+        await store.rollbackToSavepoint?.();
+        const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
+        return { operationId: op.operationId, ...r };
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * P10-BF64: a visit's `serverRecord` carries its customer's name (as the visits pull does), whatever path built it —
+   * accepted, conflict, duplicate. Only the name, and only on a record the answer already returns.
+   */
+  private async withCustomerName(store: SyncStore, entity: string, res: SyncPushResult): Promise<SyncPushResult> {
+    const rec = res.serverRecord;
+    if (entity !== 'visit' || !rec || !store.customerName || 'customerName' in rec) return res;
+    if (typeof rec.customerId !== 'string') return res;
+    return { ...res, serverRecord: { ...rec, customerName: await store.customerName(rec.customerId) } };
+  }
+
+  /** Security audit 3 V1: the record of a built-in entity, readable by the caller now (scope of its pull dataset)? */
+  private async readableNow(store: SyncStore, actor: Actor, entity: string, id: string): Promise<boolean> {
+    if (entity !== 'customer' && entity !== 'visit' && entity !== 'attendance') return true;
+    if (!store.readableNow) return true;
+    const gate = SYNC_PULL_GATES[DATASET_OF[entity]];
+    const anyOf = (gate && actor.authz?.gates.get(gate)) || [];
+    return store.readableNow(entity, id, anyOf);
+  }
+
+  /**
+   * Security audit 3 V1: an answer that is not the caller's own accepted write (conflict, refusal, replay) carries the
+   * record only while the caller may read it now; otherwise the same answer without `serverRecord` (the operation is
+   * still settled; the phone's copy goes with the pull's tombstone or reset).
+   */
+  private async guardRecord(
+    store: SyncStore,
+    actor: Actor,
+    entity: string,
+    res: SyncPushResult,
+  ): Promise<SyncPushResult> {
+    if (!res.serverRecord || res.status === 'ACCEPTED') return res;
+    const id = typeof res.serverRecord.id === 'string' ? res.serverRecord.id : null;
+    if (id && (await this.readableNow(store, actor, entity, id))) return res;
+    if (!id && entity !== 'customer' && entity !== 'visit' && entity !== 'attendance') return res;
+    const { serverRecord: _drop, ...rest } = res;
+    return rest;
+  }
+
   private async duplicate(
     store: SyncStore,
     operationId: string,
     entity: string,
     entityId: string,
     serverVersion: number | null,
+    who: { op: SyncOperation; actor: Actor; policy: PushPolicy | null },
   ): Promise<SyncPushResult> {
     const h = store.handler?.(entity);
-    const current = h
-      ? await h.get(entityId)
-      : entity === 'customer'
-        ? await store.getCustomer(entityId)
-        : entity === 'visit'
-          ? await store.getVisit(entityId)
-          : await store.getAttendance(entityId);
+    // Security audit M1: the replay is still answered (the phone closes its operation), but the record comes back only
+    // while the caller may read it now — module on, gate held, and the record visible to them (handler rule).
+    // Security audit 3 V1: customers, visits and attendance days by the scope of their pull dataset, now
+    const mayRead =
+      !this.blockedBy(who.op, who.policy) &&
+      !this.deniedBy(who.op, who.actor) &&
+      (h
+        ? !h.readable || (await h.readable(who.actor.userId, entityId))
+        : await this.readableNow(store, who.actor, entity, entityId));
+    const current = !mayRead
+      ? null
+      : h
+        ? await h.get(entityId)
+        : entity === 'customer'
+          ? await store.getCustomer(entityId)
+          : entity === 'visit'
+            ? await store.getVisit(entityId)
+            : await store.getAttendance(entityId);
     return {
       operationId,
       status: 'DUPLICATE_ALREADY_PROCESSED',

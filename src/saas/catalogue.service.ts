@@ -26,7 +26,7 @@ import { loadCurrentSubscription } from './subscription-view.js';
 import { depthOf, type EntitlementChange, EntitlementSyncService } from './entitlement-sync.service.js';
 import { type EffectiveEntitlements, LIMIT_KEYS } from './entitlements.js';
 import { findPrice } from './pricing.js';
-import { currentUsage, usedFor } from './usage.js';
+import { currentUsage, shownUsed, usedFor } from './usage.js';
 
 type CatalogueChange = {
   /** Catalogue writes (platform tables) */
@@ -236,10 +236,11 @@ export class CatalogueService {
     const out: { featureKey: string; used: number; currentLimit: number | null; newLimit: number }[] = [];
     for (const [key, next] of Object.entries(after.limits)) {
       const prev = before.limits[key];
-      const used = usedFor(key, usage);
-      if (next === null || used === null || used <= next) continue;
+      const exact = usedFor(key, usage);
+      if (next === null || exact === null || exact <= next) continue;
       if (prev !== null && prev !== undefined && prev <= next) continue; // not lowered by this change
-      out.push({ featureKey: key, used, currentLimit: prev ?? null, newLimit: next });
+      // compared exactly; shown as an integer (P10-T5)
+      out.push({ featureKey: key, used: shownUsed(key, usage)!, currentLimit: prev ?? null, newLimit: next });
     }
     return out;
   }

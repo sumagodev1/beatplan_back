@@ -40,7 +40,32 @@ export class MobileTrackingController {
   constructor(
     private readonly tracking: TrackingService,
     private readonly gates: GatesService,
+    private readonly admin: TrackingAdminService,
   ) {}
+
+  /** Phase 10 (PHASE10_CONTRACT §7.2): the manager's map on the phone — same service, scope and access audit (channel MOBILE). */
+  @Get('live')
+  @RequirePermissions(PERM.gpsLiveView)
+  @ApiOperation({
+    summary: 'Live positions of the field employees in my scope (gps.live.view; written to location_access_audit)',
+  })
+  @ApiZodQuery(TrackingLiveQuery)
+  @ApiEnvelope('LivePosition', { array: true })
+  live(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.admin.live(auth, parseOrThrow(TrackingLiveQuery, q));
+  }
+
+  @Get('timeline')
+  @RequirePermissions(PERM.gpsTimelineView)
+  @ApiOperation({
+    summary:
+      'Day timeline of one employee in my scope: points, stops, visits, gaps (gps.timeline.view; written to location_access_audit)',
+  })
+  @ApiZodQuery(TrackingTimelineQuery)
+  @ApiEnvelope('TrackingTimeline')
+  timeline(@Auth() auth: AuthContext, @Query() q: unknown) {
+    return this.admin.timeline(auth, parseOrThrow(TrackingTimelineQuery, q));
+  }
 
   @Get('config')
   @ApiOperation({ summary: 'My tracking policy, whether tracking is on now (and why not), consent state' })
@@ -123,7 +148,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.gpsTimelineView)
   @ApiOperation({ summary: 'Geofence ENTER / EXIT events of the employees in my scope' })
   @ApiZodQuery(GeofenceEventsQuery)
-  @ApiEnvelope('GeofenceEventRow', { paginated: true })
+  @ApiEnvelope('GeofenceEventRow', { paginated: true, array: true })
   geofenceEvents(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.geofenceEvents(auth, parseOrThrow(GeofenceEventsQuery, q));
   }
@@ -132,7 +157,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.gpsAlertView)
   @ApiOperation({ summary: 'Tracking alerts (MOCK_LOCATION, OFFLINE, GPS_OFF) of the employees in my scope' })
   @ApiZodQuery(TrackingAlertsQuery)
-  @ApiEnvelope('TrackingAlertRow', { paginated: true })
+  @ApiEnvelope('TrackingAlertRow', { paginated: true, array: true })
   alerts(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.alerts(auth, parseOrThrow(TrackingAlertsQuery, q));
   }
@@ -143,7 +168,7 @@ export class TrackingAdminController {
     summary: 'Tracking compliance per employee for a day: consent, OS permission, coverage, mock samples',
   })
   @ApiZodQuery(TrackingComplianceQuery)
-  @ApiEnvelope('TrackingComplianceRow', { paginated: true })
+  @ApiEnvelope('TrackingComplianceRow', { paginated: true, array: true })
   compliance(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.compliance(auth, parseOrThrow(TrackingComplianceQuery, q));
   }
@@ -152,7 +177,7 @@ export class TrackingAdminController {
   @RequirePermissions(PERM.auditView)
   @ApiOperation({ summary: 'Who looked at whose location data (location_access_audit)' })
   @ApiZodQuery(LocationAccessAuditQuery)
-  @ApiEnvelope('LocationAccessAuditRow', { paginated: true })
+  @ApiEnvelope('LocationAccessAuditRow', { paginated: true, array: true })
   accessAudit(@Auth() auth: AuthContext, @Query() q: unknown) {
     return this.admin.accessAudit(auth, parseOrThrow(LocationAccessAuditQuery, q));
   }

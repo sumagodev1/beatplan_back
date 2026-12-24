@@ -19,7 +19,10 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
-import { masterIssues } from './planning-masters.js';
+import { masterIssues, masterValues } from './planning-masters.js';
+import type { Candidate } from './generation-rules.js';
+import { PlanGenerationService } from './plan-generation.service.js';
+import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const ISSUE_PERMS = [PERM.issueView, PERM.issueCreate, PERM.issueRespond] as const;
@@ -42,9 +45,14 @@ export class IssuesService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
+    private readonly generation: PlanGenerationService,
+    private readonly hub: VisitEventsHub,
   ) {}
 
   onModuleInit(): void {
+    // Phase 10 (PHASE10_CONTRACT §7.4, D-13): plannable issues → weekly plan items (source ISSUE), linked on completion
+    this.generation.registerInputs((tx, owner, from, to) => this.planInputs(tx, owner, from, to));
+    this.hub.onTransition((tx, e) => this.visitDone(tx, e));
     this.exceptions.onEscalation((tx, ex, _from, to, reason) => this.fromEscalation(tx, ex, to, reason));
     this.job.addStep({
       key: 'issues',
@@ -521,6 +529,107 @@ export class IssuesService implements OnModuleInit {
       eventType,
       payload: { issueId: issue.id, status: issue.status, ownerUserId: issue.ownerUserId, version: issue.version },
     });
+  }
+
+  /** Plannable issue types (`issue_type` metadata `plannable: true`) and the OPEN / IN_PROGRESS states of `issue`. */
+  private async plannable(tx: Tx): Promise<{ types: string[]; open: string[] } | null> {
+    const types = [...(await masterValues(tx, 'issue_type')).entries()]
+      .filter(([, v]) => v.metadata.plannable === true)
+      .map(([code]) => code);
+    if (!types.length) return null;
+    const wf = await loadPublishedWorkflow(tx, 'issue');
+    if (!wf) return null;
+    const open = wf.definition.states
+      .filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS')
+      .map((s) => s.code);
+    return { types, open };
+  }
+
+  /**
+   * Weekly-generation input (P8-D5 second half): open issues of a type whose `issue_type` metadata says
+   * `plannable: true`, with a customer, owned by the plan owner, not visited yet and not already planned → one visit
+   * item per customer (`source = ISSUE`, `originIssueId` = the oldest issue), placed like carried work on the first
+   * working day with room (rank 0; the existing duplicate rule merges it with a beat visit the same day).
+   *
+   * Review H3: "already planned" follows the chain — an open item (PLANNED / PENDING / EXECUTED) that is the issue's
+   * item, a copy of it (daily plan: `source_item_id`) or a later link of its chain (carry-forward / reschedule /
+   * reassign: `origin_item_id`), or moved work still waiting for its week (`carry_forward_records`). Review L3: any open visit item for the same person and customer from the issue's day
+   * on also covers it (one visit serves every open issue of that customer; see `visitDone`).
+   */
+  private async planInputs(tx: Tx, owner: string, from: string, _to: string): Promise<Candidate[]> {
+    const pl = await this.plannable(tx);
+    if (!pl) return [];
+    const live = ['PLANNED', 'EXECUTED', 'PENDING'];
+    const rows = await tx.$queryRaw<{ id: string; customer_id: string }[]>`
+      SELECT i.id::text, i.customer_id::text FROM issues i
+        JOIN customers c ON c.id = i.customer_id AND c.deleted_at IS NULL
+       WHERE i.owner_user_id = ${owner}::uuid AND i.customer_id IS NOT NULL AND i.resolved_at IS NULL
+         AND i.visit_id IS NULL
+         AND i.type_code = ANY(${pl.types}::text[]) AND i.status = ANY(${pl.open}::text[]) AND i.created_at <= now()
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_items o
+             JOIN plan_items y ON y.deleted_at IS NULL AND y.state = ANY(${live}::text[])
+                              AND (y.id = o.id OR y.source_item_id = o.id OR y.origin_item_id = o.id)
+             JOIN plans p ON p.id = y.plan_id AND p.deleted_at IS NULL
+            WHERE o.origin_issue_id = i.id)
+         -- moved work waiting for its week's generation (reassigned / carried into a week without a plan yet)
+         AND NOT EXISTS (
+           SELECT 1 FROM carry_forward_records r JOIN plan_items o ON o.id = r.origin_item_id
+            WHERE o.origin_issue_id = i.id AND r.to_item_id IS NULL AND r.closed_at IS NULL)
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_items y JOIN plans p ON p.id = y.plan_id AND p.deleted_at IS NULL
+            WHERE y.user_id = i.owner_user_id AND y.customer_id = i.customer_id AND y.item_type = 'VISIT'
+              AND y.deleted_at IS NULL AND y.state = ANY(${['PLANNED', 'PENDING']}::text[])
+              -- the issue's day in the organization's timezone (the UTC date was a day behind 00:00-05:30 IST)
+              AND y.date >= (i.created_at AT TIME ZONE (SELECT t.timezone FROM tenants t WHERE t.id = i.tenant_id))::date)
+       ORDER BY i.created_at, i.id`;
+    const seen = new Set<string>();
+    return rows
+      .filter((r) => (seen.has(r.customer_id) ? false : (seen.add(r.customer_id), true)))
+      .map((r, n) => ({
+        customerId: r.customer_id,
+        date: from,
+        rank: 0,
+        sequence: n,
+        source: 'ISSUE',
+        beatId: null,
+        originIssueId: r.id,
+      }));
+  }
+
+  /**
+   * A completed visit closes the visit step of the issues behind it (review H3 / L3): the issues named on its plan
+   * item's chain (the item, its weekly source, the chain root — whatever path carried it: daily copy, carry-forward,
+   * reschedule, reassign) and every other open plannable issue of that customer owned by the visiting person raised before the check-in. Each gets
+   * the visit linked and a thread entry, once.
+   */
+  private async visitDone(tx: Tx, e: VisitTransitionEvent): Promise<void> {
+    if (e.category !== 'DONE') return;
+    const chain = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT x.origin_issue_id::text AS id FROM plan_items d
+        LEFT JOIN plan_items s ON s.id = d.source_item_id
+        JOIN plan_items x ON x.id IN (d.id, d.source_item_id, d.origin_item_id, s.origin_item_id)
+       WHERE d.visit_id = ${e.visitId}::uuid AND d.deleted_at IS NULL AND x.origin_issue_id IS NOT NULL`;
+    const pl = await this.plannable(tx);
+    const same = pl
+      ? await tx.$queryRaw<{ id: string }[]>`
+          SELECT i.id::text FROM issues i
+           WHERE i.customer_id = ${e.customerId}::uuid AND i.owner_user_id = ${e.userId}::uuid
+             AND i.resolved_at IS NULL AND i.visit_id IS NULL
+             AND i.type_code = ANY(${pl.types}::text[]) AND i.status = ANY(${pl.open}::text[])
+             -- an issue raised during this visit (a follow-up) is not closed by it
+             AND i.created_at < (SELECT COALESCE(v.check_in_at, v.created_at) FROM visits v WHERE v.id = ${e.visitId}::uuid)`
+      : [];
+    for (const id of new Set([...chain, ...same].map((r) => r.id))) {
+      const issue = await tx.issue.findUnique({ where: { id } });
+      if (!issue || issue.visitId) continue;
+      const saved = await tx.issue.update({
+        where: { id },
+        data: { visitId: e.visitId, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.thread(tx, saved, 'VISIT_COMPLETED', e.actorUserId, '', { visitId: e.visitId });
+      await this.event(tx, saved, 'issue.visit_completed');
+    }
   }
 
   /** Job step: reminder at half of the SLA, escalation one level up when overdue (once per SLA window). */

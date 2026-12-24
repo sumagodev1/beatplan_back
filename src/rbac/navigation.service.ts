@@ -55,8 +55,8 @@ export class NavigationService {
   /**
    * Phase 6: one item per ACTIVE organization entity (PHASE6_CONTRACT §2 "a generic Records item per active entity"):
    * WEB_ORG under the `org.records` group (/org/records/<key>). Visible with entity.<key>.view and module
-   * dynamic_entities, like any item. The mobile app has no records screen before Phase 10, so the MOBILE_DRAWER gets
-   * no records items until then (L10, GAPS).
+   * dynamic_entities, like any item. The phone has ONE Records item instead (Phase 10 D-8: seed row `records`, key
+   * `entity.*.view`), whose screen lists the entities from `GET /entities`.
    */
   private async entityRows(tenantId: string, surface: string): Promise<Row[]> {
     if (surface !== 'WEB_ORG') return [];

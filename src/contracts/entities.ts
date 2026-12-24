@@ -69,6 +69,11 @@ export const EntityDefinitionInput = z
     autoNumber: EntityAutoNumber.nullish(),
     /** Phase 7: the geo field stored as the record's location (maps, near-me filter); absent = the first geo field */
     locationField: FieldKey.nullish(),
+    /**
+     * Phase 10 (PHASE10_CONTRACT §7.3, D-7): records of this entity the user owns or created are kept on the phone
+     * (pull dataset entity_records) and can be created / edited / moved offline. Default false.
+     */
+    mobileOffline: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'EntityDefinition' });
@@ -228,8 +233,18 @@ export const RecordListQuery = z.looseObject({
     ])
     .pipe(z.array(z.uuid()).max(100))
     .optional(),
-  cursor: z.string().max(200).optional(),
+  cursor: z.string().max(600).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  /**
+   * Phase 10 (PHASE10_CONTRACT §7.2): server-side sort — updatedAt (default) | createdAt | status | <field key> (a
+   * top-level text / number / decimal / currency / date / datetime / dropdown / radio / rating / qr field). Keyset on
+   * (sort value, id); empty values last in both directions. The cursor belongs to one sort + order.
+   */
+  sort: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)
+    .optional(),
+  order: z.enum(['asc', 'desc']).optional(),
 });
 
 export const EntityRecord = z

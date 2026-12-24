@@ -4,7 +4,11 @@
  * test seed; organizations edit / reorder / deactivate them afterwards. Seeded values are `isSystem` (they cannot be
  * deleted, only deactivated). hi / mr labels are first drafts for the i18n review.
  */
+import { ROLE_TEMPLATES } from './seed-rbac.js';
+
 type L3 = { en: string; hi: string; mr: string };
+/** Terminology key naming a system role template (Phase 10): `role_<template key in lower case>`. */
+export const roleTermKey = (templateKey: string) => `role_${templateKey.toLowerCase()}`;
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
 
 export type MasterValueSeed = {
@@ -446,7 +450,8 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('CUSTOMER_ISSUE', 2, L('Customer issue', 'ग्राहक समस्या', 'ग्राहक अडचण')),
       v('ROUTE_ISSUE', 3, L('Route issue', 'रास्ते की समस्या', 'मार्गाची अडचण')),
       v('STOCK_ISSUE', 4, L('Stock issue', 'स्टॉक समस्या', 'साठ्याची अडचण')),
-      v('INSTRUCTION', 5, L('Instruction', 'निर्देश', 'सूचना')),
+      // Phase 10 (D-13): an open INSTRUCTION issue with a customer becomes a weekly plan visit (source ISSUE)
+      v('INSTRUCTION', 5, L('Instruction', 'निर्देश', 'सूचना'), { metadata: { plannable: true } }),
       v('ESCALATION', 6, L('Escalation', 'आगे भेजना', 'वरिष्ठांकडे पाठवणे')),
     ],
   },
@@ -591,7 +596,7 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'manager', group: 'people', labels: L('Manager', 'मैनेजर', 'व्यवस्थापक') },
   { key: 'team', group: 'people', labels: L('Team', 'टीम', 'टीम') },
   { key: 'approval', group: 'people', labels: L('Approval', 'अनुमोदन', 'मंजुरी') },
-  { key: 'attendance', group: 'people', labels: L('Attendance', 'उपस्थिति', 'उपस्थिती') },
+  { key: 'attendance', group: 'people', labels: L('Attendance', 'उपस्थिति', 'हजेरी') },
   { key: 'leave', group: 'people', labels: L('Leave', 'छुट्टी', 'रजा') },
   // Phase 7 review: organizations rename the customer tax identifier (e.g. "GSTIN")
   { key: 'tax_id', group: 'field', labels: L('Tax ID', 'टैक्स आईडी', 'कर क्रमांक') },
@@ -622,6 +627,13 @@ export const TERM_CATALOGUE: { key: string; group: string; labels: L3 }[] = [
   { key: 'status_paid', group: 'status', labels: L('Paid', 'भुगतान हुआ', 'पैसे दिले') },
   { key: 'status_active', group: 'status', labels: L('Active', 'सक्रिय', 'सक्रिय') },
   { key: 'status_suspended', group: 'status', labels: L('Suspended', 'निलंबित', 'निलंबित') },
+  // Phase 10 (PHASE10_CONTRACT §7.1, GAPS "server role names not translated"): `role_<template key>` names the system
+  // roles in hi / mr; an organization renames them like any term. Generated from the role templates (one source).
+  ...ROLE_TEMPLATES.filter((t) => !t.platformOnly).map((t) => ({
+    key: roleTermKey(t.key),
+    group: 'role',
+    labels: L(t.labels.en, t.labels.hi, t.labels.mr),
+  })),
 ];
 
 /**

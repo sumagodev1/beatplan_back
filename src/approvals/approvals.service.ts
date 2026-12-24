@@ -131,6 +131,21 @@ const EMPTY_LABELS: ReqLabels = {
  * Phase 8: a core object (plan, plan change, …) routed by the engine. `decided` runs in the deciding transaction
  * instead of the workflow runtime's resolveApproval (there is no entity record).
  */
+export type PlanStop = {
+  itemId: string;
+  date: string | null;
+  sequence: number | null;
+  customerId: string | null;
+  customerName: string | null;
+  customerCode: string | null;
+  city: string | null;
+  areaName: string | null;
+  purposeCode: string | null;
+  timeFrom: string | null;
+  timeTo: string | null;
+};
+export const PLAN_STOPS_MAX = 500;
+
 export type CoreApprovalHandler = {
   decided(
     tx: Tx,
@@ -138,7 +153,12 @@ export type CoreApprovalHandler = {
     outcome: Decision,
     actorUserId: string | null,
     comment: string | null,
-  ): Promise<void>;
+    /**
+     * simulator round 3: `notice` = the template key of the requester's own decision notice this handler sent (leave
+     * decided, claim decided / returned). approval.decided then stays silent while that notice's event is on — one
+     * notification per decision.
+     */
+  ): Promise<void | { notice?: string | null }>;
   /**
    * Phase 9 (§8): per-item adjustments sent with an APPROVE (expense claims). Runs before the decision is logged; throw
    * an AppError to refuse. Returns what is stored with the approval action.
@@ -149,6 +169,8 @@ export type CoreApprovalHandler = {
     adjustments: { itemId: string; approvedAmount: number; comment?: string | null }[],
     actorUserId: string,
   ): Promise<Record<string, unknown>>;
+  /** Simulator part 2 N4: ordered stops of the record (plans), at most `limit` rows. */
+  stops?(tx: Tx, req: ApprovalRequest, limit: number): Promise<PlanStop[]>;
   /** Display labels when the object has no dynamic entity / workflow of its own (e.g. plan change requests). */
   display?: {
     /** terminology keys (labels = the organization's terminology, else the platform default) */
@@ -177,6 +199,22 @@ export type CoreApprovalContext = Omit<ApprovalContext, 'auth' | 'record'> & {
   record: CoreApprovalRecord;
 };
 
+/**
+ * Core objects whose request title is only derived parts (person, customer, period, number): `titleParts.text` is null
+ * for them. Any other title (task, dynamic record) is the person's own words.
+ */
+const DERIVED_TITLE = new Set([
+  'leave_request',
+  'attendance_correction',
+  'plan',
+  'plan_change',
+  'visit',
+  'carry_forward',
+  'target',
+  'customer_verification',
+  'expense_claim',
+]);
+
 @Injectable()
 export class ApprovalsService implements OnModuleInit {
   private readonly core = new Map<string, CoreApprovalHandler>();
@@ -204,6 +242,21 @@ export class ApprovalsService implements OnModuleInit {
     this.lifecycle?.on((tx, e) => this.rerouteForUser(tx, e.userId, e.change));
   }
 
+  /**
+   * Simulator part 2 N4: the ordered stops of a plan request for its participants (the plan's owner is in every
+   * approver's scope — routing checks it); null for other records and for HIDDEN (rule managers outside the request).
+   */
+  private async stopsOf(
+    tx: Tx,
+    r: ApprovalRequest,
+    dataSource: 'LIVE' | 'SNAPSHOT' | 'HIDDEN',
+  ): Promise<{ planStops: PlanStop[] | null; planStopsTruncated: boolean }> {
+    const core = dataSource === 'HIDDEN' ? undefined : this.core.get(r.entityKey);
+    if (!core?.stops) return { planStops: null, planStopsTruncated: false };
+    const rows = await core.stops(tx, r, PLAN_STOPS_MAX + 1);
+    return { planStops: rows.slice(0, PLAN_STOPS_MAX), planStopsTruncated: rows.length > PLAN_STOPS_MAX };
+  }
+
   /** Phase 8: registers the decision handler of a core object (entity key of CORE_APPROVAL_ENTITIES). */
   registerCore(entityKey: string, handler: CoreApprovalHandler): void {
     this.core.set(entityKey, handler);
@@ -221,6 +274,53 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /** Phase 8: cancels a pending request of a core object (the object was withdrawn / cancelled / replaced). */
+  /**
+   * Which of these pending requests may `userId` decide NOW (APPROVE / REJECT would not answer NOT_APPROVER /
+   * SELF_APPROVAL_FORBIDDEN): a PENDING approver of the current step (routed, delegated to, escalated to or fallback —
+   * all are approver rows), not the requester / the person the record is about when the rule forbids self-approval,
+   * holding approval.request.act (`canAct`) with the record in that grant's scope. Batch: three statements for any
+   * number of requests (plan rows, §11.9.7).
+   */
+  async decidableRequests(
+    tx: Tx,
+    userId: string,
+    canAct: boolean,
+    requestIds: readonly string[],
+  ): Promise<Set<string>> {
+    const ok = new Set<string>();
+    if (!canAct || !requestIds.length) return ok;
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        requester: string;
+        owner: string | null;
+        node: string | null;
+        tree: string | null;
+        entity: string;
+        self: string | null;
+      }[]
+    >`
+      SELECT DISTINCT r.id::text, r.requester_user_id::text AS requester, r.owner_user_id::text AS owner,
+             r.node_id::text AS node, r.node_tree_key AS tree, r.entity_key AS entity,
+             rv.definition ->> 'selfApproval' AS self
+        FROM approval_requests r
+        JOIN approval_steps s ON s.request_id = r.id AND s.step_index = r.current_step AND s.status = 'PENDING'
+        JOIN approval_step_approvers a ON a.step_id = s.id AND a.user_id = ${userId}::uuid AND a.status = 'PENDING'
+        LEFT JOIN approval_rule_versions rv ON rv.rule_key = r.rule_key AND rv.version = r.rule_version
+       WHERE r.id = ANY(${[...requestIds]}::uuid[]) AND r.status = 'PENDING'`;
+    const mine = rows.filter((r) => {
+      if ((r.self ?? 'FORBIDDEN') !== 'FORBIDDEN') return true;
+      return r.requester !== userId && !(CORE_SELF_KEYS.has(r.entity) && r.owner === userId);
+    });
+    const inScope = await this.routing.decidableTargets(
+      tx,
+      userId,
+      mine.map((r) => ({ ownerUserId: r.owner ?? r.requester, nodeId: r.node, nodeTreeKey: r.tree })),
+    );
+    mine.forEach((r, i) => inScope[i] && ok.add(r.id));
+    return ok;
+  }
+
   async cancelCore(tx: Tx, requestId: string, actorUserId: string | null, comment: string | null): Promise<void> {
     const req = await tx.approvalRequest.findFirst({ where: { id: requestId, status: 'PENDING' } });
     if (!req) return;
@@ -649,8 +749,9 @@ export class ApprovalsService implements OnModuleInit {
       data: { status, decidedAt: now, version: { increment: 1 }, updatedAt: now },
     });
     const core = this.core.get(req.entityKey);
+    let notice: string | null = null;
     if (core) {
-      if (!quiet) await core.decided(tx, saved, status, actor, comment);
+      if (!quiet) notice = (await core.decided(tx, saved, status, actor, comment))?.notice ?? null;
     } else await this.workflow.resolveApproval(tx, req.tenantId, req.id, status, actor, comment);
     await this.audit.record(tx, {
       tenantId: req.tenantId,
@@ -673,6 +774,10 @@ export class ApprovalsService implements OnModuleInit {
         recordId: req.recordId,
         entityKey: req.entityKey,
         requesterUserId: req.requesterUserId,
+        // simulator part 2 N3: the decider's reason goes into the requester's notification
+        comment,
+        // simulator round 3: the specific notice the core object sent (null = approval.decided is the notice)
+        notice,
       },
     });
     return saved;
@@ -889,6 +994,16 @@ export class ApprovalsService implements OnModuleInit {
         dueAt: str('dueAt'),
         number: str('number'),
       },
+      // simulator part 2: the parts of `title`, for a localized title on the client
+      titleParts: {
+        personName: ref(r.ownerUserId ?? r.requesterUserId)?.name || str('ownerName', 'userName'),
+        customerName: str('customerName') ?? (r.entityKey === 'customer_verification' ? str('name') : null),
+        number: str('number'),
+        periodKind: !start
+          ? null
+          : ((['DAY', 'WEEK', 'MONTH'] as const).find((k) => k === str('kind', 'planKind', 'periodKind')) ?? 'RANGE'),
+        text: DERIVED_TITLE.has(r.entityKey) ? null : r.title || null,
+      },
       id: r.id,
       title: r.title,
       entityKey: r.entityKey,
@@ -1073,6 +1188,7 @@ export class ApprovalsService implements OnModuleInit {
         },
         form: { key: r.entityKey, version: formVersion, schema: ev ? asDefinition(ev.definition).schema : null },
         workflow: { key: r.workflowKey, version: r.workflowVersion },
+        ...(await this.stopsOf(tx, r, dataSource)),
         steps: steps.map((s) => ({
           index: s.stepIndex,
           mode: s.mode as 'ANY' | 'ALL',

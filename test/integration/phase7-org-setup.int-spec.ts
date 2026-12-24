@@ -203,7 +203,8 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
     await get(`/calendars/${cal.id}`, adminB).expect(404);
 
     // employee calendar: override from today, past refused
-    const today = new Date().toISOString().slice(0, 10);
+    // the organization's day (the UTC date is a day behind from 00:00 to 05:30 IST: "today" would be in the past)
+    const today = A.today;
     await send('put', `/employees/${A.userId}/calendar`, {
       calendarId: cal.id,
       effectiveFrom: '2020-01-01',

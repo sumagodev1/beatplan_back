@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, Res } 
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, ProbeThrottle, SkipDevice } from '../common/decorators/route-flags.js';
+import { Idempotent, ProbeThrottle, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -12,6 +12,7 @@ import {
   CustomerReassignRequest,
   CustomersQuery,
   CustomerStatusRequest,
+  CustomerTimelineQuery,
   CustomerUpdateRequest,
   CustomerVerifyRequest,
   DuplicateCheckRequest,
@@ -19,9 +20,11 @@ import {
   DuplicatesQuery,
 } from '../contracts/customers.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
-import { authzOf } from '../rbac/assert-permission.js';
+import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
+import { GatesService } from '../rbac/gates.service.js';
+import { FilesService } from '../files/files.service.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
-import { PERM } from '../rbac/permission-keys.js';
+import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { CustomersService } from './customers.service.js';
@@ -240,5 +243,44 @@ export class CustomersController {
   @ApiEnvelope('CustomerDetail')
   verify(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
     return this.s.verify(auth, uuidParam(id), parseOrThrow(CustomerVerifyRequest, body));
+  }
+}
+
+/** Phase 10 (PHASE10_CONTRACT §7.2) — the customer's history on the phone (online; customer.record.view + scope). */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/customers')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+@RequiresModule(SYNC_ENTITY_MODULE.customer)
+export class MobileCustomersController {
+  constructor(
+    private readonly s: CustomersService,
+    private readonly files: FilesService,
+    private readonly gates: GatesService,
+  ) {}
+
+  /** Phase 10 (PHASE10_CONTRACT §11.9.2): customer photos with download links (customer page). */
+  @Get(':id/photos')
+  @ApiOperation({
+    summary:
+      'READY images of a customer assigned to me or in my customer.record.view / edit scope, newest first (≤ 50), each with a 5-minute download link; otherwise 404',
+  })
+  @ApiEnvelope('CustomerPhotoList')
+  async photos(@Auth() auth: AuthContext, @Req() req: Request, @Param('id') id: string) {
+    assertAnyHeld(req, await this.gates.anyOf(GATE.customers));
+    return this.files.parentImages(auth, 'customer', uuidParam(id), 'Customer not found');
+  }
+
+  @Get(':id/timeline')
+  @RequirePermissions(PERM.customerView)
+  @ApiOperation({
+    summary:
+      'Visits, tasks, notes, issues and verification decisions of a customer in my scope, newest first (keyset cursor; out of scope → 404)',
+  })
+  @ApiZodQuery(CustomerTimelineQuery)
+  @ApiEnvelope('CustomerTimelinePage')
+  timeline(@Auth() auth: AuthContext, @Req() req: Request, @Param('id') id: string, @Query() q: unknown) {
+    return this.s.timeline(auth, authzOf(req), uuidParam(id), parseOrThrow(CustomerTimelineQuery, q));
   }
 }

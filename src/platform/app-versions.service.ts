@@ -22,6 +22,7 @@ function row(r: AppRelease, p: AppVersion | null): AppVersionRow {
     minimumSupportedBuild: p?.minimumSupportedBuild ?? 0,
     latestBuild: p?.latestBuild ?? r.buildNumber,
     blockedBuilds: p?.blockedBuilds ?? [],
+    deviceTimeRequiredFromBuild: p?.deviceTimeRequiredFromBuild ?? null,
     forceUpdate: r.forceUpdate,
     gracePeriodHours: r.gracePeriodHours,
     configurationVersion: p?.configurationVersion ?? 0,
@@ -35,6 +36,7 @@ const policySnapshot = (p: AppVersion | null) =>
     latestBuild: p.latestBuild,
     minimumSupportedBuild: p.minimumSupportedBuild,
     blockedBuilds: p.blockedBuilds,
+    deviceTimeRequiredFromBuild: p.deviceTimeRequiredFromBuild,
     latestVersionName: p.latestVersionName,
     storeUrl: p.storeUrl,
     configurationVersion: p.configurationVersion,
@@ -94,6 +96,9 @@ export class AppVersionsAdminService {
           latestBuild: latest,
           minimumSupportedBuild: min,
           ...(input.blockedBuilds ? { blockedBuilds: input.blockedBuilds } : {}),
+          ...(input.deviceTimeRequiredFromBuild !== undefined
+            ? { deviceTimeRequiredFromBuild: input.deviceTimeRequiredFromBuild }
+            : {}),
           ...(isLatest || !before ? { latestVersionName: input.versionName, storeUrl: input.storeUrl } : {}),
         };
         const policy = before
@@ -162,6 +167,9 @@ export class AppVersionsAdminService {
         latestBuild: latest,
         minimumSupportedBuild: min,
         ...(input.blockedBuilds ? { blockedBuilds: input.blockedBuilds } : {}),
+        ...(input.deviceTimeRequiredFromBuild !== undefined
+          ? { deviceTimeRequiredFromBuild: input.deviceTimeRequiredFromBuild }
+          : {}),
         ...(isLatest ? { latestVersionName: updated.versionName, storeUrl: updated.storeUrl } : {}),
       };
       const policy = before

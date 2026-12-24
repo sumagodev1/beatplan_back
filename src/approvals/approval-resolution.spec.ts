@@ -26,6 +26,19 @@ describe('approval rule resolution (pickRule, §5 / §11.6)', () => {
     ]);
   });
 
+  it('SEC10-2 M3: at equal priority an organization-saved rule beats a seeded default, whatever the keys', () => {
+    const seededDefault = cand('a_default', { priority: -1000 });
+    const orgRule = { rule: { key: 'z_org', entityKey: 'asset', createdBy: 'u-1' }, def: def({ priority: -1000 }) };
+    expect(
+      pickRule([seededDefault, orgRule], { entityKey: 'asset', action: 'issue' }, {}, today).matched?.rule.key,
+    ).toBe('z_org');
+    // a seeded default below any organization priority never wins either
+    const org0 = { rule: { key: 'b_org', entityKey: 'asset', createdBy: null }, def: def({ priority: 0 }) };
+    expect(pickRule([seededDefault, org0], { entityKey: 'asset', action: 'issue' }, {}, today).matched?.rule.key).toBe(
+      'b_org',
+    );
+  });
+
   it('condition false / empty array / throwing never matches; the next rule wins', () => {
     const list = [
       cand('a', { priority: 9, condition: { '>': [{ var: 'amount' }, 1000] } }),

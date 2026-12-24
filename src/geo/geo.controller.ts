@@ -80,7 +80,7 @@ export class GeoController {
   @Get('territories/:nodeId/boundary')
   @RequireAnyPermission(...TREE_VIEW)
   @ApiOperation({ summary: 'Boundary of a TERRITORY node (null when none)' })
-  @ApiEnvelope('TerritoryBoundary')
+  @ApiEnvelope('TerritoryBoundary', { nullable: true })
   boundary(@Auth() auth: AuthContext, @Param('nodeId') nodeId: string) {
     return this.s.getBoundary(auth, uuidParam(nodeId));
   }

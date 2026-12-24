@@ -6,6 +6,7 @@ import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/rou
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
+  MobileDayPlanCreateRequest,
   MobilePlansQuery,
   PeriodsGenerateRequest,
   PeriodsQuery,
@@ -35,6 +36,7 @@ import { PeriodsService } from './periods.service.js';
 import { PlanChangesService } from './plan-changes.service.js';
 import { PLANNING_MODULE } from './plan-store.js';
 import { PlansService } from './plans.service.js';
+import { OwnDayPlansService } from './own-day-plans.service.js';
 
 /** PHASE8_CONTRACT §1 / §11.1 — planning periods (module beat_planning). */
 @ApiTags('admin')
@@ -87,9 +89,9 @@ export class PlansController {
   @ApiOperation({ summary: 'Plans in the caller’s scope (owner / node visible), by kind, period, status, owner, node' })
   @ApiZodQuery(PlansQuery)
   @ApiEnvelope('WorkPlanList', { paginated: true })
-  async list(@Auth() auth: AuthContext, @Query() query: unknown) {
+  async list(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     const q = parseOrThrow(PlansQuery, query);
-    const r = await this.s.list(auth, q);
+    const r = await this.s.list(auth, q, authzOf(req));
     return paged(r.items, q.page, q.pageSize, r.total);
   }
 
@@ -292,6 +294,7 @@ export class MobilePlansController {
     private readonly s: PlansService,
     private readonly changes: PlanChangesService,
     private readonly gates: GatesService,
+    private readonly own: OwnDayPlansService,
   ) {}
 
   @Get()
@@ -300,7 +303,10 @@ export class MobilePlansController {
   @ApiEnvelope('MobilePlans')
   async mine(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.plans));
-    return this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date);
+    const authz = authzOf(req);
+    const mine = await this.s.mine(auth, parseOrThrow(MobilePlansQuery, query).date, authz);
+    // simulator part 2: where "Plan my day" may start (plan.own.create holders)
+    return { ...mine, ownDay: authz.permissions.has(PERM.planOwnCreate) ? await this.own.startDay(auth) : null };
   }
 
   @Post(':id/transitions')
@@ -308,13 +314,41 @@ export class MobilePlansController {
   @Idempotent()
   @ApiOperation({
     summary:
-      'Workflow action on my own weekly plan from a draft-side state (submit, withdraw) — the permission of the transition is checked (plan.record.submit by default)',
+      'Workflow action on my own weekly plan from a draft-side state (submit, withdraw) — the permission of the transition is checked (plan.record.submit by default). Phase 10 (§11.9.1): also my own daily plan that I made, with plan.own.create (submit after today’s lock time → 409 PLAN_LOCKED)',
   })
   @ApiZodBody('PlanTransitionRequest')
   @ApiEnvelope('WorkPlanDetail')
   async transitionMine(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
-    assertAnyHeld(req, await this.gates.anyOf(GATE.plans));
+    assertAnyHeld(req, [...(await this.gates.anyOf(GATE.plans)), ...(await this.gates.anyOf(GATE.planOwn))]);
     return this.s.transitionMine(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanTransitionRequest, body));
+  }
+
+  @Post('day')
+  @HttpCode(200)
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'Create my own daily plan (plan.own.create; online, Idempotency-Key), submitted in the same transaction unless submit=false. 409 WEEK_PLAN_COVERS / DUPLICATE PLAN_EXISTS / PLAN_LOCKED (LOCK_TIME); 400 date NON_WORKING_DAY, item issues',
+  })
+  @ApiZodBody('MobileDayPlanCreateRequest')
+  @ApiEnvelope('WorkPlanDetail')
+  async createDay(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
+    assertAnyHeld(req, await this.gates.anyOf(GATE.planOwn));
+    return this.own.create(auth, authzOf(req), parseOrThrow(MobileDayPlanCreateRequest, body));
+  }
+
+  @Post(':id/edit')
+  @HttpCode(200)
+  @Idempotent()
+  @ApiOperation({
+    summary:
+      'One all-or-nothing edit of my own daily plan that I made (plan.own.create), while editable: 404 not mine, 409 PLAN_LOCKED / VERSION_CONFLICT',
+  })
+  @ApiZodBody('PlanEditRequest')
+  @ApiEnvelope('WorkPlanDetail')
+  async editDay(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    assertAnyHeld(req, await this.gates.anyOf(GATE.planOwn));
+    return this.s.editMine(auth, authzOf(req), uuidParam(id), parseOrThrow(PlanEditRequest, body));
   }
 
   @Post(':id/change-requests')

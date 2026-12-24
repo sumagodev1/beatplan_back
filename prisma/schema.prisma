@@ -397,6 +397,9 @@ model AppVersion {
   /// Localised message { en?, hi?, mr? }
   message               Json?
   configurationVersion  Int         @default(1) @map("configuration_version")
+  /// Phase 10 (PHASE10_CONTRACT §7.1 / D-12): builds from this number must send `deviceTime` with offline operations
+  /// and GPS batches (null = not required yet; older builds keep the NO_DEVICE_TIME flag).
+  deviceTimeRequiredFromBuild Int?    @map("device_time_required_from_build")
   updatedBy             String?     @map("updated_by") @db.Uuid
   createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -1329,6 +1332,8 @@ model Visit {
   checkInDistanceM           Float?    @map("check_in_distance_m")
   /// INSIDE | OUTSIDE | NO_CUSTOMER_LOCATION | NO_FIX
   radiusResult               String?   @map("radius_result")
+  /// Phase 10: why the phone had no position at check-in (PERMISSION_DENIED | UNAVAILABLE | SKIPPED), as sent
+  noFixReason                String?   @map("no_fix_reason")
   clientCheckInAt            DateTime? @map("client_check_in_at") @db.Timestamptz(3)
   clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
   durationMin                Int?      @map("duration_min")
@@ -1378,6 +1383,8 @@ model AttendanceDay {
   workedMinutes     Int?      @map("worked_minutes")
   breakMinutes      Int       @default(0) @map("break_minutes")
   onBreakSince      DateTime? @map("on_break_since") @db.Timestamptz(3)
+  /// Phase 10 (§7.4): "Start field work" after check-in (attendance.startFieldWorkStep); event FIELD_WORK_STARTED
+  fieldWorkStartedAt DateTime? @map("field_work_started_at") @db.Timestamptz(3)
   checkInAccuracyM  Float?    @map("check_in_accuracy_m")
   checkOutAccuracyM Float?    @map("check_out_accuracy_m")
   checkInGeofence   Json?     @map("check_in_geofence")
@@ -1736,6 +1743,9 @@ model NavigationItem {
   moduleKey      String?  @map("module_key")
   /// Shared any-of set (permission_gates.key); when set it replaces permission_keys (single source with sync)
   gateKey        String?  @map("gate_key")
+  /// Phase 10 (PHASE10_CONTRACT §7.1): a capped surface (mobile tabs) always keeps a pinned item (Home, Sync); the
+  /// other items fill the remaining slots in order and the rest overflows.
+  pinned         Boolean  @default(false)
   isActive       Boolean  @default(true) @map("is_active")
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -2029,10 +2039,15 @@ model EntityRecord {
   createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
   deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+  /// Phase 10: commit-ordered sync cursor (trigger set_sync_xid) — pull dataset entity_records
+  syncXid                  BigInt    @default(0) @map("sync_xid")
 
   /// search_text tsvector, GIN indexes and the keyset index are raw SQL (migration 20261221100000_phase6_entities)
   @@unique([tenantId, id])
   @@index([tenantId, entityKey, lat, lng])
+  @@index([tenantId, ownerUserId, syncXid, id], map: "entity_records_tenant_owner_sync_idx")
+  @@index([tenantId, createdBy, syncXid, id], map: "entity_records_tenant_creator_sync_idx")
+  @@index([tenantId, entityKey, ownerUserId, updatedAt(sort: Desc)], map: "entity_records_entity_owner_updated_idx")
   @@map("entity_records")
 }
 
@@ -2200,6 +2215,7 @@ model FormSubmission {
   @@unique([tenantId, operationId])
   @@index([tenantId, formKey, createdAt])
   @@index([tenantId, recordId])
+  @@index([tenantId, submittedBy, createdAt(sort: Desc), id(sort: Desc)])
   @@map("form_submissions")
 }
 
@@ -3026,6 +3042,8 @@ model Plan {
   publishedBy       String?   @map("published_by") @db.Uuid
   publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
   approvalRequestId String?   @map("approval_request_id") @db.Uuid
+  /// Phase 10 (§11.9.7): OWN = made by its owner through the own-plan route (plan.own.create); null = any other way
+  origin            String?
   createdBy         String?   @map("created_by") @db.Uuid
   updatedBy         String?   @map("updated_by") @db.Uuid
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -3089,9 +3107,11 @@ model PlanItem {
   metricCode      String?   @map("metric_code")
   value           Decimal?  @db.Decimal(18, 2)
   title           String?
-  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY
+  /// GENERATED | MANUAL | CARRY_FORWARD | PENDING | REASSIGNED | RESCHEDULED | RECURRENCE | TEMPLATE | COPY | DUE | TASK | ISSUE | FOLLOW_UP
   source          String    @default("MANUAL")
   originItemId    String?   @map("origin_item_id") @db.Uuid
+  /// Phase 10 (D-13): plannable issue this item was generated from (source ISSUE)
+  originIssueId   String?   @map("origin_issue_id") @db.Uuid
   /// Weekly item a daily item was copied from
   sourceItemId    String?   @map("source_item_id") @db.Uuid
   /// PLANNED | EXECUTED | MISSED | PENDING | CARRIED_FORWARD | REASSIGNED | RESCHEDULED | CANCELLED
@@ -3112,6 +3132,7 @@ model PlanItem {
   @@index([tenantId, visitId])
   @@index([tenantId, originItemId])
   @@index([tenantId, sourceItemId])
+  @@index([tenantId, originIssueId])
   @@map("plan_items")
 }
 
@@ -3607,6 +3628,8 @@ model FileMetadata {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  /// Phase 10 review M5: when the file lost its record (orphan age starts here); null = attached / never attached
+  detachedAt  DateTime? @map("detached_at") @db.Timestamptz(3)
   retainUntil DateTime? @map("retain_until") @db.Timestamptz(3)
   /// Object removed from storage by files.maintenance
   purgedAt    DateTime? @map("purged_at") @db.Timestamptz(3)
@@ -3704,6 +3727,12 @@ model NotificationDelivery {
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   sentAt           DateTime? @map("sent_at") @db.Timestamptz(3)
   updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  /// Phase 10 (§7.5): provider message id / Expo ticket id of a SENT push
+  providerRef      String?   @map("provider_ref")
+  /// Phase 10: when the Expo receipt was read (DELIVERED / DEAD decided)
+  receiptCheckedAt DateTime? @map("receipt_checked_at") @db.Timestamptz(3)
+  /// Phase 10 review M8: last Expo receipt read (rows whose receipt never arrives rotate to the back)
+  receiptAttemptAt DateTime? @map("receipt_attempt_at") @db.Timestamptz(3)
 
   @@index([tenantId, createdAt])
   @@map("notification_deliveries")
@@ -3770,7 +3799,7 @@ model AttendanceEvent {
   dayId       String    @map("day_id") @db.Uuid
   userId      String    @map("user_id") @db.Uuid
   date        DateTime  @db.Date
-  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
+  /// CHECK_IN | CHECK_OUT | BREAK_START | BREAK_END | FIELD_WORK_STARTED | AUTO_CHECKOUT | CORRECTION_APPLIED | STATUS_RECOMPUTED | DAY_CLOSED
   kind        String
   at          DateTime  @db.Timestamptz(3)
   serverAt    DateTime  @default(now()) @map("server_at") @db.Timestamptz(3)
@@ -4047,6 +4076,30 @@ model TrackingAlert {
 }
 
 /// Append-only: every read of location data.
+/// Phase 10 (§7.4, D-9): one row per accepted GPS batch — the phone's own drop count + location provider
+/// (never updated; purged with the raw samples; FORCE RLS). Shown in tracking compliance.
+model TrackingBatchReceipt {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  batchId         String   @map("batch_id") @db.Uuid
+  deviceId        String?  @map("device_id") @db.Uuid
+  received        Int
+  stored          Int
+  droppedOnDevice Int?     @map("dropped_on_device")
+  provider        String?
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  /// Phase 10 review M7: time span of the batch's samples (null on rows written before)
+  firstSampleAt   DateTime? @map("first_sample_at") @db.Timestamptz(3)
+  lastSampleAt    DateTime? @map("last_sample_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, batchId])
+  @@index([tenantId, userId, receivedAt])
+  @@index([tenantId, receivedAt])
+  @@index([tenantId, userId, lastSampleAt])
+  @@map("tracking_batches")
+}
+
 model LocationAccessAudit {
   id            String    @id @default(uuid()) @db.Uuid
   tenantId      String    @map("tenant_id") @db.Uuid
@@ -4357,4 +4410,45 @@ model SlaTimer {
   @@index([tenantId, stoppedAt, dueAt])
   @@index([tenantId, stoppedAt, remindAt])
   @@map("sla_timers")
+}
+
+/// Phase 10 review M1: former owners of a custom record (trigger on owner change) — the phone dataset entity_records
+/// sends them a tombstone. FORCE RLS.
+model EntityRecordDeparture {
+  tenantId String   @map("tenant_id") @db.Uuid
+  recordId String   @map("record_id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  leftAt   DateTime @default(now()) @map("left_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, recordId])
+  @@index([tenantId, recordId], map: "entity_record_departures_record_idx")
+  @@map("entity_record_departures")
+}
+
+/// Phase 10 review M5: file ids named in a custom record's values (kept on create / update) — the orphan clean-up never
+/// removes a file a live record still names. FORCE RLS.
+model EntityRecordFile {
+  tenantId String @map("tenant_id") @db.Uuid
+  recordId String @map("record_id") @db.Uuid
+  fileId   String @map("file_id") @db.Uuid
+
+  @@id([tenantId, recordId, fileId])
+  @@index([tenantId, fileId], map: "entity_record_files_file_idx")
+  @@map("entity_record_files")
+}
+
+/// Phase 10 review H2 / M4: push hint windows (one per organization, person, hint; user 00000000-… = everyone).
+/// FORCE RLS. Written by the outbox worker, claimed by the hint worker.
+model PushHintMark {
+  tenantId      String    @map("tenant_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  hint          String
+  lastSentAt    DateTime? @map("last_sent_at") @db.Timestamptz(3)
+  dueAt         DateTime? @map("due_at") @db.Timestamptz(3)
+  cursorTokenId String?   @map("cursor_token_id") @db.Uuid
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, hint])
+  @@index([dueAt], map: "push_hint_marks_due_idx")
+  @@map("push_hint_marks")
 }

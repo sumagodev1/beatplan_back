@@ -1,0 +1,546 @@
+import { randomUUID } from 'node:crypto';
+import { addDays, dayToDate, localTimeIn, startOfDayIn } from '../../src/common/dates.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
+import { AttendanceContext } from '../../src/attendance/attendance-context.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  type Session,
+  seedTestTenant,
+  syncOp,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+/**
+ * Review of the H1 fix (PHASE10_CODE_REVIEW3.md "H1 fix", server items 2, 3, 4, 5, 8 and the route question of 6):
+ * #2 register totals count every day once (attended / absent / leave / weeklyOff / holiday) + halfDayLeave and
+ * workedOnOffDay; #3 approving / cancelling leave after the work recomputes the worked day — the same as when the leave
+ * came first; #4 a check-in and a leave decision of the same day never overwrite each other; #5 a day marked by a
+ * correction without times has its own refusal and takes real times through a correction; #8 a day the leave does
+ * not charge is not leave; #6 a corrected day takes that day's route points.
+ */
+const api = '/api/v1';
+const TZ = 'Asia/Kolkata';
+type Res = {
+  status: string;
+  serverRecord?: Record<string, unknown>;
+  error?: { code: string; message: string; details?: Record<string, unknown> };
+};
+const near = { checkInLat: 19.9976, checkInLng: 73.7899 };
+
+describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections, uncharged days', () => {
+  let h: Harness;
+  let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  let admin: WebSession;
+  let mgr: WebSession;
+  let n = 0;
+
+  /** a push with the phone clock (deviceTime): the recorded time is the operation's clientTime */
+  const push = async (s: Session, ops: Record<string, unknown>[]) =>
+    (
+      await h
+        .http()
+        .post(`${api}/mobile/sync/push`)
+        .set(s.headers)
+        .send({ operations: ops, deviceTime: new Date().toISOString() })
+        .expect(200)
+    ).body.data.results as Res[];
+  const checkIn = (date: string, at: Date, entityId: string = randomUUID()) =>
+    syncOp({ entity: 'attendance', op: 'CREATE', entityId, payload: { date, ...near }, clientTime: at.toISOString() });
+  const checkOut = (dayId: string, baseVersion: number, at: Date) =>
+    syncOp({
+      entity: 'attendance',
+      entityId: dayId,
+      op: 'UPDATE',
+      baseVersion,
+      payload: { checkOut: true },
+      clientTime: at.toISOString(),
+    });
+  const web = (m: 'post' | 'get', path: string, body?: object, s: WebSession = admin) => {
+    const r = h
+      .http()
+      [m](`${api}${path}`)
+      .set({ ...s.headers, 'Idempotency-Key': randomUUID() });
+    return body ? r.send(body) : r;
+  };
+  const person = async () => {
+    const mobile = `98764${String(10_000 + ++n).slice(-5)}`;
+    const u = await h.owner.user.create({
+      data: {
+        tenantId: A.tenantId,
+        employeeCode: `HR-${n}-${randomUUID().slice(0, 4)}`,
+        name: `H1 Review ${n}`,
+        mobile,
+        status: 'ACTIVE',
+        reportsToUserId: A.managerId,
+        locationDisclosureAcceptedAt: new Date(),
+        locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+      },
+    });
+    const role = await h.owner.role.findFirstOrThrow({ where: { tenantId: A.tenantId, key: 'FIELD_EMPLOYEE' } });
+    await h.owner.userRole.create({ data: { tenantId: A.tenantId, userId: u.id, roleId: role.id } });
+    // placed where the seeded field employee is (the manager's scope and approval routing)
+    for (const a of await h.owner.nodeUserAssignment.findMany({
+      where: { tenantId: A.tenantId, userId: A.userId, effectiveTo: null },
+    }))
+      await h.owner.nodeUserAssignment.create({
+        data: {
+          tenantId: A.tenantId,
+          treeKey: a.treeKey,
+          nodeId: a.nodeId,
+          userId: u.id,
+          roleId: a.roleId,
+          isPrimary: a.isPrimary,
+          effectiveFrom: a.effectiveFrom,
+        },
+      });
+    const adj = await web('post', '/admin/leave/balances/adjust', {
+      userId: u.id,
+      typeCode: 'CASUAL',
+      year: Number(A.today.slice(0, 4)),
+      delta: 10,
+      reason: 'Opening',
+    });
+    expect(adj.status, JSON.stringify(adj.body)).toBe(200);
+    return { id: u.id, s: await login(h, A.code, mobile) };
+  };
+  type Person = Awaited<ReturnType<typeof person>>;
+  /** The employee applies for one day of leave on the phone (HALF = the morning off). */
+  const leave = async (p: Person, day: string, part: 'HALF' | 'FULL') => {
+    const res = await h
+      .http()
+      .post(`${api}/mobile/leave/requests`)
+      .set({ ...p.s.headers, 'Idempotency-Key': randomUUID() })
+      .send({ typeCode: 'CASUAL', fromDate: day, toDate: day, toHalf: part === 'HALF' ? 'FIRST' : null, reason: 'H1' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.data).toMatchObject({ status: 'PENDING', days: part === 'HALF' ? 0.5 : 1 });
+    return res.body.data as { id: string };
+  };
+  /** An approved leave row written directly (register totals / classification only, no decision flow). */
+  const approvedRow = (userId: string, day: string, part: 'HALF' | 'FULL') =>
+    h.owner.leaveRequest.create({
+      data: {
+        id: randomUUID(),
+        tenantId: A.tenantId,
+        userId,
+        typeCode: 'CASUAL',
+        fromDate: dayToDate(day),
+        toDate: dayToDate(day),
+        toHalf: part === 'HALF' ? 'FIRST' : null,
+        days: part === 'HALF' ? 0.5 : 1,
+        dayList: [{ date: day, amount: part === 'HALF' ? 0.5 : 1 }],
+        status: 'APPROVED',
+        reason: 'H1 review',
+      },
+    });
+  /** The manager approves: in the approvals inbox when a rule routes it, else the direct decision. */
+  const approveCall = async (id: string) => {
+    const r = await h.owner.leaveRequest.findUniqueOrThrow({ where: { id } });
+    if (!r.approvalRequestId)
+      return web('post', `/admin/leave/requests/${id}/decision`, { decision: 'APPROVE', version: r.version }, mgr);
+    const rq = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: r.approvalRequestId } });
+    return web(
+      'post',
+      `/approvals/requests/${rq.id}/actions`,
+      { action: 'APPROVE', version: rq.version, operationId: randomUUID() },
+      mgr,
+    );
+  };
+  const decide = async (id: string) => {
+    const res = await approveCall(id);
+    expect([200, 201], JSON.stringify(res.body)).toContain(res.status);
+    expect((await h.owner.leaveRequest.findUniqueOrThrow({ where: { id } })).status).toBe('APPROVED');
+  };
+  const cancelCall = async (id: string) => {
+    const r = await h.owner.leaveRequest.findUniqueOrThrow({ where: { id } });
+    return web('post', `/admin/leave/requests/${id}/cancel`, { version: r.version, comment: 'Not needed' }, mgr);
+  };
+  const cancel = async (id: string) => {
+    const res = await cancelCall(id);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+  };
+  const live = (userId: string, day: string) =>
+    h.owner.attendanceDay.findMany({ where: { userId, date: dayToDate(day), deletedAt: null } });
+  /**
+   * today's work: in at T, out half-way to now (any hour of the day). The server corrects the phone clock by the
+   * measured skew (a few ms), so the times sit 30 s / 45 s into their minute: every minute count is the same for every
+   * push.
+   */
+  const times = () => {
+    const now = Date.now();
+    const minute = (ms: number) => Math.floor(ms / 60_000) * 60_000;
+    const tIn = new Date(minute(Math.max(startOfDayIn(A.today, TZ).getTime() + 60_000, now - 3 * 3_600_000)) + 30_000);
+    const tOut = new Date(Math.min(minute(tIn.getTime() + (now - tIn.getTime()) / 2) + 45_000, now - 1_000));
+    return { tIn, tOut };
+  };
+  const work = async (p: { id: string; s: Session }, t: { tIn: Date; tOut: Date }, entityId?: string) => {
+    const [i] = await push(p.s, [checkIn(A.today, t.tIn, entityId)]);
+    expect(i!.status, JSON.stringify(i)).toBe('ACCEPTED');
+    const row = (await live(p.id, A.today))[0]!;
+    const [o] = await push(p.s, [checkOut(row.id, row.version, t.tOut)]);
+    expect(o!.status, JSON.stringify(o)).toBe('ACCEPTED');
+  };
+  const snap = async (userId: string) => {
+    const rows = await live(userId, A.today);
+    expect(rows).toHaveLength(1);
+    const d = rows[0]!;
+    return {
+      // to the second: the skew correction moves the recorded time by milliseconds
+      checkInAt: d.checkInAt?.toISOString().slice(0, 19),
+      checkOutAt: d.checkOutAt?.toISOString().slice(0, 19),
+      statusCode: d.statusCode,
+      statusCodes: d.statusCodes,
+      lateMinutes: d.lateMinutes,
+      earlyExitMinutes: d.earlyExitMinutes,
+      workedMinutes: d.workedMinutes,
+      leaveTypeCode: d.leaveTypeCode,
+    };
+  };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    A = await seedTestTenant(h, 'H1R');
+    admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+    mgr = await webLogin(h, A.code, '9876543211');
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = (t.policyDefaults ?? {}) as Record<string, Record<string, unknown>>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: {
+        policyDefaults: {
+          ...pd,
+          attendance: {
+            ...(pd.attendance ?? {}),
+            geofenceRequired: false,
+            selfieRequired: false,
+            offlineAllowed: true,
+            trackBreaks: true,
+          },
+          gps: { ...(pd.gps ?? {}), trackingDays: 'ALL_DAYS', trackingStart: '00:00', trackingEnd: '23:59' },
+        },
+        configVersion: { increment: 1 },
+      },
+    });
+  });
+  afterAll(async () => h?.close());
+
+  describe('#3 leave decided after the work: the same day as when the leave came first', () => {
+    it.each<'HALF' | 'FULL'>(['HALF', 'FULL'])(
+      '%s-day leave approved before / after check-in and check-out',
+      async (part) => {
+        const t = times();
+        const first = await person();
+        await decide((await leave(first, A.today, part)).id);
+        await work(first, t);
+        const after = await person();
+        const lr = await leave(after, A.today, part);
+        await work(after, t);
+        const before = (await live(after.id, A.today))[0]!;
+        await decide(lr.id);
+        const a = await snap(first.id);
+        // before the fix: the worked day kept its status without the leave (no LEAVE, no leaveTypeCode)
+        expect(await snap(after.id)).toEqual(a);
+        expect(a.statusCodes).toContain('LEAVE');
+        expect(a.leaveTypeCode).toBe('CASUAL');
+        // the worked day: version bumped (the phone pulls it), event + audit
+        const now = (await live(after.id, A.today))[0]!;
+        expect(now.id).toBe(before.id);
+        expect(now.version).toBeGreaterThan(before.version);
+        expect(
+          await h.owner.attendanceEvent.count({ where: { dayId: now.id, kind: 'LEAVE_APPLIED', source: 'LEAVE' } }),
+        ).toBe(1);
+        expect(
+          await h.owner.auditLog.findFirst({ where: { action: 'attendance.leave_recomputed', entityId: now.id } }),
+        ).toMatchObject({ after: expect.objectContaining({ leaveTypeCode: 'CASUAL', leaveRequestId: lr.id }) });
+      },
+    );
+
+    it('cancelled leave: before the work, after the work, or approved after the work then cancelled — all as no leave', async () => {
+      const t = times();
+      const none = await person();
+      await work(none, t);
+      const ref = await snap(none.id);
+      expect(ref.statusCodes).not.toContain('LEAVE');
+      expect(ref.leaveTypeCode).toBeNull();
+      // approve → cancel → work
+      const c1 = await person();
+      const l1 = await leave(c1, A.today, 'FULL');
+      await decide(l1.id);
+      await cancel(l1.id);
+      await work(c1, t);
+      // approve → work → cancel
+      const c2 = await person();
+      const l2 = await leave(c2, A.today, 'FULL');
+      await decide(l2.id);
+      await work(c2, t);
+      const mid = (await live(c2.id, A.today))[0]!;
+      await cancel(l2.id);
+      // work → approve → cancel
+      const c3 = await person();
+      const l3 = await leave(c3, A.today, 'HALF');
+      await work(c3, t);
+      await decide(l3.id);
+      await cancel(l3.id);
+      for (const c of [c1, c2, c3]) expect(await snap(c.id), c.id).toEqual(ref);
+      const end = (await live(c2.id, A.today))[0]!;
+      expect(end.id).toBe(mid.id);
+      expect(end.version).toBeGreaterThan(mid.version);
+      expect(await h.owner.attendanceEvent.count({ where: { dayId: end.id, kind: 'LEAVE_REMOVED' } })).toBe(1);
+    });
+  });
+
+  describe('#4 one writer per person and day', () => {
+    it('two parallel check-ins with the same row id (two operations): exactly one accepted, one CHECK_IN event', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person();
+        const lr = await leave(p, A.today, 'HALF');
+        await decide(lr.id);
+        const ph = (await live(p.id, A.today))[0]!;
+        expect(ph.source).toBe('LEAVE');
+        const t = new Date();
+        const [r1, r2] = await Promise.all([
+          push(p.s, [checkIn(A.today, t, ph.id)]),
+          push(p.s, [checkIn(A.today, t, ph.id)]),
+        ]);
+        const all = [r1[0]!, r2[0]!];
+        expect(
+          all.filter((r) => r.status === 'ACCEPTED'),
+          JSON.stringify(all),
+        ).toHaveLength(1);
+        expect(all.filter((r) => r.status === 'REJECTED' && r.error?.code === 'DUPLICATE')).toHaveLength(1);
+        const rows = await live(p.id, A.today);
+        expect(rows.map((r) => r.id)).toEqual([ph.id]);
+        expect(rows[0]!.checkInAt).not.toBeNull();
+        expect(await h.owner.attendanceEvent.count({ where: { dayId: ph.id, kind: 'CHECK_IN' } })).toBe(1);
+      }
+    });
+
+    it('a leave cancel racing a check-in on its LEAVE row: the check-in survives, without the leave', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person();
+        const lr = await leave(p, A.today, 'FULL');
+        await decide(lr.id);
+        const ph = (await live(p.id, A.today))[0]!;
+        const [res, out] = await Promise.all([cancelCall(lr.id), push(p.s, [checkIn(A.today, new Date(), ph.id)])]);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        // before the fix: when the cancel removed the row first, the check-in on its id was refused (DUPLICATE)
+        expect(out[0]!.status, JSON.stringify(out[0])).toBe('ACCEPTED');
+        const rows = await live(p.id, A.today);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ id: ph.id, leaveTypeCode: null });
+        expect(rows[0]!.checkInAt).not.toBeNull();
+        expect(rows[0]!.statusCodes).not.toContain('LEAVE');
+        expect(await h.owner.attendanceEvent.count({ where: { dayId: ph.id, kind: 'CHECK_IN' } })).toBe(1);
+      }
+    });
+
+    it('a leave approval racing a check-in: the check-in survives, with the leave', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person();
+        const lr = await leave(p, A.today, 'HALF');
+        const [res, out] = await Promise.all([approveCall(lr.id), push(p.s, [checkIn(A.today, new Date())])]);
+        expect([200, 201], JSON.stringify(res.body)).toContain(res.status);
+        expect(out[0]!.status, JSON.stringify(out[0])).toBe('ACCEPTED');
+        const rows = await live(p.id, A.today);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.checkInAt).not.toBeNull();
+        expect(rows[0]).toMatchObject({ leaveTypeCode: 'CASUAL' });
+        expect(rows[0]!.statusCodes).toContain('LEAVE');
+      }
+    });
+  });
+
+  describe('#5 a day marked present by a correction without times', () => {
+    it('check-in → MARKED_BY_CORRECTION; a correction with times lands on that row; the day then takes its route points (#6)', async () => {
+      const p = await person();
+      const corr = await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(A.today),
+          source: 'CORRECTION',
+          statusCode: 'PRESENT',
+          statusCodes: ['PRESENT'],
+          flags: ['CORRECTED'],
+        },
+      });
+      const [r] = await push(p.s, [checkIn(A.today, new Date())]);
+      expect(r).toMatchObject({
+        status: 'REJECTED',
+        error: { code: 'DUPLICATE', details: { reason: 'MARKED_BY_CORRECTION', date: A.today, dayId: corr.id } },
+      });
+      const { tIn, tOut } = times();
+      const cfg = (await h.http().get(`${api}/mobile/tracking/config`).set(p.s.headers).expect(200)).body.data;
+      expect(cfg).toMatchObject({ rawRetentionDays: 90 });
+      await h
+        .http()
+        .post(`${api}/mobile/tracking/consent`)
+        .set({ ...p.s.headers, 'Idempotency-Key': randomUUID() })
+        .send({ disclosureVersion: cfg.consent.disclosureVersion, policyHash: cfg.consent.policyHash })
+        .expect(200);
+      // route points of the real work: refused while the day has no times (nothing kept on the server)
+      const samples = [0.25, 0.5, 0.75].map((f, i) => ({
+        recordedAt: new Date(tIn.getTime() + f * (tOut.getTime() - tIn.getTime())).toISOString(),
+        lat: 19.99 + i / 1000,
+        lng: 73.78 + i / 1000,
+        accuracyM: 10,
+      }));
+      const batch = async () => {
+        const batchId = randomUUID();
+        return (
+          await h
+            .http()
+            .post(`${api}/mobile/tracking/batches`)
+            .set({ ...p.s.headers, 'Idempotency-Key': batchId })
+            .send({ batchId, deviceTime: new Date().toISOString(), samples })
+            .expect(200)
+        ).body.data as { stored: number; dropped: Record<string, number> };
+      };
+      expect(await batch()).toMatchObject({ stored: 0, dropped: { outsideWorkWindow: 3 } });
+      // the employee's way: a correction with the real times (MISSED_CHECK_IN: requestedCheckInAt, requestedCheckOutAt)
+      const c = await h.http().post(`${api}/mobile/attendance/corrections`).set(p.s.headers).send({
+        date: A.today,
+        kind: 'MISSED_CHECK_IN',
+        requestedCheckInAt: tIn.toISOString(),
+        requestedCheckOutAt: tOut.toISOString(),
+        reasonCode: 'FORGOT_CHECK_IN',
+      });
+      expect([200, 201], JSON.stringify(c.body)).toContain(c.status);
+      const row = await h.owner.attendanceCorrection.findUniqueOrThrow({ where: { id: c.body.data.id as string } });
+      const rq = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: row.approvalRequestId! } });
+      const d = await web(
+        'post',
+        `/approvals/requests/${rq.id}/actions`,
+        { action: 'APPROVE', operationId: randomUUID(), version: rq.version },
+        mgr,
+      );
+      expect([200, 201], JSON.stringify(d.body)).toContain(d.status);
+      const day = await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: corr.id } });
+      expect(day).toMatchObject({ checkInAt: tIn, checkOutAt: tOut, deletedAt: null });
+      expect(day.version).toBeGreaterThan(corr.version);
+      expect(day.workedMinutes).toBeGreaterThan(0);
+      // a check-in is now ALREADY_CHECKED_IN; the same points sent again are stored
+      const [again] = await push(p.s, [checkIn(A.today, new Date())]);
+      expect(again!.error?.details).toMatchObject({ reason: 'ALREADY_CHECKED_IN', dayId: corr.id });
+      const b2 = await batch();
+      expect(b2.dropped.outsideWorkWindow).toBe(0);
+      expect(b2.stored).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('#8 a weekly off inside a leave period that the leave does not charge is WEEKLY_OFF when worked, not LEAVE', async () => {
+    const ctx = h.app.get(AttendanceContext);
+    const prisma = h.app.get(PrismaService);
+    // the last Sunday before today (seeded weekly off of the default calendar)
+    let sun = addDays(A.today, -1);
+    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    const p = await person();
+    const cls0 = await prisma.withTenant(A.tenantId, (tx) => ctx.classify(tx, sun, [p.id]));
+    expect(cls0.get(p.id)!.nonWorking?.kind).toBe('WEEKLY_OFF');
+    // Saturday → Monday, charged Saturday and Monday only (the Sunday is not leave)
+    await h.owner.leaveRequest.create({
+      data: {
+        id: randomUUID(),
+        tenantId: A.tenantId,
+        userId: p.id,
+        typeCode: 'CASUAL',
+        fromDate: dayToDate(addDays(sun, -1)),
+        toDate: dayToDate(addDays(sun, 1)),
+        days: 2,
+        dayList: [
+          { date: addDays(sun, -1), amount: 1 },
+          { date: addDays(sun, 1), amount: 1 },
+        ],
+        status: 'APPROVED',
+        reason: 'long weekend',
+      },
+    });
+    const cls = await prisma.withTenant(A.tenantId, async (tx) => ({
+      sat: (await ctx.classify(tx, addDays(sun, -1), [p.id])).get(p.id)!.leave,
+      sun: (await ctx.classify(tx, sun, [p.id])).get(p.id)!.leave,
+    }));
+    // before the fix: the Sunday was FULL leave (the request's range)
+    expect(cls).toEqual({ sat: { part: 'FULL', typeCode: 'CASUAL' }, sun: null });
+    // worked anyway: a late offline check-in of that Sunday
+    const [r] = await push(p.s, [checkIn(sun, localTimeIn(sun, '10:00', TZ))]);
+    expect(r!.status, JSON.stringify(r)).toBe('ACCEPTED');
+    const d = (await live(p.id, sun))[0]!;
+    expect(d.statusCodes).toContain('WEEKLY_OFF');
+    expect(d.statusCodes).not.toContain('LEAVE');
+    expect(d.leaveTypeCode).toBeNull();
+  });
+
+  it('#2 register totals over a month of every kind: each day with a status counted once; worked off days apart', async () => {
+    const p = await person();
+    const from = addDays(A.today, -17);
+    const day = (i: number) => addDays(from, i);
+    const at = (i: number, hhmm: string) => localTimeIn(day(i), hhmm, TZ);
+    const rows: [string[], { in?: boolean; source?: string; status?: boolean }][] = [
+      [['PRESENT'], { in: true }], // 0
+      [['LATE'], { in: true }], // 1
+      [['LATE', 'EARLY_EXIT'], { in: true }], // 2
+      [['HALF_DAY'], { in: true }], // 3
+      [['ON_DUTY'], { in: true }], // 4
+      [['ABSENT', 'LATE'], { in: true }], // 5 closed under the half-day minimum
+      [['ABSENT'], { source: 'JOB' }], // 6
+      [['LEAVE'], { source: 'LEAVE' }], // 7
+      [['WEEKLY_OFF'], { source: 'CALENDAR' }], // 8
+      [['HOLIDAY'], { source: 'CALENDAR' }], // 9
+      [['PRESENT', 'LEAVE'], { in: true }], // 10 half-day leave worked
+      [['PRESENT', 'LEAVE'], { in: true }], // 11 full-day leave worked
+      [['PRESENT', 'WEEKLY_OFF'], { in: true }], // 12
+      [['ON_DUTY', 'HOLIDAY'], { in: true }], // 13
+      [['PRESENT'], { source: 'CORRECTION' }], // 14 marked present by a correction, no times
+      [[], { in: true, status: false }], // 15 open, no status yet
+    ];
+    for (const [i, [codes, o]] of rows.entries())
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(day(i)),
+          source: o.source ?? 'SYNC',
+          checkInAt: o.in ? at(i, '09:30') : null,
+          checkOutAt: o.in && o.status !== false ? at(i, '17:30') : null,
+          statusCode: codes[0] ?? null,
+          statusCodes: codes,
+          workedMinutes: o.in && o.status !== false ? 480 : null,
+          leaveTypeCode: i === 10 || i === 11 || i === 7 ? 'CASUAL' : null,
+        },
+      });
+    for (const [i, part] of [
+      [7, 'FULL'],
+      [10, 'HALF'],
+      [11, 'FULL'],
+    ] as const)
+      await approvedRow(p.id, day(i), part);
+    const reg = await web('get', `/admin/attendance/register?from=${from}&to=${day(17)}&userId=${p.id}`);
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const t = reg.body.data[0].totals as Record<string, number>;
+    // before the fix: present 6 … leave 3, weeklyOff 2, holiday 2 (worked off days counted twice); no attended
+    expect(t).toEqual({
+      present: 5,
+      absent: 2,
+      late: 3,
+      earlyExit: 1,
+      halfDay: 1,
+      leave: 1,
+      weeklyOff: 1,
+      holiday: 1,
+      onDuty: 2,
+      workedMinutes: 480 * 10,
+      attended: 10,
+      halfDayLeave: 1,
+      workedOnOffDay: 3,
+    });
+    const withStatus = rows.filter(([codes]) => codes.length).length;
+    expect(t.attended! + t.absent! + t.leave! + t.weeklyOff! + t.holiday!).toBe(withStatus);
+  });
+});

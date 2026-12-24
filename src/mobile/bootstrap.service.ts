@@ -1,3 +1,4 @@
+import { WORK_FORM_PURPOSES } from '../forms/work-forms.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
@@ -22,7 +23,8 @@ import { HierarchyService } from '../hierarchy/hierarchy.service.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { todayIn } from '../common/dates.js';
 import { GatesService } from '../rbac/gates.service.js';
-import { GATE } from '../rbac/permission-keys.js';
+import { GATE, PERM } from '../rbac/permission-keys.js';
+import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { TrackingService } from '../tracking/tracking.service.js';
 import { trackPolicyOf, policyHash } from '../tracking/tracking-policy.js';
 
@@ -107,8 +109,41 @@ export class BootstrapService {
           (await this.gates.anyOf(GATE.tracking)).some((k) => authz.permissions.has(k))
             ? await this.tracking.configIn(tx, tenant.id, user.id)
             : null,
+        forms: await this.formsFor(tx, modules, authz.permissions),
       };
     });
+  }
+
+  /** Phase 10 (§7.3): published forms this user may fill on the phone (prefetched for offline use). */
+  private async formsFor(
+    tx: Tx,
+    modules: readonly string[],
+    held: ReadonlySet<string>,
+  ): Promise<NonNullable<BootstrapResponse['forms']>> {
+    // purpose → the module that uses it (data: form_definitions.purpose; FORM_PURPOSES contract enum)
+    const purposeModule: Record<string, string> = Object.fromEntries(
+      Object.entries(WORK_FORM_PURPOSES).map(([p, w]) => [p, w.module]),
+    );
+    const rows = await tx.formDefinition.findMany({
+      where: { status: 'ACTIVE', publishedVersion: { not: null } },
+      select: { key: true, purpose: true, entityKey: true, publishedVersion: true, updatedAt: true },
+      orderBy: { key: 'asc' },
+    });
+    const entitiesOn = modules.includes('dynamic_entities');
+    return rows
+      .filter((f) =>
+        f.purpose === 'custom'
+          ? entitiesOn && held.has(PERM.formSubmissionCreate)
+          : f.purpose === 'entity'
+            ? entitiesOn && !!f.entityKey && held.has(entityPermissionKey(f.entityKey, 'view'))
+            : !!purposeModule[f.purpose] && modules.includes(purposeModule[f.purpose]!),
+      )
+      .map((f) => ({
+        key: f.key,
+        version: f.publishedVersion!,
+        purpose: f.purpose,
+        updatedAt: f.updatedAt.toISOString(),
+      }));
   }
 
   /** Simulator H3: Complete requirements (policy + active visit purposes), same rules as visit execution. */

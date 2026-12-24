@@ -70,8 +70,8 @@ describeDb('Phase 9 DEMO seed — field day', () => {
     // a second seed adds nothing
     await seedDemo(h.owner);
     expect(await counts()).toEqual(first);
-    // simulator H3: no camera until Phase 10 → DEMO flags a missing visit photo instead of refusing Complete
+    // Phase 10 N.16: the phone has a camera — the simulator H3 FLAG override is gone (platform default BLOCK)
     const fresh = await h.owner.tenant.findUniqueOrThrow({ where: { id: t.id } });
-    expect((fresh.policyDefaults as { visit?: unknown }).visit).toEqual({ evidenceMissingAction: 'FLAG' });
+    expect((fresh.policyDefaults as { visit?: unknown }).visit).toBeUndefined();
   });
 });

@@ -1,4 +1,6 @@
+import type { StatusKind } from './attendance-rules.js';
 import { randomUUID } from 'node:crypto';
+import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -103,6 +105,7 @@ export class AttendanceAdminService {
         : [];
       const pending = new Set(pend.map((p) => `${p.userId}|${dateToDay(p.date)}`));
       const masters = await this.ctx.masters(tx);
+      const leave = await this.ctx.leaveParts(tx, ids, q.from, q.to);
       const byUser = new Map<string, AttendanceDay[]>();
       for (const d of days) byUser.set(d.userId, [...(byUser.get(d.userId) ?? []), d]);
       const out = [];
@@ -111,7 +114,7 @@ export class AttendanceAdminService {
         if (q.statusCode)
           list = list.filter((d) => d.statusCodes.includes(q.statusCode!) || d.statusCode === q.statusCode);
         if (q.flag) list = list.filter((d) => d.flags.includes(q.flag!));
-        const totals = this.totals(byUser.get(r.id) ?? [], masters);
+        const totals = this.totals(byUser.get(r.id) ?? [], masters, leave);
         out.push({
           userId: r.id,
           userName: r.name,
@@ -129,6 +132,7 @@ export class AttendanceAdminService {
             flags: d.flags,
             correctionPending: pending.has(`${r.id}|${dateToDay(d.date)}`),
             leaveTypeCode: d.leaveTypeCode,
+            fieldWorkStartedAt: iso(d.fieldWorkStartedAt),
           })),
           totals,
         });
@@ -137,7 +141,19 @@ export class AttendanceAdminService {
     });
   }
 
-  private totals(days: AttendanceDay[], m: AttMasters) {
+  /**
+   * Totals of a range (register, my attendance) — review H1 #2. Every day with a final status is counted once in
+   * exactly one of attended / absent / leave / weeklyOff / holiday (attended + absent + leave + weeklyOff + holiday =
+   * days with a status; a day still without a status is in none):
+   * - a worked day (check-in, or marked present by a correction) is `attended` unless its primary status is ABSENT
+   *   (closed under the half-day minimum) — late, early exit, half day, on duty and worked off days included;
+   * - a day without work counts its primary status (absent / leave / weekly off / holiday) — a worked day never adds
+   *   to leave / weeklyOff / holiday: those are `halfDayLeave` (worked with an approved half-day leave) and
+   *   `workedOnOffDay` (worked although full-day leave, weekly off or holiday).
+   * present / late / earlyExit / halfDay / onDuty count the status kinds of the days as before (a day can be late and
+   * early exit); `present` alone is NOT the number of days attended (a late day is not PRESENT).
+   */
+  private totals(days: AttendanceDay[], m: AttMasters, leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>) {
     const t = {
       present: 0,
       absent: 0,
@@ -149,24 +165,36 @@ export class AttendanceAdminService {
       holiday: 0,
       onDuty: 0,
       workedMinutes: 0,
+      attended: 0,
+      halfDayLeave: 0,
+      workedOnOffDay: 0,
     };
-    const key = {
+    const work = {
       PRESENT: 'present',
-      ABSENT: 'absent',
       LATE: 'late',
       EARLY_EXIT: 'earlyExit',
       HALF_DAY: 'halfDay',
-      LEAVE: 'leave',
-      WEEKLY_OFF: 'weeklyOff',
-      HOLIDAY: 'holiday',
       ON_DUTY: 'onDuty',
     } as const;
+    const off = { ABSENT: 'absent', LEAVE: 'leave', WEEKLY_OFF: 'weeklyOff', HOLIDAY: 'holiday' } as const;
     for (const d of days) {
-      for (const c of new Set([...(d.statusCode ? [d.statusCode] : []), ...d.statusCodes])) {
-        const k = m.kindOfCode.get(c);
-        if (k) t[key[k]]++;
-      }
       t.workedMinutes += d.workedMinutes ?? 0;
+      const primary = d.statusCode ? m.kindOfCode.get(d.statusCode) : undefined;
+      if (!primary) continue;
+      const kinds = new Set(
+        [d.statusCode!, ...d.statusCodes].map((c) => m.kindOfCode.get(c)).filter((k): k is StatusKind => !!k),
+      );
+      for (const k of kinds) if (k in work) t[work[k as keyof typeof work]]++;
+      const worked = !!d.checkInAt || d.source === 'CORRECTION' || !(primary in off);
+      if (!worked) {
+        t[off[primary as keyof typeof off]]++;
+        continue;
+      }
+      if (primary === 'ABSENT') t.absent++;
+      else t.attended++;
+      const part = leave.get(`${d.userId}|${dateToDay(d.date)}`)?.part;
+      if (kinds.has('LEAVE') && part && part !== 'FULL') t.halfDayLeave++;
+      else if (kinds.has('LEAVE') || kinds.has('WEEKLY_OFF') || kinds.has('HOLIDAY')) t.workedOnOffDay++;
     }
     return t;
   }
@@ -280,7 +308,8 @@ export class AttendanceAdminService {
           expectedEnd: win.end.toISOString(),
         });
       }
-      return { userId: auth.userId, from: q.from, to: q.to, days, totals: this.totals(rows, masters) };
+      const leave = await this.ctx.leaveParts(tx, [auth.userId], q.from, q.to);
+      return { userId: auth.userId, from: q.from, to: q.to, days, totals: this.totals(rows, masters, leave) };
     });
   }
 
@@ -306,7 +335,7 @@ export class AttendanceAdminService {
         tx.user.findUniqueOrThrow({ where: { id: d.userId }, select: { name: true } }),
         tx.visit.findMany({
           where: { userId: d.userId, plannedDate: d.date, deletedAt: null },
-          select: { status: true },
+          select: { id: true, status: true },
         }),
       ]);
       const wf = await loadPublishedWorkflow(tx, 'visit');
@@ -342,7 +371,11 @@ export class AttendanceAdminService {
         })),
         corrections,
         selfie,
-        visits: { planned: visits.length, completed: visits.filter((x) => done.has(x.status)).length },
+        visits: await (async () => {
+          const doneIds = visits.filter((x) => done.has(x.status)).map((x) => x.id);
+          const linked = await plannedVisitIds(tx, doneIds);
+          return { planned: visits.length, completed: doneIds.length, ...doneSplit(doneIds.length, linked.size) };
+        })(),
       };
     });
   }

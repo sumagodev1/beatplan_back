@@ -5,6 +5,12 @@ import type { SyncHandlerContext, SyncHandlerRow } from './sync.types.js';
 /** A module's handler of one sync entity (runs inside the operation's tenant transaction). */
 export type SyncEntityHandler = {
   get(tx: Tx, id: string): Promise<SyncHandlerRow | null>;
+  /**
+   * May the request's caller still read the record (security audit M1: a replayed operation is answered
+   * DUPLICATE_ALREADY_PROCESSED, with the record only when this holds)? Absent = the caller's own rows only (apply
+   * refuses anyone else's), the module and gate checks of the push still apply.
+   */
+  readable?(tx: Tx, userId: string, id: string): Promise<boolean>;
   apply(tx: Tx, ctx: SyncHandlerContext): Promise<SyncHandlerRow>;
 };
 

@@ -92,6 +92,15 @@ describeDb('Phase 6 perf — 100k records list, approval routing on a 50k tree',
     expect(own.body.data.every((r: { ownerUserId: string }) => r.ownerUserId === T.userId)).toBe(true);
     await time('listSubtreeScopeManager', () => list(manager));
     await time('listOwnScopeStateFilter', () => list(field, '&state=RETIRED'));
+    // Phase 10 review L6: sort by a custom field (no per-field index: fields are data) — first page, a deep page,
+    // and the field user's OWN scope
+    const sortedFirst = await time('listSortCustomFieldOrg', () => list(admin, '&sort=amount&order=asc'));
+    expect(sortedFirst.body.data).toHaveLength(50);
+    const sc = sortedFirst.body.pagination.nextCursor as string;
+    await time('listSortCustomFieldNextPage', () =>
+      list(admin, `&sort=amount&order=asc&cursor=${encodeURIComponent(sc)}`),
+    );
+    await time('listSortCustomFieldOwnScope', () => list(field, '&sort=name&order=desc'));
 
     // ── 2. 50 000-node reporting tree: 10 desks → 100 teams → 1 000 districts → 49 000 beats. ──
     for (const [order, key] of [
@@ -211,6 +220,9 @@ describeDb('Phase 6 perf — 100k records list, approval routing on a 50k tree',
       'listOwnScopeField',
       'listSubtreeScopeManager',
       'listOwnScopeStateFilter',
+      'listSortCustomFieldOrg',
+      'listSortCustomFieldNextPage',
+      'listSortCustomFieldOwnScope',
     ]) {
       expect(times[k], k).toBeLessThan(1_500);
     }

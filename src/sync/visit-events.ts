@@ -1,3 +1,4 @@
+import type { PullChange } from '../contracts/sync.js';
 import type { VisitRules } from './visit-hooks.js';
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -50,18 +51,34 @@ export type PullProvider = (
   pos: { x: string; id: string } | null,
   take: number,
 ) => Promise<
-  { entity: string; id: string; version: number; deleted: boolean; x: string; record?: Record<string, unknown> }[]
+  {
+    entity: string;
+    id: string;
+    version: number;
+    deleted: boolean;
+    x: string;
+    record?: Record<string, unknown>;
+    cancellation?: PullChange['cancellation'];
+  }[]
 >;
 
 /** Registry of pull datasets owned by other modules (planning registers `plans`; avoids a sync → planning import). */
+export type PullBinding = (tx: Tx, auth: AuthContext) => Promise<string>;
+
 @Injectable()
 export class PullProviders {
   private readonly map = new Map<string, PullProvider>();
-  provide(dataset: string, fn: PullProvider): void {
+  private readonly bindings = new Map<string, PullBinding>();
+  /** `binding`: a value the dataset's cursor is bound to — when it changes the phone gets resetRequired (review H4). */
+  provide(dataset: string, fn: PullProvider, binding?: PullBinding): void {
     this.map.set(dataset, fn);
+    if (binding) this.bindings.set(dataset, binding);
   }
   get(dataset: string): PullProvider | undefined {
     return this.map.get(dataset);
+  }
+  binding(dataset: string): PullBinding | undefined {
+    return this.bindings.get(dataset);
   }
 }
 

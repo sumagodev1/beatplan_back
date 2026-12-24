@@ -18,6 +18,7 @@ import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { DisclosureService } from '../rbac/disclosure.service.js';
+import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import { TrackingLive, type LivePush } from './tracking-live.js';
 import {
   CHECKIN_ONLY_TRIGGERS,
@@ -189,8 +190,19 @@ export class TrackingService {
 
   // ───────────────────────────── config ─────────────────────────────
 
-  /** Attendance intervals of a user overlapping [from, to] (open day → until now). */
-  private async intervals(tx: Tx, userId: string, from: Date, to: Date, now: Date): Promise<Interval[]> {
+  /**
+   * Attendance intervals of a user overlapping [from, to] (open day → until now). With the start-field-work step each
+   * interval opens at `fieldWorkOpenedAt` (review M2: past / corrected days without a start fall back to check-in).
+   */
+  private async intervals(
+    tx: Tx,
+    userId: string,
+    from: Date,
+    to: Date,
+    now: Date,
+    fieldWorkStep: boolean,
+    today: IsoDay,
+  ): Promise<Interval[]> {
     const days = await tx.attendanceDay.findMany({
       where: {
         userId,
@@ -198,9 +210,12 @@ export class TrackingService {
         checkInAt: { not: null, lte: to },
         OR: [{ checkOutAt: null }, { checkOutAt: { gte: from } }],
       },
-      select: { checkInAt: true, checkOutAt: true },
+      select: { date: true, checkInAt: true, checkOutAt: true, fieldWorkStartedAt: true, source: true, flags: true },
     });
-    return days.map((d) => ({ from: d.checkInAt!.getTime(), to: (d.checkOutAt ?? now).getTime() }));
+    return days.flatMap((d) => {
+      const opened = fieldWorkOpenedAt(d, fieldWorkStep, today);
+      return opened && opened <= to ? [{ from: opened.getTime(), to: (d.checkOutAt ?? now).getTime() }] : [];
+    });
   }
 
   /** Is tracking on right now for this employee, and if not, why. */
@@ -215,7 +230,9 @@ export class TrackingService {
       if (!isTrackingDay(p.trackingDays, day, !!cls?.nonWorking)) reason = 'NOT_TRACKING_DAY';
       else if (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd)) reason = 'OUTSIDE_HOURS';
       else if (
-        !(await this.intervals(tx, userId, now, now, now)).some((i) => i.from <= now.getTime() && i.to >= now.getTime())
+        !(await this.intervals(tx, userId, now, now, now, p.fieldWorkStep, day)).some(
+          (i) => i.from <= now.getTime() && i.to >= now.getTime(),
+        )
       )
         reason = 'NOT_CHECKED_IN';
     }
@@ -241,6 +258,7 @@ export class TrackingService {
       uploadEveryMinutes: uploadEveryMinutes(p),
       batchMaxSamples: BATCH_MAX,
       serverTime: now.toISOString(),
+      rawRetentionDays: p.rawRetentionDays,
     };
   }
 
@@ -286,7 +304,15 @@ export class TrackingService {
     const oldest = now.getTime() - p.rawRetentionDays * 86_400_000;
     const times = batch.samples.map((s) => Date.parse(s.recordedAt) - shift);
     const span = { from: new Date(Math.min(...times)), to: new Date(Math.max(...times)) };
-    const intervals = await this.intervals(tx, auth.userId, span.from, span.to, now);
+    const intervals = await this.intervals(
+      tx,
+      auth.userId,
+      span.from,
+      span.to,
+      now,
+      p.fieldWorkStep,
+      localParts(now, await this.att.tz(tx, auth.tenantId)).day,
+    );
     const dayOk = new Map<IsoDay, boolean>();
     const cands: Candidate[] = [];
     const seen = new Set<number>();
@@ -430,6 +456,14 @@ export class TrackingService {
     const mock = mockBlocked ?? [...stored].reverse().find((c) => c.mock) ?? null;
     if (mock) await this.mockAlert(tx, auth, mock, p.mockLocationAction, now);
     const a = await this.activeNow(tx, auth.tenantId, auth.userId, p, true, now);
+    // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first)
+    await tx.$executeRaw`
+      INSERT INTO tracking_batches (tenant_id, user_id, batch_id, device_id, received, stored, dropped_on_device, provider,
+                                    first_sample_at, last_sample_at)
+      VALUES (${auth.tenantId}::uuid, ${auth.userId}::uuid, ${batch.batchId}::uuid, ${auth.devicePk ?? null}::uuid,
+              ${batch.samples.length}, ${stored.length}, ${batch.meta?.droppedOnDevice ?? null}, ${batch.meta?.provider ?? null},
+              ${span.from}, ${span.to})
+      ON CONFLICT (tenant_id, batch_id) DO NOTHING`;
     return {
       result: {
         batchId: batch.batchId,

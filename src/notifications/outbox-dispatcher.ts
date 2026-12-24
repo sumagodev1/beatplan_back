@@ -1,12 +1,21 @@
-import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
-import { resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
+import { CATALOGUE_BY_KEY, resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
 import { deviceLabel } from './notification-format.js';
-import { NotificationPipeline } from './notification-pipeline.js';
+import { eventMetas, NotificationPipeline } from './notification-pipeline.js';
 import { NotificationsGateway } from './notifications.gateway.js';
+import { PushHints } from './push/push-hints.js';
+import { approvalOwnLink, approvalPeriod } from '../approvals/approval-own-link.js';
 
 export type OutboxRow = {
   id: string;
@@ -39,11 +48,30 @@ export const NOTIFICATION_EVENT_TYPES = [
   'security.password_reset',
   'security.refresh_token_reuse',
   'tenant.status_changed',
+  // Phase 10 (§7.5): silent push hints only (no notification of their own; see push-hints.ts HINT_OF_EVENT)
+  'user.roles_changed',
+  'user.updated',
+  'employee.transferred',
+  'workflow.published',
+  'form.published',
+  'entity.published',
 ] as const;
+
+type DrainTotals = {
+  events: number;
+  notifications: number;
+  failed: number;
+  dead: number;
+  sent: number;
+  deliveryFailed: number;
+  deliveryDead: number;
+};
 
 /** Outbox retry schedule (row processing errors; delivery retries are separate). */
 const OUTBOX_BACKOFF_S = [10, 30, 60, 300, 900, 1800, 3600];
 const OUTBOX_MAX_ATTEMPTS = 8;
+/** Sending time per organization and pass (review H1); what is left is sent on the next pass. */
+const SEND_BUDGET_MS = 20_000;
 
 /** A module consuming an outbox event type inside the row's transaction (no notification of its own). */
 export type OutboxConsumer = (tx: Tx, row: OutboxRow) => Promise<void>;
@@ -67,6 +95,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
     private readonly pipeline: NotificationPipeline,
     private readonly gateway: NotificationsGateway,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Optional() private readonly hints?: PushHints,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -92,7 +121,15 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
 
   /** One pass over every organization with work (tests call it directly). */
   async drain(now = new Date(), opts: { tenantId?: string } = {}) {
-    const totals = { events: 0, notifications: 0, failed: 0, dead: 0, sent: 0, deliveryFailed: 0, deliveryDead: 0 };
+    const totals: DrainTotals = {
+      events: 0,
+      notifications: 0,
+      failed: 0,
+      dead: 0,
+      sent: 0,
+      deliveryFailed: 0,
+      deliveryDead: 0,
+    };
     const tenants = opts.tenantId
       ? [opts.tenantId]
       : (
@@ -100,36 +137,52 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             SELECT tenant_id::text FROM notification_work_tenants(${[...NOTIFICATION_EVENT_TYPES]}::text[], 500, ${now})`
         ).map((r) => r.tenant_id);
     for (const tenantId of tenants) {
-      for (let round = 0; round < 50; round++) {
-        const ids = await this.prisma.withTenant(
-          tenantId,
-          (tx) =>
-            tx.$queryRaw<{ id: string }[]>`
+      // review H1: one organization's failure never stops the others (logged; its rows stay due for the next pass)
+      try {
+        await this.drainTenant(tenantId, now, totals);
+      } catch (e) {
+        this.log.error(
+          { tenantId, err: e instanceof Error ? e.message : String(e) },
+          'outbox drain of organization failed',
+        );
+      }
+    }
+    return totals;
+  }
+
+  private async drainTenant(tenantId: string, now: Date, totals: DrainTotals) {
+    for (let round = 0; round < 50; round++) {
+      const ids = await this.prisma.withTenant(
+        tenantId,
+        (tx) =>
+          tx.$queryRaw<{ id: string }[]>`
             SELECT id::text FROM outbox_events
              WHERE status IN ('PENDING', 'FAILED') AND available_at <= ${now}
                AND event_type = ANY(${[...NOTIFICATION_EVENT_TYPES]}::text[])
              ORDER BY created_at LIMIT 100`,
-        );
-        if (!ids.length) break;
-        for (const { id } of ids) {
-          const r = await this.processOne(tenantId, id, now);
-          if (r === 'done') totals.events++;
-          else if (r === 'failed') totals.failed++;
-          else if (r === 'dead') totals.dead++;
-        }
-        if (ids.length < 100) break;
+      );
+      if (!ids.length) break;
+      for (const { id } of ids) {
+        const r = await this.processOne(tenantId, id, now);
+        if (r === 'done') totals.events++;
+        else if (r === 'failed') totals.failed++;
+        else if (r === 'dead') totals.dead++;
       }
-      for (let round = 0; round < 50; round++) {
-        const s = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.sendDue(tx, tenantId, now), {
-          timeoutMs: 60_000,
-        });
-        totals.sent += s.sent;
-        totals.deliveryFailed += s.failed;
-        totals.deliveryDead += s.dead;
-        if (s.sent + s.failed + s.dead < 200) break;
-      }
+      if (ids.length < 100) break;
     }
-    return totals;
+    // review H1: claim (short transaction, lease) → send outside any transaction → record (short transaction);
+    // a time budget per organization keeps one large backlog from holding up the others (the rest waits a tick)
+    const until = Date.now() + SEND_BUDGET_MS;
+    for (let round = 0; round < 50 && Date.now() < until; round++) {
+      const claimed = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.claimDue(tx, tenantId, now));
+      if (!claimed.length) break;
+      const results = await this.pipeline.sendClaimed(claimed);
+      const s = await this.prisma.withTenant(tenantId, (tx) => this.pipeline.recordResults(tx, claimed, results, now));
+      totals.sent += s.sent;
+      totals.deliveryFailed += s.failed;
+      totals.deliveryDead += s.dead;
+      if (claimed.length < 200) break;
+    }
   }
 
   private async processOne(tenantId: string, id: string, now: Date): Promise<'done' | 'skip' | 'failed' | 'dead'> {
@@ -153,6 +206,11 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
             ).map((x) => x.user_id);
           const consumer = this.consumers.get(row.eventType);
           if (consumer) await consumer(tx, row);
+          // review H2: the hint is only marked here (same transaction); the hint worker sends it on its own timer
+          if (this.hints) {
+            const hint = await this.hints.targets(tx, row, approvers, now);
+            if (hint) await this.hints.mark(tx, tenantId, hint, now);
+          }
           for (const req of await this.map(tx, row)) {
             const d = await this.pipeline.deliver(
               tx,
@@ -223,8 +281,36 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           requesterUserId: req.requesterUserId,
           status: scalar(p.status ?? req.status),
         };
-        if (row.eventType === 'approval.decided' || row.eventType === 'approval.stuck')
-          return [{ templateKey: row.eventType, recipients: [req.requesterUserId], data }];
+        // simulator round 3: one notice per decision — the core object's specific notice (leave / claim) replaces this
+        // one while its event is on; switched off (or unknown) → this one is sent, so the requester hears exactly once
+        if (row.eventType === 'approval.decided' && typeof p.notice === 'string' && p.notice) {
+          const specific = CATALOGUE_BY_KEY.get(p.notice);
+          if (specific) {
+            const meta = (await eventMetas(tx)).get(specific.event);
+            if (!meta || meta.enabled || specific.mandatory) return [];
+          }
+        }
+        if (row.eventType === 'approval.decided' || row.eventType === 'approval.stuck') {
+          // simulator part 2 N3: what was asked (type, its days), the decision and the decider's reason; the link opens
+          // the requester's own item (leave, claim, correction, plan, visit …), not the approval inbox
+          const snap = ((req.recordSnapshot ?? {}) as { data?: Record<string, unknown> }).data ?? {};
+          const typeCode =
+            req.entityKey === 'leave_request' && typeof snap.typeCode === 'string' ? snap.typeCode : null;
+          return [
+            {
+              templateKey: row.eventType,
+              recipients: [req.requesterUserId],
+              data: {
+                ...data,
+                recordId: req.recordId,
+                period: approvalPeriod(snap) ?? '',
+                detail: typeCode ? { master: 'leave_type', code: typeCode } : '',
+                comment: row.eventType === 'approval.decided' && typeof p.comment === 'string' ? p.comment : '',
+              },
+              link: approvalOwnLink(req.entityKey, req.recordId, requestId, snap),
+            },
+          ];
+        }
         let to: string[] = [];
         if (row.eventType === 'approval.reminder') to = ids(p.approverIds);
         else if (row.eventType === 'approval.escalated') to = ids(p.toUserIds);

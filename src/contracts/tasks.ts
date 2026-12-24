@@ -51,6 +51,14 @@ export const TasksQuery = z
   })
   .meta({ id: 'TasksQuery' });
 
+/**
+ * Phase 10 (PHASE10_CONTRACT §7.2): GET /mobile/tasks — TasksQuery + `scope`: mine (assigned to me) | team (tasks of
+ * other people I see: assigned by me or in my data scope). Default: everything I see (as the web list).
+ */
+export const MobileTasksQuery = TasksQuery.extend({ scope: z.enum(['mine', 'team']).optional() }).meta({
+  id: 'MobileTasksQuery',
+});
+
 export const TaskRow = z
   .object({
     id: z.uuid(),

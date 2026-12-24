@@ -46,6 +46,16 @@ export class MeNotificationsController {
     return this.s.count(auth);
   }
 
+  @Get('notifications/:id')
+  @ApiOperation({
+    summary:
+      'One of my notifications (Phase 10: push / deep-link open) — marks it read (idempotent). Not mine / unknown → 404',
+  })
+  @ApiEnvelope('NotificationItem')
+  one(@Auth() auth: AuthContext, @Param('id') id: string) {
+    return this.s.openOne(auth, uuidParam(id));
+  }
+
   @Post('notifications/read')
   @HttpCode(200)
   @ApiOperation({ summary: 'Mark notifications read: { ids } or { all: true }' })

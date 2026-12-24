@@ -21,6 +21,7 @@ export type SyncHandlerContext = {
 /** Module handler of one sync entity, bound to the operation's transaction (throws OpOutcome / AppError). */
 export type BoundSyncHandler = {
   get(id: string): Promise<SyncHandlerRow | null>;
+  readable?(userId: string, id: string): Promise<boolean>;
   apply(ctx: SyncHandlerContext): Promise<SyncHandlerRow>;
 };
 
@@ -37,7 +38,16 @@ export type TenantSyncSettings = { policies: TenantPolicies; timezone: string };
 
 /** Mutable columns per entity (server-owned fields — id, version, owner, deletedAt — are handled by the store). */
 export type CustomerPatch = Partial<Omit<CustomerRecord, 'id' | 'version'>> & { deleted?: boolean };
-export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & { deleted?: boolean };
+export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & {
+  deleted?: boolean;
+  /**
+   * P10-BF65 (review 3 C): `flags` is written as a change against the list the writer read (`flagsBase`); flags the
+   * writer established itself (`flagsAsserted`, e.g. EVIDENCE_PENDING_UPLOAD for its own pending file) are always set.
+   * Never columns.
+   */
+  flagsBase?: readonly string[];
+  flagsAsserted?: readonly string[];
+};
 export type AttendancePatch = Partial<
   Pick<
     AttendanceRecord,
@@ -54,6 +64,11 @@ export interface SyncStore {
   handler?(entity: string): BoundSyncHandler | null;
   /** Phase 9: visit execution rules bound to this transaction (absent = Phase 7 rules only). */
   visitRules?(): { rules: VisitRules; tx: Tx; tenantId: string } | null;
+  /**
+   * Security audit 3 V1: may the caller read the record NOW (the scope of its pull dataset, `anyOf` = the dataset gate's
+   * permissions)? Absent = no rule (test stores).
+   */
+  readableNow?(entity: 'customer' | 'visit' | 'attendance', id: string, anyOf: readonly string[]): Promise<boolean>;
   /** Phase 9: savepoint before an operation's writes; rolled back when it ends in a business outcome. */
   savepoint?(): Promise<void>;
   rollbackToSavepoint?(): Promise<void>;
@@ -105,6 +120,8 @@ export interface SyncStore {
   ): Promise<CustomerRow | null>;
 
   getVisit(id: string): Promise<VisitRow | null>;
+  /** P10-BF64: the name of a visit's customer for the push answer's `serverRecord.customerName` (optional store) */
+  customerName?(id: string): Promise<string | null>;
   createVisit(
     row: Omit<VisitRow, 'version' | 'deletedAt'>,
     workflowVersion: number,

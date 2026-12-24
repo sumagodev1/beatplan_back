@@ -88,18 +88,26 @@ export function parseRule(v: unknown): RuleDef | null {
  * highest priority wins (then key).
  */
 /**
- * Rule resolution (pure, §5 / §11.6): candidates sorted by priority (highest first, then key); a rule is triggered by
+ * Rule resolution (pure, §5 / §11.6): candidates sorted by priority (highest first, then organization-saved before
+ * seeded defaults, then key); a rule is triggered by
  * its entity + one of its trigger actions, or by the transition's bound rule; its condition (JSONLogic over `data`)
  * must be truthy (non-empty array). The first triggered + true rule matches; later true ones are LOWER_PRIORITY.
  * A condition that throws never matches (CONDITION_ERROR).
  */
-export function pickRule<T extends { rule: { key: string; entityKey: string }; def: RuleDef }>(
+export function pickRule<
+  T extends { rule: { key: string; entityKey: string; createdBy?: string | null }; def: RuleDef },
+>(
   list: readonly T[],
   m: Pick<MatchInput, 'entityKey' | 'action' | 'boundRule'>,
   data: Record<string, unknown>,
   today: string,
 ): { matched: T | null; candidates: { ruleKey: string; matched: boolean; reason: string }[] } {
-  const sorted = [...list].sort((a, b) => b.def.priority - a.def.priority || a.rule.key.localeCompare(b.rule.key));
+  // SEC10-2 M3: at equal priority a rule a person of the organization saved (createdBy set) goes before a Sumago
+  // default (seeded, createdBy null); then the key
+  const seeded = (x: T) => (x.rule.createdBy ? 0 : 1);
+  const sorted = [...list].sort(
+    (a, b) => b.def.priority - a.def.priority || seeded(a) - seeded(b) || a.rule.key.localeCompare(b.rule.key),
+  );
   const candidates: { ruleKey: string; matched: boolean; reason: string }[] = [];
   let matched: T | null = null;
   for (const c of sorted) {

@@ -1,3 +1,4 @@
+import { applyFlagChange, flagChange } from '../common/flag-set.js';
 import { Injectable } from '@nestjs/common';
 import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { addDays, dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
@@ -38,6 +39,8 @@ export type AttPolicy = {
   fullDayMinHours: number;
   correctionWindowDays: number;
   trackBreaks: boolean;
+  /** Phase 10 (§7.4): the day needs "Start field work" after check-in before visits / tracking */
+  startFieldWorkStep: boolean;
   clockSkewToleranceMin: number;
   mockLocationAction: 'FLAG' | 'BLOCK';
   accuracyThresholdM: number;
@@ -70,6 +73,7 @@ export function attPolicy(effective: unknown): AttPolicy {
     fullDayMinHours: n(a.fullDayMinHours, 8),
     correctionWindowDays: n(a.correctionWindowDays, 7),
     trackBreaks: b(a.trackBreaks, false),
+    startFieldWorkStep: b(a.startFieldWorkStep, false),
     clockSkewToleranceMin: n(a.clockSkewToleranceMin, 10),
     mockLocationAction: s(g.mockLocationAction, ['FLAG', 'BLOCK'], 'FLAG'),
     accuracyThresholdM: n(g.accuracyThresholdM, 50),
@@ -94,6 +98,11 @@ export type DayClass = {
   calendarId: string | null;
   nodeId: string | null;
   shift: { id: string; code: string; start: string; end: string; graceMinutes: number } | null;
+  /**
+   * Phase 10 H1 (P10-BF87): approved leave on the day — FULL, or the half on leave (MORNING = toHalf FIRST on its last
+   * day, AFTERNOON = fromHalf SECOND on its first day). Used for the status of a day worked anyway.
+   */
+  leave?: { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string } | null;
 };
 
 /** Shared reads of the attendance module: policy, masters, calendar classification, status recompute, record view. */
@@ -183,6 +192,7 @@ export class AttendanceContext {
                LIMIT 1) AS node_id
         FROM users u WHERE u.id = ANY(${[...userIds]}::uuid[])`;
     const calIds = [...new Set([fallback, ...people.map((p) => p.calendar_id)].filter((x): x is string => !!x))];
+    const leaveParts = await this.leaveParts(tx, userIds, day, day);
     const [offs, shifts, hols] = await Promise.all([
       tx.weeklyOff.findMany({ where: { calendarId: { in: calIds } } }),
       tx.shift.findMany({
@@ -225,9 +235,111 @@ export class AttendanceContext {
         shift: sh
           ? { id: sh.id, code: sh.code, start: sh.startTime, end: sh.endTime, graceMinutes: sh.graceMinutes }
           : null,
+        leave: leaveParts.get(`${p.user_id}|${day}`) ?? null,
       });
     }
     return out;
+  }
+
+  /**
+   * Approved leave per (user, day) in [from, to], key `${userId}|${day}`. Only the days a request CHARGES count (its
+   * day list: a weekly off or holiday inside the period that the request does not charge is not leave — review H1
+   * #8). Every approved request of a day counts: the morning off and the afternoon off are OR'd across requests (a
+   * FIRST-half and a SECOND-half request make a FULL day); typeCode = the earliest request's (created_at, id).
+   * A half day (amount < 1) is the morning (toHalf FIRST on its last day) or the afternoon (fromHalf SECOND on its
+   * first day). A request without a day list (an empty one: rows written without it) counts every day of its range.
+   */
+  async leaveParts(
+    tx: Tx,
+    userIds: readonly string[],
+    from: IsoDay,
+    to: IsoDay,
+  ): Promise<Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string }>> {
+    const out = new Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON'; typeCode: string }>();
+    if (!userIds.length) return out;
+    const rows = await tx.$queryRaw<
+      {
+        user_id: string;
+        from_date: Date;
+        to_date: Date;
+        from_half: string | null;
+        to_half: string | null;
+        type_code: string;
+        day_list: unknown;
+      }[]
+    >`
+      SELECT r.user_id::text, r.from_date, r.to_date, r.from_half, r.to_half, r.type_code, r.day_list
+        FROM leave_requests r
+       WHERE r.user_id = ANY(${[...userIds]}::uuid[]) AND r.status = 'APPROVED'
+         AND r.from_date <= ${to}::date AND r.to_date >= ${from}::date
+       ORDER BY r.created_at, r.id`;
+    const acc = new Map<string, { morning: boolean; afternoon: boolean; typeCode: string }>();
+    for (const r of rows) {
+      const first = dateToDay(r.from_date);
+      const last = dateToDay(r.to_date);
+      const charged = Array.isArray(r.day_list)
+        ? (r.day_list as unknown[])
+            .map((x) => (x && typeof x === 'object' ? (x as { date?: unknown; amount?: unknown }) : {}))
+            .filter(
+              (x): x is { date: IsoDay; amount: number } => typeof x.date === 'string' && typeof x.amount === 'number',
+            )
+            .filter((x) => x.amount > 0)
+        : null;
+      const days: { date: IsoDay; amount: number }[] = charged ?? [];
+      // no day list (rows written without one): every day of the range
+      if (!charged?.length)
+        for (let d = first; d <= last; d = addDays(d, 1))
+          days.push({
+            date: d,
+            amount: (d === first && r.from_half === 'SECOND') || (d === last && r.to_half === 'FIRST') ? 0.5 : 1,
+          });
+      for (const { date, amount } of days) {
+        if (date < from || date > to) continue;
+        const afternoonOnly = date === first && r.from_half === 'SECOND';
+        const morningOnly = date === last && r.to_half === 'FIRST';
+        const morning = amount >= 1 || !afternoonOnly || morningOnly;
+        const afternoon = amount >= 1 || !morningOnly || afternoonOnly;
+        const k = `${r.user_id}|${date}`;
+        const a = acc.get(k) ?? { morning: false, afternoon: false, typeCode: r.type_code };
+        a.morning ||= morning;
+        a.afternoon ||= afternoon;
+        acc.set(k, a);
+      }
+    }
+    for (const [k, a] of acc)
+      out.set(k, {
+        part: a.morning && a.afternoon ? 'FULL' : a.morning ? 'MORNING' : 'AFTERNOON',
+        typeCode: a.typeCode,
+      });
+    return out;
+  }
+
+  /**
+   * Serializes every write of one person's attendance day (check-in, leave approve / cancel) — review H1 #4. A
+   * transaction lock: the second writer waits, then reads the committed row and decides again.
+   */
+  async lockDay(tx: Tx, userId: string, day: IsoDay): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`attendance-day:${userId}:${day}`}, 0))`;
+  }
+
+  /** {@link lockDay} for many people of one day (day close), in a fixed order so two chunks never wait on each other. */
+  async lockDays(tx: Tx, userIds: readonly string[], day: IsoDay): Promise<void> {
+    if (!userIds.length) return;
+    const keys = [...userIds].sort().map((u) => `attendance-day:${u}:${day}`);
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM (SELECT unnest(${keys}::text[]) AS k ORDER BY 1) s`;
+  }
+
+  /**
+   * The person's live row of the day under a row lock (review re-check S5): taken after {@link lockDay}, it also waits
+   * for writers that do not take the day lock (auto check-out, evidence hooks), so a guarded write after it cannot miss.
+   */
+  async liveDay(tx: Tx, userId: string, day: IsoDay): Promise<AttendanceDay | null> {
+    const [r] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM attendance_days
+       WHERE user_id = ${userId}::uuid AND date = ${day}::date AND deleted_at IS NULL
+       FOR UPDATE`;
+    return r ? tx.attendanceDay.findUnique({ where: { id: r.id } }) : null;
   }
 
   /** Expected work window: the shift, else the policy tracking hours (organization working hours). */
@@ -261,29 +373,49 @@ export class AttendanceContext {
     const win = this.window(day, o.cls, o.tz, o.policy);
     const wt = row.workTypeCode ? o.masters.workTypes.get(row.workTypeCode) : undefined;
     const nonWorking = row.source === 'LEAVE' ? 'LEAVE' : (o.cls?.nonWorking?.kind ?? null);
+    // Phase 10 H1 (P10-BF87): a day worked although it is (partly) off. Half-day leave: the expected window is the
+    // working half and the hour thresholds are halved; full-day leave, weekly off, holiday: no expected window (no late /
+    // early exit, no half-day / absent by hours). The off kind is kept as a second status code.
+    let expected: { start: Date | null; end: Date | null } = { start: win.start, end: win.end };
+    let half = 1;
+    let offKind: StatusKind | null = null;
+    if (row.checkInAt) {
+      const leave = o.cls?.leave ?? null;
+      if (leave && leave.part !== 'FULL') {
+        const mid = new Date((win.start.getTime() + win.end.getTime()) / 2);
+        expected = leave.part === 'MORNING' ? { start: mid, end: win.end } : { start: win.start, end: mid };
+        half = 0.5;
+        offKind = 'LEAVE';
+      } else if (leave || o.cls?.nonWorking) {
+        expected = { start: null, end: null };
+        half = 0;
+        offKind = leave ? 'LEAVE' : o.cls!.nonWorking!.kind;
+      }
+    }
     const st = computeStatus({
       nonWorking,
       checkInAt: row.checkInAt,
       checkOutAt: row.checkOutAt,
-      expectedStart: win.start,
-      expectedEnd: win.end,
+      expectedStart: expected.start,
+      expectedEnd: expected.end,
       // review L1: an explicit shift grace of 0 is honoured
       graceMinutes: o.cls?.shift?.graceMinutes ?? o.policy.lateGraceMin,
       breakMinutes: row.breakMinutes,
-      halfDayMinHours: o.policy.halfDayMinHours,
-      fullDayMinHours: o.policy.fullDayMinHours,
+      halfDayMinHours: o.policy.halfDayMinHours * half,
+      fullDayMinHours: o.policy.fullDayMinHours * half,
       workTypeKind: wt?.statusKind ?? null,
       closed: o.closed,
     });
+    const kinds = offKind && !st.kinds.includes(offKind) ? [...st.kinds, offKind] : st.kinds;
     const code = (k: StatusKind) => o.masters.codeOfKind.get(k) ?? k;
     return {
       statusCode: st.primary ? code(st.primary) : null,
-      statusCodes: st.kinds.map(code),
+      statusCodes: kinds.map(code),
       lateMinutes: st.lateMinutes,
       earlyExitMinutes: st.earlyExitMinutes,
       workedMinutes: st.workedMinutes,
-      expectedStart: win.start,
-      expectedEnd: win.end,
+      expectedStart: expected.start ?? win.start,
+      expectedEnd: expected.end ?? win.end,
       shiftId: o.cls?.shift?.id ?? null,
       flags: [...new Set([...row.flags, ...(o.extraFlags ?? [])])],
     };
@@ -316,10 +448,14 @@ export class AttendanceContext {
       row.expectedStart?.getTime() === data.expectedStart.getTime() &&
       row.shiftId === data.shiftId;
     if (same && !o.bump) return row;
-    return tx.attendanceDay.update({
+    // P10-BF65: flags as a change of the list read (`row.flags`), applied to the current list after the update locked it
+    const { flags, ...rest } = data;
+    const out = await tx.attendanceDay.update({
       where: { id: row.id },
-      data: { ...data, ...(o.bump || !same ? { version: { increment: 1 }, updatedAt: o.now ?? new Date() } : {}) },
+      data: { ...rest, ...(o.bump || !same ? { version: { increment: 1 }, updatedAt: o.now ?? new Date() } : {}) },
     });
+    const now = await applyFlagChange(tx, 'attendance_days', row.id, flagChange(row.flags, flags));
+    return now ? { ...out, flags: now } : out;
   }
 
   /** Client / web view of a day (AttendanceRecord + owner / deletedAt for the sync engine). */
@@ -346,6 +482,7 @@ export class AttendanceContext {
       workedMinutes: a.workedMinutes,
       breakMinutes: a.breakMinutes,
       onBreakSince: iso(a.onBreakSince),
+      fieldWorkStartedAt: iso(a.fieldWorkStartedAt),
       checkInAccuracyM: a.checkInAccuracyM,
       checkOutAccuracyM: a.checkOutAccuracyM,
       checkInGeofence: (a.checkInGeofence as Record<string, unknown> | null) ?? null,

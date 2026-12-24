@@ -143,6 +143,38 @@ export class ApprovalRoutingService {
     return ok;
   }
 
+  /**
+   * Batch for ONE person over many targets (list rows, no query per row): which targets their approval.request.act
+   * grant covers — the same rule as canDecide (owner in scope, or the node for node targets). Two statements.
+   */
+  async decidableTargets(tx: Tx, userId: string, targets: readonly ScopeTarget[]): Promise<boolean[]> {
+    if (!targets.length) return [];
+    const roles = await tx.$queryRaw<{ scope: DataScope; depth: number | null }[]>`
+      SELECT r.data_scope AS scope, r.scope_max_depth AS depth
+        FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
+       WHERE u.id = ${userId}::uuid AND u.status = 'ACTIVE' AND r.status IN (${granting}) AND r.deleted_at IS NULL
+         AND ${PERM.approvalAct} = ANY(r.permission_keys)`;
+    const g = broadestGrant(roles.map((r) => grantOf(r.scope, r.depth)));
+    if (!g) return targets.map(() => false);
+    if (g.scope === 'ORG') return targets.map(() => true);
+    const v = { scope: g.scope, actorId: userId, maxDepth: g.maxDepth };
+    const trees = [...new Set(targets.map((t) => t.nodeTreeKey).filter((x): x is string => !!x))];
+    const nodeOk =
+      g.scope === 'OWN' || !trees.length
+        ? Prisma.sql`FALSE`
+        : Prisma.join(
+            trees.map((k) => Prisma.sql`(x.tree = ${k} AND ${this.scope.nodeSql(v, k, Prisma.sql`x.node`)})`),
+            ' OR ',
+          );
+    const rows = await tx.$queryRaw<{ idx: bigint; ok: boolean | null }[]>`
+      SELECT x.idx, (${this.scope.sql(v, Prisma.sql`x.owner`)} OR (x.node IS NOT NULL AND (${nodeOk}))) AS ok
+        FROM unnest(${targets.map((t) => t.ownerUserId)}::uuid[], ${targets.map((t) => t.nodeId ?? null)}::uuid[],
+                    ${targets.map((t) => t.nodeTreeKey ?? null)}::text[]) WITH ORDINALITY AS x(owner, node, tree, idx)`;
+    const out = targets.map(() => false);
+    for (const r of rows) out[Number(r.idx) - 1] = r.ok === true;
+    return out;
+  }
+
   private async filterDecide<T extends { userId: string }>(tx: Tx, people: T[], target: ScopeTarget): Promise<T[]> {
     const ok = await this.decidable(
       tx,

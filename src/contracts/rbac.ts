@@ -42,6 +42,8 @@ export type NavigationItemT = {
   order: number;
   permissionKeys: string[];
   moduleKey: string | null;
+  /** Phase 10: true on a pinned item of a capped surface (mobile Home / Sync tabs); absent otherwise */
+  pinned?: boolean;
   children: NavigationItemT[];
 };
 export const NavigationItem: z.ZodType<NavigationItemT> = z
@@ -53,6 +55,7 @@ export const NavigationItem: z.ZodType<NavigationItemT> = z
     order: z.number().int(),
     permissionKeys: z.array(z.string()),
     moduleKey: z.string().nullable(),
+    pinned: z.boolean().optional(),
     get children() {
       return z.array(NavigationItem);
     },
