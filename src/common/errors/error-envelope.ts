@@ -3,10 +3,12 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { ZodError } from 'zod';
 import { ERROR_HTTP, type ErrorCode } from '../../contracts/error-codes.js';
 import type { ErrorEnvelope } from '../../contracts/common.js';
-import { isExclusionViolation, isSerializationFailure, isUniqueViolation } from '../prisma-errors.js';
+import { isDatabaseBusy, isExclusionViolation, isSerializationFailure, isUniqueViolation } from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 
-export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean };
+export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean; retryAfterSeconds?: number };
+/** Retry-After of a 503 for a busy database */
+export const BUSY_RETRY_SECONDS = 2;
 
 const STATUS_TO_CODE: Record<number, ErrorCode> = {
   400: 'VALIDATION_FAILED',
@@ -78,6 +80,21 @@ export function toErrorEnvelope(exception: unknown, requestId: string): MappedEr
     return {
       ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
       unexpected: false,
+    };
+  }
+  // The database has no free connection, lost one, or the transaction ran over its time: nothing was saved, try again.
+  // Known code with status 503 and a reason, so clients released before it retry as after any server error.
+  if (isDatabaseBusy(exception)) {
+    return {
+      ...build(
+        'INTERNAL_ERROR',
+        'The server is busy. Please try again in a moment.',
+        { reason: 'SERVER_BUSY', retryAfterSeconds: BUSY_RETRY_SECONDS },
+        503,
+        true,
+      ),
+      unexpected: true,
+      retryAfterSeconds: BUSY_RETRY_SECONDS,
     };
   }
   // Body-parser errors (malformed JSON, payload too large) carry a numeric status/type.

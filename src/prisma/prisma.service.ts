@@ -1,6 +1,7 @@
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { APP_CONFIG } from '../config/config.module.js';
+import { isDatabaseBusy } from '../common/prisma-errors.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 
@@ -80,17 +81,41 @@ export class PrismaService implements OnModuleDestroy {
    * this from tenant request code.
    */
   async withPlatform<T>(fn: (tx: Tx) => Promise<T>, opts?: { timeoutMs?: number }): Promise<T> {
-    return this.client.$transaction(
-      async (tx) => {
-        await tx.$executeRaw`SELECT set_config('app.platform_access', 'on', true)`;
-        return fn(tx);
-      },
-      { timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+    return startTx((started) =>
+      this.client.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.platform_access', 'on', true)`;
+          started();
+          return fn(tx);
+        },
+        { timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+      ),
     );
   }
 
   async onModuleDestroy(): Promise<void> {
     await this.client.$disconnect();
+  }
+}
+
+const START_RETRY_MS = [100, 300];
+/**
+ * Opens a transaction again when the connection could not be had or was lost BEFORE any work of the caller ran (no free
+ * connection slot, connection closed by the server). Once `started` was called nothing is ever repeated here. A wait that
+ * already took `maxWait` (P2028) is not repeated either.
+ */
+async function startTx<T>(open: (started: () => void) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    let begun = false;
+    try {
+      return await open(() => {
+        begun = true;
+      });
+    } catch (e) {
+      const wait = START_RETRY_MS[attempt];
+      if (begun || wait === undefined || (e as { code?: unknown }).code === 'P2028' || !isDatabaseBusy(e)) throw e;
+      await new Promise((r) => setTimeout(r, wait + Math.random() * wait));
+    }
   }
 }
 
@@ -101,12 +126,15 @@ export async function withTenantTx<T>(
   opts?: { isolationLevel?: Prisma.TransactionIsolationLevel; timeoutMs?: number },
 ): Promise<T> {
   if (!UUID.test(tenantId)) throw new Error('withTenant: tenantId must be a UUID');
-  return client.$transaction(
-    async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      return fn(tx);
-    },
-    { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+  return startTx((started) =>
+    client.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+        started();
+        return fn(tx);
+      },
+      { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: 5_000 },
+    ),
   );
 }
 

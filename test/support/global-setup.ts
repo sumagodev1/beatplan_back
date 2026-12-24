@@ -1,5 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import 'dotenv/config';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 
@@ -9,6 +12,8 @@ declare module 'vitest' {
     dbSkipReason: string;
     ownerUrl: string;
     appUrl: string;
+    /** Server errors of this run (support/error-log.ts) */
+    errorLog: string;
   }
 }
 
@@ -16,7 +21,7 @@ declare module 'vitest' {
  * Prepares the integration database: TEST_DATABASE_URL (owner) is reset, migrated (incl. RLS) and the API login
  * role is created. If PostgreSQL is unreachable every integration test is SKIPPED with the reason printed.
  */
-export default async function setup(project: TestProject) {
+export default async function setup(project: TestProject): Promise<() => void> {
   const ownerUrl = process.env.TEST_DATABASE_URL ?? '';
   const appTemplate = process.env.DATABASE_URL ?? '';
   let appUrl = '';
@@ -52,4 +57,14 @@ export default async function setup(project: TestProject) {
   project.provide('dbSkipReason', reason);
   project.provide('ownerUrl', ownerUrl);
   project.provide('appUrl', appUrl);
+  const errorLog = path.join(mkdtempSync(path.join(tmpdir(), 'beatplan-test-errors-')), 'server-errors.jsonl');
+  writeFileSync(errorLog, '');
+  project.provide('errorLog', errorLog);
+
+  // teardown: covers a failure in beforeAll as well, where no afterEach runs
+  return () => {
+    if (!project.vitest.state.getCountOfFailedTests() && !project.vitest.state.getUnhandledErrors().length) return;
+    const lines = readFileSync(errorLog, 'utf8').split('\n').filter(Boolean).length;
+    console.error(`\n[integration] server errors (5xx) of this run: ${lines} → ${errorLog}\n`);
+  };
 }

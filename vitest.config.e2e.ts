@@ -9,6 +9,7 @@ export default defineConfig({
     root: './',
     include: ['test/e2e/**/*.e2e-spec.ts'],
     globalSetup: ['./test/support/global-setup.ts'],
+    setupFiles: ['./test/support/print-error-log.ts'],
     fileParallelism: false,
     testTimeout: 30_000,
     hookTimeout: 120_000,

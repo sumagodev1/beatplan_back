@@ -25,6 +25,53 @@ export function isSerializationFailure(e: unknown): boolean {
   );
 }
 
+const BUSY_CODES = new Set([
+  'P1001', // not reachable
+  'P1002',
+  'P1008',
+  'P1017', // server closed the connection
+  'P2024', // no free connection in the pool
+  'P2037', // too many connections
+  '53300', // too many connections (PostgreSQL)
+  '57P01', // the server is shutting down
+  '57P02',
+  '57P03', // the server is starting
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+]);
+const BUSY_KINDS = new Set(['TooManyConnections', 'DatabaseNotReachable', 'ConnectionClosed', 'SocketTimeout']);
+
+/**
+ * The database could not serve the request right now (no free connection, connection lost, transaction over its time):
+ * nothing was saved and the same request may work a moment later. A transaction used after its end ("already closed …
+ * could not perform operation") is a mistake in the code and stays an unexpected error.
+ */
+export function isDatabaseBusy(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const x = e as {
+    code?: unknown;
+    message?: unknown;
+    cause?: { kind?: unknown; code?: unknown; originalCode?: unknown };
+    meta?: { driverAdapterError?: { cause?: { kind?: unknown; code?: unknown; originalCode?: unknown } } };
+  };
+  const msg = typeof x.message === 'string' ? x.message : '';
+  if (x.code === 'P2028')
+    return /Unable to start a transaction|expired transaction|timeout for this transaction/i.test(msg);
+  if (typeof x.code === 'string' && BUSY_CODES.has(x.code)) return true;
+  for (const c of [x.cause, x.meta?.driverAdapterError?.cause]) {
+    if (!c || typeof c !== 'object') continue;
+    if (typeof c.kind === 'string' && BUSY_KINDS.has(c.kind)) return true;
+    if ([c.code, c.originalCode].some((k) => typeof k === 'string' && BUSY_CODES.has(k))) return true;
+  }
+  return /Connection terminated|timeout exceeded when trying to connect|too many (clients|connections)/i.test(msg);
+}
+
 /** Runs `fn` again (once by default) when it fails with a serialization failure; any other error propagates. */
 export async function retryOnSerializationFailure<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   for (let attempt = 0; ; attempt++) {

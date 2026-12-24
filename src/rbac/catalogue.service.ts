@@ -35,6 +35,8 @@ const asLabels = (v: unknown): LanguageLabels => (v && typeof v === 'object' ? v
 @Injectable()
 export class PermissionCatalogueService {
   private cached: { at: number; value: Promise<Catalogue> } | null = null;
+  /** Last platform catalogue that is completely read (a promise still waiting for a connection is never in here) */
+  private ready: { at: number; value: Catalogue } | null = null;
   private readonly tenantCache = new Map<string, { at: number; version?: number; value: Promise<Catalogue> }>();
 
   constructor(private readonly prisma: PrismaService) {}
@@ -51,11 +53,10 @@ export class PermissionCatalogueService {
 
   /** Uncached merge inside the caller's tenant transaction (authorization resolution sees new keys at once). */
   async loadTx(tx: Tx): Promise<Catalogue> {
-    const [base, rows] = await Promise.all([
-      this.loadPlatform(),
-      tx.tenantPermission.findMany({ orderBy: { key: 'asc' } }),
-    ]);
-    return merge(base, rows);
+    // on the caller's connection only (never a second one while a transaction is open, see EntitlementService.load)
+    const fresh = this.ready && Date.now() - this.ready.at < CACHE_MS ? this.ready.value : null;
+    const base = fresh ?? (await this.read(tx));
+    return merge(base, await tx.tenantPermission.findMany({ orderBy: { key: 'asc' } }));
   }
 
   /**
@@ -83,11 +84,16 @@ export class PermissionCatalogueService {
   private loadPlatform(): Promise<Catalogue> {
     const now = Date.now();
     if (this.cached && now - this.cached.at < CACHE_MS) return this.cached.value;
-    const value = this.read();
+    const value = this.read(this.prisma.client);
     this.cached = { at: now, value };
-    value.catch(() => {
-      if (this.cached?.value === value) this.cached = null;
-    });
+    value.then(
+      (c) => {
+        if (this.cached?.value === value) this.ready = { at: now, value: c };
+      },
+      () => {
+        if (this.cached?.value === value) this.cached = null;
+      },
+    );
     return value;
   }
 
@@ -98,14 +104,13 @@ export class PermissionCatalogueService {
       return;
     }
     this.cached = null;
+    this.ready = null;
     this.tenantCache.clear();
   }
 
-  private async read(): Promise<Catalogue> {
-    const [groups, rows] = await Promise.all([
-      this.prisma.client.permissionGroup.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] }),
-      this.prisma.client.permissionCatalogue.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] }),
-    ]);
+  private async read(db: Pick<Tx, 'permissionGroup' | 'permissionCatalogue'>): Promise<Catalogue> {
+    const groups = await db.permissionGroup.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
+    const rows = await db.permissionCatalogue.findMany({ orderBy: [{ sortOrder: 'asc' }, { key: 'asc' }] });
     const entries: CatalogueEntry[] = rows.map((r) => ({
       key: r.key,
       groupKey: r.groupKey,
