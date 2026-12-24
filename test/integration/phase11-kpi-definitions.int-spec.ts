@@ -5,6 +5,7 @@ import { inject } from 'vitest';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { KpiDefinitionsService } from '../../src/insights/kpi/kpi-definitions.service.js';
 import { KPI_CATALOGUE } from '../../src/planning/planning-defaults.js';
+import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { TargetsService } from '../../src/planning/targets.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
@@ -23,6 +24,7 @@ import {
  */
 const api = '/api/v1';
 const FILE = 'prisma/migrations/20270208100000_phase11_kpi_definitions/migration.sql';
+const NOTICE_FILE = 'prisma/migrations/20270208110000_phase11_kpi_notice/migration.sql';
 type Row = {
   code: string;
   version: number;
@@ -67,7 +69,7 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
     await c.connect();
     try {
       await c.query('BEGIN');
-      await c.query(readFileSync(FILE, 'utf8'));
+      for (const file of [FILE, NOTICE_FILE]) await c.query(readFileSync(file, 'utf8'));
       await c.query('COMMIT');
     } finally {
       await c.end();
@@ -110,6 +112,97 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
     ).id;
   });
   afterAll(async () => h?.close());
+
+  // ───────────────────────────── a closed week and an upgrade that cannot take a figure over ─────────────────────────
+
+  it('a closed week with weekly targets of all six types keeps every value, also of a KPI that is switched off now; one notice', async () => {
+    const C = await seedTestTenant(h, 'KPW');
+    const adminC = await webLogin(h, C.code, C.adminEmail, DEMO_PASSWORD);
+    const where = { tenantId: C.tenantId };
+    const today = new Date(`${C.today}T00:00:00Z`);
+    await asPhase10(C);
+    // an organization's own definition nobody can translate; the KPI of the target type SALES is one of them
+    for (const code of ['sales_value', 'coverage_pct'])
+      await edit(C, code, { version: 2, definition: { source: 'SOMETHING_ELSE' } });
+    await send('post', '/admin/planning/periods/generate', {}, adminC).expect(200);
+    const week = await h.owner.planningPeriod.findFirstOrThrow({
+      where: { ...where, kind: 'WEEK', startDate: { lte: today }, endDate: { gte: today } },
+    });
+    const types = await h.owner.masterValue.findMany({ where: { ...where, list: { key: 'target_type' } } });
+    expect(types).toHaveLength(6);
+    for (const t of types) {
+      const r = await send('post', '/admin/targets', { periodKind: 'WEEK', typeCode: t.code, value: 50 }, adminC);
+      expect(r.status, `${t.code} ${JSON.stringify(r.body)}`).toBeLessThan(300);
+    }
+    const root = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { ...where, treeKey: 'ORG_REPORTING', code: 'HQ' },
+    });
+    let n = 10;
+    for (const s of [
+      { subjectKind: 'USER', subjectId: C.userId },
+      { subjectKind: 'NODE', subjectId: root.id },
+    ])
+      for (const k of KPI_CATALOGUE.filter((x) => x.code !== 'productivity_score'))
+        await h.owner.kpiSnapshot.create({
+          data: {
+            ...where,
+            ...s,
+            periodId: week.id,
+            kpiCode: k.code,
+            actualValue: ++n,
+            frozen: true,
+            computedAt: new Date(),
+          },
+        });
+    const show = async () => {
+      const out = [];
+      for (const q of [`userId=${C.userId}`, '']) {
+        const d = (await get(`/admin/targets/achievement?periodKind=WEEK&date=${C.today}&${q}`, adminC).expect(200))
+          .body.data as { frozen: boolean; items: unknown[]; kpis: { code: string; value: number }[] };
+        out.push({ ...d, asOf: null });
+      }
+      return out;
+    };
+    const before = await show();
+    expect(before.map((b) => b.frozen)).toEqual([true, true]);
+    expect(before[1]!.items).toHaveLength(6);
+    await migrate();
+    expect(await row('sales_value', adminC)).toMatchObject({
+      active: false,
+      needsDefinition: true,
+      targetTypes: expect.arrayContaining(['SALES']),
+    });
+    expect(await show()).toEqual(before);
+
+    // one notice to the holders of kpi.definition.manage, and one audit row that names the target types
+    const queued = () =>
+      h.owner.outboxEvent.findMany({ where: { ...where, aggregateId: 'phase-11:kpi_definition_needed' } });
+    const audits = () => h.owner.auditLog.findMany({ where: { ...where, action: 'kpi.definition_notice_queued' } });
+    const adminId = (await h.owner.user.findFirstOrThrow({ where: { ...where, email: C.adminEmail } })).id;
+    expect((await queued()).map((o) => (o.payload as { recipients: string[] }).recipients)).toEqual([[adminId]]);
+    expect((await audits()).map((a) => a.metadata)).toEqual([
+      {
+        codes: ['coverage_pct', 'sales_value'],
+        targetTypes: types
+          .filter((t) => ['coverage_pct', 'sales_value'].includes((t.metadata as { kpiKey?: string }).kpiKey ?? ''))
+          .map((t) => t.code)
+          .sort(),
+        recipients: 1,
+        release: 'phase-11',
+      },
+    ]);
+    await h.app.get(OutboxDispatcher).drain(new Date(), { tenantId: C.tenantId });
+    const inbox = await h.owner.notification.findMany({ where: { ...where, templateKey: 'kpi.definition_needed' } });
+    expect(inbox.map((x) => [x.userId, x.title])).toEqual([[adminId, 'Please define some figures again']]);
+    await migrate();
+    expect([(await queued()).length, (await audits()).length]).toEqual([1, 1]);
+    // an organization the upgrade could take over completely gets none
+    expect(
+      await h.owner.outboxEvent.count({
+        where: { tenantId: A.tenantId, aggregateId: 'phase-11:kpi_definition_needed' },
+      }),
+    ).toBe(0);
+  });
 
   // ───────────────────────────── today's figures ─────────────────────────────
 

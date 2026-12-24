@@ -1048,14 +1048,17 @@ export class TargetsService implements OnModuleInit {
     publishedOnly: boolean,
   ) {
     const types = await this.types(tx);
-    const defs = await this.kpi.definitions(tx);
-    const targets = await this.targetsOf(tx, s, period.id, publishedOnly);
-    const r = await this.achievementFor(tx, s, period, targets, types, defs);
     // reads never write (review H4): snapshots are written by the job / week closure only. A closed period answers
-    // from its frozen snapshots where they exist.
+    // from its frozen snapshots where they exist, also for a KPI that is switched off by now.
     const frozen = await tx.kpiSnapshot.findMany({
       where: { periodId: period.id, subjectKind: s.kind, subjectId: s.id, frozen: true },
     });
+    const defs = await this.kpi.definitions(
+      tx,
+      frozen.map((f) => f.kpiCode),
+    );
+    const targets = await this.targetsOf(tx, s, period.id, publishedOnly);
+    const r = await this.achievementFor(tx, s, period, targets, types, defs);
     if (frozen.length) {
       const fm = new Map(frozen.map((f) => [f.kpiCode, f]));
       for (const i of r.items) {

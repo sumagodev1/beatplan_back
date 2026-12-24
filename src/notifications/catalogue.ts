@@ -847,6 +847,19 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     },
   ),
   e(
+    'kpi.definition_needed',
+    'PRODUCT_NOTICE',
+    [],
+    [],
+    L('Please define some figures again', 'कुछ आँकड़े फिर से तय करें', 'काही आकडे पुन्हा ठरवा'),
+    L(
+      'Some of your own figures could not be taken over by the new release and are switched off. Open the KPI settings to define them again. Closed weeks keep their values.',
+      'आपके कुछ अपने आँकड़े नए संस्करण में नहीं लाए जा सके और बंद हैं। उन्हें फिर से तय करने के लिए KPI सेटिंग खोलें। बंद हो चुके सप्ताहों के मान वैसे ही रहेंगे।',
+      'तुमचे काही स्वतःचे आकडे नवीन आवृत्तीत घेता आले नाहीत आणि ते बंद आहेत. ते पुन्हा ठरवण्यासाठी KPI सेटिंग उघडा. बंद झालेल्या आठवड्यांची मूल्ये तशीच राहतील.',
+    ),
+    { hint: 'holders of kpi.definition.manage when a KPI could not be taken over (once, by the Phase 11 upgrade)' },
+  ),
+  e(
     'subscription.expiring',
     'SUBSCRIPTION_EXPIRING',
     ['daysLeft', 'periodEnd'],

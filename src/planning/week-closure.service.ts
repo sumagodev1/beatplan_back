@@ -483,6 +483,8 @@ export class WeekClosureService implements OnModuleInit {
              CASE WHEN k.code = 'completed_visits' THEN s.achievement_pct END, now(), TRUE
         FROM week_summaries s CROSS JOIN LATERAL (VALUES ${values}) AS k(code, v)
        WHERE s.closure_id = ${closureId}::uuid
+         -- a KPI that is switched off when the week closes is not part of what the week shows later
+         AND NOT EXISTS (SELECT 1 FROM kpi_definitions d WHERE d.code = k.code AND NOT d.active)
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
         SET actual_value = EXCLUDED.actual_value, target_value = EXCLUDED.target_value, gap = EXCLUDED.gap,
             achievement_pct = EXCLUDED.achievement_pct, computed_at = EXCLUDED.computed_at, frozen = TRUE
