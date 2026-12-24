@@ -43,7 +43,10 @@ export const TrackingConsentState = z
     disclosureVersion: z.string().nullable(),
     policyHash: z.string(),
     accepted: z.boolean(),
+    /** server time: the official one */
     acceptedAt: z.string().nullable(),
+    /** P11-K37: the phone's own clock (unverified); null = not sent or not believable */
+    deviceAcceptedAt: z.string().nullable(),
   })
   .meta({ id: 'TrackingConsentState' });
 
@@ -74,7 +77,12 @@ export const TrackingConfig = z
   .meta({ id: 'TrackingConfig' });
 
 export const TrackingConsentRequest = z
-  .object({ disclosureVersion: z.string().trim().min(1).max(64), policyHash: z.string().trim().min(1).max(128) })
+  .object({
+    disclosureVersion: z.string().trim().min(1).max(64),
+    policyHash: z.string().trim().min(1).max(128),
+    /** P11-K37: when the person agreed, by the phone's clock (offline consent). Never refuses the consent */
+    deviceAcceptedAt: z.iso.datetime({ offset: true }).optional(),
+  })
   .meta({ id: 'TrackingConsentRequest' });
 
 export const TrackingSample = z.object({

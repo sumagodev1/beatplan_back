@@ -233,11 +233,21 @@ export const DeviceHeartbeatResponse = z
 
 /** Phase 4 §7: background-location disclosure acceptance (mobile). */
 export const LocationDisclosureRequest = z
-  .object({ accepted: z.literal(true), textVersion: z.string().trim().min(1).max(64) })
+  .object({
+    accepted: z.literal(true),
+    textVersion: z.string().trim().min(1).max(64),
+    /** P11-K37: when the person agreed, by the phone's clock (offline consent). Never refuses the consent */
+    deviceAcceptedAt: z.iso.datetime({ offset: true }).optional(),
+  })
   .strict()
   .meta({ id: 'LocationDisclosureRequest' });
 export const LocationDisclosureResponse = z
-  .object({ acceptedAt: z.string(), textVersion: z.string() })
+  .object({
+    acceptedAt: z.string(),
+    textVersion: z.string(),
+    /** the phone's own clock (unverified); null = not sent or not believable */
+    deviceAcceptedAt: z.string().nullable(),
+  })
   .meta({ id: 'LocationDisclosureResponse' });
 
 export const ProfileConfirmRequest = z
@@ -255,10 +265,19 @@ export const ProfileConfirmRequest = z
         note: z.string().trim().max(1000).nullish(),
       })
       .optional(),
+    /** P11-K38: the phone's id of this confirmation (new per confirmation, the same on every repetition) */
+    clientId: z.uuid().optional(),
+    /** P11-K37: when the person confirmed, by the phone's clock */
+    deviceConfirmedAt: z.iso.datetime({ offset: true }).optional(),
   })
   .meta({ id: 'ProfileConfirmRequest' });
 export const ProfileConfirmResponse = z
-  .object({ profileConfirmedAt: z.string(), correctionRequest: ProfileCorrection.nullable() })
+  .object({
+    profileConfirmedAt: z.string(),
+    /** the phone's own clock (unverified); null = not sent or not believable */
+    deviceConfirmedAt: z.string().nullable(),
+    correctionRequest: ProfileCorrection.nullable(),
+  })
   .meta({ id: 'ProfileConfirmResponse' });
 
 export const AdminDevice = z

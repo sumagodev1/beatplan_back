@@ -19,9 +19,10 @@ export const IDEMPOTENT_EXTENSION = 'x-idempotent';
 export type IdempotentOptions = {
   /**
    * The handler recognises a repetition by the ids in the body (operationId, batchId, fileId, …): running it again after
-   * a failure is safe and gives the proper answer, so its key is never held back as "already saved".
+   * a failure is safe and gives the proper answer, so its key is never held back as "already saved". A function decides by
+   * the body, where the id is optional.
    */
-  repeatable?: boolean;
+  repeatable?: boolean | ((body: unknown) => boolean);
 };
 /** Honour the Idempotency-Key header (replay the stored response for the same key + same body). */
 export const Idempotent = (options: IdempotentOptions = {}) =>

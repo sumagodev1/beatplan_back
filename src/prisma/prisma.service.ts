@@ -6,6 +6,7 @@ import { RequestContext } from '../common/context/request-context.js';
 import { CommitOutcomeUnknownError, isDatabaseBusy, isRolledBack, markDatabaseError } from '../common/prisma-errors.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
+import { assertSessionLock, confirmSessionLock, runWithSessionLock } from './session-lock.js';
 import {
   assertNoOpenTx,
   currentTx,
@@ -102,7 +103,10 @@ export class PrismaService implements OnModuleDestroy {
     this.guarded = new Proxy(this.raw, {
       get: (target, key) => {
         // checked at every use: a client taken before the transaction is no way around it
-        if (typeof key === 'string' && key !== 'then') assertNoOpenTx(`prisma.client.${key}`);
+        if (typeof key === 'string' && key !== 'then') {
+          assertNoOpenTx(`prisma.client.${key}`);
+          assertSessionLock();
+        }
         return key === '$transaction' ? transaction : (Reflect.get(target, key) as unknown);
       },
     });
@@ -130,26 +134,13 @@ export class PrismaService implements OnModuleDestroy {
 
   /**
    * Runs `fn` while holding a SESSION advisory lock on a dedicated connection (no transaction stays open while `fn`
-   * works in its own short transactions — review M7). Returns `{ locked: false }` when someone else holds it.
+   * works in its own short transactions — review M7). Returns `{ locked: false }` when someone else holds it. When the
+   * database closes that connection the lock is gone: from then on no transaction of `fn` is opened or committed
+   * (SessionLockLostError), and the run counts as failed.
    */
-  async withSessionLock<T>(key: string, fn: () => Promise<T>): Promise<{ locked: true; value: T } | { locked: false }> {
+  withSessionLock<T>(key: string, fn: () => Promise<T>): Promise<{ locked: true; value: T } | { locked: false }> {
     assertNoOpenTx('withSessionLock');
-    const { Client } = await import('pg');
-    const conn = new Client({ connectionString: this.url, connectionTimeoutMillis: this.timeoutMs });
-    await conn.connect().catch((e: unknown) => {
-      throw markDatabaseError(e);
-    });
-    try {
-      const r = await conn.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [key]);
-      if (!r.rows[0]?.ok) return { locked: false };
-      try {
-        return { locked: true, value: await fn() };
-      } finally {
-        await conn.query('SELECT pg_advisory_unlock(hashtext($1))', [key]).catch(() => undefined);
-      }
-    } finally {
-      await conn.end().catch(() => undefined);
-    }
+    return runWithSessionLock({ connectionString: this.url, timeoutMs: this.timeoutMs, key }, fn);
   }
 
   /**
@@ -204,6 +195,7 @@ async function runTx<T>(
   opts?: TxOptions,
 ): Promise<T> {
   assertNoOpenTx('transaction');
+  assertSessionLock();
   for (let attempt = 0; ; attempt++) {
     const t0 = Date.now();
     let phase: 'OPEN' | 'WORK' | 'COMMIT' = 'OPEN';
@@ -218,6 +210,7 @@ async function runTx<T>(
         const value = await inTxScope(open, async () => {
           const v = await fn(tx);
           wrote = await markCommit(tx, open);
+          await confirmSessionLock();
           return v;
         });
         phase = 'COMMIT';

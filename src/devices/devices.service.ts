@@ -1,4 +1,13 @@
-import { correctionView, correctionWaiting, lockUser, requestProfileCorrection } from '../people/employee-profile.js';
+import {
+  correctionNow,
+  correctionView,
+  correctionWaiting,
+  lockUser,
+  requestProfileCorrection,
+} from '../people/employee-profile.js';
+import { attPolicy } from '../attendance/attendance-context.js';
+import { deviceClockAudit, deviceMoment } from '../common/device-moment.js';
+import { claimClientRequest } from '../common/idempotency/client-requests.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AppVersionService } from '../app-config/app-version.service.js';
@@ -189,12 +198,40 @@ export class DevicesService {
    */
   async confirmProfile(
     auth: AuthContext,
-    input: { name?: string; email?: string; correction?: { fields: string[]; note?: string | null } },
+    input: {
+      name?: string;
+      email?: string;
+      correction?: { fields: string[]; note?: string | null };
+      clientId?: string;
+      deviceConfirmedAt?: string;
+    },
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await lockUser(tx, auth.userId);
       const before = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!before) throw unauthenticated('TOKEN_INVALID', 'User not found');
+      // Sent before, however long ago: a later name, e-mail or decision about the correction stays as it is.
+      const c = input.correction;
+      const known =
+        input.clientId &&
+        !(await claimClientRequest(tx, {
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          kind: 'PROFILE_CONFIRM',
+          clientId: input.clientId,
+          recordId: auth.userId,
+          content: [
+            input.name ?? null,
+            input.email ?? null,
+            c ? [[...new Set(c.fields)].sort(), c.note ?? null] : null,
+          ],
+        }));
+      if (known && before.profileConfirmedAt)
+        return {
+          profileConfirmedAt: before.profileConfirmedAt.toISOString(),
+          deviceConfirmedAt: before.profileConfirmedDeviceAt?.toISOString() ?? null,
+          correctionRequest: c ? await correctionNow(tx, auth.tenantId, auth.userId) : null,
+        };
       const emailChanges =
         input.email !== undefined && input.email.toLowerCase() !== (before.email ?? '').toLowerCase();
       if (emailChanges && before.profileConfirmedAt) {
@@ -230,15 +267,22 @@ export class DevicesService {
       )
         return {
           profileConfirmedAt: before.profileConfirmedAt.toISOString(),
+          deviceConfirmedAt: before.profileConfirmedDeviceAt?.toISOString() ?? null,
           correctionRequest: waiting ? correctionView(waiting) : null,
         };
       const now = new Date();
+      const { effective } = await this.policy.effectiveFor(tx, auth.tenantId, auth.userId);
+      const device = deviceMoment(input.deviceConfirmedAt, {
+        now,
+        toleranceMin: attPolicy(effective).clockSkewToleranceMin,
+        notBefore: before.createdAt,
+      });
       const user = await tx.user.update({
         where: { id: auth.userId },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(emailChanges ? { email: input.email } : {}),
-          profileConfirmedAt: before.profileConfirmedAt ?? now,
+          ...(before.profileConfirmedAt ? {} : { profileConfirmedAt: now, profileConfirmedDeviceAt: device.at }),
         },
       });
       await this.audit.record(tx, {
@@ -248,11 +292,21 @@ export class DevicesService {
         entity: 'user',
         entityId: auth.userId,
         before: { name: before.name, email: before.email },
-        after: { name: user.name, email: user.email },
-        ...(input.correction ? { metadata: { correction: input.correction } } : {}),
+        after: {
+          name: user.name,
+          email: user.email,
+          ...(device.at ? { deviceConfirmedAt: device.at.toISOString() } : {}),
+        },
+        ...(input.correction || device.sent
+          ? {
+              metadata: { ...(input.correction ? { correction: input.correction } : {}), ...deviceClockAudit(device) },
+            }
+          : {}),
       });
       const correctionRequest = input.correction
-        ? correctionView(await requestProfileCorrection(tx, auth.tenantId, auth.userId, input.correction))
+        ? correctionView(
+            await requestProfileCorrection(tx, auth.tenantId, auth.userId, input.correction, input.clientId ?? null),
+          )
         : null;
       if (input.correction)
         await this.outbox.enqueue(tx, {
@@ -262,7 +316,11 @@ export class DevicesService {
           eventType: 'employee.correction_requested',
           payload: { userId: auth.userId, fields: input.correction.fields },
         });
-      return { profileConfirmedAt: user.profileConfirmedAt!.toISOString(), correctionRequest };
+      return {
+        profileConfirmedAt: user.profileConfirmedAt!.toISOString(),
+        deviceConfirmedAt: user.profileConfirmedDeviceAt?.toISOString() ?? null,
+        correctionRequest,
+      };
     });
   }
 }

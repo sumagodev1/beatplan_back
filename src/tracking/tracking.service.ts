@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
-import { AttendanceContext } from '../attendance/attendance-context.js';
+import { AttendanceContext, attPolicy } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { deviceClockAudit } from '../common/device-moment.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type {
@@ -125,6 +126,7 @@ export class TrackingService {
       policyHash: hash,
       accepted,
       acceptedAt: accepted && last ? last.acceptedAt.toISOString() : null,
+      deviceAcceptedAt: accepted ? (last?.deviceAcceptedAt?.toISOString() ?? null) : null,
     };
   }
 
@@ -136,28 +138,43 @@ export class TrackingService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       // The consent is evidence: of two requests at the same moment the second one finds the first one's record.
       await lockUser(tx, auth.userId);
-      const { p } = await this.policyOf(tx, auth.tenantId, auth.userId);
+      const { p, effective } = await this.policyOf(tx, auth.tenantId, auth.userId);
       const state = await this.consentState(tx, auth.userId, p);
       const issues = consentIssues(state, input);
       if (issues.length)
         throw invalid('The disclosure or the tracking policy changed. Reload and accept again.', issues);
       if (state.accepted) return state;
-      await this.record(tx, auth, input.disclosureVersion, input.policyHash, meta);
+      await this.record(tx, auth, input.disclosureVersion, input.policyHash, {
+        ...meta,
+        deviceAcceptedAt: input.deviceAcceptedAt,
+        toleranceMin: attPolicy(effective).clockSkewToleranceMin,
+      });
       return this.consentState(tx, auth.userId, p);
     });
   }
 
-  /** Writes one acceptance (+ the users cache columns, audited). Also used by POST /mobile/me/location-disclosure. */
+  /** Writes one acceptance (+ the users cache columns, audited). */
   async record(
     tx: Tx,
     auth: AuthContext,
     disclosureVersion: string,
-    hash: string | null,
-    meta: { ip: string | null; appVersion: string | null },
+    h: string,
+    meta: {
+      ip: string | null;
+      appVersion: string | null;
+      deviceAcceptedAt: string | undefined;
+      toleranceMin: number;
+    },
   ) {
-    let h = hash;
-    if (h === null) h = policyHash((await this.policyOf(tx, auth.tenantId, auth.userId)).p);
     const at = new Date();
+    const u = await tx.user.findUniqueOrThrow({ where: { id: auth.userId } });
+    const device = await this.disclosure.consentMoment(tx, {
+      sent: meta.deviceAcceptedAt,
+      version: disclosureVersion,
+      accountSince: u.createdAt,
+      toleranceMin: meta.toleranceMin,
+      now: at,
+    });
     await tx.locationDisclosureAcceptance.create({
       data: {
         tenantId: auth.tenantId,
@@ -165,12 +182,12 @@ export class TrackingService {
         disclosureVersion,
         policyHash: h,
         acceptedAt: at,
+        deviceAcceptedAt: device.at,
         deviceId: auth.devicePk ?? null,
         appVersion: meta.appVersion,
         ip: meta.ip,
       },
     });
-    const u = await tx.user.findUniqueOrThrow({ where: { id: auth.userId } });
     if (!u.locationDisclosureAcceptedAt || u.locationDisclosureVersion !== disclosureVersion)
       await tx.user.update({
         where: { id: u.id },
@@ -186,8 +203,13 @@ export class TrackingService {
       action: 'tracking.consent_accepted',
       entity: 'user',
       entityId: auth.userId,
-      after: { disclosureVersion, policyHash: h, acceptedAt: at.toISOString() },
-      metadata: { sensitive: true, deviceId: auth.devicePk ?? null },
+      after: {
+        disclosureVersion,
+        policyHash: h,
+        acceptedAt: at.toISOString(),
+        deviceAcceptedAt: device.at?.toISOString() ?? null,
+      },
+      metadata: { sensitive: true, deviceId: auth.devicePk ?? null, ...deviceClockAudit(device) },
     });
   }
 

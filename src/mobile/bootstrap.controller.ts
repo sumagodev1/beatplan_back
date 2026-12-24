@@ -44,6 +44,7 @@ export class BootstrapController {
   @ApiZodBody('LocationDisclosureRequest')
   @ApiEnvelope('LocationDisclosureResponse')
   acceptDisclosure(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.disclosure.accept(auth, parseOrThrow(LocationDisclosureRequest, body).textVersion);
+    const { textVersion, deviceAcceptedAt } = parseOrThrow(LocationDisclosureRequest, body);
+    return this.disclosure.accept(auth, textVersion, deviceAcceptedAt);
   }
 }

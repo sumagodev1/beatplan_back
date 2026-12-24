@@ -42080,6 +42080,12 @@
           "resolution": {
             "nullable": true,
             "type": "string"
+          },
+          "clientId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -42089,7 +42095,8 @@
           "status",
           "resolvedAt",
           "resolvedBy",
-          "resolution"
+          "resolution",
+          "clientId"
         ]
       },
       "EmployeeRow": {
@@ -48045,6 +48052,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64
+          },
+          "deviceAcceptedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
           }
         },
         "required": [
@@ -48061,11 +48073,16 @@
           },
           "textVersion": {
             "type": "string"
+          },
+          "deviceAcceptedAt": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
           "acceptedAt",
-          "textVersion"
+          "textVersion",
+          "deviceAcceptedAt"
         ]
       },
       "ProfileConfirmRequest": {
@@ -48101,6 +48118,16 @@
             "required": [
               "fields"
             ]
+          },
+          "clientId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "deviceConfirmedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
           }
         }
       },
@@ -48108,6 +48135,10 @@
         "type": "object",
         "properties": {
           "profileConfirmedAt": {
+            "type": "string"
+          },
+          "deviceConfirmedAt": {
+            "nullable": true,
             "type": "string"
           },
           "correctionRequest": {
@@ -48121,6 +48152,7 @@
         },
         "required": [
           "profileConfirmedAt",
+          "deviceConfirmedAt",
           "correctionRequest"
         ]
       },
@@ -48432,6 +48464,10 @@
           "acceptedAt": {
             "nullable": true,
             "type": "string"
+          },
+          "deviceAcceptedAt": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -48439,7 +48475,8 @@
           "disclosureVersion",
           "policyHash",
           "accepted",
-          "acceptedAt"
+          "acceptedAt",
+          "deviceAcceptedAt"
         ]
       },
       "TrackingConfig": {
@@ -48555,6 +48592,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "deviceAcceptedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
           }
         },
         "required": [
@@ -75991,6 +76033,12 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "clientId": {
+            "nullable": true,
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -76007,7 +76055,8 @@
           "at",
           "escalatedTo",
           "escalatedToName",
-          "level"
+          "level",
+          "clientId"
         ]
       },
       "TaskEscalation": {
@@ -76423,6 +76472,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2000
+          },
+          "clientId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
