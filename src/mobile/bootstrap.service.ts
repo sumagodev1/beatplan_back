@@ -8,6 +8,8 @@ import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { attPolicy } from '../attendance/attendance-context.js';
+import { deviceClockAudit } from '../common/device-moment.js';
 import { AppError } from '../common/errors/app-error.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import { lockUser } from '../people/employee-profile.js';
@@ -180,7 +182,7 @@ export class LocationDisclosureService {
     private readonly policy: PolicyService,
   ) {}
 
-  async accept(auth: AuthContext, textVersion: string) {
+  async accept(auth: AuthContext, textVersion: string, deviceAcceptedAt?: string) {
     const current = await this.disclosure.currentVersion();
     if (current !== null && textVersion !== current) {
       throw new AppError('VALIDATION_FAILED', 'This is not the current disclosure text', [
@@ -205,8 +207,19 @@ export class LocationDisclosureService {
         last?.disclosureVersion === textVersion &&
         last.policyHash === hash
       )
-        return { acceptedAt: last.acceptedAt.toISOString(), textVersion };
+        return {
+          acceptedAt: last.acceptedAt.toISOString(),
+          textVersion,
+          deviceAcceptedAt: last.deviceAcceptedAt?.toISOString() ?? null,
+        };
       const acceptedAt = new Date();
+      const device = await this.disclosure.consentMoment(tx, {
+        sent: deviceAcceptedAt,
+        version: textVersion,
+        accountSince: user.createdAt,
+        toleranceMin: attPolicy(effective).clockSkewToleranceMin,
+        now: acceptedAt,
+      });
       await tx.locationDisclosureAcceptance.create({
         data: {
           tenantId: auth.tenantId,
@@ -214,6 +227,7 @@ export class LocationDisclosureService {
           disclosureVersion: textVersion,
           policyHash: hash,
           acceptedAt,
+          deviceAcceptedAt: device.at,
           deviceId: auth.devicePk ?? null,
         },
       });
@@ -236,11 +250,19 @@ export class LocationDisclosureService {
           acceptedAt: user.locationDisclosureAcceptedAt?.toISOString() ?? null,
           textVersion: user.locationDisclosureVersion,
         },
-        after: { acceptedAt: acceptedAt.toISOString(), textVersion },
+        after: {
+          acceptedAt: acceptedAt.toISOString(),
+          textVersion,
+          deviceAcceptedAt: device.at?.toISOString() ?? null,
+        },
         reason: 'Accepted the background-location disclosure in the app',
-        metadata: { sensitive: true, deviceId: auth.devicePk ?? null },
+        metadata: { sensitive: true, deviceId: auth.devicePk ?? null, ...deviceClockAudit(device) },
       });
-      return { acceptedAt: acceptedAt.toISOString(), textVersion };
+      return {
+        acceptedAt: acceptedAt.toISOString(),
+        textVersion,
+        deviceAcceptedAt: device.at?.toISOString() ?? null,
+      };
     });
   }
 }

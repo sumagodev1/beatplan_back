@@ -22,6 +22,9 @@ import { TASK_MODULE, TasksService } from './tasks.service.js';
 
 const ANY = [PERM.taskView, PERM.taskCreate, PERM.taskClose, PERM.taskExecute] as const;
 
+/** A comment with a `clientId` is recognised by the handler itself, without a key and after any time. */
+const hasClientId = (body: unknown) => typeof (body as { clientId?: unknown } | null)?.clientId === 'string';
+
 /** PHASE9_CONTRACT §7 — tasks on the web (the phone uses sync entity `task` + pull dataset `tasks`). */
 @ApiTags('tasks')
 @ApiBearerAuth()
@@ -104,7 +107,7 @@ export class TasksController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasClientId })
   @RequireAnyPermission(...ANY)
   @ApiOperation({ summary: 'Comment on a task' })
   @ApiZodBody('TaskCommentRequest')
@@ -187,7 +190,7 @@ export class MobileTasksController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasClientId })
   @ApiOperation({ summary: 'Comment on a task I see' })
   @ApiZodBody('TaskCommentRequest')
   @ApiEnvelope('TaskRow')

@@ -5,7 +5,18 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { outsideTx } from '../../src/prisma/tx-scope.js';
 import { DisclosureService } from '../../src/rbac/disclosure.service.js';
 import { TrackingService } from '../../src/tracking/tracking.service.js';
-import { createHarness, describeDb, type Harness, login, seedTestTenant, type Session } from '../support/harness.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  seedTestTenant,
+  type Session,
+  webLogin,
+} from '../support/harness.js';
+import { IDEMPOTENT } from '../../src/common/decorators/route-flags.js';
+import { TasksController } from '../../src/tasks/tasks.controller.js';
 
 const api = '/api/v1';
 
@@ -137,5 +148,196 @@ describeDb('Consent and profile confirmation sent more than once', () => {
     await h.owner.user.update({ where: { id: A.userId }, data: { name: 'Corrected by HR' } });
     await send('patch', '/profile/confirm', { name: 'Typed offline' }, key).expect(200);
     expect((await h.owner.user.findUniqueOrThrow({ where: { id: A.userId } })).name).toBe('Corrected by HR');
+  });
+
+  describe('the moment on the phone', () => {
+    const H = 3_600_000;
+    const before = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const lastAudit = (action: string) =>
+      h.owner.auditLog.findFirstOrThrow({ where: { tenantId: A.tenantId, action }, orderBy: { createdAt: 'desc' } });
+    const consentBody = async () => {
+      const c = (await h.http().get(`${api}/mobile/tracking/config`).set(s.headers).expect(200)).body.data.consent;
+      return { disclosureVersion: c.disclosureVersion as string, policyHash: c.policyHash as string };
+    };
+    let published: { version: string; publishedAt: Date }[] = [];
+    beforeEach(async () => {
+      // text and account are ten days old
+      published = await h.owner.locationDisclosure.findMany({ select: { version: true, publishedAt: true } });
+      await h.owner.locationDisclosure.updateMany({ data: { publishedAt: before(240 * H) } });
+      await h.owner.user.update({ where: { id: A.userId }, data: { createdAt: before(240 * H) } });
+    });
+    afterEach(async () => {
+      for (const { version, publishedAt } of published)
+        await h.owner.locationDisclosure.update({ where: { version }, data: { publishedAt } });
+    });
+
+    it('tracking consent given offline: both times, the server time is the official one, the first ones stay', async () => {
+      const at = before(50 * H);
+      const body = await consentBody();
+      const t0 = Date.now();
+      const r = (await send('post', '/tracking/consent', { ...body, deviceAcceptedAt: at }).expect(200)).body.data;
+      expect(r).toMatchObject({ accepted: true, deviceAcceptedAt: at });
+      expect(Date.parse(r.acceptedAt as string)).toBeGreaterThanOrEqual(t0);
+      const audit = await lastAudit('tracking.consent_accepted');
+      expect(audit.after).toMatchObject({ acceptedAt: r.acceptedAt, deviceAcceptedAt: at });
+      expect(audit.metadata).toMatchObject({ deviceClock: { sent: at, refused: null } });
+      const again = await send('post', '/tracking/consent', { ...body, deviceAcceptedAt: before(H) }).expect(200);
+      expect(again.body.data).toEqual(r);
+      expect(await consents()).toHaveLength(1);
+    });
+
+    it.each([
+      ['in the future', -H, 'FUTURE'],
+      ['before the text existed', 300 * H, 'TOO_EARLY'],
+    ])(
+      'a moment %s: the consent counts, the moment is not taken but told in the audit entry',
+      async (_, ms, refused) => {
+        const at = before(ms);
+        const consent = await send('post', '/tracking/consent', { ...(await consentBody()), deviceAcceptedAt: at });
+        expect([consent.status, consent.body.data.accepted, consent.body.data.deviceAcceptedAt]).toEqual([
+          200,
+          true,
+          null,
+        ]);
+        expect((await consents()).map((c) => c.deviceAcceptedAt)).toEqual([null]);
+        const audit = await lastAudit('tracking.consent_accepted');
+        expect(audit.after).toMatchObject({ deviceAcceptedAt: null });
+        expect(audit.metadata).toMatchObject({ deviceClock: { sent: at, refused } });
+      },
+    );
+
+    it('a clock that is fast by less than the allowed difference of the organization is taken', async () => {
+      const at = before(-5 * 60_000);
+      const r = await send('post', '/tracking/consent', { ...(await consentBody()), deviceAcceptedAt: at });
+      expect(r.body.data.deviceAcceptedAt).toBe(at);
+    });
+
+    it('location disclosure and profile confirmation: the same', async () => {
+      const at = before(50 * H);
+      const version = await h.app.get(DisclosureService).currentVersion();
+      const d = { accepted: true, textVersion: version ?? 'v1', deviceAcceptedAt: at };
+      const a = (await send('post', '/me/location-disclosure', d).expect(200)).body.data;
+      expect(a.deviceAcceptedAt).toBe(at);
+      expect((await send('post', '/me/location-disclosure', d).expect(200)).body.data).toEqual(a);
+      expect((await consents()).map((c) => c.deviceAcceptedAt?.toISOString())).toEqual([at]);
+      expect((await lastAudit('user.location_disclosure_accepted')).metadata).toMatchObject({
+        deviceClock: { sent: at, refused: null },
+      });
+
+      const p = (await send('patch', '/profile/confirm', { name: 'Asha K', deviceConfirmedAt: at }).expect(200)).body
+        .data;
+      expect(p.deviceConfirmedAt).toBe(at);
+      expect(Date.parse(p.profileConfirmedAt as string)).toBeGreaterThan(Date.parse(at));
+      expect((await lastAudit('user.profile_confirmed')).after).toMatchObject({ deviceConfirmedAt: at });
+      // a later correction does not move the first confirmation
+      const later = { name: 'Asha Kale', deviceConfirmedAt: before(H) };
+      expect((await send('patch', '/profile/confirm', later).expect(200)).body.data.deviceConfirmedAt).toBe(at);
+    });
+
+    it('phones that send no moment: as before', async () => {
+      const r = await send('post', '/tracking/consent', await consentBody()).expect(200);
+      expect(r.body.data).toMatchObject({ accepted: true, deviceAcceptedAt: null });
+      expect((await lastAudit('tracking.consent_accepted')).metadata).not.toHaveProperty('deviceClock');
+    });
+  });
+
+  describe('sent again after days (the server has forgotten the key)', () => {
+    const forgetKeys = () => h.owner.idempotencyRecord.deleteMany({ where: { tenantId: A.tenantId } });
+
+    it('profile confirmation: nothing comes back, neither the old name nor the resolved request', async () => {
+      const clientId = randomUUID();
+      const correction = { fields: ['manager'], note: 'Please check' };
+      const body = { name: 'Typed offline', correction, clientId };
+      const confirm = (b: object = body) => send('patch', '/profile/confirm', b, randomUUID());
+      const first = (await confirm().expect(200)).body.data;
+      expect(first.correctionRequest).toMatchObject({ status: 'OPEN', clientId });
+      const profile = await h.owner.employeeProfile.findFirstOrThrow({ where: { userId: A.userId } });
+      await h.owner.employeeProfile.update({
+        where: { id: profile.id },
+        data: {
+          correctionRequest: { ...(profile.correctionRequest as object), status: 'RESOLVED', resolution: 'Done' },
+        },
+      });
+      await h.owner.user.update({ where: { id: A.userId }, data: { name: 'Corrected by HR' } });
+      await forgetKeys();
+      const told = { tenantId: A.tenantId, eventType: 'employee.correction_requested' };
+      const events = await h.owner.outboxEvent.count({ where: told });
+      const again = (await confirm().expect(200)).body.data;
+      expect(again.correctionRequest).toMatchObject({ status: 'RESOLVED', resolution: 'Done', clientId });
+      expect((await h.owner.user.findUniqueOrThrow({ where: { id: A.userId } })).name).toBe('Corrected by HR');
+      expect(await h.owner.outboxEvent.count({ where: told })).toBe(events);
+      expect(await audits('user.profile_confirmed')).toBe(1);
+      // the same id with something else is a mistake, a new id is a new request
+      const other = await confirm({ ...body, name: 'Someone else' });
+      expect([other.status, other.body.error.details?.reason, other.body.error.retryable]).toEqual([
+        409,
+        'CLIENT_ID_USED',
+        false,
+      ]);
+      const next = (await confirm({ correction, clientId: randomUUID() }).expect(200)).body.data;
+      expect(next.correctionRequest.status).toBe('OPEN');
+    });
+
+    it('task comment: posted once, found in the thread by its id, and a deleted one stays deleted', async () => {
+      const admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+      const categoryCode = (
+        await h.owner.masterValue.findFirstOrThrow({ where: { tenantId: A.tenantId, list: { key: 'task_category' } } })
+      ).code;
+      const make = async () => {
+        const dueAt = new Date(Date.now() + 86_400_000).toISOString();
+        const r = await h
+          .http()
+          .post(`${api}/admin/tasks`)
+          .set(admin.headers)
+          .send({ title: 'Shelf', categoryCode, dueAt, assignees: { userIds: [A.userId] } });
+        return r.body.data.tasks[0].id as string;
+      };
+      const [task, second] = [await make(), await make()];
+      const clientId = randomUUID();
+      const body = { body: 'Front shelf only', clientId };
+      const post = (id = task, b: object = body, key?: string) => send('post', `/tasks/${id}/comments`, b, key);
+      const rows = () => h.owner.taskHistory.findMany({ where: { taskId: task, kind: 'COMMENT' } });
+      const version = async () => (await h.owner.task.findUniqueOrThrow({ where: { id: task } })).version;
+
+      const at = await Promise.all(Array.from({ length: 5 }, () => post(task, body, randomUUID())));
+      expect(at.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+      const v = await version();
+      await forgetKeys();
+      const again = await post(task, body, randomUUID()).expect(200);
+      expect(again.body.data).toMatchObject({ id: task, version: v });
+      expect(await rows()).toHaveLength(1);
+
+      const thread = async () =>
+        (await h.http().get(`${api}/admin/tasks/${task}`).set(admin.headers).expect(200)).body.data.history as {
+          kind: string;
+          clientId: string | null;
+        }[];
+      expect((await thread()).filter((x) => x.kind === 'COMMENT').map((x) => x.clientId)).toEqual([clientId]);
+      expect((await thread()).filter((x) => x.kind !== 'COMMENT').every((x) => x.clientId === null)).toBe(true);
+
+      // another text or another task with this id: refused; another author may have the same id
+      for (const r of [await post(task, { ...body, body: 'Other' }), await post(second)])
+        expect([r.status, r.body.error.details?.reason]).toEqual([409, 'CLIENT_ID_USED']);
+      const byAdmin = await h.http().post(`${api}/admin/tasks/${task}/comments`).set(admin.headers).send(body);
+      expect(byAdmin.status).toBe(200);
+      expect(await rows()).toHaveLength(2);
+
+      await h.owner.taskHistory.deleteMany({ where: { taskId: task, kind: 'COMMENT', actorUserId: A.userId } });
+      await post(task, body, randomUUID()).expect(200);
+      expect((await rows()).map((x) => x.actorUserId)).toEqual([A.adminId]);
+      // two comments with the same words and no id are two comments
+      for (let i = 0; i < 2; i++) await post(task, { body: 'Done' }).expect(200);
+      expect((await rows()).filter((x) => x.comment === 'Done')).toHaveLength(2);
+    });
+
+    it('only a comment with an id may be sent again without its key', () => {
+      const opts = h.app.get(TasksController);
+      const repeatable = (b: object, method: 'comment') =>
+        (Reflect.getMetadata(IDEMPOTENT, opts[method]) as { repeatable: (x: unknown) => boolean }).repeatable(b);
+      expect([
+        repeatable({ body: 'x', clientId: randomUUID() }, 'comment'),
+        repeatable({ body: 'x' }, 'comment'),
+      ]).toEqual([true, false]);
+    });
   });
 });

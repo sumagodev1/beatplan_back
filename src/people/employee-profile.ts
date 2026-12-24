@@ -70,11 +70,18 @@ export async function correctionWaiting(
   return same ? open : null;
 }
 
+/** The correction request as it stands now (open, resolved or replaced by a later one). */
+export async function correctionNow(tx: Tx, tenantId: string, userId: string) {
+  const p = await tx.employeeProfile.findUnique({ where: { tenantId_userId: { tenantId, userId } } });
+  return p?.correctionRequest ? correctionView(obj(p.correctionRequest)) : null;
+}
+
 export async function requestProfileCorrection(
   tx: Tx,
   tenantId: string,
   userId: string,
   c: { fields: string[]; note?: string | null },
+  clientId: string | null = null,
 ) {
   const p = await tx.employeeProfile.upsert({
     where: { tenantId_userId: { tenantId, userId } },
@@ -89,6 +96,7 @@ export async function requestProfileCorrection(
     resolvedAt: null,
     resolvedBy: null,
     resolution: null,
+    clientId,
   };
   await tx.employeeProfile.update({
     where: { id: p.id },
@@ -105,6 +113,7 @@ export function correctionView(cr: Record<string, unknown>): {
   resolvedAt: string | null;
   resolvedBy: string | null;
   resolution: string | null;
+  clientId: string | null;
 } {
   return {
     fields: Array.isArray(cr.fields) ? (cr.fields as string[]) : [],
@@ -114,5 +123,6 @@ export function correctionView(cr: Record<string, unknown>): {
     resolvedAt: (cr.resolvedAt as string | null) ?? null,
     resolvedBy: (cr.resolvedBy as string | null) ?? null,
     resolution: (cr.resolution as string | null) ?? null,
+    clientId: (cr.clientId as string | null) ?? null,
   };
 }

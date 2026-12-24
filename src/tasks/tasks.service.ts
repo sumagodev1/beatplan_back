@@ -8,6 +8,7 @@ import { OutboxDispatcher, type OutboxRow } from '../notifications/outbox-dispat
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
+import { claimClientRequest } from '../common/idempotency/client-requests.js';
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
@@ -585,6 +586,14 @@ export class TasksService implements OnModuleInit {
         })
       ).map((u) => [u.id, u.name] as const),
     );
+    const comments = history.filter((h) => h.kind === 'COMMENT').map((h) => h.id);
+    const sent = comments.length
+      ? await tx.clientRequest.findMany({
+          where: { recordId: { in: comments }, kind: 'TASK_COMMENT' },
+          select: { recordId: true, clientId: true },
+        })
+      : [];
+    const clientIds = new Map(sent.map((c) => [c.recordId, c.clientId]));
     const actions = wf.definition.transitions
       .filter((tr) => tr.from === t.status)
       .filter((tr) => this.allowed(auth, authz, t, tr))
@@ -614,6 +623,7 @@ export class TasksService implements OnModuleInit {
         ...((e) => ({ ...e, escalatedToName: e.escalatedTo ? (names.get(e.escalatedTo) ?? null) : null }))(
           escalationOf(h.data),
         ),
+        clientId: clientIds.get(h.id) ?? null,
       })),
       attachments: [...shared, ...attachments],
       evidenceRule: evidenceRuleOf(cat),
@@ -1084,9 +1094,28 @@ export class TasksService implements OnModuleInit {
   async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>, source: 'WEB' | 'MOBILE' = 'WEB') {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const t = await this.load(tx, auth, id);
+      const { tenantId, userId } = auth;
+      const recordId = randomUUID();
+      if (
+        input.clientId &&
+        !(await claimClientRequest(tx, {
+          tenantId,
+          userId,
+          kind: 'TASK_COMMENT',
+          clientId: input.clientId,
+          recordId,
+          content: [id, input.body],
+        }))
+      )
+        return (await this.rows(tx, [t]))[0]!;
       const saved = await tx.task.update({ where: { id }, data: { version: { increment: 1 }, updatedAt: new Date() } });
-      await this.history(tx, saved, { kind: 'COMMENT', comment: input.body, actorUserId: auth.userId, source });
-      void t;
+      await this.history(tx, saved, {
+        id: recordId,
+        kind: 'COMMENT',
+        comment: input.body,
+        actorUserId: userId,
+        source,
+      });
       return (await this.rows(tx, [saved]))[0]!;
     });
   }
@@ -1220,6 +1249,7 @@ export class TasksService implements OnModuleInit {
     tx: Tx,
     t: Task,
     h: {
+      id?: string;
       kind: string;
       action?: string | null;
       fromState?: string | null;
@@ -1234,6 +1264,7 @@ export class TasksService implements OnModuleInit {
   ) {
     await tx.taskHistory.create({
       data: {
+        ...(h.id ? { id: h.id } : {}),
         tenantId: t.tenantId,
         taskId: t.id,
         kind: h.kind,

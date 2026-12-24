@@ -105,9 +105,11 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
       ctx.getClass(),
     ]);
     // what the guards wrote before (last activity) is not part of the request's own work
-    RequestContext.set({ saved: false, repeatable: !!options?.repeatable });
+    RequestContext.set({ saved: false, repeatable: false });
     if (!options) return next.handle();
     const req = httpRequest(ctx);
+    const repeatable = typeof options.repeatable === 'function' ? options.repeatable(req.body) : !!options.repeatable;
+    RequestContext.set({ repeatable });
     const key = req.header('idempotency-key');
     const c = RequestContext.get();
     const platformUserId = !c?.tenantId ? c?.platformUserId : undefined;
@@ -132,7 +134,7 @@ export class IdempotencyInterceptor implements NestInterceptor, OnModuleDestroy 
           method: req.method,
           path,
           requestHash,
-          repeatable: !!options.repeatable,
+          repeatable,
           replayed: () => res.setHeader(REPLAYED_HEADER, 'true'),
         },
         () => lastValueFrom(next.handle()),

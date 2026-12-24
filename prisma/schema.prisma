@@ -610,6 +610,8 @@ model User {
   lockedUntil                  DateTime?  @map("locked_until") @db.Timestamptz(3)
   lastLoginAt                  DateTime?  @map("last_login_at") @db.Timestamptz(3)
   profileConfirmedAt           DateTime?  @map("profile_confirmed_at") @db.Timestamptz(3)
+  /// The same moment on the phone's own clock (unverified; P11-K37)
+  profileConfirmedDeviceAt     DateTime?  @map("profile_confirmed_device_at") @db.Timestamptz(3)
   /// Background-location disclosure accepted on the phone (F.6: MOBILE needs it) and the text version accepted
   locationDisclosureAcceptedAt DateTime?  @map("location_disclosure_accepted_at") @db.Timestamptz(3)
   locationDisclosureVersion    String?    @map("location_disclosure_version")
@@ -990,6 +992,25 @@ model IdempotencyRecord {
 
   @@unique([tenantId, userId, key])
   @@map("idempotency_records")
+}
+
+/// Ids that clients gave to what they sent (P11-K38). Outlives the record: a repetition is recognised after any time and
+/// brings nothing back. Append-only.
+model ClientRequest {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  /// TASK_COMMENT | PROFILE_CONFIRM
+  kind        String
+  clientId    String   @map("client_id") @db.Uuid
+  /// task_history.id, or the user for a profile confirmation
+  recordId    String   @map("record_id") @db.Uuid
+  contentHash String   @map("content_hash")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, kind, clientId])
+  @@index([tenantId, recordId])
+  @@map("client_requests")
 }
 
 model ProcessedSyncOperation {
@@ -3993,6 +4014,8 @@ model LocationDisclosureAcceptance {
   disclosureVersion String   @map("disclosure_version")
   policyHash        String   @map("policy_hash")
   acceptedAt        DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  /// The same moment on the phone's own clock (unverified; P11-K37)
+  deviceAcceptedAt  DateTime? @map("device_accepted_at") @db.Timestamptz(3)
   deviceId          String?  @map("device_id") @db.Uuid
   appVersion        String?  @map("app_version")
   ip                String?

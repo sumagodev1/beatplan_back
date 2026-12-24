@@ -104,6 +104,8 @@ export const TaskHistoryEntry = z
     escalatedTo: z.uuid().nullable(),
     escalatedToName: z.string().nullable(),
     level: z.number().int().nullable(),
+    /** P11-K38: comments — the `clientId` it was sent with; null on other rows */
+    clientId: z.uuid().nullable(),
   })
   .meta({ id: 'TaskHistoryEntry' });
 
@@ -176,7 +178,11 @@ export const TaskReassignRequest = z
   .meta({ id: 'TaskReassignRequest' });
 
 export const TaskCommentRequest = z
-  .object({ body: z.string().trim().min(1).max(2000) })
+  .object({
+    body: z.string().trim().min(1).max(2000),
+    /** P11-K38: the client's id of this comment; sent again after any time it is not posted twice */
+    clientId: z.uuid().optional(),
+  })
   .strict()
   .meta({ id: 'TaskCommentRequest' });
 

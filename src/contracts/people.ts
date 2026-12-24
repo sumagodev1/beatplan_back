@@ -44,6 +44,8 @@ export const ProfileCorrection = z
     resolvedAt: z.string().nullable(),
     resolvedBy: z.uuid().nullable(),
     resolution: z.string().nullable(),
+    /** P11-K38: `clientId` of the confirmation that asked for it */
+    clientId: z.uuid().nullable(),
   })
   .meta({ id: 'ProfileCorrection' });
 
