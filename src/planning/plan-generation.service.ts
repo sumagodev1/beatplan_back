@@ -42,6 +42,9 @@ type In<T extends z.ZodType> = z.output<T>;
 export type WeekInputProvider = (tx: Tx, ownerUserId: string, from: IsoDay, to: IsoDay) => Promise<Candidate[]>;
 /** Runs after a weekly generation inserted items; `links` = carry-forward record → generated item (by record id). */
 export type AfterGenerate = (tx: Tx, planId: string, links: { recordId: string; itemId: string }[]) => Promise<void>;
+/** Reasons shown for an empty fill (`beatGaps`); the total is sent with them. */
+const MAX_BEAT_GAPS = 20;
+
 /** Days an employee cannot work (manager-marked absence, module 5; approved leave in Phase 9). */
 export type UnavailableProvider = (tx: Tx, userId: string, from: IsoDay, to: IsoDay) => Promise<Set<IsoDay>>;
 /** Same as UnavailableProvider for many employees at once (bulk paths: week closure, carry-forward). */
@@ -622,8 +625,48 @@ export class PlanGenerationService implements OnModuleInit {
 
   // ───────────────────────────── impact preview ─────────────────────────────
 
+  /** Why generation from the owner's beats finds no customer in [from, to]; beats that can give work are not listed. */
+  private async beatGaps(
+    tx: Tx,
+    owner: string,
+    from: IsoDay,
+    to: IsoDay,
+    working: ReadonlySet<IsoDay>,
+    seesBeats: boolean,
+  ) {
+    if (from > to) return { beatGaps: [], beatGapsTotal: 0 };
+    const rows = await tx.$queryRaw<
+      { id: string; name: string; no_days: boolean; days: Date[] | null; has_customers: boolean }[]
+    >`
+      SELECT b.id::text, b.name, cardinality(b.preferred_days) = 0 AS no_days,
+             array_agg(d.day) FILTER (WHERE EXTRACT(ISODOW FROM d.day)::int = ANY(b.preferred_days)) AS days,
+             EXISTS (SELECT 1 FROM beat_customers bc JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL
+                      WHERE bc.beat_id = b.id AND ${customerActiveSql(Prisma.sql`c`)}) AS has_customers
+        FROM beats b
+        JOIN (SELECT g::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') g) d
+          ON ${userOnBeatSql(Prisma.sql`b.id`, owner, Prisma.sql`d.day`)}
+       WHERE b.deleted_at IS NULL AND b.active
+       GROUP BY b.id ORDER BY b.name, b.id`;
+    if (!rows.length)
+      return { beatGaps: [{ code: 'NO_BEATS' as const, beatId: null, beatName: null }], beatGapsTotal: 1 };
+    const gaps = rows.flatMap((r) => {
+      const code = r.no_days
+        ? ('NO_DAYS' as const)
+        : !r.has_customers
+          ? ('NO_CUSTOMERS' as const)
+          : (r.days ?? []).some((d) => working.has(dateToDay(d)))
+            ? null
+            : ('NO_DAY_LEFT' as const);
+      return code ? [{ code, beatId: r.id, beatName: r.name }] : [];
+    });
+    const shown = seesBeats
+      ? gaps
+      : [...new Set(gaps.map((g) => g.code))].map((code) => ({ code, beatId: null, beatName: null }));
+    return { beatGaps: shown.slice(0, MAX_BEAT_GAPS), beatGapsTotal: shown.length };
+  }
+
   /** Read-only checks before submit / publish: capacity, duplicates, non-working days, inactive customers. */
-  async impact(auth: AuthContext, planId: string) {
+  async impact(auth: AuthContext, authz: Authz, planId: string) {
     return this.prisma
       .withTenant(auth.tenantId, async (tx) => {
         const c = await this.store.ctx(tx, auth, PERM.planView);
@@ -661,8 +704,20 @@ export class PlanGenerationService implements OnModuleInit {
         const leavePending: PendingLeave[] = [];
         if (plan.ownerUserId)
           for (const p of this.pendingLeave) leavePending.push(...(await p(tx, plan.ownerUserId, from, to)));
+        const gaps =
+          plan.kind === 'WEEK' && plan.ownerUserId
+            ? await this.beatGaps(
+                tx,
+                plan.ownerUserId,
+                from < c.today ? c.today : from,
+                to,
+                cal.working,
+                authz.permissions.has(PERM.beatView),
+              )
+            : { beatGaps: [], beatGapsTotal: 0 };
         return {
           planId: plan.id,
+          ...gaps,
           leavePending,
           policy: policyView(pol),
           waitingCarryForwards: waiting,
