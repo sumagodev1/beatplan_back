@@ -24,7 +24,7 @@ import { TargetsService } from './targets.service.js';
 
 export const TARGETS_MODULE = 'targets';
 
-/** PHASE8_CONTRACT §4 / §11.3 — targets, allocations, achievement, KPI definitions (module targets). */
+/** PHASE8_CONTRACT §4 / §11.3 — targets, allocations, achievement (module targets; KPI definitions: insights/kpi). */
 @ApiTags('admin')
 @ApiBearerAuth()
 @Controller('admin')
@@ -51,14 +51,6 @@ export class TargetsController {
   @ApiEnvelope('AchievementResult')
   achievement(@Auth() auth: AuthContext, @Query() query: unknown) {
     return this.s.achievement(auth, parseOrThrow(AchievementQuery, query));
-  }
-
-  @Get('kpi-definitions')
-  @RequireAnyPermission(PERM.targetView, PERM.targetEdit)
-  @ApiOperation({ summary: 'KPI definitions of the organization (BUILD_GUIDE I.7.1 catalogue, versioned)' })
-  @ApiEnvelope('KpiDefinitionList')
-  kpis(@Auth() auth: AuthContext) {
-    return this.s.kpiDefinitions(auth);
   }
 
   @Post('targets')

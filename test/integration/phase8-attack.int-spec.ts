@@ -445,7 +445,10 @@ describeDb('Phase 8 attack suite — cross-tenant, out-of-scope, module off, cha
       });
       await h.owner.tenant.update({ where: { id: A.tenantId }, data: { entitlementVersion: { increment: 1 } } });
       try {
-        for (const r of [...routes, ...mobile].filter((x) => x.mod === featureKey)) {
+        // Phase 11 B3a: the KPI definitions have a second way in (kpi.definition.manage, module reports), so the admin
+        // still reads them; phase11-kpi-definitions checks both ways
+        const own = (x: Route) => x.mod === featureKey && x.path !== '/admin/kpi-definitions';
+        for (const r of [...routes, ...mobile].filter(own)) {
           const s = r.path.startsWith('/mobile') ? field : admin;
           const res = await call(r, s);
           expect(`${r.m.toUpperCase()} ${r.path} → ${res.status} ${res.body?.error?.code}`).toBe(

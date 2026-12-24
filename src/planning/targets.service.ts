@@ -1239,20 +1239,4 @@ export class TargetsService implements OnModuleInit {
     }
     return n;
   }
-
-  async kpiDefinitions(auth: AuthContext) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const rows = await tx.kpiDefinition.findMany({ orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }] });
-      return rows.map((r) => ({
-        id: r.id,
-        code: r.code,
-        labels: (r.labels ?? {}) as Record<string, string>,
-        unit: r.unit,
-        aggregation: r.aggregation,
-        definition: (r.definition ?? {}) as Record<string, unknown>,
-        active: r.active,
-        version: r.version,
-      }));
-    });
-  }
 }
