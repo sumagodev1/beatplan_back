@@ -576,7 +576,11 @@ export class TransferService {
               userId,
               effectiveFrom: from,
               reassignments,
-              managerUserIds: [...new Set([mgrBefore, (await this.snapshotOn(tx, userId, from)).managerUserId].filter((x): x is string => !!x))],
+              managerUserIds: [
+                ...new Set(
+                  [mgrBefore, (await this.snapshotOn(tx, userId, from)).managerUserId].filter((x): x is string => !!x),
+                ),
+              ],
             },
           });
           // I.8 ASSIGNMENT_NEW (P9-B2): the person hears about their new place (territory / team), named
