@@ -582,7 +582,8 @@ export class WeekClosureService implements OnModuleInit {
               ],
               ' AND ',
             );
-        if (q.nodeId && !opts.self) await this.store.scope.assertNodeVisible(tx, c.visible, q.nodeId, REPORTING_TREE);
+        // Phase 11 B0 (D17): tree key, then node id (they were swapped: 500 for any scope but ORG)
+        if (q.nodeId && !opts.self) await this.store.scope.assertNodeVisible(tx, c.visible, REPORTING_TREE, q.nodeId);
         let source: Prisma.Sql;
         if (closure?.status === 'DONE') {
           source = Prisma.sql`SELECT * FROM week_summaries WHERE closure_id = ${closure.id}::uuid`;
