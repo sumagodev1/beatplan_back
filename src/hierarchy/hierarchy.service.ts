@@ -208,6 +208,16 @@ export class HierarchyService {
   }
 
   /**
+   * Statistics of the hierarchy tables refreshed when they drifted (hierarchy_closure_analyze, migration
+   * 20270207200000): in a statement of its own BEFORE a whole-tree write opens its transaction — ANALYZE keeps its lock
+   * until its transaction ends, so inside a restructure another organization's refresh would wait for the whole
+   * restructure, and a rolled-back preview would lose the statistics but reset the change counter.
+   */
+  async refreshStats(): Promise<void> {
+    await this.prisma.client.$queryRaw`SELECT hierarchy_closure_analyze()`;
+  }
+
+  /**
    * The organization-wide hierarchy lock (lockHierarchy). Every write takes it FIRST and only then reads the rows it
    * changes (code review H1): version / status / scope checks run on fresh rows.
    */
@@ -873,8 +883,9 @@ export class HierarchyService {
     });
   }
 
-  integrity(auth: AuthContext, treeKey: string, input: z.infer<typeof IntegrityCheckRequest>) {
+  async integrity(auth: AuthContext, treeKey: string, input: z.infer<typeof IntegrityCheckRequest>) {
     this.assertOrgScope(auth, PERM.hierarchyRestructure);
+    if (input.repair) await this.refreshStats();
     return this.run(
       auth,
       async (ctx) => {
@@ -1448,7 +1459,7 @@ export class HierarchyService {
         });
       }
       await this.updateNodeVersioned(tx, id, input.version, { deletedAt: new Date() });
-      await closureRemoveNode(tx, id);
+      await closureRemoveNode(tx, auth.tenantId, node.treeKey, id);
       await historize(tx, auth.tenantId, Prisma.sql`n.id = ${id}::uuid`);
       await this.finishWrite(ctx, {
         treeKey: node.treeKey,
@@ -1487,12 +1498,13 @@ export class HierarchyService {
 
   /**
    * An assignment never starts before its node existed (code review M13): the node's first structure-history row,
-   * as a calendar day in the organization's timezone → 400 BEFORE_NODE_EXISTED. Restructures do not back-date
-   * structure, so a back-dated restructure only back-dates assignments (documented).
+   * as a calendar day in the organization's timezone → 400 BEFORE_NODE_EXISTED. Empty periods (cut by a back-dated
+   * restructure, Phase 11 §2.8) do not count.
    */
   private async assertNodeExisted(ctx: Ctx, nodeId: string, from: IsoDay) {
     const [r] = await ctx.tx.$queryRaw<{ first: Date | null }[]>`
-      SELECT min(h.valid_from) AS first FROM hierarchy_node_history h WHERE h.node_id = ${nodeId}::uuid`;
+      SELECT min(h.valid_from) AS first FROM hierarchy_node_history h
+       WHERE h.node_id = ${nodeId}::uuid AND (h.valid_to IS NULL OR h.valid_to > h.valid_from)`;
     if (!r?.first) return;
     const first = todayIn(ctx.tenant.timezone, r.first);
     if (from < first) {

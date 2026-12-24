@@ -386,23 +386,23 @@ enum AppPlatform {
 
 /// Super Admin managed release catalogue per platform. Comparison is by integer build number only.
 model AppVersion {
-  id                    String      @id @default(uuid()) @db.Uuid
-  platform              AppPlatform @unique
-  latestBuild           Int         @map("latest_build")
-  minimumSupportedBuild Int         @map("minimum_supported_build")
-  blockedBuilds         Int[]       @default([]) @map("blocked_builds")
-  latestVersionName     String      @map("latest_version_name")
-  storeUrl              String      @map("store_url")
-  maintenanceMode       Boolean     @default(false) @map("maintenance_mode")
+  id                          String      @id @default(uuid()) @db.Uuid
+  platform                    AppPlatform @unique
+  latestBuild                 Int         @map("latest_build")
+  minimumSupportedBuild       Int         @map("minimum_supported_build")
+  blockedBuilds               Int[]       @default([]) @map("blocked_builds")
+  latestVersionName           String      @map("latest_version_name")
+  storeUrl                    String      @map("store_url")
+  maintenanceMode             Boolean     @default(false) @map("maintenance_mode")
   /// Localised message { en?, hi?, mr? }
-  message               Json?
-  configurationVersion  Int         @default(1) @map("configuration_version")
+  message                     Json?
+  configurationVersion        Int         @default(1) @map("configuration_version")
   /// Phase 10 (PHASE10_CONTRACT §7.1 / D-12): builds from this number must send `deviceTime` with offline operations
   /// and GPS batches (null = not required yet; older builds keep the NO_DEVICE_TIME flag).
-  deviceTimeRequiredFromBuild Int?    @map("device_time_required_from_build")
-  updatedBy             String?     @map("updated_by") @db.Uuid
-  createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deviceTimeRequiredFromBuild Int?        @map("device_time_required_from_build")
+  updatedBy                   String?     @map("updated_by") @db.Uuid
+  createdAt                   DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("app_versions")
 }
@@ -1386,49 +1386,49 @@ model Visit {
 }
 
 model AttendanceDay {
-  id                String    @id @db.Uuid
-  tenantId          String    @map("tenant_id") @db.Uuid
-  userId            String    @map("user_id") @db.Uuid
-  date              DateTime  @db.Date
-  checkInAt         DateTime? @map("check_in_at") @db.Timestamptz(3)
-  checkInLat        Float?    @map("check_in_lat")
-  checkInLng        Float?    @map("check_in_lng")
-  checkOutAt        DateTime? @map("check_out_at") @db.Timestamptz(3)
-  checkOutLat       Float?    @map("check_out_lat")
-  checkOutLng       Float?    @map("check_out_lng")
+  id                 String    @id @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  userId             String    @map("user_id") @db.Uuid
+  date               DateTime  @db.Date
+  checkInAt          DateTime? @map("check_in_at") @db.Timestamptz(3)
+  checkInLat         Float?    @map("check_in_lat")
+  checkInLng         Float?    @map("check_in_lng")
+  checkOutAt         DateTime? @map("check_out_at") @db.Timestamptz(3)
+  checkOutLat        Float?    @map("check_out_lat")
+  checkOutLng        Float?    @map("check_out_lng")
   /// Phase 9 (§3.1): computed by the server (master attendance_status code; kinds in metadata)
-  statusCode        String?   @map("status_code")
-  statusCodes       String[]  @default([]) @map("status_codes")
-  workTypeCode      String?   @map("work_type_code")
-  shiftId           String?   @map("shift_id") @db.Uuid
-  expectedStart     DateTime? @map("expected_start") @db.Timestamptz(3)
-  expectedEnd       DateTime? @map("expected_end") @db.Timestamptz(3)
-  lateMinutes       Int?      @map("late_minutes")
-  earlyExitMinutes  Int?      @map("early_exit_minutes")
-  workedMinutes     Int?      @map("worked_minutes")
-  breakMinutes      Int       @default(0) @map("break_minutes")
-  onBreakSince      DateTime? @map("on_break_since") @db.Timestamptz(3)
+  statusCode         String?   @map("status_code")
+  statusCodes        String[]  @default([]) @map("status_codes")
+  workTypeCode       String?   @map("work_type_code")
+  shiftId            String?   @map("shift_id") @db.Uuid
+  expectedStart      DateTime? @map("expected_start") @db.Timestamptz(3)
+  expectedEnd        DateTime? @map("expected_end") @db.Timestamptz(3)
+  lateMinutes        Int?      @map("late_minutes")
+  earlyExitMinutes   Int?      @map("early_exit_minutes")
+  workedMinutes      Int?      @map("worked_minutes")
+  breakMinutes       Int       @default(0) @map("break_minutes")
+  onBreakSince       DateTime? @map("on_break_since") @db.Timestamptz(3)
   /// Phase 10 (§7.4): "Start field work" after check-in (attendance.startFieldWorkStep); event FIELD_WORK_STARTED
   fieldWorkStartedAt DateTime? @map("field_work_started_at") @db.Timestamptz(3)
-  checkInAccuracyM  Float?    @map("check_in_accuracy_m")
-  checkOutAccuracyM Float?    @map("check_out_accuracy_m")
-  checkInGeofence   Json?     @map("check_in_geofence")
-  checkOutGeofence  Json?     @map("check_out_geofence")
-  selfieFileId      String?   @map("selfie_file_id") @db.Uuid
-  flags             String[]  @default([])
-  clientCheckInAt   DateTime? @map("client_check_in_at") @db.Timestamptz(3)
-  clientCheckOutAt  DateTime? @map("client_check_out_at") @db.Timestamptz(3)
+  checkInAccuracyM   Float?    @map("check_in_accuracy_m")
+  checkOutAccuracyM  Float?    @map("check_out_accuracy_m")
+  checkInGeofence    Json?     @map("check_in_geofence")
+  checkOutGeofence   Json?     @map("check_out_geofence")
+  selfieFileId       String?   @map("selfie_file_id") @db.Uuid
+  flags              String[]  @default([])
+  clientCheckInAt    DateTime? @map("client_check_in_at") @db.Timestamptz(3)
+  clientCheckOutAt   DateTime? @map("client_check_out_at") @db.Timestamptz(3)
   /// SYNC | LEAVE | CALENDAR | JOB | CORRECTION
-  source            String    @default("SYNC")
-  autoCheckedOut    Boolean   @default(false) @map("auto_checked_out")
-  leaveTypeCode     String?   @map("leave_type_code")
-  note              String?
-  version           Int       @default(1)
-  createdBy         String?   @map("created_by") @db.Uuid
-  updatedBy         String?   @map("updated_by") @db.Uuid
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
-  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
+  source             String    @default("SYNC")
+  autoCheckedOut     Boolean   @default(false) @map("auto_checked_out")
+  leaveTypeCode      String?   @map("leave_type_code")
+  note               String?
+  version            Int       @default(1)
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   /// Transaction id of the last write (commit-ordered sync cursor, set by trigger; PHASE8_CONTRACT §11.9)
   syncXid BigInt @default(0) @map("sync_xid")
@@ -1929,6 +1929,49 @@ model HierarchyNodeHistory {
   @@index([tenantId, treeKey, validFrom])
   @@index([tenantId, nodeId])
   @@map("hierarchy_node_history")
+}
+
+/// Phase 11 (§2.8): the closure per day. Valid on day D when validFrom <= D and (validTo null or validTo > D);
+/// validTo = validFrom is an empty period (never valid). Written in the same transaction as every closure change;
+/// the API role only inserts rows and changes validTo.
+model HierarchyClosureHistory {
+  tenantId     String    @map("tenant_id") @db.Uuid
+  treeKey      String    @map("tree_key")
+  ancestorId   String    @map("ancestor_id") @db.Uuid
+  descendantId String    @map("descendant_id") @db.Uuid
+  depth        Int
+  validFrom    DateTime  @map("valid_from") @db.Date
+  validTo      DateTime? @map("valid_to") @db.Date
+
+  @@id([tenantId, treeKey, ancestorId, descendantId, validFrom, depth])
+  @@index([tenantId, treeKey, descendantId, validFrom], map: "hierarchy_closure_history_descendant_idx")
+  @@index([tenantId, treeKey, ancestorId, validFrom, validTo], map: "hierarchy_closure_history_ancestor_idx")
+  @@map("hierarchy_closure_history")
+}
+
+/// Progress of the closure-history fill of a tree that existed before Phase 11 B2 (scripts/closure-history-fill.mjs).
+/// A row with doneAt empty: the tree has no complete closure history yet. Written by the owner only.
+model HierarchyClosureHistoryFill {
+  tenantId  String    @map("tenant_id") @db.Uuid
+  treeKey   String    @map("tree_key")
+  nextAfter String?   @map("next_after") @db.Uuid
+  blocks    Int       @default(0)
+  rows      BigInt    @default(0)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  doneAt    DateTime? @map("done_at") @db.Timestamptz(3)
+
+  @@id([tenantId, treeKey])
+  @@map("hierarchy_closure_history_fill")
+}
+
+/// Phase 11 B2: the latest day the day-to-day closure-history writes used per tree (one day per call, never earlier).
+model HierarchyClosureHistoryDay {
+  tenantId String   @map("tenant_id") @db.Uuid
+  treeKey  String   @map("tree_key")
+  lastDay  DateTime @map("last_day") @db.Date
+
+  @@id([tenantId, treeKey])
+  @@map("hierarchy_closure_history_day")
 }
 
 /// Tree version log (append-only for the API role). Restructures carry a snapshot.
@@ -3383,16 +3426,16 @@ model KpiDefinition {
 
 /// Append-only versions of a KPI definition.
 model KpiVersion {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  kpiId       String   @map("kpi_id") @db.Uuid
-  version     Int
-  definition  Json
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  kpiId         String    @map("kpi_id") @db.Uuid
+  version       Int
+  definition    Json
   /// Phase 11: first organization day the version applies to (NULL = written before Phase 11, no formula)
   effectiveFrom DateTime? @map("effective_from") @db.Date
-  changeNote  String?  @map("change_note")
-  actorUserId String?  @map("actor_user_id") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  changeNote    String?   @map("change_note")
+  actorUserId   String?   @map("actor_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, kpiId, version])
   @@map("kpi_versions")
@@ -3930,21 +3973,21 @@ model AttendanceCorrection {
 /// Leave balance of one employee, leave type and leave year (PHASE9_CONTRACT §4). available = opening + accrued +
 /// adjusted − used − pending. Changes only through the ledger (leave_accruals).
 model LeaveBalance {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  typeCode  String   @map("type_code")
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  typeCode  String    @map("type_code")
   year      Int
-  opening   Decimal  @default(0) @db.Decimal(7, 2)
-  accrued   Decimal  @default(0) @db.Decimal(7, 2)
-  used      Decimal  @default(0) @db.Decimal(7, 2)
-  pending   Decimal  @default(0) @db.Decimal(7, 2)
-  adjusted  Decimal  @default(0) @db.Decimal(7, 2)
-  version   Int      @default(1)
+  opening   Decimal   @default(0) @db.Decimal(7, 2)
+  accrued   Decimal   @default(0) @db.Decimal(7, 2)
+  used      Decimal   @default(0) @db.Decimal(7, 2)
+  pending   Decimal   @default(0) @db.Decimal(7, 2)
+  adjusted  Decimal   @default(0) @db.Decimal(7, 2)
+  version   Int       @default(1)
   /// Year end of this leave year done (review M16): later postings to the year re-balance its lapse / carry
   closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@unique([tenantId, userId, typeCode, year])
@@ -4038,26 +4081,26 @@ model LocationDisclosureAcceptance {
 
 /// Raw GPS samples — partitioned by month on recorded_on (raw SQL); written / read with raw SQL only.
 model LocationSample {
-  id          String   @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  userId      String   @map("user_id") @db.Uuid
-  recordedAt  DateTime @map("recorded_at") @db.Timestamptz(3)
-  recordedOn  DateTime @map("recorded_on") @db.Date
-  lat         Float
-  lng         Float
-  accuracyM   Float?   @map("accuracy_m")
-  altitudeM   Float?   @map("altitude_m")
-  speedMps    Float?   @map("speed_mps")
-  headingDeg  Float?   @map("heading_deg")
-  batteryPct  Int?     @map("battery_pct")
-  isMock      Boolean  @default(false) @map("is_mock")
-  lowAccuracy Boolean  @default(false) @map("low_accuracy")
-  provider    String?
-  activity    String?
-  trigger     String?
-  batchId     String?  @map("batch_id")
-  deviceId    String?  @map("device_id") @db.Uuid
-  receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  id               String    @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  recordedAt       DateTime  @map("recorded_at") @db.Timestamptz(3)
+  recordedOn       DateTime  @map("recorded_on") @db.Date
+  lat              Float
+  lng              Float
+  accuracyM        Float?    @map("accuracy_m")
+  altitudeM        Float?    @map("altitude_m")
+  speedMps         Float?    @map("speed_mps")
+  headingDeg       Float?    @map("heading_deg")
+  batteryPct       Int?      @map("battery_pct")
+  isMock           Boolean   @default(false) @map("is_mock")
+  lowAccuracy      Boolean   @default(false) @map("low_accuracy")
+  provider         String?
+  activity         String?
+  trigger          String?
+  batchId          String?   @map("batch_id")
+  deviceId         String?   @map("device_id") @db.Uuid
+  receivedAt       DateTime  @default(now()) @map("received_at") @db.Timestamptz(3)
   /// the phone's own recordedAt (review M8: dedupe key, unique per user + day with recorded_on)
   clientRecordedAt DateTime? @map("client_recorded_at") @db.Timestamptz(3)
 
@@ -4156,16 +4199,16 @@ model TrackingAlert {
 /// Phase 10 (§7.4, D-9): one row per accepted GPS batch — the phone's own drop count + location provider
 /// (never updated; purged with the raw samples; FORCE RLS). Shown in tracking compliance.
 model TrackingBatchReceipt {
-  id              String   @id @default(uuid()) @db.Uuid
-  tenantId        String   @map("tenant_id") @db.Uuid
-  userId          String   @map("user_id") @db.Uuid
-  batchId         String   @map("batch_id") @db.Uuid
-  deviceId        String?  @map("device_id") @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  batchId         String    @map("batch_id") @db.Uuid
+  deviceId        String?   @map("device_id") @db.Uuid
   received        Int
   stored          Int
-  droppedOnDevice Int?     @map("dropped_on_device")
+  droppedOnDevice Int?      @map("dropped_on_device")
   provider        String?
-  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  receivedAt      DateTime  @default(now()) @map("received_at") @db.Timestamptz(3)
   /// Phase 10 review M7: time span of the batch's samples (null on rows written before)
   firstSampleAt   DateTime? @map("first_sample_at") @db.Timestamptz(3)
   lastSampleAt    DateTime? @map("last_sample_at") @db.Timestamptz(3)

@@ -25,7 +25,7 @@
     "test:perf": "vitest run --config ./vitest.config.perf.ts",
     "test:upgrade": "node scripts/upgrade-check.mjs phase-10 default && node scripts/upgrade-check.mjs phase-10 customized",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate deploy && node scripts/db-roles.mjs",
+    "prisma:migrate": "prisma migrate deploy && node scripts/db-roles.mjs && node scripts/closure-history-fill.mjs",
     "prisma:migrate:dev": "prisma migrate dev && node scripts/db-roles.mjs",
     "prisma:seed": "tsx prisma/seed.ts",
     "db:embedded": "node scripts/dev-db.mjs",

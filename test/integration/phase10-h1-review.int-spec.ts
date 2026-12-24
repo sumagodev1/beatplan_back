@@ -600,4 +600,158 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     );
     expect(Object.fromEntries(byDate)).toEqual({ [day(0)]: '1', [day(1)]: '0.5', [day(2)]: '0.5', [day(3)]: '' });
   });
+  // ───────────── Phase 11 review of B0 (#3 / #6) ─────────────
+  /** the next working day (not Sunday, the seeded weekly off) at least `ahead` days from today */
+  const workingDay = (ahead: number) => {
+    let d = addDays(A.today, ahead);
+    while (new Date(`${d}T00:00:00Z`).getUTCDay() === 0) d = addDays(d, 1);
+    return d;
+  };
+  const apply = (p: Person, body: Record<string, unknown>) =>
+    h
+      .http()
+      .post(`${api}/mobile/leave/requests`)
+      .set({ ...p.s.headers, 'Idempotency-Key': randomUUID() })
+      .send({ typeCode: 'CASUAL', reason: 'B0 review', ...body });
+  /** these dates may fall in the next leave year: the person gets a balance there too */
+  const nextYear = async (p: Person) => {
+    const adj = await web('post', '/admin/leave/balances/adjust', {
+      userId: p.id,
+      typeCode: 'CASUAL',
+      year: Number(A.today.slice(0, 4)) + 1,
+      delta: 10,
+      reason: 'Opening',
+    });
+    expect(adj.status, JSON.stringify(adj.body)).toBe(200);
+  };
+  const approve = async (id: string) => {
+    const res = await approveCall(id);
+    expect([200, 201], JSON.stringify(res.body)).toContain(res.status);
+  };
+
+  it('#3 a second half-day leave for the same half of a date is refused (pending or approved); the other half is fine', async () => {
+    const p = await person();
+    await nextYear(p);
+    const d = workingDay(3);
+    const d2 = workingDay(5);
+    const morning = await leave(p, d, 'HALF');
+    // the same morning again (phone, online): refused with the half and the date
+    const again = await apply(p, { fromDate: d, toDate: d, toHalf: 'FIRST' });
+    expect(again.status, JSON.stringify(again.body)).toBe(409);
+    expect(again.body.error.details).toEqual({
+      reason: 'OVERLAPPING_LEAVE',
+      requestId: morning.id,
+      date: d,
+      part: 'MORNING',
+    });
+    // the same morning queued offline: the sync answer refuses it the same way
+    const op = syncOp({
+      entity: 'leave_request',
+      op: 'CREATE',
+      payload: { typeCode: 'CASUAL', fromDate: d, toDate: d, toHalf: 'FIRST', reason: 'offline' },
+      clientTime: new Date().toISOString(),
+    });
+    const [off] = await push(p.s, [op]);
+    expect(off).toMatchObject({
+      status: 'REJECTED',
+      error: { code: 'CONFLICT', details: { reason: 'OVERLAPPING_LEAVE', part: 'MORNING', date: d } },
+    });
+    // the quote before applying still answers (it names the overlapping request)
+    const quote = await h
+      .http()
+      .get(`${api}/mobile/leave/preview?typeCode=CASUAL&fromDate=${d}&toDate=${d}&toHalf=FIRST`)
+      .set(p.s.headers);
+    expect(quote.status, JSON.stringify(quote.body)).toBe(200);
+    expect(quote.body.data.overlapping).toBe(morning.id);
+    // the afternoon of the same date is another half: accepted
+    const afternoon = await apply(p, { fromDate: d, toDate: d, fromHalf: 'SECOND' });
+    expect(afternoon.status, JSON.stringify(afternoon.body)).toBe(200);
+    expect(afternoon.body.data).toMatchObject({ status: 'PENDING', days: 0.5 });
+    // now the whole day is taken: a full day or a leave starting that afternoon is refused
+    // (the first request that clashes is named, with the half it shares)
+    expect((await apply(p, { fromDate: d, toDate: d })).body.error.details).toMatchObject({
+      reason: 'OVERLAPPING_LEAVE',
+      requestId: morning.id,
+      part: 'MORNING',
+    });
+    expect((await apply(p, { fromDate: d, toDate: d2, fromHalf: 'SECOND' })).body.error.details).toMatchObject({
+      reason: 'OVERLAPPING_LEAVE',
+      requestId: afternoon.body.data.id,
+      part: 'AFTERNOON',
+    });
+    // approved: the same answer
+    await approve(morning.id);
+    expect((await apply(p, { fromDate: d, toDate: d, toHalf: 'FIRST' })).body.error.details).toMatchObject({
+      reason: 'OVERLAPPING_LEAVE',
+      requestId: morning.id,
+    });
+    // a cancelled half frees it again
+    await cancel(morning.id);
+    const back = await apply(p, { fromDate: d, toDate: d, toHalf: 'FIRST' });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+  });
+
+  it('#3 existing double half-day rows stay as they are; a new request on that date is refused, another date is not', async () => {
+    const p = await person();
+    await nextYear(p);
+    const d = workingDay(9);
+    const a = await approvedRow(p.id, d, 'HALF');
+    const b = await approvedRow(p.id, d, 'HALF');
+    const res = await apply(p, { fromDate: d, toDate: d, toHalf: 'FIRST' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.details).toMatchObject({ reason: 'OVERLAPPING_LEAVE', requestId: a.id, part: 'MORNING' });
+    expect((await h.owner.leaveRequest.findMany({ where: { id: { in: [a.id, b.id] } } })).map((r) => r.status)).toEqual(
+      ['APPROVED', 'APPROVED'],
+    );
+    // the afternoon of that date is still free
+    expect((await apply(p, { fromDate: d, toDate: d, fromHalf: 'SECOND' })).status).toBe(200);
+  });
+
+  it('#6 totals: a half-day leave on a holiday or a weekly off is that day, not leave; morning + afternoon is one leave day', async () => {
+    const p = await person();
+    await nextYear(p);
+    // the last Sunday before today (seeded weekly off) and the Saturday before it as a holiday row
+    let sun = addDays(A.today, -1);
+    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    const hol = addDays(sun, -1);
+    for (const [day, code] of [
+      [hol, 'HOLIDAY'],
+      [sun, 'WEEKLY_OFF'],
+    ] as const) {
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(day),
+          source: 'CALENDAR',
+          statusCode: code,
+          statusCodes: [code],
+        },
+      });
+      // a half-day leave approved before the day became a holiday / off day
+      await approvedRow(p.id, day, 'HALF');
+    }
+    // morning and afternoon of one working day, each applied and approved on the phone
+    const d = workingDay(12);
+    const m = await leave(p, d, 'HALF');
+    const a = await apply(p, { fromDate: d, toDate: d, fromHalf: 'SECOND' });
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    await approve(m.id);
+    await approve(a.body.data.id as string);
+    const rows = await live(p.id, d);
+    expect(rows.map((r) => [r.statusCode, r.leaveTypeCode])).toEqual([['LEAVE', 'CASUAL']]);
+    const reg = await web('get', `/admin/attendance/register?from=${hol}&to=${d}&userId=${p.id}`);
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const t = reg.body.data[0].totals as Record<string, number>;
+    expect(t).toMatchObject({
+      holiday: 1,
+      weeklyOff: 1,
+      leave: 1,
+      leaveDays: 1,
+      halfDayLeaveNotWorked: 0,
+      attended: 0,
+      halfDayLeave: 0,
+    });
+  });
 });

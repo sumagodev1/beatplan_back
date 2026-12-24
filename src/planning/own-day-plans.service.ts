@@ -13,6 +13,10 @@ import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { type Authz, type PlanCtx, type PlanWithPeriod, PlanStore } from './plan-store.js';
 import { isOwnPlanRow, LIVE_ITEM_STATES, PLAN_ORIGIN_OWN, PlansService } from './plans.service.js';
 
+/** Plan `p` is a weekly plan without a live item that is not approved: it holds no work and blocks nothing. */
+const EMPTY_WEEK_SQL = Prisma.sql`(p.kind = 'WEEK' AND p.approved_at IS NULL AND NOT EXISTS (
+  SELECT 1 FROM plan_items ei WHERE ei.plan_id = p.id AND ei.deleted_at IS NULL AND ei.state = ANY(${LIVE_ITEM_STATES}::text[])))`;
+
 type In<T extends z.ZodType> = z.output<T>;
 
 /**
@@ -133,6 +137,7 @@ export class OwnDayPlansService implements OnModuleInit {
         const taken = await tx.$queryRaw<{ s: Date; e: Date }[]>`
           SELECT pp.start_date AS s, pp.end_date AS e FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
            WHERE p.owner_user_id = ${auth.userId}::uuid AND p.kind IN ('WEEK', 'DAY') AND p.deleted_at IS NULL AND p.live
+             AND NOT ${EMPTY_WEEK_SQL}
              AND pp.end_date >= ${from}::date AND pp.start_date <= ${horizonEnd}::date`;
         const cal = await this.generation.calendarOf(tx, c.tenantId, auth.userId, from, horizonEnd);
         const off = new Set(cal.nonWorking.map((n) => n.date));
@@ -148,11 +153,15 @@ export class OwnDayPlansService implements OnModuleInit {
 
   // ───────────────────────────── rules ─────────────────────────────
 
-  /** A live weekly plan of the owner covering `date` (`approvedOnly`: approved / running ones only). */
+  /**
+   * A live weekly plan of the owner covering `date` (`approvedOnly`: approved / running ones only). An empty week that
+   * is not approved does not count: it cannot be submitted, so it must not stop the employee's own plans.
+   */
   private async coveringWeek(tx: Tx, ownerId: string, date: IsoDay, approvedOnly: boolean): Promise<string | null> {
     const [w] = await tx.$queryRaw<{ id: string }[]>`
       SELECT p.id::text FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
        WHERE p.owner_user_id = ${ownerId}::uuid AND p.kind = 'WEEK' AND p.deleted_at IS NULL AND p.live
+         AND NOT ${EMPTY_WEEK_SQL}
          ${approvedOnly ? Prisma.sql`AND p.approved_at IS NOT NULL` : Prisma.empty}
          AND pp.start_date <= ${date}::date AND pp.end_date >= ${date}::date
        ORDER BY p.created_at DESC LIMIT 1`;

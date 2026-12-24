@@ -30,8 +30,8 @@ export function periodView(p: PlanningPeriod) {
 
 /**
  * Planning periods (PHASE8_CONTRACT §1 / §11.1): MONTH → WEEK → DAY of the organization calendar (week start from org
- * settings). Generated idempotently (INSERT … ON CONFLICT DO NOTHING) for the planning horizon by the daily job and on
- * demand when a plan needs its period.
+ * settings). Generated idempotently (INSERT … ON CONFLICT DO NOTHING) for the planning horizon by the daily job, when
+ * periods are listed, and on demand when a plan needs its period.
  */
 @Injectable()
 export class PeriodsService {
@@ -109,6 +109,10 @@ export class PeriodsService {
 
   async list(auth: AuthContext, q: In<typeof PeriodsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The horizon exists from the first time planning is opened: a new organization does not wait for the maintenance
+      // job. Not at onboarding: the week start is usually set after it. Always, not only when today is missing: `ensure`
+      // (phone, targets, exceptions) may have made just one month, week and day. One count query when all exists.
+      await this.generateFor(tx, auth.tenantId);
       const where: Prisma.PlanningPeriodWhereInput = {
         ...(q.kind ? { kind: q.kind } : {}),
         ...(q.status ? { status: q.status } : {}),

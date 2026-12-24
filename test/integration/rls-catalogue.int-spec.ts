@@ -55,7 +55,15 @@ describeDb('RLS catalogue — every tenant_id table is FORCE-RLS isolated', () =
 
   it('finds the tenant tables (sanity)', () => {
     const names = rows.map((r) => r.table);
-    for (const t of ['users', 'roles', 'customers', 'visits', 'tenant_subscriptions', 'usage_daily']) {
+    for (const t of [
+      'users',
+      'roles',
+      'customers',
+      'visits',
+      'tenant_subscriptions',
+      'usage_daily',
+      'hierarchy_closure_history',
+    ]) {
       expect(names).toContain(t);
     }
   });
@@ -86,5 +94,23 @@ describeDb('RLS catalogue — every tenant_id table is FORCE-RLS isolated', () =
   it('the allow-list holds only tables that still exist (no stale exceptions)', () => {
     const names = new Set(rows.map((r) => r.table));
     for (const t of Object.keys(PLATFORM_TABLES_WITH_TENANT_REFERENCE)) expect(names.has(t), t).toBe(true);
+  });
+
+  it('the API role ends a session left idle inside a transaction (Phase 11 B2: the sync horizon)', async () => {
+    const c = new pg.Client({ connectionString: inject('appUrl') });
+    c.on('error', () => undefined); // the server ends the session: expected here
+    await c.connect();
+    try {
+      const [row] = (await c.query<{ v: string }>(`SELECT current_setting('idle_in_transaction_session_timeout') AS v`))
+        .rows;
+      expect(row!.v).toBe(process.env.DB_API_IDLE_IN_TX_TIMEOUT === '0' ? '0' : '1min');
+      await c.query(`SET idle_in_transaction_session_timeout = '300ms'`);
+      await c.query('BEGIN');
+      await c.query('SELECT 1');
+      await new Promise((r) => setTimeout(r, 900));
+      await expect(c.query('SELECT 1')).rejects.toThrow(/idle-in-transaction timeout|terminat|connection error/i);
+    } finally {
+      await c.end().catch(() => undefined);
+    }
   });
 });

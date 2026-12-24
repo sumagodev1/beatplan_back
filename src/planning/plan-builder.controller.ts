@@ -63,8 +63,8 @@ export class PlanBuilderController {
     summary: 'Impact preview: capacity, duplicates, holiday / weekly-off / absence conflicts, inactive customers',
   })
   @ApiEnvelope('PlanImpact')
-  impact(@Auth() auth: AuthContext, @Param('id') id: string) {
-    return this.gen.impact(auth, uuidParam(id));
+  impact(@Auth() auth: AuthContext, @Param('id') id: string, @Req() req: Request) {
+    return this.gen.impact(auth, authzOf(req), uuidParam(id));
   }
 
   @Get('plans/:id/candidates')

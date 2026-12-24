@@ -248,8 +248,8 @@ export class ApprovalsService implements OnModuleInit {
    * Simulator part 2 N4: the ordered stops of a plan request for its participants (the plan's owner is in every
    * approver's scope — routing checks it); null for other records and for HIDDEN (rule managers outside the request).
    * Phase 11 (SEC10-4 L2): the stops are the plan as it is NOW, so once the request is decided they are shown to
-   * anyone but the owner / requester only while the owner is still in the reader's approval scope (else null, as for
-   * a rule manager); a pending request keeps the routing's guarantee.
+   * anyone but the owner (requester included) only while the owner is still in the reader's approval scope (else null,
+   * as for a rule manager); a pending request keeps the routing's guarantee.
    */
   private async stopsOf(
     tx: Tx,
@@ -259,8 +259,10 @@ export class ApprovalsService implements OnModuleInit {
   ): Promise<{ planStops: PlanStop[] | null; planStopsTruncated: boolean }> {
     const core = dataSource === 'HIDDEN' ? undefined : this.core.get(r.entityKey);
     if (!core?.stops) return { planStops: null, planStopsTruncated: false };
-    const party = auth.userId === r.ownerUserId || auth.userId === r.requesterUserId;
-    if (r.status !== 'PENDING' && !party && !(await this.routing.canDecide(tx, auth.userId, targetOf(r))))
+    // Phase 11 review of B0 (#2): only the owner skips the scope check — a requester who submitted for somebody else
+    // reads the stops of a decided request only while the owner is in their approval scope, like an approver
+    const owner = auth.userId === r.ownerUserId;
+    if (r.status !== 'PENDING' && !owner && !(await this.routing.canDecide(tx, auth.userId, targetOf(r))))
       return { planStops: null, planStopsTruncated: false };
     const rows = await core.stops(tx, r, PLAN_STOPS_MAX + 1);
     return { planStops: rows.slice(0, PLAN_STOPS_MAX), planStopsTruncated: rows.length > PLAN_STOPS_MAX };

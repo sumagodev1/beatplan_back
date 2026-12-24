@@ -60,6 +60,27 @@ export function leaveDays(
   return out;
 }
 
+/**
+ * Which halves of `date` a leave covers (one source for the attendance day and the overlap check): a whole day both;
+ * the first day of a leave that starts in the SECOND half the afternoon; the last day of a leave that ends in the FIRST
+ * half the morning (a day list amount of 0.5 without a matching flag counts as both, as before).
+ */
+export function leaveHalves(
+  date: IsoDay,
+  first: IsoDay,
+  last: IsoDay,
+  fromHalf: string | null | undefined,
+  toHalf: string | null | undefined,
+  amount: number,
+): { morning: boolean; afternoon: boolean } {
+  const afternoonOnly = date === first && fromHalf === 'SECOND';
+  const morningOnly = date === last && toHalf === 'FIRST';
+  return {
+    morning: amount >= 1 || !afternoonOnly || morningOnly,
+    afternoon: amount >= 1 || !morningOnly || afternoonOnly,
+  };
+}
+
 /** Half flags that make no sense: a one-day leave from the afternoon to the morning. */
 export const invalidHalves = (from: IsoDay, to: IsoDay, fromHalf?: Half | null, toHalf?: Half | null) =>
   from === to && fromHalf === 'SECOND' && toHalf === 'FIRST';

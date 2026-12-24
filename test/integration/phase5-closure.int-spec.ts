@@ -95,7 +95,7 @@ describeDb('Phase 5 — closure table properties (fast-check), integrity repair,
                 const n = pick(op.node);
                 if (!n || nodes.some((x) => parent.get(x) === n)) continue; // only leaves are deleted
                 await tx.$executeRaw`UPDATE hierarchy_nodes SET deleted_at = now() WHERE id = ${n}::uuid`;
-                await closureRemoveNode(tx, n);
+                await closureRemoveNode(tx, T.tenantId, 'TERRITORY', n);
                 parent.delete(n);
               }
             }

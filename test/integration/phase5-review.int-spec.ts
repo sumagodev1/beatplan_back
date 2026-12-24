@@ -311,6 +311,7 @@ describeDb('Phase 5 — review regressions', () => {
           'restructure_operations',
           'hierarchy_node_history',
           'node_user_assignments',
+          'hierarchy_closure_history', // Phase 11 B2: the closure per day points at the nodes too
           'hierarchy_closure',
         ]) {
           await tx.$executeRawUnsafe(`DELETE FROM "${t}" WHERE tenant_id = $1::uuid`, B.tenantId);
@@ -710,6 +711,7 @@ describeDb('Phase 5 — review regressions', () => {
               'restructure_operations',
               'hierarchy_node_history',
               'node_user_assignments',
+              'hierarchy_closure_history', // Phase 11 B2: the closure per day points at the nodes too
               'hierarchy_closure',
             ]) {
               await tx.$executeRawUnsafe(`DELETE FROM "${t}"`);

@@ -80,7 +80,11 @@ export function parseDay(v: string): string | null {
   if ((r = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) [y, m, d] = [Number(r[1]), Number(r[2]), Number(r[3])];
   else if ((r = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s)))
     [d, m, y] = [Number(r[1]), Number(r[2]), Number(r[3])];
-  else return excelSerialToDay(s);
+  else {
+    // an Excel serial day goes through the same configured range (review of B0 #4)
+    const serial = excelSerialToDay(s);
+    return serial && inYearRange(serial) ? serial : null;
+  }
   const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   const dt = new Date(`${iso}T00:00:00.000Z`);
   return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === iso && inYearRange(iso) ? iso : null;
@@ -89,7 +93,7 @@ export function parseDay(v: string): string | null {
 /** The row error of a date cell `parseDay` refused: not a date, or a year outside the configured range. */
 export function dayCellError(column: string, v: string): RowError {
   const s = v.trim();
-  const year = /^(\d{4})-/.exec(s)?.[1] ?? /[/.-](\d{4})$/.exec(s)?.[1];
+  const year = /^(\d{4})-/.exec(s)?.[1] ?? /[/.-](\d{4})$/.exec(s)?.[1] ?? excelSerialToDay(s)?.slice(0, 4);
   if (year && !inYearRange(`${year}-01-01`)) {
     const r = yearRange();
     return err(column, 'DATE_OUT_OF_RANGE', `Use a year from ${r.minYear} to ${r.maxYear}`);

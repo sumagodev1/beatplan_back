@@ -248,11 +248,18 @@ docker compose up -d
 # ... OR, without Docker, an embedded PostgreSQL 16 (binaries from the embedded-postgres dev dependency):
 npm run db:embedded             # keep running in its own terminal
 
-npm run prisma:migrate          # migrations (incl. RLS) + creates the restricted API login role
+npm run prisma:migrate          # migrations (incl. RLS) + API login role + closure-history fill (short blocks)
 npm run prisma:seed             # demo tenant DEMO, field employee 9876543210, masters, visits, app_versions
 npm run dev                     # http://localhost:3000/api/v1  (Swagger UI: /api/v1/docs)
                                 # or, as in production: npm run build && npm start
 ```
+
+**Deployment: stop the API during `npm run prisma:migrate`.** Since Phase 11 B2 the command also fills the per-day
+closure history of every tree (`scripts/closure-history-fill.mjs`, short transactions, resumable). An API of the
+version before B2 that keeps running meanwhile moves nodes without writing closure history; the hourly
+`hierarchy.maintenance` job of the new version finds such nodes (open closure-history rows ≠ live closure) and rebuilds
+their history from the structure history, but until then per-day figures of those nodes can be wrong. Start the new
+API after the command has finished.
 
 Dev logins (seed data, development only):
 

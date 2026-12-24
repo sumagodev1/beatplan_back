@@ -52,6 +52,8 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     ORG_LOOKUP_IP_RATE_LIMIT_MAX: '100000',
     // Billing tests simulate future period ends with manual job runs (asOf > today); production refuses this flag.
     JOBS_ALLOW_FUTURE_AS_OF: 'true',
+    // Tests run jobs themselves; a developer's .env must not let background workers change rows in between.
+    JOBS_ENABLED: 'false',
     ...env,
   });
   process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';

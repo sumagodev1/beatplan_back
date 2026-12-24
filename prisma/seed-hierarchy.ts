@@ -120,6 +120,7 @@ export async function seedHierarchy(
       'restructure_operations',
       'hierarchy_node_history',
       'node_user_assignments',
+      'hierarchy_closure_history',
       'hierarchy_closure',
     ]) {
       await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE tenant_id = $1::uuid`, tenantId);
@@ -196,6 +197,10 @@ export async function seedHierarchy(
         while (anc) {
           await tx.hierarchyClosure.create({
             data: { tenantId, treeKey: tree.key, ancestorId: anc, descendantId: id, depth },
+          });
+          // Phase 11 (§2.8): the closure per day, from the seed day on (as the structure history)
+          await tx.hierarchyClosureHistory.create({
+            data: { tenantId, treeKey: tree.key, ancestorId: anc, descendantId: id, depth, validFrom: from },
           });
           anc = parentOf[anc] ?? null;
           depth++;

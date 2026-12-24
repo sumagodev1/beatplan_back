@@ -100,6 +100,13 @@ describe('year range of input dates', () => {
     expect(parseDay('26/01/2027')).toBe('2027-01-26');
     expect(dayCellError('date', '26/01/0027')).toMatchObject({ code: 'DATE_OUT_OF_RANGE', column: 'date' });
     expect(dayCellError('date', '2027-13-45')).toMatchObject({ code: 'INVALID_DATE' });
+    // review of B0 (#4): an Excel serial day goes through the same configured range
+    expect(parseDay('46413')).toBe('2027-01-26');
+    setYearRange({ minYear: 2000, maxYear: 2100 });
+    expect(parseDay('21937')).toBeNull(); // 1960-01-22
+    expect(dayCellError('date', '21937')).toMatchObject({ code: 'DATE_OUT_OF_RANGE', column: 'date' });
+    expect(parseDay('46413')).toBe('2027-01-26');
+    expect(dayCellError('date', '12345')).toMatchObject({ code: 'INVALID_DATE' });
   });
 
   it('form answers: new / changed dates outside the range are MIN / MAX; an unchanged stored answer is kept', () => {

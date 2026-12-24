@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { dateToDay, dayToDate } from '../common/dates.js';
+import { withoutYearRange, yearRange } from '../common/date-range.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { Tenant } from '../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -40,6 +41,11 @@ type State = {
   mobiles: Map<string, string>;
   /** employee codes (lower case) of every existing person — a row for anyone else creates a person (review L8) */
   existingCodes: Set<string>;
+  /**
+   * employee code (lower case) → stored joining date outside today's year range (saved before the range existed):
+   * sent back unchanged it is accepted (review of B0 #5), as the employee update does
+   */
+  storedOldJoining: Map<string, string>;
   canPlace: boolean;
   canCalendar: boolean;
 };
@@ -192,6 +198,26 @@ export class EmployeeImportHandler implements ImportHandler<State> {
       tx.user.findMany({ where: { status: { not: 'EXITED' } }, select: { mobile: true, employeeCode: true } }),
       tx.user.findMany({ select: { employeeCode: true } }),
     ]);
+    const yr = yearRange();
+    const oldJoining = await tx.employeeProfile.findMany({
+      where: {
+        OR: [
+          { joiningDate: { lt: dayToDate(`${String(yr.minYear).padStart(4, '0')}-01-01`) } },
+          { joiningDate: { gt: dayToDate(`${String(yr.maxYear).padStart(4, '0')}-12-31`) } },
+        ],
+      },
+      select: { userId: true, joiningDate: true },
+    });
+    const codeOf = new Map(
+      oldJoining.length
+        ? (
+            await tx.user.findMany({
+              where: { id: { in: oldJoining.map((p) => p.userId) } },
+              select: { id: true, employeeCode: true },
+            })
+          ).map((u) => [u.id, u.employeeCode.toLowerCase()])
+        : [],
+    );
     const lists = new Map<string, Set<string>>();
     for (const list of Object.values(PROFILE_LISTS))
       lists.set(
@@ -220,6 +246,11 @@ export class EmployeeImportHandler implements ImportHandler<State> {
       seenMobile: new Map(),
       mobiles: new Map(mobiles.map((m) => [m.mobile, m.employeeCode.toLowerCase()])),
       existingCodes: new Set(codes.map((c) => c.employeeCode.toLowerCase())),
+      storedOldJoining: new Map(
+        oldJoining
+          .filter((p) => p.joiningDate && codeOf.has(p.userId))
+          .map((p) => [codeOf.get(p.userId)!, dateToDay(p.joiningDate!)]),
+      ),
       canPlace: actor.permissions.has(PERM.hierarchyAssign),
       canCalendar: actor.permissions.has(PERM.calendarManage),
     };
@@ -270,8 +301,10 @@ export class EmployeeImportHandler implements ImportHandler<State> {
     const jd = cell(r, 'joining_date');
     if (jd) {
       const d = parseDay(jd);
-      if (!d) errors.push(dayCellError('joining_date', jd));
-      else profile.joiningDate = d;
+      const stored = code ? s.storedOldJoining.get(code.toLowerCase()) : undefined;
+      if (d) profile.joiningDate = d;
+      else if (stored && withoutYearRange(() => parseDay(jd)) === stored) profile.joiningDate = stored;
+      else errors.push(dayCellError('joining_date', jd));
     }
     const ref = (col: string, m: Map<string, string>, what: string) => {
       const v = cell(r, col);

@@ -27,7 +27,16 @@ import { conflictWith, reject } from '../sync/sync-outcome.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import { ReplanningService } from '../planning/replanning.service.js';
 import { availableOfRow, LeaveLedger } from './leave-ledger.js';
-import { half, invalidHalves, r2, leaveDays, leaveTypeRule, leaveYearOf, type LeaveTypeRule } from './leave-rules.js';
+import {
+  half,
+  invalidHalves,
+  leaveDays,
+  leaveHalves,
+  leaveTypeRule,
+  leaveYearOf,
+  r2,
+  type LeaveTypeRule,
+} from './leave-rules.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type Labels = Record<string, string>;
@@ -306,29 +315,50 @@ export class LeaveService implements OnModuleInit {
       throw invalid('Attach a document for this leave', [
         { path: 'documentFileId', code: 'DOCUMENT_REQUIRED', params: { afterDays: type.documentAfterDays } },
       ]);
-    const overlap = await tx.leaveRequest.findFirst({
+    // Phase 11 review of B0 (#3): a day may hold a morning and an afternoon half of two requests, never the same half
+    // twice (rows saved before stay as they are); every pending / approved request of the range is checked
+    const overlaps = await tx.leaveRequest.findMany({
       where: {
         userId: actor.userId,
         status: { in: ['PENDING', 'APPROVED'] },
         fromDate: { lte: dayToDate(input.toDate) },
         toDate: { gte: dayToDate(input.fromDate) },
       },
-      select: { id: true, dayList: true },
+      select: { id: true, dayList: true, fromDate: true, toDate: true, fromHalf: true, toHalf: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    // two half days of the same date (morning + afternoon) do not overlap
-    const overlapping =
-      overlap &&
-      this.dayList(overlap.dayList).some((o) => {
-        const mine = dayList.find((d) => d.date === o.date);
-        return mine && mine.amount + o.amount > 1;
-      })
-        ? overlap.id
-        : null;
-    if (strict && overlapping)
-      throw new AppError('CONFLICT', 'You already have leave on these days', {
-        reason: 'OVERLAPPING_LEAVE',
-        requestId: overlapping,
-      });
+    const mine = new Map(
+      dayList.map((d) => [
+        d.date,
+        leaveHalves(d.date, input.fromDate, input.toDate, input.fromHalf, input.toHalf, d.amount),
+      ]),
+    );
+    let clash: { id: string; date: IsoDay; part: 'FULL' | 'MORNING' | 'AFTERNOON' } | null = null;
+    for (const o of overlaps) {
+      const first = dateToDay(o.fromDate);
+      const last = dateToDay(o.toDate);
+      for (const x of this.dayList(o.dayList)) {
+        const m = mine.get(x.date);
+        if (!m || x.amount <= 0) continue;
+        const theirs = leaveHalves(x.date, first, last, o.fromHalf, o.toHalf, x.amount);
+        const morning = m.morning && theirs.morning;
+        const afternoon = m.afternoon && theirs.afternoon;
+        if (morning || afternoon) {
+          clash = { id: o.id, date: x.date, part: morning && afternoon ? 'FULL' : morning ? 'MORNING' : 'AFTERNOON' };
+          break;
+        }
+      }
+      if (clash) break;
+    }
+    const overlapping = clash?.id ?? null;
+    if (strict && clash)
+      throw new AppError(
+        'CONFLICT',
+        clash.part === 'FULL'
+          ? 'You already have leave on these days'
+          : `You already have leave for the ${clash.part === 'MORNING' ? 'morning' : 'afternoon'} of ${clash.date}`,
+        { reason: 'OVERLAPPING_LEAVE', requestId: clash.id, date: clash.date, part: clash.part },
+      );
     const years = this.byYear(dayList, pol.yearStartMonth);
     let available = 0;
     let afterApproval = 0;
