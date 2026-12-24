@@ -200,9 +200,50 @@ try {
     }
   }
 
+  // Phase 11 B1 (§8.1, §8.4): the login channel of every role before the access migration; in the customized scenario the
+  // DEMO organization chose its own productive rule, otherwise it has none (a Phase 10 organization)
+  const p11InBase = existsSync(path.join(tree, 'prisma/migrations/20270207100000_phase11_access'));
+  const chanBefore = await query(`SELECT id::text, calculated_channel FROM roles ORDER BY id`);
+  if (customized)
+    await query(`UPDATE tenants SET policy_settings = jsonb_set(policy_settings, '{visit}',
+                   COALESCE(policy_settings -> 'visit', '{}'::jsonb) || '{"productiveRule":"OUTCOME_OR_FORM"}'::jsonb)
+                  WHERE tenant_code = 'DEMO'`);
+  const [ruleBefore] = await query(
+    `SELECT policy_settings -> 'visit' ->> 'productiveRule' AS rule FROM tenants WHERE tenant_code = 'DEMO'`,
+  );
+
   log('current migrations');
   process.stdout.write(run(root, 'npx', ['prisma', 'migrate', 'deploy']));
   run(root, 'node', ['scripts/db-roles.mjs']);
+  // checked before the seed runs: the seed rewrites the DEMO organization's own policy layer and unedited system roles
+  const p11Problems = [];
+  if (!p11InBase) {
+    const [ruleNow] = await query(
+      `SELECT policy_settings -> 'visit' ->> 'productiveRule' AS rule FROM tenants WHERE tenant_code = 'DEMO'`,
+    );
+    const want = ruleBefore?.rule ?? 'OUTCOME';
+    if (ruleNow?.rule !== want)
+      p11Problems.push(`DEMO productive rule after the migration: ${ruleNow?.rule}, want ${want}`);
+    const chanAfter = new Map(
+      (await query(`SELECT id::text, calculated_channel FROM roles`)).map((r) => [r.id, r.calculated_channel]),
+    );
+    const moved = chanBefore.filter((r) => chanAfter.get(r.id) !== r.calculated_channel);
+    if (moved.length) p11Problems.push(`role channels changed by the access migration: ${JSON.stringify(moved)}`);
+    const listed = await query(
+      `SELECT metadata FROM audit_logs WHERE entity_id = $1 AND action = 'role.repair_skipped'
+          AND metadata ->> 'release' = 'phase-11'`,
+      [editedAdmin.id],
+    );
+    if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('report.data.view'))
+      p11Problems.push(`edited ORG_ADMIN role not listed once by the access migration: ${JSON.stringify(listed)}`);
+    const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
+    if (adm.permission_keys.includes('report.data.view'))
+      p11Problems.push('edited ORG_ADMIN role changed by the access migration');
+    const [notice] = await query(`SELECT count(*)::int AS n FROM outbox_events
+                                   WHERE aggregate_id = 'phase-11:productive_rule_option'`);
+    if (!notice?.n) p11Problems.push('no productive rule notice queued');
+    log(`access migration (Phase 11 B1): productive rule ${ruleNow?.rule}, channels kept, edited role listed`);
+  }
   log('current seed (1)');
   run(root, 'npx', ['tsx', 'prisma/seed.ts']);
   const first = (await counts())[0];
@@ -211,7 +252,26 @@ try {
   const second = (await counts())[0];
   log(`rows after seed 1 / 2: ${JSON.stringify(first)} / ${JSON.stringify(second)}`);
 
-  const problems = [];
+  const problems = [...p11Problems];
+  // Phase 11 B1: limits per plan, navigation correction
+  const limits =
+    await query(`SELECT p.key, e.limit_value FROM plan_entitlements e JOIN subscription_plans p ON p.id = e.plan_id
+                               WHERE e.feature_key = 'export_rows_per_month' ORDER BY p.key`);
+  if (
+    JSON.stringify(limits.map((r) => [r.key, r.limit_value === null ? null : Number(r.limit_value)])) !==
+    JSON.stringify([
+      ['ENTERPRISE', null],
+      ['GROWTH', 10000000],
+      ['PROFESSIONAL', 50000000],
+      ['STARTER', 1000000],
+    ])
+  )
+    problems.push(`export_rows_per_month per plan: ${JSON.stringify(limits)}`);
+  const [reports] = await query(
+    `SELECT permission_keys FROM navigation_items WHERE surface = 'WEB_ORG' AND key = 'org-reports'`,
+  );
+  if (JSON.stringify(reports?.permission_keys) !== '["report.standard.view"]')
+    problems.push(`org-reports keys: ${JSON.stringify(reports)}`);
   for (const k of Object.keys(first)) if (first[k] !== second[k]) problems.push(`second seed changed ${k}`);
   const dup = await query(`SELECT tenant_id, key, count(*) FROM workflow_definitions WHERE is_published
                             GROUP BY 1, 2 HAVING count(*) > 1`);
