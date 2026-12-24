@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
+import { ApprovalsMaintenanceJob } from '../../src/approvals/approvals-job.js';
 import { ApprovalsService } from '../../src/approvals/approvals.service.js';
 import { act, createRule, newAsset, req, setupAsset, transition } from '../support/approvals.js';
 import {
@@ -523,6 +525,43 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
       where: { tenantId: A.tenantId, aggregateId: requestId, eventType: 'approval.reminder' },
     });
     expect(reminders).toBe(1);
+    await act(h, manager, requestId, 'APPROVE', 1).expect(201);
+  });
+
+  it('the job itself: reminds on one connection per step, two runs at once share the organization', async () => {
+    const { requestId } = await pendingAsset();
+    await h.owner.approvalStep.updateMany({
+      where: { requestId },
+      data: { startedAt: new Date(Date.now() - 3_900_000) },
+    });
+    const job = h.app.get(ApprovalsMaintenanceJob);
+    const run = () => job.run({ asOf: A.today, asOfFixed: false, trigger: 'MANUAL', tenantId: A.tenantId });
+    const work = h.app.get(ApprovalsService);
+    const maintainTenant = work.maintainTenant.bind(work);
+    let go!: () => void;
+    let arrived!: () => void;
+    const open = new Promise<void>((r) => (go = r));
+    const reached = new Promise<void>((r) => (arrived = r));
+    const spy = vi.spyOn(work, 'maintainTenant').mockImplementationOnce(async (...a) => {
+      arrived();
+      await open;
+      return maintainTenant(...a);
+    });
+    const first = run();
+    await reached;
+    expect(await run()).toMatchObject({ organizations: 1, failed: 0, skipped: 1, reminders: 0 });
+    go();
+    const r = await first;
+    spy.mockRestore();
+    expect(r).toMatchObject({ failed: 0, skipped: 0 });
+    expect(r.reminders).toBeGreaterThanOrEqual(1);
+    const reminders = () =>
+      h.owner.outboxEvent.count({
+        where: { tenantId: A.tenantId, aggregateId: requestId, eventType: 'approval.reminder' },
+      });
+    expect(await reminders()).toBe(1);
+    expect(await run()).toMatchObject({ failed: 0, skipped: 0 });
+    expect(await reminders()).toBe(1);
     await act(h, manager, requestId, 'APPROVE', 1).expect(201);
   });
 
