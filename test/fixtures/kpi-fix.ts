@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IsoDay } from '../../src/common/dates.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { decideProductive } from '../../src/visits/visit-execution.service.js';
 import type { Harness, WebSession } from '../support/harness.js';
 import { seedTestTenant } from '../support/harness.js';
 
@@ -11,6 +13,15 @@ import { seedTestTenant } from '../support/harness.js';
  * B3b builds the parts the daily and period facts need (plans, visits, forms, customers, structure); attendance,
  * tasks, approvals, tracking and claims come with B3c, targets and the score with B4a.
  */
+/** §2.10 "Setting": the policy `visit.productiveRule` of the fixture; the real rule decides each visit. */
+export const FIX_PRODUCTIVE_RULE = 'OUTCOME_OR_FORM' as const;
+
+/** What the real rule says for a completed visit with these outcomes and with or without a submitted form. */
+export const productiveBy = (h: Harness, tenantId: string, visitId: string, outcome: string | null, form: boolean) =>
+  h.app
+    .get(PrismaService)
+    .withTenant(tenantId, (tx) => decideProductive(tx, FIX_PRODUCTIVE_RULE, outcome ? [outcome] : [], form, visitId));
+
 export const FIX = {
   now: '2027-01-11T04:30:00.000Z',
   today: '2027-01-11' as IsoDay,
@@ -175,18 +186,20 @@ export async function buildKpiFix(
     userId: string,
     cust: string,
     day: string,
-    o2: { productive?: boolean; outcome?: string; flags?: string[]; done?: boolean } = {},
+    o2: { form?: boolean; outcome?: string; flags?: string[]; done?: boolean } = {},
   ) => {
+    const vid = id(`visit.${name}`);
+    const productive = o2.done === false ? false : await productiveBy(h, tenantId, vid, o2.outcome ?? null, !!o2.form);
     const v = await o.visit.create({
       data: {
-        id: id(`visit.${name}`),
+        id: vid,
         tenantId,
         customerId: c[cust]!,
         userId,
         plannedDate: D(day),
         ...(o2.done === false ? { status: 'PLANNED', workflowVersion: visitDone.workflowVersion } : visitDone),
         completedAt: o2.done === false ? null : new Date(`${day}T08:00:00Z`),
-        productive: o2.productive ?? false,
+        productive,
         outcome: o2.outcome ?? null,
         flags: o2.flags ?? [],
       },
@@ -304,11 +317,11 @@ export async function buildKpiFix(
   // A — 9 planned once: Mon c1, Tue c2, Tue c3 (missed, carried on Wednesday), Thu c4 (follow-up of Wednesday's
   // rescheduled item), Thu c5, Sat c8, Sat c1, Thu c3 missed, Sat c2 pending; Wed c7 cancelled; two activities
   await item('A.mon.c1', planOf.A, A, '2027-01-04', 'EXECUTED', 'c1', {
-    visit: await visit('A.mon.c1', A, 'c1', '2027-01-04', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('A.mon.c1', A, 'c1', '2027-01-04', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['A.mon.c1']!, A, { orderValue: 1200.5 }, '2027-01-04T09:00:00Z');
   await item('A.tue.c2', planOf.A, A, '2027-01-05', 'EXECUTED', 'c2', {
-    visit: await visit('A.tue.c2', A, 'c2', '2027-01-05', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('A.tue.c2', A, 'c2', '2027-01-05', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['A.tue.c2']!, A, { orderValue: 800 }, '2027-01-05T09:00:00Z');
   await form(visits['A.tue.c2']!, A, { orderValue: 750 }, '2027-01-05T11:00:00Z'); // submitted again: the latest counts
@@ -330,16 +343,17 @@ export async function buildKpiFix(
   const resched = await item('A.wed.c4', planOf.A, A, '2027-01-06', 'RESCHEDULED', 'c4');
   await item('A.thu.c4', planOf.A, A, '2027-01-07', 'EXECUTED', 'c4', {
     origin: resched,
-    visit: await visit('A.thu.c4', A, 'c4', '2027-01-07', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('A.thu.c4', A, 'c4', '2027-01-07', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['A.thu.c4']!, A, { orderValue: 450.25 }, '2027-01-07T09:00:00Z');
   await item('A.thu.c5', planOf.A, A, '2027-01-07', 'EXECUTED', 'c5', {
-    visit: await visit('A.thu.c5', A, 'c5', '2027-01-07', { productive: true, outcome: 'COLLECTION' }),
+    visit: await visit('A.thu.c5', A, 'c5', '2027-01-07', { form: true, outcome: 'COLLECTION' }),
   });
   await form(visits['A.thu.c5']!, A, { collectionAmount: 2000 }, '2027-01-07T10:00:00Z');
   await item('A.sat.c8', planOf.A, A, '2027-01-09', 'EXECUTED', 'c8', {
-    visit: await visit('A.sat.c8', A, 'c8', '2027-01-09', { productive: true, outcome: 'NO_ORDER' }), // completed form
+    visit: await visit('A.sat.c8', A, 'c8', '2027-01-09', { form: true, outcome: 'NO_ORDER' }), // completed form
   });
+  await form(visits['A.sat.c8']!, A, { remarks: 'shelf checked' }, '2027-01-09T09:00:00Z');
   await item('A.sat.c1', planOf.A, A, '2027-01-09', 'EXECUTED', 'c1', {
     visit: await visit('A.sat.c1', A, 'c1', '2027-01-09', { outcome: 'NO_ORDER' }),
   });
@@ -354,12 +368,11 @@ export async function buildKpiFix(
   await visit('A.unpl.c9', A, 'c9', '2027-01-08', {
     flags: ['UNPLANNED_REJECTED'],
     outcome: 'ORDER',
-    productive: true,
   });
 
   // B — 6 planned: Mon b1 (order 1 000), Tue b2, Sat b1 done; Wed b3 and Wed b2 missed; Thu b2 pending; one activity
   await item('B.mon.b1', planOf.B, B, '2027-01-04', 'EXECUTED', 'b1', {
-    visit: await visit('B.mon.b1', B, 'b1', '2027-01-04', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('B.mon.b1', B, 'b1', '2027-01-04', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['B.mon.b1']!, B, { orderValue: 1000 }, '2027-01-04T09:00:00Z');
   await item('B.tue.b2', planOf.B, B, '2027-01-05', 'EXECUTED', 'b2', {
@@ -379,10 +392,11 @@ export async function buildKpiFix(
     visit: await visit('C.mon.e1', C, 'e1', '2027-01-04', { outcome: 'NO_ORDER' }),
   });
   await item('C.tue.e2', planOf.C, C, '2027-01-05', 'EXECUTED', 'e2', {
-    visit: await visit('C.tue.e2', C, 'e2', '2027-01-05', { productive: true, outcome: 'NO_ORDER' }),
+    visit: await visit('C.tue.e2', C, 'e2', '2027-01-05', { form: true, outcome: 'NO_ORDER' }),
   });
+  await form(visits['C.tue.e2']!, C, { remarks: 'feedback' }, '2027-01-05T09:00:00Z');
   await item('C.wed.e3', planOf.C, C, '2027-01-06', 'EXECUTED', 'e3', {
-    visit: await visit('C.wed.e3', C, 'e3', '2027-01-06', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('C.wed.e3', C, 'e3', '2027-01-06', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['C.wed.e3']!, C, { orderValue: 500, collectionAmount: 1500 }, '2027-01-06T09:00:00Z');
   await item('C.wed.e4', planOf.C, C, '2027-01-06', 'MISSED', 'e4');
@@ -390,7 +404,7 @@ export async function buildKpiFix(
     visit: await visit('C.thu.e1', C, 'e1', '2027-01-07', { outcome: 'NO_ORDER' }),
   });
   await item('C.sat.e3', planOf.C, C, '2027-01-09', 'EXECUTED', 'e3', {
-    visit: await visit('C.sat.e3', C, 'e3', '2027-01-09', { productive: true, outcome: 'ORDER' }),
+    visit: await visit('C.sat.e3', C, 'e3', '2027-01-09', { form: true, outcome: 'ORDER' }),
   });
   await form(visits['C.sat.e3']!, C, { orderValue: 300 }, '2027-01-09T09:00:00Z');
   const cPending = await item('C.thu.e2', planOf.C, C, '2027-01-07', 'CARRIED_FORWARD', 'e2');
@@ -449,7 +463,7 @@ export async function lateVisitOfB(h: Harness, f: KpiFix) {
       plannedDate: D('2027-01-07'),
       ...f.visitDone,
       completedAt: new Date('2027-01-11T03:00:00Z'),
-      productive: true,
+      productive: await productiveBy(h, f.tenantId, fixId(f.T.code, 'visit.B.thu.b2.late'), 'NO_ORDER', true),
       outcome: 'NO_ORDER',
       planItemId: f.items['B.thu.b2']!,
     },
