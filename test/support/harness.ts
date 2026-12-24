@@ -6,6 +6,7 @@ import request from 'supertest';
 import { inject } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
+import { recordServerErrors } from './error-log.js';
 import { assertContracts, installContractCheck } from './contract-check.js';
 import {
   seedAppVersions,
@@ -58,6 +59,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';
   const { AppModule } = await import('../../src/app.module.js');
   const { configureApp } = await import('../../src/app.factory.js');
+  await recordServerErrors();
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false, logger: false });
   configureApp(app);
@@ -78,6 +80,8 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
       await app.close();
       await owner.$disconnect();
       assertContracts(contracts.mismatches());
+      const { txGuardViolations } = await import('../../src/prisma/tx-scope.js');
+      if (txGuardViolations.length) throw new Error(txGuardViolations.splice(0).join('\n'));
     },
   };
 }

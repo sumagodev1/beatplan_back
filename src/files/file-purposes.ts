@@ -108,8 +108,8 @@ export const FILE_PURPOSES: FilePurposeSeed[] = [
   },
   {
     key: 'EXPORT',
-    allowedMime: ['text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-    maxBytes: 200 * MB,
+    allowedMime: ['text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/pdf'],
+    maxBytes: 1024 * MB,
     parentTypes: ['export_job'],
     sensitive: true,
     systemOnly: true,

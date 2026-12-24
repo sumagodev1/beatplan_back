@@ -31,7 +31,7 @@ export class SupportAccessService {
   private async rows(grants: SupportAccessGrant[]) {
     const names = new Map(
       (
-        await this.prisma.client.platformUser.findMany({
+        await this.prisma.db.platformUser.findMany({
           where: { id: { in: [...new Set(grants.map((g) => g.platformUserId))] } },
           select: { id: true, fullName: true },
         })
@@ -59,7 +59,7 @@ export class SupportAccessService {
   }
 
   private async tenant(tenantId: string) {
-    const t = await this.prisma.client.tenant.findUnique({ where: { id: tenantId } });
+    const t = await this.prisma.db.tenant.findUnique({ where: { id: tenantId } });
     if (!t) throw new AppError('NOT_FOUND', 'Organization not found');
     return t;
   }

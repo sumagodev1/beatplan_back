@@ -53,6 +53,14 @@ export const ConfigSchema = z
     PORT: z.coerce.number().int().positive().default(3000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     DATABASE_URL: z.url(),
+    /**
+     * Connections of this instance (instances × DB_POOL_MAX stays below max_connections of PostgreSQL) and how long a
+     * request waits for a free one before it answers 503.
+     */
+    DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+    DB_POOL_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
+    /** A second connection inside a transaction: `strict` = error (default in tests), `warn` = logged (default elsewhere). */
+    DB_TX_GUARD: z.enum(['strict', 'warn']).optional(),
     JWT_ACCESS_SECRET: secret,
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(180).default(30),
@@ -64,6 +72,19 @@ export const ConfigSchema = z
     PLATFORM_INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
     /** Maximum rows of one CSV export (close-out E8); above → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
+    /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */
+    EXPORT_JOB_MAX_ROWS: z.coerce.number().int().min(1).max(20_000_000).default(2_000_000),
+    EXPORT_JOB_MAX_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(2 ** 32)
+      .default(2 ** 30),
+    EXPORT_JOB_MAX_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+    /** Export jobs this instance runs at once; 0 = none (another instance runs them). Needs JOBS_ENABLED. */
+    EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),
+    /** Temporary files of running exports (private to the server, deleted after each attempt). */
+    EXPORT_SPOOL_DIR: z.string().min(1).default('.local/export-spool'),
     /** Base URL of the admin web used in password-reset e-mails. */
     PLATFORM_WEB_URL: z.url().default('http://localhost:5173'),
     EMAIL_PROVIDER: z.enum(['console']).default('console'),

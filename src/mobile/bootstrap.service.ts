@@ -10,6 +10,7 @@ import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { AuditService } from '../common/audit/audit.service.js';
+import { lockUser } from '../people/employee-profile.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
@@ -187,20 +188,31 @@ export class LocationDisclosureService {
       ]);
     }
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await lockUser(tx, auth.userId);
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');
-      if (user.locationDisclosureAcceptedAt && user.locationDisclosureVersion === textVersion) {
-        return { acceptedAt: user.locationDisclosureAcceptedAt.toISOString(), textVersion };
-      }
-      const acceptedAt = new Date();
-      // Phase 9 §5.1: the alias writes the same consent log as POST /mobile/tracking/consent (current policy hash)
+      // Phase 9 §5.1: the alias writes the same consent log as POST /mobile/tracking/consent (current policy hash).
+      // The same text under another policy is a new consent (as TrackingService.consentState sees it).
       const { effective } = await this.policy.effectiveFor(tx, auth.tenantId, user.id);
+      const hash = policyHash(trackPolicyOf(effective));
+      const last = await tx.locationDisclosureAcceptance.findFirst({
+        where: { userId: user.id },
+        orderBy: { acceptedAt: 'desc' },
+      });
+      if (
+        user.locationDisclosureAcceptedAt &&
+        user.locationDisclosureVersion === textVersion &&
+        last?.disclosureVersion === textVersion &&
+        last.policyHash === hash
+      )
+        return { acceptedAt: last.acceptedAt.toISOString(), textVersion };
+      const acceptedAt = new Date();
       await tx.locationDisclosureAcceptance.create({
         data: {
           tenantId: auth.tenantId,
           userId: user.id,
           disclosureVersion: textVersion,
-          policyHash: policyHash(trackPolicyOf(effective as Record<string, unknown>)),
+          policyHash: hash,
           acceptedAt,
           deviceId: auth.devicePk ?? null,
         },

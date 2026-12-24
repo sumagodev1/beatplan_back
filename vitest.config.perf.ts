@@ -9,6 +9,7 @@ export default defineConfig({
     root: './',
     include: ['test/perf/**/*.perf-spec.ts'],
     globalSetup: ['./test/support/global-setup.ts'],
+    setupFiles: ['./test/support/print-error-log.ts'],
     fileParallelism: false,
     testTimeout: 600_000,
     hookTimeout: 120_000,

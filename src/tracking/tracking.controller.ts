@@ -77,6 +77,7 @@ export class MobileTrackingController {
 
   @Post('consent')
   @HttpCode(200)
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Accept the background-location disclosure for the current text version + tracking policy hash (400 VALIDATION_FAILED issue STALE_VERSION)',
@@ -90,7 +91,7 @@ export class MobileTrackingController {
 
   @Post('batches')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED',

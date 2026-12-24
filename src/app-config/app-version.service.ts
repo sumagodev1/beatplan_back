@@ -6,6 +6,7 @@ import { LanguageLabels } from '../contracts/common.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { AppVersion } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import {
   type ActiveMaintenance,
   effectiveMinimumBuild,
@@ -39,45 +40,46 @@ function toPolicy(row: AppVersion, minimumSupportedBuild: number): PlatformPolic
  */
 @Injectable()
 export class AppVersionService {
-  private cache = new Map<AppPlatform, { at: number; policy: PlatformPolicy | null }>();
-  private windows: { at: number; list: ActiveMaintenance[] } | null = null;
+  private readonly policies: SharedCache<AppPlatform, PlatformPolicy | null>;
+  private readonly windows: SharedCache<'windows', ActiveMaintenance[]>;
 
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
-  ) {}
-
-  private get ttl(): number {
-    return this.config.APP_VERSION_CACHE_SECONDS * 1000;
+    @Inject(APP_CONFIG) config: AppConfig,
+  ) {
+    const ttlMs = config.APP_VERSION_CACHE_SECONDS * 1000;
+    this.policies = new SharedCache(prisma, {
+      ttlMs,
+      load: async (db, platform) => {
+        const row = await db.appVersion.findUnique({ where: { platform } });
+        if (!row) return null;
+        const forced = await db.appRelease.findMany({
+          where: { platform, forceUpdate: true },
+          select: { buildNumber: true, forceUpdate: true, gracePeriodHours: true, createdAt: true },
+        });
+        return toPolicy(row, effectiveMinimumBuild(row.minimumSupportedBuild, forced));
+      },
+    });
+    this.windows = new SharedCache(prisma, {
+      ttlMs,
+      load: async (db) => {
+        const now = new Date();
+        const rows = await db.maintenanceWindow.findMany({
+          where: { disabledAt: null, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+          orderBy: { createdAt: 'desc' },
+        });
+        return rows.map(toActiveMaintenance);
+      },
+    });
   }
 
-  async getPolicy(platform: AppPlatform): Promise<PlatformPolicy | null> {
-    const hit = this.cache.get(platform);
-    if (hit && Date.now() - hit.at < this.ttl) return hit.policy;
-    const row = await this.prisma.client.appVersion.findUnique({ where: { platform } });
-    let policy: PlatformPolicy | null = null;
-    if (row) {
-      const forced = await this.prisma.client.appRelease.findMany({
-        where: { platform, forceUpdate: true },
-        select: { buildNumber: true, forceUpdate: true, gracePeriodHours: true, createdAt: true },
-      });
-      policy = toPolicy(row, effectiveMinimumBuild(row.minimumSupportedBuild, forced));
-    }
-    this.cache.set(platform, { at: Date.now(), policy });
-    return policy;
+  getPolicy(platform: AppPlatform): Promise<PlatformPolicy | null> {
+    return this.policies.get(platform);
   }
 
   /** Active (started, not ended, not disabled) maintenance windows. */
-  async activeWindows(): Promise<ActiveMaintenance[]> {
-    if (this.windows && Date.now() - this.windows.at < this.ttl) return this.windows.list;
-    const now = new Date();
-    const rows = await this.prisma.client.maintenanceWindow.findMany({
-      where: { disabledAt: null, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
-      orderBy: { createdAt: 'desc' },
-    });
-    const list = rows.map(toActiveMaintenance);
-    this.windows = { at: Date.now(), list };
-    return list;
+  activeWindows(): Promise<ActiveMaintenance[]> {
+    return this.windows.get('windows');
   }
 
   async maintenanceFor(target: MaintenanceTarget, tenantId?: string | null): Promise<ActiveMaintenance | null> {
@@ -85,8 +87,8 @@ export class AppVersionService {
   }
 
   clearCache(): void {
-    this.cache.clear();
-    this.windows = null;
+    this.policies.invalidate();
+    this.windows.invalidate();
   }
 
   /** Parses X-App-Platform / X-App-Build. Returns null for non-mobile clients (no platform header or `web`). */
@@ -162,7 +164,7 @@ export class AppVersionService {
   /** Highest configurationVersion across platforms (clients compare it to decide a re-fetch). */
   async configurationVersion(platform?: AppPlatform): Promise<number> {
     if (platform) return (await this.getPolicy(platform))?.configurationVersion ?? 0;
-    const agg = await this.prisma.client.appVersion.aggregate({ _max: { configurationVersion: true } });
+    const agg = await this.prisma.db.appVersion.aggregate({ _max: { configurationVersion: true } });
     return agg._max.configurationVersion ?? 0;
   }
 }

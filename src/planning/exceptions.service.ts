@@ -22,6 +22,7 @@ import {
   type PlanItem,
 } from '../generated/prisma/client.js';
 import { logger } from '../common/logging/logger.js';
+import { CommitOutcomeUnknownError } from '../common/prisma-errors.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
@@ -1190,7 +1191,14 @@ export class ExceptionsService implements OnModuleInit {
         // every item answers (review M10): earlier items are committed, so an unexpected error never turns the
         // whole request into a 500 — it is that item's INTERNAL_ERROR (logged)
         if (!(err instanceof AppError)) logger.error({ err, exceptionId: it.id }, 'bulk exception action failed');
-        const e = err instanceof AppError ? err : new AppError('INTERNAL_ERROR', 'This item could not be processed');
+        const e =
+          err instanceof AppError
+            ? err
+            : err instanceof CommitOutcomeUnknownError
+              ? new AppError('INTERNAL_ERROR', 'This item may have been processed. Reload before you repeat it.', {
+                  reason: 'RESULT_UNKNOWN',
+                })
+              : new AppError('INTERNAL_ERROR', 'This item could not be processed');
         out.push({
           id: it.id,
           ok: false,

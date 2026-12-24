@@ -255,6 +255,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -724,6 +735,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -797,6 +819,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -1751,6 +1784,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -2275,6 +2319,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -2692,6 +2747,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -3067,6 +3133,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -3215,6 +3292,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -5232,6 +5320,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -11173,6 +11272,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -11810,6 +11920,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -11958,6 +12079,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -12750,6 +12882,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -15269,6 +15412,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -15488,6 +15642,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -15636,6 +15801,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -15866,6 +16042,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -16102,6 +16289,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -17340,6 +17538,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -20326,6 +20535,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -20786,6 +21006,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -21827,6 +22058,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -22255,6 +22497,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -22679,6 +22932,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -22998,6 +23262,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -23073,6 +23348,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -23139,6 +23425,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -23203,6 +23500,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -23368,6 +23676,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -23654,6 +23973,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -23989,6 +24319,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -24483,6 +24824,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -24633,6 +24985,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -24706,6 +25069,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -24921,6 +25295,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -25100,6 +25485,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -25315,6 +25711,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -25379,6 +25786,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -25456,6 +25874,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -25529,6 +25958,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -25739,6 +26179,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -25868,62 +26319,6 @@
           }
         ],
         "summary": "Target / Planned / Actual / Gap / Achievement % of a node subtree or a person, plus KPIs",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/kpi-definitions": {
-      "get": {
-        "operationId": "TargetsController_kpis",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "data": {
-                      "$ref": "#/components/schemas/KpiDefinitionList"
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/ResponseMeta"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Standard error envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "KPI definitions of the organization (BUILD_GUIDE I.7.1 catalogue, versioned)",
         "tags": [
           "admin"
         ]
@@ -26118,6 +26513,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -26191,6 +26597,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -26799,6 +27216,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -26863,6 +27291,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -27003,6 +27442,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -27317,6 +27767,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -27504,6 +27965,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -27852,6 +28324,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -28007,6 +28490,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -28229,6 +28723,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -28367,6 +28872,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -28700,6 +29216,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -28838,6 +29365,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -28979,6 +29517,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -29446,6 +29995,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -29521,6 +30081,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -29539,7 +30110,7 @@
             "bearer": []
           }
         ],
-        "summary": "Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | REJECTED. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED",
+        "summary": "Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | REJECTED. Repeatable: a finished file answers its state again. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED",
         "tags": [
           "files"
         ]
@@ -31198,6 +31769,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -31455,6 +32037,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -31585,6 +32178,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -31994,6 +32598,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -32180,6 +32795,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -32255,6 +32881,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -32328,6 +32965,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -32701,6 +33349,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -32774,6 +33433,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -32983,6 +33653,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -33167,6 +33848,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -33240,6 +33932,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -33540,6 +34243,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -33933,6 +34647,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -33997,6 +34722,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -35158,6 +35894,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -35431,6 +36178,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -35506,6 +36264,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -35579,6 +36348,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -35705,6 +36485,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -35847,6 +36638,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -35922,6 +36724,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -35995,6 +36808,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -36235,6 +37059,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -36446,6 +37281,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -36706,6 +37552,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -36827,6 +37684,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -36977,6 +37845,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -37051,6 +37930,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -37115,6 +38005,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -37533,6 +38434,403 @@
         ]
       }
     },
+    "/api/v1/admin/kpi-definitions": {
+      "get": {
+        "operationId": "KpiDefinitionsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiDefinitionList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "KPI definitions: formula, version, day it starts, derived view keys and modules",
+        "tags": [
+          "insights"
+        ]
+      },
+      "post": {
+        "operationId": "KpiDefinitionsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KpiDefinitionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiDefinitionRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add an own KPI (code x_…, at most 50) from the measure catalogue",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/admin/kpi-definitions/measures": {
+      "get": {
+        "operationId": "KpiDefinitionsController_measures",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiMeasureCatalogue"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Measures an own KPI can use, with the fields of the visit forms and the visit outcomes",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/admin/kpi-definitions/{code}": {
+      "patch": {
+        "operationId": "KpiDefinitionsController_update",
+        "parameters": [
+          {
+            "name": "code",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KpiDefinitionUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiDefinitionRow"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change a KPI: labels, order and state at once; formula, direction and thresholds as a new version from effectiveFrom (today or later) or restateFrom (first of a month, at most 13 months back, with a reason)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/admin/kpi-definitions/{code}/versions": {
+      "get": {
+        "operationId": "KpiDefinitionsController_versions",
+        "parameters": [
+          {
+            "name": "code",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiDefinitionVersionList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Versions of a KPI, newest first (append-only)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/kpis": {
+      "get": {
+        "operationId": "KpisController_list",
+        "parameters": [
+          {
+            "name": "own",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/KpiList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "KPIs I may ask for (own=true: about myself, no view key needed), and what is left out",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
     "/api/v1/app-config": {
       "get": {
         "operationId": "AppConfigController_get",
@@ -37662,6 +38960,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -37794,6 +39103,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -38887,6 +40207,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -39282,6 +40613,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -39346,6 +40688,17 @@
                       "$ref": "#/components/schemas/ResponseMeta"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
                 }
               }
             }
@@ -40484,7 +41837,7 @@
   },
   "info": {
     "title": "Sumago Beatplan API",
-    "description": "Standard envelopes — success: {success:true,data,meta:{requestId,timestamp}[,pagination]}; error: {success:false,error:{code,message,details,retryable},meta:{requestId}}. Mobile headers: X-App-Platform, X-App-Version, X-App-Build, X-Organization-Code, X-Device-Id. Idempotency-Key honoured on create/submit/sync routes.",
+    "description": "Standard envelopes — success: {success:true,data,meta:{requestId,timestamp}[,pagination]}; error: {success:false,error:{code,message,details,retryable},meta:{requestId}}. Mobile headers: X-App-Platform, X-App-Version, X-App-Build, X-Organization-Code, X-Device-Id. Idempotency-Key honoured on create/submit/sync routes; a stored answer carries Idempotent-Replayed: true.",
     "version": "1.0.0",
     "contact": {}
   },
@@ -40600,7 +41953,10 @@
               "IMPACT_CONFIRMATION_REQUIRED",
               "EXCEEDS_PARENT",
               "CONSENT_REQUIRED",
-              "INSUFFICIENT_BALANCE"
+              "INSUFFICIENT_BALANCE",
+              "EXPORT_NOT_READY",
+              "EXPORT_EXPIRED",
+              "EXPORT_SCOPE_CHANGED"
             ]
           },
           "message": {
@@ -71917,54 +73273,6 @@
           "asOf"
         ]
       },
-      "KpiDefinitionRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "unit": {
-            "type": "string"
-          },
-          "aggregation": {
-            "type": "string"
-          },
-          "definition": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "id",
-          "code",
-          "labels",
-          "unit",
-          "aggregation",
-          "definition",
-          "active",
-          "version"
-        ]
-      },
-      "KpiDefinitionList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/KpiDefinitionRow"
-        }
-      },
       "ExceptionActionEntry": {
         "type": "object",
         "properties": {
@@ -84616,6 +85924,699 @@
             "maximum": 100
           }
         }
+      },
+      "KpiThresholds": {
+        "type": "object",
+        "properties": {
+          "good": {
+            "type": "number"
+          },
+          "warn": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "good",
+          "warn"
+        ],
+        "additionalProperties": false
+      },
+      "KpiFormula": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "SUM",
+              "RATIO",
+              "COMPOSITE",
+              "TARGET"
+            ]
+          },
+          "numerator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "denominator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "scale": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "scale"
+        ]
+      },
+      "KpiFormulaInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "SUM",
+              "RATIO",
+              "COMPOSITE",
+              "TARGET"
+            ]
+          },
+          "numerator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "denominator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "scale": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "aggregation": {
+            "type": "string"
+          },
+          "definition": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "formula": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormula"
+              }
+            ]
+          },
+          "needsDefinition": {
+            "type": "boolean"
+          },
+          "definitionVersion": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "versionInForce": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effectiveFrom": {
+            "nullable": true,
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "targetTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "standard": {
+            "type": "boolean"
+          },
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "frozenAtClosure": {
+            "type": "boolean"
+          },
+          "period": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "labels",
+          "unit",
+          "aggregation",
+          "definition",
+          "active",
+          "version",
+          "formula",
+          "needsDefinition",
+          "definitionVersion",
+          "versionInForce",
+          "effectiveFrom",
+          "direction",
+          "thresholds",
+          "sortOrder",
+          "targetTypes",
+          "standard",
+          "measures",
+          "requires",
+          "modules",
+          "frozenAtClosure",
+          "period"
+        ]
+      },
+      "KpiDefinitionList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KpiDefinitionRow"
+        }
+      },
+      "KpiDefinitionCreateRequest": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^x_[a-z0-9][a-z0-9_]{0,57}$"
+          },
+          "labels": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "hi": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "mr": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en"
+            ],
+            "additionalProperties": false
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "CURRENCY",
+              "COUNT",
+              "PERCENT",
+              "DURATION",
+              "DISTANCE"
+            ]
+          },
+          "formula": {
+            "$ref": "#/components/schemas/KpiFormulaInput"
+          },
+          "direction": {
+            "default": "NONE",
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "active": {
+            "default": true,
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "effectiveFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "code",
+          "labels",
+          "unit",
+          "formula"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "labels": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "hi": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "mr": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en"
+            ],
+            "additionalProperties": false
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "formula": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormulaInput"
+              }
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "effectiveFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "restateFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "replaceScheduled": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effectiveFrom": {
+            "nullable": true,
+            "type": "string"
+          },
+          "inForce": {
+            "type": "boolean"
+          },
+          "formula": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormula"
+              }
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "changeNote": {
+            "nullable": true,
+            "type": "string"
+          },
+          "release": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actor": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "effectiveFrom",
+          "inForce",
+          "formula",
+          "direction",
+          "thresholds",
+          "changeNote",
+          "release",
+          "actor",
+          "createdAt"
+        ]
+      },
+      "KpiDefinitionVersionList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KpiDefinitionVersion"
+        }
+      },
+      "KpiMeasureCatalogue": {
+        "type": "object",
+        "properties": {
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "grain": {
+                  "type": "string",
+                  "enum": [
+                    "DAY",
+                    "PERIOD"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "COUNT",
+                    "DAYS",
+                    "MINUTES",
+                    "KM",
+                    "MONEY",
+                    "VALUE"
+                  ]
+                },
+                "requires": {
+                  "type": "string"
+                },
+                "module": {
+                  "type": "string"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "frozen": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "labels",
+                "grain",
+                "type",
+                "requires",
+                "module",
+                "available",
+                "frozen"
+              ]
+            }
+          },
+          "dynamic": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "FIELD",
+                    "OUTCOME"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "labels",
+                "source"
+              ]
+            }
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "maxOwnKpis": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "ownKpis": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "maxParts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "weight": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "maxOwnKpis",
+              "ownKpis",
+              "maxParts",
+              "weight"
+            ]
+          }
+        },
+        "required": [
+          "measures",
+          "dynamic",
+          "limits"
+        ]
+      },
+      "KpiList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "UP",
+                    "DOWN",
+                    "NONE"
+                  ]
+                },
+                "thresholds": {
+                  "nullable": true,
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/KpiThresholds"
+                    }
+                  ]
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "frozenAtClosure": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "labels",
+                "unit",
+                "direction",
+                "thresholds",
+                "version",
+                "frozenAtClosure"
+              ]
+            }
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "MODULE",
+                    "PERMISSION"
+                  ]
+                }
+              },
+              "required": [
+                "code",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items",
+          "omitted"
+        ]
       },
       "HealthResponse": {
         "type": "object",

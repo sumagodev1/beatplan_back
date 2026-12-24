@@ -101,11 +101,10 @@ export class AuthzService {
 
   /** Uncached resolution inside the caller's tenant transaction (login, refresh, role changes). */
   async resolve(tx: Tx, tenant: TenantRef, userId: string): Promise<EffectiveAuthz> {
-    const [cat, modules, links] = await Promise.all([
-      this.catalogue.loadTx(tx),
-      this.modules(tenant),
-      tx.userRole.findMany({ where: { userId }, select: { roleId: true } }),
-    ]);
+    // one query after the other, all on this transaction's connection
+    const cat = await this.catalogue.loadTx(tx);
+    const modules = await this.modules(tenant);
+    const links = await tx.userRole.findMany({ where: { userId }, select: { roleId: true } });
     const roles = links.length
       ? await tx.role.findMany({
           where: {

@@ -51,6 +51,10 @@ export const ERROR_CODES = [
   'CONSENT_REQUIRED',
   /** Phase 9 (409): leave balance too low — details { available, requested } */
   'INSUFFICIENT_BALANCE',
+  /** Phase 11 exports: 409 the file is not finished { status }, 410 deleted after its time { reason }, 403 access changed */
+  'EXPORT_NOT_READY',
+  'EXPORT_EXPIRED',
+  'EXPORT_SCOPE_CHANGED',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -93,4 +97,7 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   EXCEEDS_PARENT: { status: 409, retryable: false },
   CONSENT_REQUIRED: { status: 403, retryable: false },
   INSUFFICIENT_BALANCE: { status: 409, retryable: false },
+  EXPORT_NOT_READY: { status: 409, retryable: false },
+  EXPORT_EXPIRED: { status: 410, retryable: false },
+  EXPORT_SCOPE_CHANGED: { status: 403, retryable: false },
 };

@@ -43,27 +43,20 @@ export class ApprovalsMaintenanceJob implements ScheduledJob {
     for (const t of tenants) {
       attempted++;
       try {
-        // One pass per organization at a time (H7): the advisory lock is held by this (otherwise idle) transaction
-        // while the work runs in short transactions of its own; a second runner skips the organization.
-        await this.prisma.withTenant(
-          t.id,
-          async (lockTx) => {
-            const [got] = await lockTx.$queryRaw<{ ok: boolean }[]>`
-              SELECT pg_try_advisory_xact_lock(hashtext(${`approvals.maintenance:${t.id}`})) AS ok`;
-            if (!got?.ok) {
-              totals.skipped++;
-              return;
-            }
-            const r = await this.approvals.maintainTenant(t.id);
-            totals.reminders += r.reminders;
-            totals.escalated += r.escalated;
-            totals.rerouted += r.rerouted;
-            totals.nodeEvents += r.nodeEvents;
-            totals.delegatesAdded += r.delegatesAdded;
-            totals.cancelled += r.cancelled;
-          },
-          { timeoutMs: 600_000 },
-        );
+        // One pass per organization at a time (H7): a session lock on a connection of its own, while the work runs in
+        // short transactions; a second runner skips the organization.
+        const run = await this.prisma.withSessionLock(`${this.key}:${t.id}`, () => this.approvals.maintainTenant(t.id));
+        if (!run.locked) {
+          totals.skipped++;
+          continue;
+        }
+        const r = run.value;
+        totals.reminders += r.reminders;
+        totals.escalated += r.escalated;
+        totals.rerouted += r.rerouted;
+        totals.nodeEvents += r.nodeEvents;
+        totals.delegatesAdded += r.delegatesAdded;
+        totals.cancelled += r.cancelled;
       } catch (err) {
         totals.failed++;
         logger.error({ err, tenantId: t.id }, 'approvals maintenance failed for organization');

@@ -5,6 +5,7 @@ import { AppError } from '../common/errors/app-error.js';
 import type { ErrorCode } from '../contracts/error-codes.js';
 import type { Tenant } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { type EntitlementSnapshot, loadEntitlements } from './entitlement-loader.js';
 import { enabledModules, LIMIT_KEYS, withinLimit } from './entitlements.js';
 
@@ -23,7 +24,7 @@ export type RuntimeSnapshot = EntitlementSnapshot & {
   /** Modules of the subscription the organization switched off */
   orgDisabled: string[];
 };
-type Cached = { version: number; loadedAt: number; snapshot: RuntimeSnapshot; policy: BillingPolicy };
+type Cached = { snapshot: RuntimeSnapshot; policy: BillingPolicy };
 
 /** Applies the organization's module switches (off only; a switch never turns on a module outside the plan). */
 export function applyOrgModuleSwitches(snapshot: EntitlementSnapshot, offKeys: string[]): RuntimeSnapshot {
@@ -65,48 +66,44 @@ const MAX_AGE_MS = 5 * 60_000;
  */
 @Injectable()
 export class EntitlementService {
-  private readonly cache = new Map<string, Cached>();
+  private readonly cache: SharedCache<string, Cached>;
 
-  constructor(private readonly prisma: PrismaService) {}
-
-  private async load(tenant: TenantRef): Promise<Cached> {
-    const hit = this.cache.get(tenant.id);
-    if (hit && hit.version === tenant.entitlementVersion && Date.now() - hit.loadedAt < MAX_AGE_MS) return hit;
-    const [snapshot, policyRow] = await Promise.all([
-      this.prisma.withTenant(tenant.id, async (tx) => {
-        const base = await loadEntitlements(tx, tenant.id);
+  constructor(private readonly prisma: PrismaService) {
+    this.cache = new SharedCache(prisma, {
+      ttlMs: MAX_AGE_MS,
+      tenantOf: (id) => id,
+      load: async (tx, tenantId) => {
+        const base = await loadEntitlements(tx, tenantId);
         const off = await tx.tenantModuleSetting.findMany({ where: { enabled: false }, select: { moduleKey: true } });
-        return applyOrgModuleSwitches(
-          base,
-          off.map((o) => o.moduleKey),
-        );
-      }),
-      this.prisma.client.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } }),
-    ]);
-    const entry: Cached = {
-      version: tenant.entitlementVersion,
-      loadedAt: Date.now(),
-      snapshot,
-      policy: parseBillingPolicy(policyRow?.value ?? DEFAULT_BILLING_POLICY),
-    };
-    this.cache.set(tenant.id, entry);
-    if (this.cache.size > 10_000) this.cache.delete(this.cache.keys().next().value as string);
-    return entry;
+        const policy = await tx.platformSetting.findUnique({ where: { key: BILLING_POLICY_KEY } });
+        return {
+          snapshot: applyOrgModuleSwitches(
+            base,
+            off.map((o) => o.moduleKey),
+          ),
+          policy: parseBillingPolicy(policy?.value ?? DEFAULT_BILLING_POLICY),
+        };
+      },
+    });
+  }
+
+  private load(tenant: TenantRef): Promise<Cached> {
+    return this.cache.get(tenant.id, tenant.entitlementVersion);
   }
 
   /** Drops the cached entry (the version check makes this optional; used right after a local change). */
   invalidate(tenantId: string): void {
-    this.cache.delete(tenantId);
+    this.cache.invalidate(tenantId);
   }
 
   /** Drops every cached entry (platform billing policy changed, close-out E3). */
   invalidateAll(): void {
-    this.cache.clear();
+    this.cache.invalidate();
   }
 
   private async ref(tenant: TenantRef | string): Promise<TenantRef> {
     if (typeof tenant !== 'string') return tenant;
-    const t = await this.prisma.client.tenant.findUnique({
+    const t = await this.prisma.db.tenant.findUnique({
       where: { id: tenant },
       select: { id: true, entitlementVersion: true, timezone: true },
     });

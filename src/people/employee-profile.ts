@@ -48,6 +48,28 @@ export async function employeeProfileOf(
 }
 
 /** Mobile confirmation with a correction request (PATCH /mobile/profile/confirm `correction`). */
+/** One change of a person at a time: a repeated request (phone queue, double tap) waits and finds the first one done. */
+export async function lockUser(tx: Tx, userId: string): Promise<void> {
+  // NO KEY: rows that only name this person (tasks, visits, audit) can still be written meanwhile
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
+}
+
+/** The open correction request, when it is this one word for word. */
+export async function correctionWaiting(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  c: { fields: string[]; note?: string | null },
+): Promise<Record<string, unknown> | null> {
+  const p = await tx.employeeProfile.findUnique({ where: { tenantId_userId: { tenantId, userId } } });
+  const open = obj(p?.correctionRequest);
+  const same =
+    open.status === 'OPEN' &&
+    (open.note ?? null) === (c.note ?? null) &&
+    JSON.stringify(open.fields) === JSON.stringify([...new Set(c.fields)].sort());
+  return same ? open : null;
+}
+
 export async function requestProfileCorrection(
   tx: Tx,
   tenantId: string,

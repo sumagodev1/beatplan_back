@@ -1,4 +1,6 @@
+import { dayToDate, todayIn } from '../common/dates.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import type { KpiDirection, KpiFormula, KpiThresholds, Weights } from '../insights/kpi/catalogue.js';
 
 /**
  * Phase 8 planning defaults (seed data, PHASE8_CONTRACT §2): the approval rules that route submitted plans and plan
@@ -323,7 +325,10 @@ export const DEFAULT_PLAN_APPROVAL_RULES: {
   },
 ];
 
-type Db = Pick<Prisma.TransactionClient, 'approvalRule' | 'approvalRuleVersion' | 'kpiDefinition' | 'kpiVersion'>;
+type Db = Pick<
+  Prisma.TransactionClient,
+  'approvalRule' | 'approvalRuleVersion' | 'kpiDefinition' | 'kpiVersion' | 'tenant'
+>;
 
 /** Creates the default plan approval rules (ACTIVE, version 1) when the organization has no rule with the key. */
 export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<void> {
@@ -354,6 +359,10 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
       },
     });
   }
+  const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { timezone: true } });
+  // Phase 11 (§2.3): version 1 of a new organization already holds the formula; days before it use it as well, because
+  // there is no earlier definition (insights/kpi/definitions.ts versionOn)
+  const effectiveFrom = dayToDate(todayIn(tenant?.timezone ?? 'UTC'));
   for (const [i, k] of KPI_CATALOGUE.entries()) {
     const existing = await db.kpiDefinition.findFirst({ where: { tenantId, code: k.code }, select: { id: true } });
     if (existing) continue;
@@ -364,7 +373,8 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
         labels: k.labels,
         unit: k.unit,
         aggregation: k.aggregation,
-        definition: k.definition as Prisma.InputJsonValue,
+        definition: kpiDefinitionOf(k) as Prisma.InputJsonValue,
+        active: k.active ?? true,
         sortOrder: (i + 1) * 10,
       },
     });
@@ -373,7 +383,8 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
         tenantId,
         kpiId: row.id,
         version: 1,
-        definition: { unit: k.unit, aggregation: k.aggregation, ...k.definition },
+        definition: { unit: k.unit, aggregation: k.aggregation, ...kpiDefinitionOf(k) },
+        effectiveFrom,
       },
     });
   }
@@ -383,14 +394,39 @@ export async function applyPlanningDefaults(db: Db, tenantId: string): Promise<v
  * Standard KPI catalogue (BUILD_GUIDE I.7.1) as organization data. `definition.source` says how the KPI engine computes
  * it; `phase` marks KPIs whose data arrives in a later phase (value null until then). Target types point at a KPI
  * through master `target_type.metadata.kpiKey`.
+ *
+ * Phase 11 (PHASE11_CONTRACT §2.3, §2.5): `formula`, `direction` and `thresholds` are the new definition; the old keys
+ * (`definition`) stay as they are — the engine of Phase 8 reads them until the values come from the facts (B4a).
  */
 export type KpiSeed = {
   code: string;
   labels: L3;
   unit: 'CURRENCY' | 'COUNT' | 'PERCENT' | 'DURATION' | 'DISTANCE';
   aggregation: 'SUM' | 'AVG' | 'RATIO';
+  /** Phase 8 keys (source, field, outcome, …) */
   definition: Record<string, unknown>;
+  formula: KpiFormula;
+  direction: KpiDirection;
+  thresholds?: KpiThresholds;
+  /** default true; false = shipped switched off (P11-C28) */
+  active?: boolean;
 };
+/** `kpi_definitions.definition` of a seeded KPI. */
+export const kpiDefinitionOf = (k: KpiSeed): Record<string, unknown> => ({
+  ...k.definition,
+  formula: k.formula,
+  direction: k.direction,
+  ...(k.thresholds ? { thresholds: k.thresholds } : {}),
+});
+const sum = (measure: string): KpiFormula => ({ kind: 'SUM', numerator: { [measure]: 1 }, scale: 1 });
+const ratio = (numerator: Weights, denominator: Weights, scale: number): KpiFormula => ({
+  kind: 'RATIO',
+  numerator,
+  denominator,
+  scale,
+});
+/** Default colours of percent KPIs (§1.4) */
+const PCT: KpiThresholds = { good: 80, warn: 60 };
 export const KPI_CATALOGUE: KpiSeed[] = [
   {
     code: 'attendance_pct',
@@ -398,6 +434,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'PERCENT',
     aggregation: 'RATIO',
     definition: { source: 'ATTENDANCE', numerator: 'present_days', denominator: 'working_days', phase: 9 },
+    formula: ratio({ attended_days: 1, half_days: 0 }, { working_day: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'planned_visits',
@@ -405,6 +444,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'PLAN_ITEMS', itemType: 'VISIT', planStates: 'APPROVED_OR_RUNNING' },
+    formula: sum('planned_visits'),
+    direction: 'NONE',
   },
   {
     code: 'completed_visits',
@@ -412,6 +453,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'VISITS', category: 'DONE', plannedSource: 'PLANNED_VISITS' },
+    formula: sum('completed_visits'),
+    direction: 'UP',
   },
   {
     code: 'visit_adherence_pct',
@@ -419,6 +462,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'PERCENT',
     aggregation: 'RATIO',
     definition: { source: 'RATIO', numerator: 'completed_planned_visits', denominator: 'planned_visits' },
+    formula: ratio({ completed_planned_visits: 1 }, { planned_to_date: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'productive_visit_pct',
@@ -431,6 +477,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
       denominator: 'completed_visits',
       productive: 'visit_outcome.metadata.productive',
     },
+    formula: ratio({ productive_visits: 1 }, { completed_visits: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'coverage_pct',
@@ -443,6 +492,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
       denominator: 'customers_in_scope',
       plannedSource: 'CUSTOMERS_PLANNED_PCT',
     },
+    formula: ratio({ coverage_visited: 1 }, { coverage_due: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'missed_visits',
@@ -450,6 +502,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'PLAN_ITEMS', state: 'MISSED' },
+    formula: sum('missed_visits'),
+    direction: 'DOWN',
   },
   {
     code: 'pending_visits',
@@ -457,6 +511,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'PLAN_ITEMS', state: 'PENDING' },
+    formula: sum('pending_visits'),
+    direction: 'DOWN',
   },
   {
     code: 'carry_forward_count',
@@ -464,6 +520,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'PLAN_ITEMS', state: 'CARRIED_FORWARD' },
+    formula: sum('carry_forward_count'),
+    direction: 'DOWN',
   },
   {
     code: 'unplanned_visits',
@@ -471,6 +529,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'VISITS', category: 'DONE', planned: false },
+    formula: sum('unplanned_visits'),
+    direction: 'NONE',
   },
   {
     code: 'sales_value',
@@ -478,6 +538,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'CURRENCY',
     aggregation: 'SUM',
     definition: { source: 'VISIT_FORM_FIELD', field: 'orderValue', laterSource: 'orders (Phase 13)' },
+    formula: sum('field:orderValue'),
+    direction: 'UP',
   },
   {
     code: 'order_count',
@@ -485,6 +547,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'VISIT_OUTCOME', outcome: 'ORDER' },
+    formula: sum('outcome:ORDER'),
+    direction: 'UP',
   },
   {
     code: 'collection_value',
@@ -492,6 +556,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'CURRENCY',
     aggregation: 'SUM',
     definition: { source: 'VISIT_FORM_FIELD', field: 'collectionAmount', laterSource: 'collections (Phase 13)' },
+    formula: sum('field:collectionAmount'),
+    direction: 'UP',
   },
   {
     code: 'new_customers',
@@ -499,6 +565,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'CUSTOMERS', verified: true },
+    formula: sum('new_customers'),
+    direction: 'UP',
   },
   {
     code: 'activities_done',
@@ -506,6 +574,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'PLAN_ITEMS', itemType: 'ACTIVITY', state: 'EXECUTED', plannedSource: 'PLANNED_ACTIVITIES' },
+    formula: sum('activities_done'),
+    direction: 'UP',
   },
   {
     code: 'target_achievement_pct',
@@ -513,6 +583,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'PERCENT',
     aggregation: 'RATIO',
     definition: { source: 'TARGET', numerator: 'actual', denominator: 'target' },
+    formula: { kind: 'TARGET', numerator: { actual: 1 }, denominator: { target: 1 }, scale: 100 },
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'gap',
@@ -520,6 +593,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'COUNT',
     aggregation: 'SUM',
     definition: { source: 'TARGET', formula: 'target - actual' },
+    formula: { kind: 'TARGET', numerator: { target: 1, actual: -1 }, scale: 1 },
+    direction: 'DOWN',
   },
   {
     code: 'task_completion_pct',
@@ -527,6 +602,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'PERCENT',
     aggregation: 'RATIO',
     definition: { source: 'TASKS', phase: 9 },
+    formula: ratio({ tasks_closed: 1 }, { tasks_due: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'approval_turnaround',
@@ -534,6 +612,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'DURATION',
     aggregation: 'AVG',
     definition: { source: 'APPROVALS', phase: 11 },
+    formula: ratio({ approval_minutes: 1 }, { approvals_decided: 1 }, 1),
+    direction: 'DOWN',
   },
   {
     code: 'distance_travelled',
@@ -541,6 +621,8 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'DISTANCE',
     aggregation: 'SUM',
     definition: { source: 'TRACKING', phase: 9 },
+    formula: sum('distance_km'),
+    direction: 'NONE',
   },
   {
     code: 'tracking_compliance_pct',
@@ -548,6 +630,9 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'PERCENT',
     aggregation: 'RATIO',
     definition: { source: 'TRACKING', phase: 9 },
+    formula: ratio({ tracked_minutes: 1 }, { expected_minutes: 1 }, 100),
+    direction: 'UP',
+    thresholds: PCT,
   },
   {
     code: 'expense_per_visit',
@@ -555,5 +640,28 @@ export const KPI_CATALOGUE: KpiSeed[] = [
     unit: 'CURRENCY',
     aggregation: 'RATIO',
     definition: { source: 'CLAIMS', phase: 9 },
+    formula: ratio({ expense_approved: 1 }, { completed_visits: 1 }, 1),
+    direction: 'DOWN',
+  },
+  {
+    // P11-C21 / C28: an extra, editable definition; switched off until the product owner confirms the weights
+    code: 'productivity_score',
+    labels: L('Productivity score', 'उत्पादकता स्कोर', 'उत्पादकता गुण'),
+    unit: 'PERCENT',
+    aggregation: 'RATIO',
+    definition: {},
+    formula: {
+      kind: 'COMPOSITE',
+      components: {
+        visit_adherence_pct: 35,
+        productive_visit_pct: 25,
+        attendance_pct: 25,
+        task_completion_pct: 15,
+      },
+      scale: 1,
+    },
+    direction: 'UP',
+    thresholds: PCT,
+    active: false,
   },
 ];

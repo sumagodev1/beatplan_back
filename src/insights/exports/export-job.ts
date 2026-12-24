@@ -1,0 +1,93 @@
+import { type ExportJob, Prisma } from '../../generated/prisma/client.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import type { EntitlementService } from '../../saas/entitlement.service.js';
+import { LIMIT_KEYS } from '../../saas/entitlements.js';
+import { exportRowsThisMonth } from '../../saas/usage.js';
+import type { ExportJobRef, ExportOrder } from './source.js';
+import type { ExportColumn } from './table.js';
+
+export const EXPORT_PURPOSE = 'EXPORT';
+export const EXPORT_PARENT = 'export_job';
+/** At once (§6.2): per person, per organization. */
+export const RUNNING_PER_PERSON = 1;
+export const RUNNING_PER_ORG = 2;
+export const WAITING_PER_PERSON = 10;
+/** Above this many rows the report's own order is used. */
+export const DEFAULT_ORDER_ROWS = 50_000;
+
+/** `export_jobs.definition`: everything the file is made from, copied at the request. */
+export type StoredDefinition = {
+  definition: unknown;
+  title: string;
+  columns: ExportColumn[];
+  info: { label: string; value: string }[];
+  timeZone: string;
+  dateFormat: string;
+  orderApplied: ExportOrder;
+};
+
+export const storedOf = (j: Pick<ExportJob, 'definition'>) => j.definition as unknown as StoredDefinition;
+export const refOf = (j: ExportJob): ExportJobRef<unknown> => ({
+  id: j.id,
+  attempt: j.attempt,
+  definition: storedOf(j).definition,
+  locale: j.locale ?? 'en',
+});
+
+/** One at a time per organization: who may start, wait, and what is left of the monthly rows. */
+export async function lockExports(tx: Tx, tenantId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`exports:${tenantId}`}, 0))`;
+}
+
+/** Rows of jobs that wait or run (their count at the request): taken from the monthly limit until they end. */
+export async function reservedRows(tx: Tx, exceptJob?: string): Promise<number> {
+  const where: Prisma.ExportJobWhereInput = {
+    source: { not: Prisma.DbNull },
+    status: { in: ['QUEUED', 'RUNNING'] },
+    ...(exceptJob ? { id: { not: exceptJob } } : {}),
+  };
+  const r = await tx.exportJob.aggregate({ where, _sum: { totalRows: true } });
+  return r._sum.totalRows ?? 0;
+}
+
+/** Rows of this month (finished exports and the ones that wait or run) and the limit; null = unlimited. */
+export async function exportQuota(tx: Tx, entitlements: EntitlementService, tenantId: string, exceptJob?: string) {
+  const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+  const limits = (await entitlements.snapshot(tenant)).entitlements.limits;
+  const limit = limits[LIMIT_KEYS.exportRowsPerMonth];
+  return {
+    used: (await exportRowsThisMonth(tx)) + (await reservedRows(tx, exceptJob)),
+    // a missing limit is no grant (0), null is unlimited
+    limit: limit === undefined ? 0 : limit,
+  };
+}
+
+/** The file goes, the row stays for the history. The object is deleted by files.maintenance. */
+export async function dropFile(tx: Tx, j: Pick<ExportJob, 'id' | 'fileId'>, reason: string): Promise<void> {
+  const now = new Date();
+  await tx.exportJob.updateMany({ where: { id: j.id, status: 'READY' }, data: { status: 'EXPIRED', reason } });
+  await tx.exportJobSubject.deleteMany({ where: { jobId: j.id } });
+  if (j.fileId)
+    await tx.fileMetadata.updateMany({ where: { id: j.fileId }, data: { status: 'DELETED', deletedAt: now } });
+}
+
+/** After the retention of the file: the row stays as EXPIRED, what was collected for the access check goes. */
+export async function expireExports(tx: Tx, now: Date): Promise<number> {
+  const rows = await tx.exportJob.findMany({
+    where: { status: 'READY', expiresAt: { lte: now } },
+    select: { id: true },
+    take: 5000,
+  });
+  const ids = rows.map((r) => r.id);
+  await tx.exportJobSubject.deleteMany({ where: { jobId: { in: ids } } });
+  await tx.exportJob.updateMany({ where: { id: { in: ids } }, data: { status: 'EXPIRED', reason: 'EXPIRED' } });
+  return ids.length;
+}
+
+/** Objects of attempts that did not finish: files.maintenance deletes them. */
+export async function dropObjects(tx: Tx, jobId: string): Promise<void> {
+  await tx.fileMetadata.updateMany({
+    where: { parentType: EXPORT_PARENT, parentId: jobId, status: 'PENDING_UPLOAD' },
+    data: { status: 'DELETED', deletedAt: new Date() },
+  });
+}

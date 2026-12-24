@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { z } from 'zod';
+import { IDEMPOTENT_EXTENSION, REPLAYED_HEADER } from '../common/decorators/route-flags.js';
 import '../contracts/index.js';
 
 /** Builds the OpenAPI document; component schemas are generated from the Zod contracts (single source of truth). */
@@ -11,12 +12,14 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
       'Standard envelopes — success: {success:true,data,meta:{requestId,timestamp}[,pagination]}; ' +
         'error: {success:false,error:{code,message,details,retryable},meta:{requestId}}. ' +
         'Mobile headers: X-App-Platform, X-App-Version, X-App-Build, X-Organization-Code, X-Device-Id. ' +
-        'Idempotency-Key honoured on create/submit/sync routes.',
+        'Idempotency-Key honoured on create/submit/sync routes; a stored answer carries ' +
+        `${REPLAYED_HEADER}: true.`,
     )
     .setVersion('1.0.0')
     .addBearerAuth()
     .build();
   const doc = SwaggerModule.createDocument(app, config);
+  documentReplays(doc);
   const generated = z.toJSONSchema(z.globalRegistry, {
     target: 'openapi-3.0',
     io: 'input',
@@ -36,4 +39,23 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   push.properties.operations = { ...push.properties.operations, items: { $ref: '#/components/schemas/SyncOperation' } };
   doc.components = { ...doc.components, schemas: { ...(doc.components?.schemas ?? {}), ...schemas } as never };
   return doc;
+}
+
+/** Every @Idempotent() route may answer with a stored response: its 2xx answers document the header. */
+function documentReplays(doc: OpenAPIObject): void {
+  for (const path of Object.values(doc.paths))
+    for (const op of Object.values(path) as Record<string, unknown>[]) {
+      if (!op?.[IDEMPOTENT_EXTENSION]) continue;
+      delete op[IDEMPOTENT_EXTENSION];
+      const responses = op.responses as Record<string, { headers?: Record<string, unknown> }>;
+      for (const [status, r] of Object.entries(responses))
+        if (status.startsWith('2'))
+          r.headers = {
+            ...r.headers,
+            [REPLAYED_HEADER]: {
+              description: 'Stored answer of an earlier request with the same Idempotency-Key; nothing was done now',
+              schema: { type: 'string', enum: ['true'] },
+            },
+          };
+    }
 }

@@ -2728,7 +2728,9 @@ model ImportRow {
   @@map("import_rows")
 }
 
-/// Export jobs (scope-limited, audited): the generated CSV is kept for download.
+/// Export jobs (scope-limited, audited): the generated file is kept for download. Rows with `source` belong to the
+/// export runner (PHASE11_CONTRACT §6): QUEUED | RUNNING | READY | EXPIRED | FAILED | CANCELLED; rows without it are the
+/// synchronous exports of attendance and expenses (DONE).
 model ExportJob {
   id         String    @id @default(uuid()) @db.Uuid
   tenantId   String    @map("tenant_id") @db.Uuid
@@ -2743,9 +2745,45 @@ model ExportJob {
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   finishedAt DateTime? @map("finished_at") @db.Timestamptz(3)
 
+  /// What was asked for, as the source understands it ("Create it again")
+  source         Json?
+  /// Copy of everything the file is made from (definition, title, columns, time zone, date format)
+  definition     Json?
+  format         String?
+  locale         String?
+  progressRows   Int       @default(0) @map("progress_rows")
+  totalRows      Int       @default(0) @map("total_rows")
+  totalEstimated Boolean   @default(false) @map("total_estimated")
+  sizeBytes      BigInt?   @map("size_bytes")
+  fileId         String?   @map("file_id") @db.Uuid
+  attempt        Int       @default(0)
+  leaseUntil     DateTime? @map("lease_until") @db.Timestamptz(3)
+  leaseOwner     String?   @map("lease_owner")
+  scopeType      String?   @map("scope_type")
+  /// Why a job is FAILED, CANCELLED or EXPIRED
+  reason         String?
+  startedAt      DateTime? @map("started_at") @db.Timestamptz(3)
+  cancelledAt    DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  expiresAt      DateTime? @map("expires_at") @db.Timestamptz(3)
+
   @@unique([tenantId, id])
   @@index([tenantId, kind, createdAt])
+  @@index([status, leaseUntil])
+  @@index([tenantId, createdBy, createdAt])
   @@map("export_jobs")
+}
+
+/// Whose records went into an export file (§6.6): checked at every download, deleted with the file.
+model ExportJobSubject {
+  jobId       String   @id @map("job_id") @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userIds     String[] @default([]) @map("user_ids") @db.Uuid
+  customerIds String[] @default([]) @map("customer_ids") @db.Uuid
+  nodeIds     String[] @default([]) @map("node_ids") @db.Uuid
+  scopeHash   String?  @map("scope_hash")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("export_job_subjects")
 }
 
 // ───────────────────────────── Phase 7: people (RLS) ─────────────────────────────
@@ -3329,7 +3367,8 @@ model KpiDefinition {
   unit        String
   /// SUM | AVG | RATIO
   aggregation String
-  /// { source, field?, numerator?, denominator?, phase? } — how the value is computed
+  /// { source, field?, … } (Phase 8 engine) + { formula, direction, thresholds? } (Phase 11 §2.3): the last saved
+  /// version. View keys, modules and "has a closed value" are derived in code, never stored
   definition  Json     @default("{}")
   active      Boolean  @default(true)
   version     Int      @default(1)
@@ -3349,6 +3388,9 @@ model KpiVersion {
   kpiId       String   @map("kpi_id") @db.Uuid
   version     Int
   definition  Json
+  /// Phase 11: first organization day the version applies to (NULL = written before Phase 11, no formula)
+  effectiveFrom DateTime? @map("effective_from") @db.Date
+  changeNote  String?  @map("change_note")
   actorUserId String?  @map("actor_user_id") @db.Uuid
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 

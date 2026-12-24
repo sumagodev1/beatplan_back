@@ -3,10 +3,18 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { ZodError } from 'zod';
 import { ERROR_HTTP, type ErrorCode } from '../../contracts/error-codes.js';
 import type { ErrorEnvelope } from '../../contracts/common.js';
-import { isExclusionViolation, isSerializationFailure, isUniqueViolation } from '../prisma-errors.js';
+import {
+  CommitOutcomeUnknownError,
+  isDatabaseBusy,
+  isExclusionViolation,
+  isSerializationFailure,
+  isUniqueViolation,
+} from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 
-export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean };
+export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean; retryAfterSeconds?: number };
+/** Retry-After of a 503 for a busy database */
+export const BUSY_RETRY_SECONDS = 2;
 
 const STATUS_TO_CODE: Record<number, ErrorCode> = {
   400: 'VALIDATION_FAILED',
@@ -26,7 +34,11 @@ export function zodIssues(err: ZodError): { path: string; message: string }[] {
 }
 
 /** Pure mapping from any thrown value to the standard error envelope (unit-tested). */
-export function toErrorEnvelope(exception: unknown, requestId: string): MappedError {
+export function toErrorEnvelope(
+  exception: unknown,
+  requestId: string,
+  request: { saved?: boolean; repeatable?: boolean } = {},
+): MappedError {
   const build = (code: ErrorCode, message: string, details?: unknown, status?: number, retryable?: boolean) => ({
     status: status ?? ERROR_HTTP[code].status,
     body: {
@@ -73,11 +85,44 @@ export function toErrorEnvelope(exception: unknown, requestId: string): MappedEr
       unexpected: false,
     };
   }
+  // Part of the request is saved, or nobody knows (no answer to COMMIT). "Try again" would save twice, unless the
+  // request carries an Idempotency-Key: then the second attempt is told what happened to the first. This comes before
+  // the deadlock answer below, which says "retry" as well.
+  const failed = isDatabaseBusy(exception) || isSerializationFailure(exception);
+  if (exception instanceof CommitOutcomeUnknownError || (request.saved && failed)) {
+    const again = !!request.repeatable;
+    return {
+      ...build(
+        'INTERNAL_ERROR',
+        'The connection was interrupted while saving. Please check whether your change was saved before you repeat it.',
+        { reason: 'RESULT_UNKNOWN', ...(again ? { retryAfterSeconds: BUSY_RETRY_SECONDS } : {}) },
+        503,
+        again,
+      ),
+      unexpected: true,
+      ...(again ? { retryAfterSeconds: BUSY_RETRY_SECONDS } : {}),
+    };
+  }
   // A concurrent transaction won (Serializable conflict / deadlock): the client may simply retry.
   if (isSerializationFailure(exception)) {
     return {
       ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
       unexpected: false,
+    };
+  }
+  // The database has no free connection, lost one, or the transaction ran over its time: nothing was saved, try again.
+  // Known code with status 503 and a reason, so clients released before it retry as after any server error.
+  if (isDatabaseBusy(exception)) {
+    return {
+      ...build(
+        'INTERNAL_ERROR',
+        'The server is busy. Please try again in a moment.',
+        { reason: 'SERVER_BUSY', retryAfterSeconds: BUSY_RETRY_SECONDS },
+        503,
+        true,
+      ),
+      unexpected: true,
+      retryAfterSeconds: BUSY_RETRY_SECONDS,
     };
   }
   // Body-parser errors (malformed JSON, payload too large) carry a numeric status/type.

@@ -9,14 +9,15 @@ import { toErrorEnvelope } from './error-envelope.js';
 export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
-    const mapped = toErrorEnvelope(exception, RequestContext.requestId());
+    const mapped = toErrorEnvelope(exception, RequestContext.requestId(), RequestContext.get());
     if (mapped.unexpected) {
-      logger.error({ err: exception }, 'unhandled error');
+      logger.error({ err: exception }, mapped.retryAfterSeconds ? 'database busy' : 'unhandled error');
     }
     if (res.headersSent) return;
     if (mapped.body.error.code === 'RATE_LIMITED' && !res.getHeader('Retry-After')) {
       res.setHeader('Retry-After', '60');
     }
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
     res.status(mapped.status).json(mapped.body);
   }
 }

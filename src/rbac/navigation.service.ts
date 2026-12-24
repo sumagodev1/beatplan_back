@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import type { EffectiveAuthz } from './authz.service.js';
 import { GatesService } from './gates.service.js';
@@ -14,34 +15,31 @@ type Row = NavRow & { surface: string; gateKey: string | null };
  */
 @Injectable()
 export class NavigationService {
-  private cache: { at: number; rows: Row[] } | null = null;
+  private readonly cache: SharedCache<'rows', Row[]>;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementService,
     private readonly gates: GatesService,
-  ) {}
+  ) {
+    this.cache = new SharedCache(prisma, { ttlMs: TTL_MS, load: (db) => this.loadRows(db) });
+  }
 
-  private async rows(): Promise<Row[]> {
-    if (this.cache && Date.now() - this.cache.at < TTL_MS) return this.cache.rows;
-    const [rows, gates] = await Promise.all([
-      this.prisma.client.navigationItem.findMany({ where: { isActive: true } }),
-      this.gates.gates(),
-    ]);
+  private async loadRows(db: Tx): Promise<Row[]> {
+    const rows = await db.navigationItem.findMany({ where: { isActive: true } });
+    const gates = await this.gates.gates();
     // An item bound to a gate takes the gate's any-of set (single source with sync push / pull).
-    const resolved = rows.map((r) => ({
+    return rows.map((r) => ({
       ...r,
       permissionKeys: r.gateKey ? [...(gates.get(r.gateKey) ?? [])] : r.permissionKeys,
     }));
-    this.cache = { at: Date.now(), rows: resolved };
-    return resolved;
   }
 
   async surface(tenantId: string, authz: Pick<EffectiveAuthz, 'permissions'>, surface: string): Promise<NavItem[]> {
     const def = await this.gates.surface(surface);
     if (!def || !authz.permissions.has(def.accessPermissionKey)) return [];
     const [rows, modules, entityRows] = await Promise.all([
-      this.rows(),
+      this.cache.get('rows'),
       this.entitlements.enabledModules(tenantId),
       this.entityRows(tenantId, surface),
     ]);
@@ -60,7 +58,7 @@ export class NavigationService {
    */
   private async entityRows(tenantId: string, surface: string): Promise<Row[]> {
     if (surface !== 'WEB_ORG') return [];
-    const entities = await this.prisma.withTenant(tenantId, (tx) =>
+    const entities = await this.prisma.readTenant(tenantId, (tx) =>
       tx.dynamicEntity.findMany({
         where: { status: 'ACTIVE' },
         select: { key: true, pluralLabels: true, icon: true },

@@ -59,6 +59,7 @@ import { TrackingModule } from './tracking/tracking.module.js';
 import { VisitsModule } from './visits/visits.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { ExpensesModule } from './expenses/expenses.module.js';
+import { InsightsModule } from './insights/insights.module.js';
 import { MonitoringModule } from './monitoring/monitoring.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
@@ -94,6 +95,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     TasksModule,
     ExpensesModule,
     MonitoringModule,
+    InsightsModule,
     ThrottlerModule.forRootAsync({
       inject: [APP_CONFIG],
       useFactory: (c: AppConfig) => {

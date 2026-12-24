@@ -157,6 +157,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   'export.ready': { report: 'Visit register', jobId: 'j' },
   'export.failed': { report: 'Visit register', jobId: 'j' },
   'policy.productive_rule_option': {},
+  'kpi.definition_needed': {},
   'subscription.expiring': { daysLeft: 7, periodEnd: '2027-01-01' },
   'user.role_changed': { roles: 'Field employee, Team leader' },
   'notification.test': { userName: 'Rahul Patil', channel: 'PUSH' },

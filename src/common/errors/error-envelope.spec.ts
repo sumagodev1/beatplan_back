@@ -5,6 +5,7 @@ import { ErrorEnvelope } from '../../contracts/common.js';
 import { ERROR_CODES, ERROR_HTTP } from '../../contracts/error-codes.js';
 import { paginated } from '../http/envelope.js';
 import { toSuccessEnvelope } from '../http/response.interceptor.js';
+import { CommitOutcomeUnknownError, markDatabaseError } from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 import { toErrorEnvelope } from './error-envelope.js';
 
@@ -98,5 +99,64 @@ describe('standard success envelope', () => {
         body: { error: { code: 'CONFLICT', details: { reason: 'OVERLAPPING_ASSIGNMENT' } } },
       });
     }
+  });
+
+  it('busy database → 503 with Retry-After; a transaction used after its end stays an unexpected 500', () => {
+    const e = (o: object) => toErrorEnvelope(Object.assign(new Error((o as { m?: string }).m ?? 'x'), o), 'r');
+    for (const busy of [
+      { code: 'P2037' },
+      { code: 'P2024' },
+      { code: '57P01' },
+      { code: 'P2028', m: 'Transaction API error: Unable to start a transaction in the given time.' },
+      {
+        code: 'P2028',
+        m: 'A commit cannot be executed on an expired transaction. The timeout for this transaction was …',
+      },
+      { cause: { kind: 'ConnectionClosed' } },
+      { meta: { driverAdapterError: { cause: { originalCode: '53300' } } } },
+      { m: 'Connection terminated unexpectedly' },
+      { m: 'Client has encountered a connection error and is not queryable' },
+    ]) {
+      const r = e(busy);
+      expect([r.status, r.retryAfterSeconds, r.unexpected], JSON.stringify(busy)).toEqual([503, 2, true]);
+      expect(r.body.error).toMatchObject({
+        code: 'INTERNAL_ERROR',
+        retryable: true,
+        details: { reason: 'SERVER_BUSY' },
+      });
+    }
+    for (const bug of [
+      { code: 'P2028', m: 'Transaction already closed: Could not perform operation.' },
+      { code: 'P2010', cause: { kind: 'postgres', code: '42601' } },
+      {},
+    ])
+      expect(e(bug).status, JSON.stringify(bug)).toBe(500);
+  });
+
+  it('connection errors of Redis, file storage and others are no busy database', () => {
+    const refused = (o: object = {}) =>
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', ...o });
+    const other = toErrorEnvelope(refused(), 'r');
+    expect([other.status, other.retryAfterSeconds, other.body.error.details]).toEqual([500, undefined, undefined]);
+    for (const code of ['ECONNRESET', 'ETIMEDOUT', 'EPIPE']) {
+      expect(toErrorEnvelope(refused({ code }), 'r').status).toBe(500);
+      expect(toErrorEnvelope(markDatabaseError(refused({ code })), 'r').status).toBe(503);
+    }
+    expect(toErrorEnvelope(refused({ name: 'PrismaClientInitializationError' }), 'r').status).toBe(503);
+  });
+
+  it('"try again" is only said when nothing was saved, or when repeating is safe', () => {
+    const busy = Object.assign(new Error('x'), { code: 'P2024' });
+    const lost = new CommitOutcomeUnknownError(new Error('Connection terminated unexpectedly'));
+    const of = (e: unknown, request = {}) => {
+      const r = toErrorEnvelope(e, 'r', request);
+      const { reason } = r.body.error.details as { reason: string };
+      return [r.status, reason, r.body.error.retryable, r.retryAfterSeconds];
+    };
+    expect(of(busy)).toEqual([503, 'SERVER_BUSY', true, 2]);
+    expect(of(busy, { saved: true })).toEqual([503, 'RESULT_UNKNOWN', false, undefined]);
+    expect(of(busy, { saved: true, repeatable: true })).toEqual([503, 'RESULT_UNKNOWN', true, 2]);
+    expect(of(lost)).toEqual([503, 'RESULT_UNKNOWN', false, undefined]);
+    expect(of(lost, { repeatable: true })).toEqual([503, 'RESULT_UNKNOWN', true, 2]);
   });
 });

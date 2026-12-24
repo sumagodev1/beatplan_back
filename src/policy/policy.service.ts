@@ -4,6 +4,7 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { SharedCache } from '../prisma/shared-cache.js';
 import { GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
@@ -48,22 +49,27 @@ const conflict = (current: number) =>
  */
 @Injectable()
 export class PolicyService {
-  private cache: { at: number; fields: FieldView[] } | null = null;
+  private readonly cache: SharedCache<'fields', FieldView[]>;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly config: TenantConfigService,
     private readonly scope: ScopeService,
-  ) {}
+  ) {
+    this.cache = new SharedCache(prisma, { ttlMs: TTL_MS, load: (db) => this.loadFields(db) });
+  }
 
-  async fields(): Promise<FieldView[]> {
-    if (this.cache && Date.now() - this.cache.at < TTL_MS) return this.cache.fields;
-    const rows = await this.prisma.client.policyField.findMany({
+  fields(): Promise<FieldView[]> {
+    return this.cache.get('fields');
+  }
+
+  private async loadFields(db: Tx): Promise<FieldView[]> {
+    const rows = await db.policyField.findMany({
       where: { isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { path: 'asc' }],
     });
-    const fields = rows.map((r) => ({
+    return rows.map((r) => ({
       path: r.path,
       section: r.section,
       kind: r.kind,
@@ -79,8 +85,6 @@ export class PolicyService {
       unit: r.unit,
       sortOrder: r.sortOrder,
     }));
-    this.cache = { at: Date.now(), fields };
-    return fields;
   }
 
   private fieldViews(fields: FieldView[]) {

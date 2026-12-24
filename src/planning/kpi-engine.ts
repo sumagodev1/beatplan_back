@@ -102,9 +102,10 @@ export function countedItemSql(i: Prisma.Sql, p: Prisma.Sql): Prisma.Sql {
  */
 @Injectable()
 export class KpiEngine {
-  async definitions(tx: Tx): Promise<KpiDef[]> {
+  /** Active KPIs; `also` = codes wanted even when they are switched off now (values frozen in a closed week). */
+  async definitions(tx: Tx, also: string[] = []): Promise<KpiDef[]> {
     const rows = await tx.kpiDefinition.findMany({
-      where: { active: true },
+      where: also.length ? { OR: [{ active: true }, { code: { in: also } }] } : { active: true },
       orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
     });
     return rows.map((r) => ({

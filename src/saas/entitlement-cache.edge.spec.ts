@@ -52,14 +52,14 @@ function setup(w: Partial<World> = {}) {
     planEntitlement: { findMany: async () => world.plan },
     tenantSubscriptionAddon: { findMany: async () => world.addons },
     tenantModuleSetting: { findMany: async () => world.moduleOff.map((moduleKey) => ({ moduleKey })) },
+    platformSetting: { findUnique: async () => ({ value: world.policy }) },
   };
   const prisma = {
     withTenant: async (_id: string, fn: (t: unknown) => unknown) => {
       loads.n++;
       return fn(tx);
     },
-    client: {
-      platformSetting: { findUnique: async () => ({ value: world.policy }) },
+    db: {
       tenant: { findUnique: async () => ({ id: TENANT, entitlementVersion: 1, timezone: 'Asia/Kolkata' }) },
     },
   };
