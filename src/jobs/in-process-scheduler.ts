@@ -97,7 +97,11 @@ export class InProcessJobScheduler extends JobScheduler implements OnApplication
 
   onApplicationBootstrap(): void {
     if (!this.enabled) return;
-    this.timer = setInterval(() => void this.tick(), this.config.JOBS_TICK_SECONDS * 1000);
+    // a tick that cannot read the ledger (database away) is tried again at the next one; unhandled it ends the process
+    this.timer = setInterval(
+      () => void this.tick().catch((err: unknown) => logger.error({ err }, 'job scheduler tick failed')),
+      this.config.JOBS_TICK_SECONDS * 1000,
+    );
     this.timer.unref();
     logger.info({ jobs: this.registered.map((j) => j.key) }, 'in-process job scheduler started');
   }
