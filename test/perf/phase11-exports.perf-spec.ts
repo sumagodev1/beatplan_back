@@ -132,6 +132,27 @@ describeDb('Phase 11 stress — exports of 1 000 000 rows', () => {
     expect(readdirSync(spool)).toEqual([`export-${j.id}-1.part`]);
   }, 900_000);
 
+  // M5: the ids of the people in the file stay in memory until its end
+  it.each([
+    { label: 'as many people as allowed', rows: 100_000, reason: null },
+    { label: 'every row about somebody else', rows: ROWS, reason: 'TOO_MANY_SUBJECTS' },
+  ])(
+    '$label ($rows): the process lives, the last write transaction is short',
+    async ({ label, rows, reason }) => {
+      const source = { rows, people: true };
+      const j = await queue.request(who, { kind: 'test.numbers', source, format: 'CSV', locale: 'en' });
+      const w = worker();
+      expect(await w.ended).toEqual({ code: 0, signal: null });
+      const m = JSON.parse(w.out()) as { peakRssMb: number; startRssMb: number; lastTxMs: number };
+      process.stderr.write(`[perf] ${label}: ${JSON.stringify({ rows, ...m })}\n`);
+      expect(await job(j.id)).toMatchObject({ status: reason ? 'FAILED' : 'READY', reason, attempt: 1 });
+      const s = await h.owner.exportJobSubject.findUnique({ where: { jobId: j.id } });
+      expect(s?.userIds.length ?? 0).toBe(reason ? 0 : rows);
+      expect(m.lastTxMs).toBeLessThan(3_000);
+    },
+    300_000,
+  );
+
   it('XLSX: every row once, one sheet of data and the information sheet', async () => {
     const j = await queue.request(who, { kind: 'test.numbers', source: { rows: ROWS }, format: 'XLSX', locale: 'en' });
     expect(await finish(j.id, 'XLSX')).toBeLessThanOrEqual(900);

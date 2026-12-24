@@ -1,7 +1,8 @@
 /**
  * A server process that only runs exports, for the tests that measure memory and kill a process (B7a):
  *   node --max-old-space-size=128 --import tsx test/support/export-worker.ts
- * Takes every waiting job, then prints { startRssMb, peakRssMb, heapLimitMb } and ends.
+ * Takes every waiting job, then prints { startRssMb, peakRssMb, heapLimitMb, lastTxMs } and ends. lastTxMs = age of the
+ * transaction that ended the last job, when it was about to commit.
  */
 import 'dotenv/config';
 import path from 'node:path';
@@ -26,6 +27,12 @@ const storage = new LocalDiskStorageAdapter(path.resolve(config.STORAGE_LOCAL_DI
 const files = new FilesService(prisma, storage, new MockScanAdapter(), null!, null!, entitlements, config);
 const sources = new ExportSources();
 sources.register(numbersSource());
+let lastTxMs = 0;
+sources.onClosed(async (tx) => {
+  const [r] = await tx.$queryRaw<{ ms: number }[]>`
+    SELECT (extract(epoch FROM clock_timestamp() - transaction_timestamp()) * 1000)::float8 AS ms`;
+  lastTxMs = Math.round(r!.ms);
+});
 const runner = new ExportRunner(
   prisma,
   sources,
@@ -42,6 +49,7 @@ process.stdout.write(
     startRssMb,
     // kilobytes on macOS and Linux
     peakRssMb: Math.round(process.resourceUsage().maxRSS / 1024),
+    lastTxMs,
     heapLimitMb: Math.round(getHeapStatistics().heap_size_limit / 1024 ** 2),
   })}\n`,
 );

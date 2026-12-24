@@ -19,6 +19,9 @@ import {
   S3StorageAdapter,
 } from './storage.adapter.js';
 
+/** An interrupted write this old belongs to nobody any more (the longest export job may run 24 hours). */
+const PART_MAX_AGE_MS = 48 * 3_600_000;
+
 /** Organization-only policy `files.pendingUploadHours` (fallback = the seeded default). */
 export async function pendingUploadHours(tx: Tx, tenantId: string): Promise<number> {
   const t = await tx.tenant.findUnique({ where: { id: tenantId }, select: { policyDefaults: true } });
@@ -68,6 +71,7 @@ export class FilesModule implements OnModuleInit {
     private readonly scope: ScopeService,
     private readonly field: FieldMaintenanceJob,
     private readonly maintenance: FilesMaintenanceJob,
+    private readonly storage: FileStorageAdapter,
   ) {}
 
   onModuleInit(): void {
@@ -128,6 +132,11 @@ export class FilesModule implements OnModuleInit {
       key: 'purge',
       order: 10,
       run: async (tx, _t, _d, _h, now) => ({ filesPurged: await this.files.purge(tx, now) }),
+    });
+    this.maintenance.addStep({
+      key: 'parts',
+      order: 20,
+      run: async (_tx, tenantId) => ({ partsDeleted: await this.storage.sweepParts(tenantId, PART_MAX_AGE_MS) }),
     });
     // review L3: files attached to no record (detached receipts, uploads never referenced) are removed after
     // `files.orphanDays`; the purge step deletes their objects on its next run

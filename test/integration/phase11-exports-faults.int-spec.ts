@@ -1,0 +1,351 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import pg from 'pg';
+import { afterEach, vi } from 'vitest';
+import { AuditService } from '../../src/common/audit/audit.service.js';
+import { RequestContext, type RequestContextStore } from '../../src/common/context/request-context.js';
+import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
+import { APP_CONFIG } from '../../src/config/config.module.js';
+import type { AppConfig } from '../../src/config/config.schema.js';
+import { FilesService } from '../../src/files/files.service.js';
+import { FileStorageAdapter } from '../../src/files/storage.adapter.js';
+import { ImportRunner } from '../../src/imports/import-runner.js';
+import { ExportAccessService } from '../../src/insights/exports/export-access.js';
+import { ExportQueue } from '../../src/insights/exports/export-queue.service.js';
+import { ExportRunner, exportTimes } from '../../src/insights/exports/export-runner.js';
+import { type ExportClosed, ExportSources } from '../../src/insights/exports/source.js';
+import { FilesMaintenanceJob } from '../../src/jobs/field-jobs.js';
+import { JobScheduler } from '../../src/jobs/scheduled-job.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { EntitlementService } from '../../src/saas/entitlement.service.js';
+import { type Hooks, numbersSource } from '../support/export-sources.js';
+import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
+
+/** Phase 11 B7a, second review: what goes wrong around an export job, and what it may not do to others. */
+type Tenant = Awaited<ReturnType<typeof seedTestTenant>>;
+const pgQuery = pg.Client.prototype.query as unknown as (...a: unknown[]) => unknown;
+const textOf = (q: unknown) => (typeof q === 'string' ? q : ((q as { text?: string } | null)?.text ?? ''));
+const prismaError = (message: string) =>
+  Object.assign(new Error(message), { code: 'P2028', name: 'PrismaClientKnownRequestError' });
+
+describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', () => {
+  let h: Harness;
+  let A: Tenant;
+  let B: Tenant;
+  let a: AuthContext;
+  let b: AuthContext;
+  let queue: ExportQueue;
+  let spool: string;
+  const hooks: Hooks = {};
+  let closed: ExportClosed = () => Promise.resolve();
+  const times = { ...exportTimes };
+
+  const actor = async (t: Tenant) =>
+    systemActor(
+      t.tenantId,
+      (await h.owner.user.findFirstOrThrow({ where: { tenantId: t.tenantId, email: t.adminEmail } })).id,
+    );
+  const another = (over: Partial<AppConfig> = {}) =>
+    new ExportRunner(
+      h.app.get(PrismaService),
+      h.app.get(ExportSources),
+      h.app.get(ExportAccessService),
+      h.app.get(FilesService),
+      h.app.get(FileStorageAdapter),
+      h.app.get(EntitlementService),
+      { ...h.app.get<AppConfig>(APP_CONFIG), ...over },
+    );
+  const ask = (rows: number, who = a, more: object = {}) =>
+    queue.request(who, { kind: 'test.numbers', source: { rows, ...more }, format: 'CSV', locale: 'en' });
+  const job = (id: string) => h.owner.exportJob.findUniqueOrThrow({ where: { id } });
+  const maintain = (t: Tenant) =>
+    h.app.get(FilesMaintenanceJob).run({ asOf: t.today, asOfFixed: false, trigger: 'MANUAL', tenantId: t.tenantId });
+  /** What a request of a person of organization A looks like to the code it calls. */
+  const requestOfA = (): RequestContextStore => ({
+    requestId: 'request-of-A',
+    tenantId: A.tenantId,
+    userId: a.userId,
+    sessionId: randomUUID(),
+    ip: '10.1.2.3',
+    userAgent: 'browser of A',
+    channel: 'WEB',
+  });
+
+  beforeAll(async () => {
+    spool = await mkdtemp(path.join(tmpdir(), 'beatplan-export-faults-'));
+    h = await createHarness({ EXPORT_WORKERS: '0', EXPORT_SPOOL_DIR: spool });
+    [A, B] = [await seedTestTenant(h, 'EFA'), await seedTestTenant(h, 'EFB')];
+    [a, b] = [await actor(A), await actor(B)];
+    queue = h.app.get(ExportQueue);
+    h.app.get(ExportSources).register(numbersSource(hooks));
+    h.app.get(ExportSources).onClosed((tx, j) => closed(tx, j));
+  }, 120_000);
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const k of Object.keys(hooks) as (keyof Hooks)[]) delete hooks[k];
+    closed = () => Promise.resolve();
+    Object.assign(exportTimes, times);
+    await h.owner.exportJob.updateMany({
+      where: { status: { in: ['QUEUED', 'RUNNING'] } },
+      data: { status: 'CANCELLED', leaseUntil: null },
+    });
+  });
+  afterAll(async () => h?.close());
+
+  // ───────────────────────────── M2 ─────────────────────────────
+
+  it('cancelled while a process takes the job: it stays cancelled', async () => {
+    const j = await ask(5);
+    let commit!: () => void;
+    let updated!: (pid: number) => void;
+    const go = new Promise<void>((r) => (commit = r));
+    const pidOf = new Promise<number>((r) => (updated = r));
+    const cancelling = h.owner.$transaction(async (tx) => {
+      await tx.exportJob.update({ where: { id: j.id }, data: { status: 'CANCELLED', reason: 'BY_USER' } });
+      const [r] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      updated(r!.pid);
+      await go;
+    });
+    const pid = await pidOf;
+    const taken = another().claim(A.tenantId, j.id);
+    // the cancel commits only when the other process has come as far as it can
+    await vi.waitFor(async () => {
+      const [w] = await h.owner.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+      expect(w!.n).toBe(1);
+    }, 4_000);
+    commit();
+    await cancelling;
+    expect(await taken).toBeNull();
+    expect(await job(j.id)).toMatchObject({ status: 'CANCELLED', reason: 'BY_USER', attempt: 0 });
+  });
+
+  // ───────────────────────────── M3 ─────────────────────────────
+
+  it('a job whose end cannot be announced: ended all the same, and the others go on at once', async () => {
+    const bad = await ask(5);
+    await h.owner.exportJob.update({
+      where: { id: bad.id },
+      data: { status: 'RUNNING', attempt: 3, leaseUntil: new Date(Date.now() - 1000) },
+    });
+    const good = await ask(5, b);
+    closed = (_tx, x) => (x.id === bad.id ? Promise.reject(new Error('listener fails')) : Promise.resolve());
+    await another().drain();
+    expect(await job(good.id)).toMatchObject({ status: 'READY' });
+    expect(await job(bad.id)).toMatchObject({ status: 'FAILED', reason: 'MAX_ATTEMPTS', leaseUntil: null });
+  });
+
+  it('a job that cannot be taken: a pause, the others go on, after the third try it is ended', async () => {
+    const [bad, good] = [await ask(5), await ask(5, b)];
+    const r = another();
+    const claim = r.claim.bind(r);
+    const tries = vi.spyOn(r, 'claim').mockImplementation((t, id) => {
+      if (id === bad.id) return Promise.reject(new Error('broken row'));
+      return claim(t, id);
+    });
+    const triedBad = () => tries.mock.calls.filter(([, id]) => id === bad.id).length;
+    const pauseOver = () => {
+      const { stuck } = r as unknown as { stuck: Map<string, { until: number }> };
+      stuck.get(bad.id)!.until = Date.now() - 1;
+    };
+    await r.drain();
+    expect((await job(good.id)).status).toBe('READY');
+    expect(triedBad()).toBe(1);
+    await r.drain();
+    expect(triedBad()).toBe(1); // still paused
+    pauseOver();
+    await r.drain();
+    expect([triedBad(), (await job(bad.id)).status]).toEqual([2, 'QUEUED']);
+    pauseOver();
+    await r.drain();
+    expect(triedBad()).toBe(3);
+    expect(await job(bad.id)).toMatchObject({ status: 'FAILED', reason: 'INTERNAL_ERROR' });
+  });
+
+  it('the end of a running job cannot be announced: it does not run again and again', async () => {
+    const j = await ask(4_500, a, { people: true });
+    closed = () => Promise.reject(new Error('listener fails'));
+    await another({ EXPORT_JOB_MAX_SUBJECTS: 100 }).drain();
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'TOO_MANY_SUBJECTS', attempt: 1 });
+  });
+
+  // ───────────────────────────── M4 ─────────────────────────────
+
+  it('a request of A wakes the worker, which runs a job of B: nothing of A is in the audit or the context of B', async () => {
+    const j = await ask(5, b);
+    const audit = h.app.get(AuditService);
+    closed = (tx, x) =>
+      audit.record(tx, {
+        tenantId: x.tenantId,
+        actorUserId: x.createdBy,
+        action: 'test.export_done',
+        entity: 'export_job',
+        entityId: x.id,
+      });
+    let seen: RequestContextStore | undefined;
+    hooks.beforeBatch = () => {
+      seen = RequestContext.get();
+    };
+    const r = another({ EXPORT_WORKERS: 1, JOBS_ENABLED: true });
+    RequestContext.run(requestOfA(), () => r.kick());
+    await vi.waitFor(async () => expect((await job(j.id)).status).toBe('READY'), 10_000);
+    await r.onModuleDestroy();
+    const row = await h.owner.auditLog.findFirstOrThrow({ where: { action: 'test.export_done', entityId: j.id } });
+    expect(row).toMatchObject({ requestId: `export:${j.id}`, ip: null, userAgent: null, channel: null });
+    expect(seen).toMatchObject({ requestId: `export:${j.id}`, tenantId: B.tenantId, userId: b.userId });
+    expect([seen!.ip, seen!.userAgent, seen!.sessionId]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('imports and jobs started by hand do not keep the context of the request either', async () => {
+    const seen: unknown[] = [];
+    const imports = h.app.get(ImportRunner);
+    vi.spyOn(imports as unknown as { claim: () => Promise<null> }, 'claim').mockImplementation(() => {
+      seen.push(RequestContext.get());
+      return Promise.resolve(null);
+    });
+    RequestContext.run(requestOfA(), () => imports.kick(B.tenantId, randomUUID()));
+    await imports.idle();
+    const scheduler = h.app.get(JobScheduler);
+    const files = h.app.get(FilesMaintenanceJob);
+    vi.spyOn(files, 'run').mockImplementation(() => {
+      seen.push(RequestContext.get());
+      return Promise.resolve({});
+    });
+    await RequestContext.run(requestOfA(), () =>
+      scheduler.runNow(files.key, { trigger: 'MANUAL', tenantId: B.tenantId, wait: true }),
+    );
+    expect(seen).toEqual([undefined, undefined]);
+  });
+
+  // ───────────────────────────── M5 ─────────────────────────────
+
+  it('more people than can be checked at the download: the job ends with its own reason, nothing is stored', async () => {
+    const [many, few] = [await ask(4_500, a, { people: true }), await ask(100, b, { people: true })];
+    await another({ EXPORT_JOB_MAX_SUBJECTS: 100 }).drain();
+    expect(await job(many.id)).toMatchObject({
+      status: 'FAILED',
+      reason: 'TOO_MANY_SUBJECTS',
+      attempt: 1,
+      progressRows: 0,
+    });
+    expect(await h.owner.fileMetadata.count({ where: { parentId: many.id } })).toBe(0);
+    expect((await job(few.id)).status).toBe('READY');
+    const s = await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: few.id } });
+    expect(s.userIds).toHaveLength(100);
+  });
+
+  // ───────────────────────────── a busy database ─────────────────────────────
+
+  it('the database is busy for a moment: the batch is repeated, every row once, no attempt is lost', async () => {
+    exportTimes.busyWaitMs = 5;
+    const j = await ask(9_000);
+    let busy = 0;
+    hooks.beforeBatch = (after) => {
+      if (after === 6_000 && busy++ < 4) throw prismaError('Unable to start a transaction in the given time.');
+    };
+    await another().drain();
+    expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1, rowCount: 9_000 });
+    expect(busy).toBe(5);
+  });
+
+  it('busy for longer than the patience: the job waits again, also in its third attempt', async () => {
+    Object.assign(exportTimes, { busyWaitMs: 5, patienceMs: 30 });
+    const j = await ask(10);
+    await h.owner.exportJob.update({ where: { id: j.id }, data: { attempt: 2 } });
+    hooks.beforeBatch = () => {
+      throw prismaError('Unable to start a transaction in the given time.');
+    };
+    const r = another();
+    await r.run((await r.claim(A.tenantId, j.id))!);
+    expect(await job(j.id)).toMatchObject({ status: 'QUEUED', attempt: 3, reason: null });
+    await r.onModuleDestroy();
+  });
+
+  it('a batch that is too slow is no busy database: it is not repeated and costs its attempt', async () => {
+    exportTimes.busyWaitMs = 5;
+    const j = await ask(10);
+    let n = 0;
+    hooks.beforeBatch = () => {
+      n++;
+      throw prismaError(
+        'A query cannot be executed on an expired transaction. The timeout for this transaction was 1 ms',
+      );
+    };
+    const r = another();
+    await r.run((await r.claim(A.tenantId, j.id))!);
+    expect(n).toBe(1);
+    expect(await job(j.id)).toMatchObject({ status: 'RUNNING', attempt: 1 }); // its lease ends after the pause
+    await r.onModuleDestroy();
+  });
+
+  // ───────────────────────────── the stored object ─────────────────────────────
+
+  it('cancelled during the upload, and the clean-up was there first: the object does not stay', async () => {
+    const st = h.app.get(FileStorageAdapter);
+    let go!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    const reached = new Promise<void>((r) => (arrived = r));
+    let key = '';
+    const put = st.putFile.bind(st);
+    vi.spyOn(st, 'putFile').mockImplementation(async (k, file, mime) => {
+      key = k;
+      arrived();
+      await gate;
+      return put(k, file, mime);
+    });
+    const j = await ask(10);
+    const run = another().drain();
+    await reached;
+    await queue.cancel(a, j.id);
+    await maintain(A);
+    go();
+    await run;
+    const f = await h.owner.fileMetadata.findFirstOrThrow({ where: { parentId: j.id } });
+    expect([f.status, f.purgedAt !== null]).toEqual(['DELETED', true]);
+    expect(await st.head(key)).toBeNull();
+    expect((await job(j.id)).status).toBe('CANCELLED');
+  });
+
+  it('the answer to the last COMMIT is lost: the job is ready and keeps its file', async () => {
+    exportTimes.busyWaitMs = 5;
+    const j = await ask(10);
+    let [on, lost] = [null as pg.Client | null, 0];
+    const arm = (c: pg.Client) => (on = c);
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...q: unknown[]) {
+      const text = textOf(q[0]);
+      if (/INSERT INTO "public"."export_job_subjects"/.test(text)) arm(this);
+      const r = pgQuery.apply(this, q);
+      if (on !== this || text !== 'COMMIT' || lost) return r as never;
+      lost++;
+      return Promise.resolve(r).then(() => {
+        throw new Error('Connection terminated unexpectedly');
+      }) as never;
+    });
+    await another().drain();
+    vi.restoreAllMocks();
+    expect(lost).toBe(1);
+    const done = await job(j.id);
+    expect(done).toMatchObject({ status: 'READY', attempt: 1 });
+    const f = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: done.fileId! } });
+    expect(f.status).toBe('READY');
+    expect((await h.app.get(FileStorageAdapter).head(f.storageKey))?.sizeBytes).toBe(Number(f.sizeBytes));
+  });
+
+  it('files.maintenance deletes what interrupted uploads left, not what is being written, only of its organization', async () => {
+    const root = path.resolve(h.app.get<AppConfig>(APP_CONFIG).STORAGE_LOCAL_DIR);
+    const dirOf = (t: Tenant) => path.join(root, 't', t.tenantId, '2020', '01');
+    const old = new Date(Date.now() - 72 * 3_600_000);
+    const [left, busy, object] = ['x.0123456789ab.part', 'y.0123456789ab.part', 'z'];
+    for (const t of [A, B]) {
+      await mkdir(dirOf(t), { recursive: true });
+      for (const n of [left, busy, object]) await writeFile(path.join(dirOf(t), n), 'x');
+      for (const n of [left, object]) await utimes(path.join(dirOf(t), n), old, old);
+    }
+    await maintain(A);
+    expect((await readdir(dirOf(A))).sort()).toEqual([busy, object]);
+    expect((await readdir(dirOf(B))).sort()).toEqual([left, busy, object]);
+  });
+});

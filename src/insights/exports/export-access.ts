@@ -67,7 +67,8 @@ export class ExportAccessService {
     if (!plan.entitlements.features[DATA_EXPORT]) return refuse('FEATURE_NOT_INCLUDED', { key: DATA_EXPORT });
     const authz = await this.authz.resolve(tx, tenant, userId);
     return {
-      auth: { tenantId, tenantCode: tenant.code, userId, sessionId: RequestContext.get()?.sessionId ?? '' },
+      // no session: a job runs without one, and a source must not depend on who happens to be signed in
+      auth: { tenantId, tenantCode: tenant.code, userId, sessionId: '' },
       authz,
       modules: new Set(enabledModules(plan.entitlements)),
     };
@@ -81,6 +82,7 @@ export class ExportAccessService {
         tenantId: v.auth.tenantId,
         tenantCode: v.auth.tenantCode,
         userId: v.auth.userId,
+        sessionId: undefined,
         dataScope: v.authz.dataScope,
         scopes: v.authz.scopes,
         roleKeys: v.authz.roles.map((r) => r.key),

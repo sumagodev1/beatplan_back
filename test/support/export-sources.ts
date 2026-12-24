@@ -7,7 +7,9 @@ import type { ScopeService, Visible } from '../../src/rbac/scope.service.js';
 
 /** Export sources for tests only (B7a): the product registers its first source with B7b. */
 
-export type NumbersDef = { rows: number; pauseMs: number };
+/** `people`: every row is about another person (its number as an id) */
+export type NumbersDef = { rows: number; pauseMs: number; people?: boolean };
+const personOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export type Hooks = {
   /** Called before each batch, outside its rows (barriers, failures) */
   beforeBatch?: (after: number, attempt: number) => Promise<void> | void;
@@ -35,7 +37,7 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       if (!Number.isInteger(i.rows) || i.rows! < 0)
         throw new AppError('VALIDATION_FAILED', 'rows', [{ path: 'source.rows', code: 'INVALID' }]);
       return Promise.resolve({
-        definition: { rows: i.rows!, pauseMs: i.pauseMs ?? 0 },
+        definition: { rows: i.rows!, pauseMs: i.pauseMs ?? 0, people: i.people ?? false },
         title: 'Numbers',
         columns: [
           { key: 'n', label: 'No.', type: 'NUMBER' as const },
@@ -54,7 +56,7 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       hooks.countSleep
         ? Prisma.sql`SELECT n FROM generate_series(1, ${d.rows}::int) n WHERE pg_sleep(${hooks.countSleep}::float8) IS NOT NULL`
         : Prisma.sql`SELECT n FROM generate_series(1, ${d.rows}::int) n`,
-    batch: async (tx, { job, after, limit }) => {
+    batch: async (tx, { grant, job, after, limit }) => {
       const from = after ?? 0;
       // stands for what others do meanwhile, so it does not belong to the transaction of this batch
       await outsideTx(() => hooks.beforeBatch?.(from, job.attempt));
@@ -71,6 +73,11 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       return {
         rows: rows.map((r) => [r.n, r.name, r.day, r.at, r.amount, r.pct, 'पुणे', `Remark of visit ${r.n}, "quoted"`]),
         next: from + limit < total ? from + limit : null,
+        subjects: {
+          userIds: job.definition.people ? rows.map((r) => personOf(r.n)) : [grant.person],
+          customerIds: [],
+          nodeIds: [],
+        },
       };
     },
   };
@@ -111,7 +118,7 @@ export function customersSource(
       return {
         rows: rows.map((r) => [r.code, r.name]),
         next: rows.length === limit ? [last!.code, last!.id] : null,
-        subjects: { customerIds: rows.map((r) => r.id) },
+        subjects: { userIds: [], customerIds: rows.map((r) => r.id), nodeIds: [] },
       };
     },
   };

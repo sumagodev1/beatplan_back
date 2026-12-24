@@ -80,6 +80,11 @@ export const ConfigSchema = z
       .min(1024)
       .max(2 ** 32)
       .default(2 ** 30),
+    /**
+     * Most people, customers and nodes one file may be about: their ids are kept in memory while it is made, and stored
+     * for the check at the download. 100 000 fit into a process of 128 MB, 250 000 do not.
+     */
+    EXPORT_JOB_MAX_SUBJECTS: z.coerce.number().int().min(1).max(100_000).default(100_000),
     EXPORT_JOB_MAX_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
     /** Export jobs this instance runs at once; 0 = none (another instance runs them). Needs JOBS_ENABLED. */
     EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),

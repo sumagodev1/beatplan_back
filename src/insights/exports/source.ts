@@ -15,12 +15,32 @@ export type ExportViewer = {
 export type ExportOrder = 'REQUESTED' | 'DEFAULT';
 /** Whose records are in the file: collected from the batches, stored with the job, given to the access checks. */
 export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[] };
-export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects?: Partial<ExportSubjects> };
+/** `subjects` is no option: a file whose people nobody noted down could never be checked at the download. */
+export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects: ExportSubjects };
 
+/** Collects ids up to `max`; above it, it lets go of them all, so its memory has a limit whatever a source returns. */
 export class SubjectSet {
   private readonly sets = { userIds: new Set<string>(), customerIds: new Set<string>(), nodeIds: new Set<string>() };
-  add(s: Partial<ExportSubjects> | undefined): void {
-    for (const k of ['userIds', 'customerIds', 'nodeIds'] as const) for (const id of s?.[k] ?? []) this.sets[k].add(id);
+  private size = 0;
+  private full = false;
+  constructor(private readonly max: number) {}
+
+  /** false = there are more than `max`, and nothing is collected any more */
+  add(s: ExportSubjects): boolean {
+    for (const k of ['userIds', 'customerIds', 'nodeIds'] as const) {
+      const set = this.sets[k];
+      for (const id of s[k]) {
+        if (this.full) return false;
+        const before = set.size;
+        set.add(id);
+        this.size += set.size - before;
+        if (this.size > this.max) {
+          this.full = true;
+          for (const x of Object.values(this.sets)) x.clear();
+        }
+      }
+    }
+    return !this.full;
   }
   view(): ExportSubjects {
     const { userIds, customerIds, nodeIds } = this.sets;
