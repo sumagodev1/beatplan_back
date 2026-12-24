@@ -4,23 +4,42 @@ import { inject } from 'vitest';
 import { addDays } from '../../src/common/dates.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import { createHarness, describeDb, type Harness, login, seedTestTenant } from '../support/harness.js';
+import { createHarness, describeDb, type Harness, login, seedTestTenant, syncOp } from '../support/harness.js';
 
-const N = Number(process.env.PERF_N ?? 2_000);
-const DAYS = Number(process.env.PERF_DAYS ?? 30);
+const N = Number(process.env.PERF_N ?? 10_000);
+const DAYS = Number(process.env.PERF_DAYS ?? 4);
 const ceiling = (name: string, ms: number) => Number(process.env[`PERF_${name}_CEILING_MS`] ?? ms);
-// ceilings ≈ 3× the times measured 2026-12-24 (embedded PostgreSQL, laptop; §13.B3b)
-const TRIGGER_OVERHEAD = Number(process.env.PERF_TRIGGER_OVERHEAD ?? 3);
-const MARKS_CEILING_MS = ceiling('KPI_MARKS', 180_000);
+/** §11.1: the mark triggers add at most 10 % to a sync push of 100 operations (+ 30 ms for scheduler jitter) */
+const PUSH_OVERHEAD = Number(process.env.PERF_KPI_PUSH_OVERHEAD ?? 1.1);
+/** bulk statements (imports, jobs): the statement trigger may at most double the time */
+const BULK_OVERHEAD = Number(process.env.PERF_KPI_BULK_OVERHEAD ?? 2);
+/** §11.1: marks of 5 000 people × 2 days ≤ 60 s — measured here with N people × 2 days (the rollover) */
+const ROLLOVER_CEILING_MS = ceiling('KPI_ROLLOVER', 60_000);
 /** §2.6: no transaction of the facts job longer than about a second (2 s allowed for a busy laptop) */
 const TX_CEILING_MS = ceiling('KPI_LONGEST_TX', 2_000);
 /** a phone's pull sees a new visit while the job works: at most about one chunk later */
 const PULL_CEILING_MS = ceiling('KPI_PULL', 5_000);
+const TABLES = [
+  'visits',
+  'plan_items',
+  'plans',
+  'form_submissions',
+  'customers',
+  'customer_history',
+  'node_user_assignments',
+  'users',
+  'employee_profiles',
+  'employee_status_history',
+  'exception_events',
+  'carry_forward_records',
+];
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
 
 /**
- * PHASE11_CONTRACT §2.6, §11 (B3b): the speed of the mark triggers (bulk insert of visits with and without them), the
- * facts job over N people × DAYS days (marks chunks, rollover, period facts) with the longest transaction of each step
- * — measured in the job and, independently, in pg_stat_activity — and a phone that pulls while the job runs.
+ * PHASE11_CONTRACT §2.6, §11.1 (B3b): the cost of the mark triggers (a sync push of 100 operations and a bulk insert,
+ * each with and without the triggers), the facts job over N people × DAYS days and the rollover of N people × 2 days,
+ * the longest transaction of each step — measured in the job and, independently, in pg_stat_activity — and a phone
+ * that pulls while the job runs.
  */
 describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, () => {
   let h: Harness;
@@ -35,6 +54,17 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     return out;
   };
   const today = () => A.today;
+  /** switches the KPI mark triggers (only those) off or on again */
+  const markTriggers = async (c: pg.Client, on: boolean) => {
+    for (const t of TABLES)
+      for (const s of ['ins', 'upd', 'del'])
+        await c.query(`ALTER TABLE ${t} ${on ? 'ENABLE' : 'DISABLE'} TRIGGER kpi_mark_${t}_${s}`);
+  };
+  const owner = async () => {
+    const c = new pg.Client({ connectionString: inject('ownerUrl') });
+    await c.connect();
+    return c;
+  };
 
   beforeAll(async () => {
     h = await createHarness();
@@ -55,15 +85,18 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
         INSERT INTO customers (id, tenant_id, code, name, status, assigned_user_id, source, updated_at)
         SELECT gen_random_uuid(), ${tid}::uuid, 'KFC-' || g, 'Perf customer ' || g, 'ACTIVE', NULL, 'SYSTEM', now()
           FROM generate_series(1, 2000) g`;
+      const first = `${today().slice(0, 8)}01`;
       await h.owner.planningPeriod.create({
         data: {
           tenantId: tid,
           kind: 'MONTH',
-          startDate: new Date(`${today().slice(0, 8)}01T00:00:00Z`),
-          endDate: new Date(`${addDays(`${addDays(`${today().slice(0, 8)}01`, 40).slice(0, 8)}01`, -1)}T00:00:00Z`),
+          startDate: new Date(`${first}T00:00:00Z`),
+          endDate: new Date(`${addDays(`${addDays(first, 40).slice(0, 8)}01`, -1)}T00:00:00Z`),
         },
       });
     });
+    // the placements of the seed marked their days (from 2026-01-01): not part of these measurements
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: tid } });
     await h.owner.$executeRawUnsafe('ANALYZE users, node_user_assignments, customers');
   });
   afterAll(async () => {
@@ -71,47 +104,80 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     await h?.close();
   });
 
-  /** N × DAYS visits (one a day each), as one statement; `on` = with the mark triggers */
-  const insertVisits = async (tag: string, on: boolean) => {
+  it('mark triggers on a sync push of 100 operations: at most 10 % more time', async () => {
+    const field = await login(h, A.code);
+    const push = async () => {
+      const ops = Array.from({ length: 100 }, (_, i) =>
+        syncOp({
+          entity: 'customer',
+          op: 'CREATE',
+          payload: { name: `Push ${randomUUID().slice(0, 8)} ${i}`, category: 'A' },
+        }),
+      );
+      const t0 = performance.now();
+      const r = await h
+        .http()
+        .post('/api/v1/mobile/sync/push')
+        .set(field.headers)
+        .send({ operations: ops })
+        .expect(200);
+      const ms = performance.now() - t0;
+      const results = (r.body.data as { results: { status: string }[] }).results;
+      expect(results.filter((x) => x.status === 'ACCEPTED').length).toBe(100);
+      return ms;
+    };
+    await push(); // warm-up
+    const on: number[] = [];
+    const off: number[] = [];
+    const c = await owner();
+    try {
+      for (let i = 0; i < 7; i++) {
+        on.push(await push());
+        await markTriggers(c, false);
+        try {
+          off.push(await push());
+        } finally {
+          await markTriggers(c, true);
+        }
+      }
+    } finally {
+      await markTriggers(c, true);
+      await c.end();
+    }
+    times.push100WithTriggers = Math.round(median(on));
+    times.push100WithoutTriggers = Math.round(median(off));
+    expect(times.push100WithTriggers).toBeLessThanOrEqual(times.push100WithoutTriggers * PUSH_OVERHEAD + 30);
+  });
+
+  it(`mark triggers on a bulk statement: ${N * DAYS} visits, with and without them`, async () => {
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: tid } });
     const sql = `
       INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, sequence, status, workflow_version, productive)
       SELECT gen_random_uuid(), u.tenant_id, c.id, u.id, $2::date - d, 1, 'COMPLETED', 1, (d % 3 = 0)
         FROM users u
         CROSS JOIN generate_series(0, ${DAYS - 1}) d
-        JOIN LATERAL (SELECT id FROM customers WHERE tenant_id = u.tenant_id AND code = 'KFC-' || (1 + abs(hashtext(u.id::text || d)) % 2000)) c ON true
+        JOIN LATERAL (SELECT id FROM customers WHERE tenant_id = u.tenant_id
+                        AND code = 'KFC-' || (1 + abs(hashtext(u.id::text || d)) % 2000)) c ON true
        WHERE u.tenant_id = $1::uuid AND u.employee_code LIKE 'KF-%'`;
-    const c = new pg.Client({ connectionString: inject('ownerUrl') });
-    await c.connect();
+    const c = await owner();
     try {
+      // without: in a transaction that is rolled back (the triggers off only inside it)
       await c.query('BEGIN');
-      if (!on) await c.query('ALTER TABLE visits DISABLE TRIGGER USER');
-      const t0 = performance.now();
+      await markTriggers(c, false);
+      let t0 = performance.now();
       await c.query(sql, [tid, today()]);
-      times[tag] = Math.round(performance.now() - t0);
-      if (on) await c.query('COMMIT');
-      else await c.query('ROLLBACK');
+      times.bulkVisitsWithoutTriggers = Math.round(performance.now() - t0);
+      await c.query('ROLLBACK');
+      t0 = performance.now();
+      await c.query(sql, [tid, today()]);
+      times.bulkVisitsWithTriggers = Math.round(performance.now() - t0);
     } finally {
       await c.end();
     }
-  };
-
-  it(`mark triggers: ${N * DAYS} visits in one statement, with and without them`, async () => {
-    // the placements of the seed marked their days (from 2026-01-01): not part of this measurement
-    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: tid } });
-    await insertVisits('visitsWithoutTriggers', false);
-    await insertVisits('visitsWithTriggers', true);
-    const marks = await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } });
-    times.marks = marks;
+    times.marks = await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } });
     // one mark per (person, day) — the statement trigger groups the rows of one statement
-    expect(marks).toBe(N * DAYS);
-    expect(times.visitsWithTriggers).toBeLessThan(Math.max(5_000, times.visitsWithoutTriggers! * TRIGGER_OVERHEAD));
-    // a single-row write (the API's case)
-    const one = await h.owner.visit.findFirstOrThrow({ where: { tenantId: tid } });
-    const t0 = performance.now();
-    for (let i = 0; i < 50; i++)
-      await h.owner.visit.update({ where: { id: one.id }, data: { productive: i % 2 === 0 } });
-    times.singleUpdateAvg = Math.round(((performance.now() - t0) / 50) * 100) / 100;
-    expect(times.singleUpdateAvg).toBeLessThan(50);
+    expect(times.marks).toBe(N * DAYS);
+    expect(times.bulkVisitsWithTriggers).toBeLessThan(Math.max(5_000, times.bulkVisitsWithoutTriggers * BULK_OVERHEAD));
     await h.owner.$executeRawUnsafe('ANALYZE visits, kpi_dirty_marks');
   });
 
@@ -119,8 +185,7 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     const svc = h.app.get(FactsService);
     svc.longestTxMs.clear();
     // independent check: the oldest open transaction of the database, every 50 ms
-    const mon = new pg.Client({ connectionString: inject('ownerUrl') });
-    await mon.connect();
+    const mon = await owner();
     let longestSeen = 0;
     let stop = false;
     const watch = (async () => {
@@ -133,7 +198,7 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
         await new Promise((res) => setTimeout(res, 50));
       }
     })();
-    // the phone: everything pulled once, then it writes a visit while the job runs
+    // the phone: everything pulled once, then a visit is written while the job runs
     const field = await login(h, A.code);
     let cursor: string | undefined;
     const pull = async () => {
@@ -149,12 +214,18 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     };
     for (let i = 0; i < 100 && (await pull()).hasMore; i++);
     const job = h.app.get(InsightsFactsJob);
+    const before = await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } });
     let jobDone = false;
     const run = time('marksStep', () =>
       job.runTenant(tid, { day: today(), hhmm: '10:00', only: ['marks'] }).finally(() => (jobDone = true)),
     );
-    await new Promise((res) => setTimeout(res, 3_000));
-    expect(jobDone).toBe(false);
+    // wait until the job has committed a few chunks (it is working), then write
+    for (let i = 0; i < 600; i++) {
+      const left = await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } });
+      if (left <= before - 2 * 500 || jobDone) break;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    expect(jobDone, 'the job ended before the phone wrote: use more people or days').toBe(false);
     const vid = randomUUID();
     await h.owner.visit.create({
       data: {
@@ -179,10 +250,12 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     const r = await run;
     times.factDays = r.factDays ?? 0;
     times.factChunks = r.factChunks ?? 0;
-    // rollover (N × 2 marks) and the next marks run, then the period facts
-    await time('rolloverAndMarks', () =>
-      job.runTenant(tid, { day: today(), hhmm: '00:10', only: ['rollover', 'marks'] }),
+    // the rollover: N people × 2 days marked and computed
+    await time('rolloverMarks', () =>
+      job.runTenant(tid, { day: addDays(today(), 1), hhmm: '00:10', only: ['rollover'] }),
     );
+    times.rolloverMarkCount = await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } });
+    await time('rolloverFacts', () => job.runTenant(tid, { day: addDays(today(), 1), hhmm: '00:15', only: ['marks'] }));
     await time('periodStep', () =>
       job.runTenant(tid, { day: today(), hhmm: '10:00', only: ['period'], scheduled: false }),
     );
@@ -194,8 +267,9 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     expect(seen).toBe(true);
     expect(times.pullSeesNewVisit).toBeLessThan(PULL_CEILING_MS);
     expect(times.factDays).toBeGreaterThanOrEqual(N * DAYS);
+    expect(times.rolloverMarkCount).toBeGreaterThanOrEqual(N * 2);
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: tid } })).toBe(0);
-    expect(times.marksStep).toBeLessThan(MARKS_CEILING_MS);
+    expect((times.rolloverMarks ?? 0) + (times.rolloverFacts ?? 0)).toBeLessThan(ROLLOVER_CEILING_MS);
     for (const [k, v] of svc.longestTxMs) expect(v, `longest transaction of ${k}`).toBeLessThan(TX_CEILING_MS);
     expect(longestSeen).toBeLessThan(TX_CEILING_MS * 2);
   });
