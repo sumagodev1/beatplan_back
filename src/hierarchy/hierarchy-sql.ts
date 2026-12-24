@@ -241,15 +241,17 @@ export async function closureHistorySync(
 
 /**
  * Back-dated change from `from` on: the closure history of the tree is rebuilt from the structure history (SQL
- * function of migration 20270207200000_phase11_closure_history; RLS of the caller's organization).
+ * function of migration 20270207200000_phase11_closure_history; RLS of the caller's organization). With `nodes`, only
+ * their rows, and above a node that is not among them its stored rows hold (the nodes below and their parent keep the
+ * same days, also after a change of the time zone).
  */
 export async function closureHistoryRebuildFrom(
   db: Db,
   treeKey: string,
-  from: IsoDay,
+  from: IsoDay | null,
   nodes: string[] | null = null,
 ): Promise<void> {
-  await db.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, ${from}::date, ${nodes}::uuid[])`;
+  await db.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, ${from}::date, ${nodes}::uuid[], ${!!nodes})`;
 }
 
 /**

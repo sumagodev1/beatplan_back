@@ -376,6 +376,9 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
       await tx.$executeRaw`DELETE FROM hierarchy_closure_history WHERE tenant_id = ${tenantId}::uuid`;
       await tx.$executeRaw`INSERT INTO hierarchy_closure_history SELECT tenant_id, tree_key, ancestor_id, descendant_id, depth,
         valid_from - ${k}::int, valid_to - ${k}::int FROM zz_pass`;
+      // the last day written by the history (one day per call) moves with it
+      await tx.$executeRaw`UPDATE hierarchy_closure_history_day SET last_day = last_day - ${k}::int
+        WHERE tenant_id = ${tenantId}::uuid`;
     });
   };
   /** Codes of the ancestors of `node` on `day` (closure history), nearest first. */
@@ -1033,4 +1036,384 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     expect(reasons.NODE_LATER ?? 0).toBeGreaterThan(0);
     expect(reasons.MOVED_LATER ?? 0).toBeGreaterThan(0);
   }, 900_000);
+  // ---- review B2 round 3: a removed node's real past (collapse / remove level) and the days of the nodes above ----
+  const mk3 = async (s: WebSession, parentId: string, code: string) => {
+    const r = await post(s, '/nodes', { treeKey: 'ORG_REPORTING', parentId, code, name: code, reason: 'x' });
+    expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
+    return r.body.data as { id: string; version: number };
+  };
+  const mv3 = async (s: WebSession, id: string, to: string) => {
+    const n = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id } });
+    const r = await post(s, `/nodes/${id}/move`, { newParentId: to, version: n.version, reason: 'x' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  };
+  const levels3 = async (s: WebSession) =>
+    (await get(s, '/trees/ORG_REPORTING/levels').expect(200)).body.data as { id: string; key: string }[];
+  const collapseBody = (operation: string, levelId: string, today: IsoDay, back: number, extra: object = {}) => ({
+    operation,
+    levelId,
+    effectiveFrom: addDays(today, -back),
+    reason: 'x',
+    ...extra,
+  });
+  const insertBody = (above: string, key: string, grouping: [string, string[]][], today: IsoDay, back: number) => ({
+    operation: 'INSERT_MIDDLE_LEVEL',
+    aboveLevelId: above,
+    level: { key, labels: { en: key } },
+    grouping: grouping.map(([c, k]) => ({ newNode: { code: c, name: c }, childNodeIds: k })),
+    effectiveFrom: addDays(today, -back),
+    reason: 'x',
+  });
+  const runJob = (tid: string, today: IsoDay) =>
+    h.app.get(HierarchyMaintenanceJob).run({ asOf: today, asOfFixed: false, trigger: 'MANUAL', tenantId: tid });
+  const dumpHistory = async (tid: string) =>
+    JSON.stringify(
+      await h.owner
+        .$queryRaw`SELECT tree_key, ancestor_id::text, descendant_id::text, depth, valid_from::text, valid_to::text
+        FROM hierarchy_closure_history WHERE tenant_id = ${tid}::uuid ORDER BY 1, 2, 3, 4, 5, 6`,
+    );
+  const liveIds = async (tid: string) =>
+    new Set(
+      (
+        await h.owner.hierarchyNode.findMany({
+          where: { tenantId: tid, treeKey: 'ORG_REPORTING', deletedAt: null },
+          select: { id: true },
+        })
+      ).map((n) => n.id),
+    );
+  /** ancestors (nearest first) per `day|node` from the closure history */
+  const chainsOf = async (tid: string, from: IsoDay, to: IsoDay) => {
+    const rows = await h.owner.$queryRaw<{ a: string; d: string; f: string; t: string | null }[]>`
+      SELECT ancestor_id::text AS a, descendant_id::text AS d, valid_from::text AS f, valid_to::text AS t
+        FROM hierarchy_closure_history WHERE tenant_id = ${tid}::uuid AND tree_key = 'ORG_REPORTING'
+         AND (valid_to IS NULL OR valid_to > valid_from) ORDER BY depth`;
+    const m = new Map<string, string[]>();
+    for (let d = from; d <= to; d = addDays(d, 1))
+      for (const r of rows)
+        if (r.f <= d && (r.t === null || r.t > d)) m.set(`${d}|${r.d}`, [...(m.get(`${d}|${r.d}`) ?? []), r.a]);
+    return m;
+  };
+  /**
+   * The property of review B2 round 3: for every day, the chain of ancestors of every node that stays — without the
+   * nodes this change created or removed — is the same before and after an insert or a collapse / removal.
+   */
+  const guarded = async (tid: string, today: IsoDay, run: () => Promise<void>) => {
+    const from = addDays(today, -60);
+    const [b, nb] = [await chainsOf(tid, from, today), await liveIds(tid)];
+    await run();
+    const [a, na] = [await chainsOf(tid, from, today), await liveIds(tid)];
+    const created = new Set([...na].filter((x) => !nb.has(x)));
+    const gone = new Set([...nb].filter((x) => !na.has(x)));
+    const clean = (c: string[] | undefined) => (c ?? []).filter((x) => !created.has(x) && !gone.has(x)).join('<');
+    const bad: string[] = [];
+    for (const k of new Set([...b.keys(), ...a.keys()])) {
+      const n = k.slice(11);
+      if (created.has(n) || gone.has(n)) continue;
+      if (clean(b.get(k)) !== clean(a.get(k))) bad.push(`${k}: was ${clean(b.get(k))} now ${clean(a.get(k))}`);
+    }
+    return bad.sort();
+  };
+  /** HQ < ZONE Z1, Z2 < manager level (MGR, M2) < team, 40 days old */
+  const seven = async (prefix: string) => {
+    const T = await seedTestTenant(h, prefix);
+    const tid = T.tenantId;
+    const R = T.nodeIds.ORG_REPORTING!;
+    await h.owner.tenant.update({ where: { id: tid }, data: { maxHierarchyLevels: 7 } });
+    const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const today = todayIn(TZ);
+    const m2 = await mk3(admin, R.root!, 'M2');
+    const lv = await levels3(admin);
+    await apply(
+      admin,
+      'ORG_REPORTING',
+      insertBody(
+        lv[0]!.id,
+        'ZONE',
+        [
+          ['Z1', [R.mgr!]],
+          ['Z2', [m2.id]],
+        ],
+        today,
+        0,
+      ),
+    );
+    await pass(tid, 40);
+    const z = async (c: string) =>
+      (await h.owner.hierarchyNode.findFirstOrThrow({ where: { tenantId: tid, code: c } })).id;
+    const code = async (id: string) => (await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id } })).code;
+    return {
+      T,
+      tid,
+      R,
+      admin,
+      today,
+      m2: m2.id,
+      z1: await z('Z1'),
+      z2: await z('Z2'),
+      c: { root: await code(R.root!), mgr: await code(R.mgr!), team: await code(R.team!) },
+    };
+  };
+  const previewOf = async (s: WebSession, body: object) => {
+    const r = await post(s, '/trees/ORG_REPORTING/restructure/preview', body);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r.body.data.impact.warnings as { code: string; params: Record<string, unknown> }[];
+  };
+  const consistent = (tid: string, today: IsoDay, label: string) =>
+    withTenantTx(app, tid, async (tx) => {
+      await assertConsistent(tx, 'ORG_REPORTING', addDays(today, -60), today, label);
+      assertWhole((await load(tx, 'ORG_REPORTING')).hist, addDays(today, -60), today, label);
+    });
+
+  it('review B2 round 3, MUST: collapse back-dated — a real move of the removed node after the day asked holds for everything below it; its people follow it (P11-B29)', async () => {
+    const s = await seven('C11Y');
+    const { tid, R, admin, today, c } = s;
+    // a person on the manager node, placed long before
+    const placed = await h.owner.nodeUserAssignment.findMany({
+      where: { tenantId: tid, nodeId: R.mgr!, effectiveTo: null },
+    });
+    const person =
+      placed[0]?.userId ??
+      (
+        await h.owner.nodeUserAssignment.create({
+          data: {
+            tenantId: tid,
+            treeKey: 'ORG_REPORTING',
+            nodeId: R.mgr!,
+            userId: s.T.managerId,
+            isPrimary: false,
+            effectiveFrom: new Date(`${addDays(today, -40)}T00:00:00Z`),
+          },
+        })
+      ).userId;
+    // the manager node really moved from Z1 to Z2 five days ago
+    await mv3(admin, R.mgr!, s.z2);
+    await pass(tid, 5);
+    const lv = await levels3(admin);
+    const body = collapseBody('COLLAPSE_MIDDLE_LEVEL', lv[2]!.id, today, 12);
+    const warnings = await previewOf(admin, body);
+    expect(warnings.find((w) => w.code === 'BACK_DATE_LATER')?.params.nodes).toEqual(
+      expect.arrayContaining([{ nodeId: R.mgr, code: c.mgr, from: addDays(today, -5), reason: 'MOVED_LATER' }]),
+    );
+    const pw = warnings.find((w) => w.code === 'BACK_DATE_PEOPLE_LATER')?.params as {
+      askedFrom: string;
+      count: number;
+      people: { userId: string; nodeId: string; from: string }[];
+    };
+    expect(pw.askedFrom).toBe(addDays(today, -12));
+    expect(pw.people).toEqual(
+      expect.arrayContaining([expect.objectContaining({ userId: person, nodeId: R.mgr, from: addDays(today, -5) })]),
+    );
+    const bad = await guarded(tid, today, () => apply(admin, 'ORG_REPORTING', body));
+    expect(bad).toEqual([]);
+    // the team: below the manager and Z1 until the manager's real move, below Z2 from that day on
+    for (const d of [addDays(today, -12), addDays(today, -6)])
+      expect(await ancestorsOn(tid, R.team!, d)).toEqual([c.team, c.mgr, 'Z1', c.root]);
+    for (const d of [addDays(today, -5), today])
+      expect(await ancestorsOn(tid, R.team!, d)).toEqual([c.team, 'Z2', c.root]);
+    // the person: on the manager node until then, on Z2 from that day on
+    const rows = await h.owner.nodeUserAssignment.findMany({
+      where: { tenantId: tid, userId: person, nodeId: { in: [R.mgr!, s.z2] } },
+      orderBy: { effectiveFrom: 'asc' },
+    });
+    const onMgr = rows.find((r) => r.nodeId === R.mgr && (r.effectiveTo === null || r.effectiveTo >= r.effectiveFrom));
+    expect(onMgr?.effectiveTo?.toISOString().slice(0, 10)).toBe(addDays(today, -6));
+    const onZ2 = rows.find((r) => r.nodeId === s.z2 && r.effectiveTo === null);
+    expect(onZ2?.effectiveFrom.toISOString().slice(0, 10)).toBe(addDays(today, -5));
+    await consistent(tid, today, 'collapse');
+    // the job finds nothing to repair
+    const d0 = await dumpHistory(tid);
+    expect(await runJob(tid, today)).toMatchObject({ failed: 0, historyRepairedNodes: 0 });
+    expect(await dumpHistory(tid)).toBe(d0);
+  });
+
+  it('review B2 round 3: REMOVE_LEVEL and two collapses one after the other (zone level, then manager level), back-dated over real moves', async () => {
+    const s = await seven('C11V');
+    const { tid, R, admin, today, c } = s;
+    // the manager node moved to Z2 nine days ago, M2 moved to Z1 three days ago
+    await mv3(admin, R.mgr!, s.z2);
+    await pass(tid, 6);
+    await mv3(admin, s.m2, s.z1);
+    await pass(tid, 3);
+    const lv = await levels3(admin);
+    // 1. collapse the zone level 15 days back: the managers' chains (without Z1, Z2) stay the same on every day
+    const b1 = await guarded(tid, today, () =>
+      apply(admin, 'ORG_REPORTING', collapseBody('COLLAPSE_MIDDLE_LEVEL', lv[1]!.id, today, 15)),
+    );
+    expect(b1).toEqual([]);
+    await consistent(tid, today, 'zone collapsed');
+    // the zones were there until... the manager's real move; then the manager is below HQ directly
+    expect(await ancestorsOn(tid, R.team!, addDays(today, -12))).toEqual([c.team, c.mgr, 'Z1', c.root]);
+    expect(await ancestorsOn(tid, R.team!, addDays(today, -9))).toEqual([c.team, c.mgr, c.root]);
+    // 2. remove the manager level 20 days back
+    const lv2 = await levels3(admin);
+    const mgrLevel = lv2.findIndex((l) => l.id === lv[2]!.id);
+    // a middle level: every person on it is placed explicitly (here: on HQ)
+    const onLevel = await h.owner.nodeUserAssignment.findMany({
+      where: { tenantId: tid, nodeId: { in: [R.mgr!, s.m2] }, effectiveTo: null },
+      select: { userId: true },
+    });
+    const users = [...new Set(onLevel.map((a) => a.userId))].map((userId) => ({ userId, toNodeId: R.root! }));
+    const b2 = await guarded(tid, today, () =>
+      apply(
+        admin,
+        'ORG_REPORTING',
+        collapseBody('REMOVE_LEVEL', lv2[mgrLevel]!.id, today, 20, { reassign: { users, customers: 'PARENT' } }),
+      ),
+    );
+    expect(b2).toEqual([]);
+    await consistent(tid, today, 'manager level removed');
+    // the team: below the manager until the manager's last real change, directly below HQ from then on
+    expect(await ancestorsOn(tid, R.team!, addDays(today, -12))).toEqual([c.team, c.mgr, 'Z1', c.root]);
+    expect(await ancestorsOn(tid, R.team!, today)).toEqual([c.team, c.root]);
+    const d0 = await dumpHistory(tid);
+    expect(await runJob(tid, today)).toMatchObject({ failed: 0, historyRepairedNodes: 0 });
+    expect(await dumpHistory(tid)).toBe(d0);
+  });
+
+  it('review B2 round 3, point 2: after a time zone change the nodes below and their parent keep the same days; the repair rebuilds a node only where it differs', async () => {
+    const s = await seven('C11Q');
+    const { tid, R, admin, today } = s;
+    const t2 = await mk3(admin, s.m2, 'T2');
+    await pass(tid, 6);
+    await mv3(admin, t2.id, R.mgr!);
+    await pass(tid, 3);
+    await h.owner.tenant.update({ where: { id: tid }, data: { timezone: 'Pacific/Kiritimati' } });
+    await mv3(admin, t2.id, s.m2);
+    await pass(tid, 2);
+    await h.owner.tenant.update({ where: { id: tid }, data: { timezone: 'Asia/Kolkata' } });
+    const before = await chainsOf(tid, addDays(today, -40), addDays(today, -1));
+    // a server of the version before B2 moves T2 below the manager (no closure history)
+    await withTenantTx(app, tid, async (tx) => {
+      await tx.$executeRaw`DELETE FROM hierarchy_closure WHERE descendant_id = ${t2.id}::uuid AND ancestor_id <> ${t2.id}::uuid`;
+      await tx.$executeRaw`INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)
+        SELECT ${tid}::uuid, 'ORG_REPORTING', ancestor_id, ${t2.id}::uuid, depth + 1 FROM hierarchy_closure WHERE descendant_id = ${R.mgr}::uuid`;
+      await tx.$executeRaw`UPDATE hierarchy_nodes SET parent_id = ${R.mgr}::uuid WHERE id = ${t2.id}::uuid`;
+      await historize(tx, tid, Prisma.sql`n.id = ${t2.id}::uuid`);
+    });
+    expect(await runJob(tid, today)).toMatchObject({ failed: 0, historyRepairedNodes: 1 });
+    expect(await runJob(tid, today)).toMatchObject({ failed: 0, historyRepairedNodes: 0 });
+    // the past days of T2 (and of every other node) are those written before
+    const after = await chainsOf(tid, addDays(today, -40), addDays(today, -1));
+    const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
+      (k) => (before.get(k) ?? []).join() !== (after.get(k) ?? []).join(),
+    );
+    expect(changed).toEqual([]);
+    expect(await ancestorsOn(tid, t2.id, today)).toEqual(['T2', s.c.mgr, 'Z1', s.c.root]);
+    // one parent per day, every chain equal to its parent's
+    const rows = await h.owner.$queryRaw<{ a: string; d: string; depth: number; f: string; t: string | null }[]>`
+      SELECT ancestor_id::text AS a, descendant_id::text AS d, depth, valid_from::text AS f, valid_to::text AS t
+        FROM hierarchy_closure_history WHERE tenant_id = ${tid}::uuid AND tree_key = 'ORG_REPORTING'
+         AND (valid_to IS NULL OR valid_to > valid_from)`;
+    const bad: string[] = [];
+    for (let d = addDays(today, -40); d <= today; d = addDays(d, 1)) {
+      const on = rows.filter((r) => r.f <= d && (r.t === null || r.t > d));
+      const by = new Map<string, string[][]>();
+      for (const r of on) {
+        const x = by.get(r.d) ?? [];
+        (x[r.depth] ??= []).push(r.a);
+        by.set(r.d, x);
+      }
+      for (const [n, x] of by) {
+        for (let k = 0; k < x.length; k++) if ((x[k] ?? []).length !== 1) bad.push(`${d} ${n} depth ${k}`);
+        const p = x[1]?.[0];
+        if (
+          p &&
+          x
+            .slice(1)
+            .map((q) => q?.[0])
+            .join() !== (by.get(p) ?? []).map((q) => q?.[0]).join()
+        )
+          bad.push(`${d} ${n} chain differs from its parent's`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('review B2 round 3, point 1: a node whose structure history disagrees with the tree is repaired once, then logged as an error and left alone', async () => {
+    const s = await seven('C11P');
+    const { tid, R, today } = s;
+    // the structure history says the team is below M2, the tree says the manager
+    await h.owner.$executeRaw`UPDATE hierarchy_node_history SET parent_id = ${s.m2}::uuid
+      WHERE node_id = ${R.team}::uuid AND valid_to IS NULL`;
+    await h.owner.$executeRaw`UPDATE hierarchy_closure_history SET valid_to = GREATEST(valid_from, ${today}::date)
+      WHERE descendant_id = ${R.team}::uuid AND valid_to IS NULL`;
+    const job = h.app.get(HierarchyMaintenanceJob);
+    const runs = [];
+    for (let i = 0; i < 3; i++)
+      runs.push(await job.run({ asOf: today, asOfFixed: false, trigger: 'MANUAL', tenantId: tid }));
+    expect(runs.map((r) => [r.failed, r.historyRepairedNodes])).toEqual([
+      [0, 1],
+      [0, 0],
+      [0, 0],
+    ]);
+  });
+
+  it('property (review B2 round 3): random moves, time passing, back-dated inserts and collapses — the chains of the nodes that stay never change, the history stays whole, the job changes nothing', async () => {
+    let checks = 0;
+    for (let run = 0; run < 6; run++) {
+      let x = 7100 + run;
+      const rnd = (n: number) => {
+        x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+        return Math.floor((x / 0x7fffffff) * n) % n;
+      };
+      const s = await seven(`C11Z${run}`);
+      const { tid, admin, today } = s;
+      const log: string[] = [];
+      let c = 0;
+      for (let step = 0; step < 14; step++) {
+        const k = rnd(10);
+        const lv = await levels3(admin);
+        const at = new Map(lv.map((l, i) => [l.id, i]));
+        const ns = await h.owner.hierarchyNode.findMany({
+          where: { tenantId: tid, treeKey: 'ORG_REPORTING', deletedAt: null },
+          select: { id: true, code: true, levelId: true, parentId: true },
+        });
+        if (k < 4) {
+          const cand = ns.filter((n) => at.get(n.levelId)! > 0);
+          const n = cand[rnd(cand.length)];
+          if (!n) continue;
+          const ps = ns.filter((p) => at.get(p.levelId) === at.get(n.levelId)! - 1 && p.id !== n.parentId);
+          if (!ps.length) continue;
+          const p = ps[rnd(ps.length)]!;
+          log.push(`move ${n.code}->${p.code}`);
+          await mv3(admin, n.id, p.id);
+        } else if (k < 6) {
+          const d = 1 + rnd(3);
+          log.push(`pass ${d}`);
+          await pass(tid, d);
+        } else if (k < 8 && lv.length < 6) {
+          const ai = rnd(lv.length - 1);
+          const by = new Map<string, string[]>();
+          for (const n of ns)
+            if (n.levelId === lv[ai + 1]!.id) by.set(n.parentId!, [...(by.get(n.parentId!) ?? []), n.id]);
+          if (!by.size) continue;
+          c++;
+          const back = rnd(10);
+          log.push(`insert below ${lv[ai]!.key} -${back}`);
+          const body = insertBody(
+            lv[ai]!.id,
+            `L${run}${c}`,
+            [...by.values()].map((v, i) => [`N${c}_${i}`, v]),
+            today,
+            back,
+          );
+          expect(await guarded(tid, today, () => apply(admin, 'ORG_REPORTING', body)), log.join('; ')).toEqual([]);
+          checks++;
+        } else if (lv.length > 3) {
+          const li = 1 + rnd(lv.length - 2);
+          const back = rnd(12);
+          log.push(`collapse ${lv[li]!.key} -${back}`);
+          const body = collapseBody('COLLAPSE_MIDDLE_LEVEL', lv[li]!.id, today, back);
+          expect(await guarded(tid, today, () => apply(admin, 'ORG_REPORTING', body)), log.join('; ')).toEqual([]);
+          checks++;
+        } else continue;
+        await consistent(tid, today, log.join('; '));
+        const d0 = await dumpHistory(tid);
+        const j = await runJob(tid, today);
+        expect(j, log.join('; ')).toMatchObject({ failed: 0, historyRepairedNodes: 0 });
+        expect(await dumpHistory(tid), log.join('; ')).toBe(d0);
+      }
+    }
+    expect(checks).toBeGreaterThanOrEqual(12);
+  }, 600_000);
 });

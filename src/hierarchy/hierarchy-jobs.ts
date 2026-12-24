@@ -11,6 +11,7 @@ import {
   bumpAnchorsAbove,
   bumpUsers,
   closureCheck,
+  closureHistoryRebuildFrom,
   closureRebuildTree,
   lockHierarchy,
   recomputeReportsTo,
@@ -18,6 +19,9 @@ import {
 
 /** Nodes per transaction when the closure history of nodes is rebuilt (each block well under a second). */
 const HISTORY_REPAIR_BLOCK = 500;
+/** time of one repair transaction (the wait for the hierarchy lock included) and of its statements (after the lock) */
+const HISTORY_REPAIR_TIMEOUT_MS = 120_000;
+const HISTORY_REPAIR_STATEMENT_TIMEOUT = '60s';
 /** Longest catch-up window of one run (a tree untouched for longer is processed from this many days back). */
 const MAX_CATCH_UP_DAYS = 366;
 /** Restructure previews are single-use and valid 15 min; used / expired ones are purged after a day (audit L6). */
@@ -44,6 +48,8 @@ export class HierarchyMaintenanceJob implements ScheduledJob {
   readonly description = 'Dated hierarchy assignments take effect; closure integrity check and rebuild';
   readonly runAt = '00:00';
   readonly repeatEveryMinutes = 60;
+  /** per organization: tree|node whose closure history still differed after a repair (logged once, not repaired again) */
+  private readonly unrepairable = new Map<string, Set<string>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -84,40 +90,75 @@ export class HierarchyMaintenanceJob implements ScheduledJob {
    * Closure history = live closure today, per tree whose fill is done (PHASE11_CONTRACT §13.B2): a server of the
    * version before B2 that ran during or after the fill moved nodes without writing closure history. The open rows
    * are compared with the live closure in a read-only transaction; the history of the nodes that differ is rebuilt
-   * from the structure history (which that version did write), in blocks of their own under the hierarchy lock.
+   * from the structure history (which that version did write), under the hierarchy lock, top of the tree first, each
+   * node only from the day after its last recorded change (the days before were written right — rebuilding them would
+   * move their days after a change of the time zone), keeping the stored days of the nodes above it. Compared again
+   * afterwards: a node that still differs is logged once as an error and not rebuilt again by this process.
    * Returns the number of nodes rebuilt.
    */
   private async closureHistoryCheck(tenantId: string): Promise<number> {
-    const off = await this.prisma.withTenant(
-      tenantId,
-      (tx) =>
-        tx.$queryRaw<{ tree_key: string; id: string }[]>`
-        WITH done AS (
-          SELECT t.key FROM hierarchy_trees t
-           WHERE NOT EXISTS (SELECT 1 FROM hierarchy_closure_history_fill f
-                              WHERE f.tree_key = t.key AND f.done_at IS NULL)
-        ), live AS (
-          SELECT c.tree_key, c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
-           WHERE c.tree_key IN (SELECT key FROM done)
-        ), open AS (
-          SELECT o.tree_key, o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
-           WHERE o.valid_to IS NULL AND o.tree_key IN (SELECT key FROM done)
-        )
-        SELECT DISTINCT tree_key, descendant_id::text AS id
-          FROM ((SELECT * FROM live EXCEPT SELECT * FROM open) UNION ALL (SELECT * FROM open EXCEPT SELECT * FROM live)) d`,
-    );
+    const differing = () =>
+      this.prisma.withTenant(
+        tenantId,
+        (tx) =>
+          tx.$queryRaw<{ tree_key: string; id: string; from_day: string | null; depth: number }[]>`
+          WITH done AS (
+            SELECT t.key FROM hierarchy_trees t
+             WHERE NOT EXISTS (SELECT 1 FROM hierarchy_closure_history_fill f
+                                WHERE f.tree_key = t.key AND f.done_at IS NULL)
+          ), live AS (
+            SELECT c.tree_key, c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
+             WHERE c.tree_key IN (SELECT key FROM done)
+          ), open AS (
+            SELECT o.tree_key, o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
+             WHERE o.valid_to IS NULL AND o.tree_key IN (SELECT key FROM done)
+          ), d AS (
+            SELECT DISTINCT tree_key, descendant_id AS id
+              FROM ((SELECT * FROM live EXCEPT SELECT * FROM open) UNION ALL (SELECT * FROM open EXCEPT SELECT * FROM live)) x
+          )
+          SELECT d.tree_key, d.id::text,
+                 (SELECT LEAST(max(o.valid_from) + 1, hierarchy_today()) FROM hierarchy_closure_history o
+                   WHERE o.tree_key = d.tree_key AND o.descendant_id = d.id AND o.valid_to IS NULL)::text AS from_day,
+                 COALESCE((SELECT max(c.depth) FROM hierarchy_closure c
+                            WHERE c.tree_key = d.tree_key AND c.descendant_id = d.id), 0)::int AS depth
+            FROM d`,
+        { timeoutMs: HISTORY_REPAIR_TIMEOUT_MS },
+      );
+    const known = this.unrepairable.get(tenantId) ?? new Set<string>();
+    const off = (await differing()).filter((r) => !known.has(`${r.tree_key}|${r.id}`));
     if (!off.length) return 0;
     logger.warn({ tenantId, nodes: off.length }, 'closure history differs from the live closure: rebuilt');
-    const byTree = new Map<string, string[]>();
-    for (const r of off) byTree.set(r.tree_key, [...(byTree.get(r.tree_key) ?? []), r.id]);
-    for (const [treeKey, ids] of byTree)
+    // top of the tree first (a node keeps the stored days of the nodes above it), then by first day, in blocks
+    const groups = new Map<string, string[]>();
+    for (const r of [...off].sort((x, y) => x.depth - y.depth)) {
+      const k = `${r.tree_key}|${r.depth}|${r.from_day ?? ''}`;
+      groups.set(k, [...(groups.get(k) ?? []), r.id]);
+    }
+    for (const [k, ids] of groups) {
+      const [treeKey, , fromDay] = k.split('|') as [string, string, string];
       for (let i = 0; i < ids.length; i += HISTORY_REPAIR_BLOCK) {
         const block = ids.slice(i, i + HISTORY_REPAIR_BLOCK);
-        await this.prisma.withTenant(tenantId, async (tx) => {
-          await lockHierarchy(tx, tenantId);
-          await tx.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, NULL, ${block}::uuid[])`;
-        });
+        await this.prisma.withTenant(
+          tenantId,
+          async (tx) => {
+            await lockHierarchy(tx, tenantId);
+            // the limit counts from here, not the wait for the lock
+            await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${HISTORY_REPAIR_STATEMENT_TIMEOUT}'`);
+            await closureHistoryRebuildFrom(tx, treeKey, fromDay || null, block);
+          },
+          { timeoutMs: HISTORY_REPAIR_TIMEOUT_MS },
+        );
       }
+    }
+    const still = (await differing()).filter((r) => !known.has(`${r.tree_key}|${r.id}`));
+    if (still.length) {
+      for (const r of still) known.add(`${r.tree_key}|${r.id}`);
+      this.unrepairable.set(tenantId, known);
+      logger.error(
+        { tenantId, nodes: still.length, sample: still.slice(0, 10).map((r) => `${r.tree_key}:${r.id}`) },
+        'closure history still differs from the live closure after a repair: not repaired again (structure history and tree disagree)',
+      );
+    }
     return off.length;
   }
 

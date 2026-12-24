@@ -95,7 +95,8 @@ CREATE TYPE "hierarchy_closure_period" AS ("anc" UUID, "des" UUID, "depth" INTEG
 -- new periods are added. p_nodes (NULL = all) limits the work to the rows whose DESCENDANT is one of these nodes
 -- (blocks of the fill; the nodes below a back-dated change). Runs as the caller (RLS applies); every statement also
 -- filters on the organization itself, so a caller that bypasses RLS reads and writes only that organization.
-CREATE OR REPLACE FUNCTION hierarchy_closure_history_rebuild(p_tree TEXT, p_from DATE, p_nodes UUID[] DEFAULT NULL)
+CREATE OR REPLACE FUNCTION hierarchy_closure_history_rebuild(p_tree TEXT, p_from DATE, p_nodes UUID[] DEFAULT NULL,
+                                                             p_stored_above BOOLEAN DEFAULT false)
 RETURNS INTEGER
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -107,6 +108,9 @@ DECLARE
   v_n INTEGER;
   v_exact JSONB;
   v_start JSONB;
+  -- with p_nodes: above a node that is not in p_nodes the stored rows hold (its days, also after a change of the time
+  -- zone): a restructure and the repair rebuild the nodes below and keep the days of the nodes above them
+  v_above BOOLEAN := COALESCE(p_stored_above, false) AND p_nodes IS NOT NULL;
 BEGIN
   IF v_tenant IS NULL THEN
     RAISE EXCEPTION 'hierarchy_closure_history_rebuild: no organization in app.current_tenant_id';
@@ -148,13 +152,24 @@ BEGIN
     UNION ALL
     SELECT p."node_id", r.des, r.depth + 1, GREATEST(r.lo, p.lo), LEAST(r.hi, p.hi), p."parent_id"
       FROM r JOIN hr p ON p."node_id" = r.up AND p.lo < r.hi AND r.lo < p.hi
-     WHERE r.depth < 1000
+     WHERE r.depth < 1000 AND (NOT v_above OR p."node_id" = ANY(p_nodes))
+  ), ext AS (
+    -- v_above: the stored chain of a parent outside p_nodes, for the days it is the parent
+    SELECT c."ancestor_id" AS anc, r.des, r.depth + 1 + c."depth" AS depth, GREATEST(r.lo, c."valid_from") AS lo,
+           LEAST(r.hi, COALESCE(c."valid_to", 'infinity'::date)) AS hi
+      FROM r JOIN "hierarchy_closure_history" c
+           ON c."tenant_id" = v_tenant AND c."tree_key" = p_tree AND c."descendant_id" = r.up
+          AND c."valid_from" < r.hi AND COALESCE(c."valid_to", 'infinity'::date) > r.lo
+          AND (c."valid_to" IS NULL OR c."valid_to" > c."valid_from")
+     WHERE v_above AND r.up IS NOT NULL AND NOT (r.up = ANY(p_nodes))
+  ), allr AS (
+    SELECT r.anc, r.des, r.depth, r.lo, r.hi FROM r UNION ALL SELECT ext.anc, ext.des, ext.depth, ext.lo, ext.hi FROM ext
   ), seg AS (
     SELECT r.anc, r.des, r.depth, r.lo, r.hi,
            CASE WHEN r.lo <= max(r.hi) OVER (PARTITION BY r.anc, r.des, r.depth ORDER BY r.lo, r.hi
                                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
                 THEN 0 ELSE 1 END AS brk
-      FROM r
+      FROM allr r
   ), grp AS (
     SELECT seg.*, sum(seg.brk) OVER (PARTITION BY seg.anc, seg.des, seg.depth ORDER BY seg.lo, seg.hi) AS g FROM seg
   )
@@ -221,8 +236,8 @@ BEGIN
   RETURN v_rows + v_n;
 END
 $$;
-REVOKE ALL ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[]) TO beatplan_app;
+REVOKE ALL ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[], BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[], BOOLEAN) TO beatplan_app;
 GRANT USAGE ON TYPE "hierarchy_closure_period" TO beatplan_app;
 
 -- The fill of the trees that exist now is NOT done here: one migration transaction over every organization would hold
