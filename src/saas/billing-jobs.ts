@@ -298,6 +298,7 @@ export class SubscriptionExpiryJob implements ScheduledJob {
               const fresh = await tx.tenantSubscription.findUniqueOrThrow({ where: { id: sub.id } });
               const r = await this.expire(tx, tenant, fresh, `Automatic renewal failed: ${err.message}`);
               await this.platformAudit?.record(tx, {
+                actorPlatformUserId: ctx.triggeredBy,
                 action: 'platform.subscription.renewal_failed',
                 entity: 'tenant_subscription',
                 entityId: sub.id,
