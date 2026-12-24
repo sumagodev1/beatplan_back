@@ -35,7 +35,7 @@ export class BootstrapController {
 
   @Post('me/location-disclosure')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Accept the background-location disclosure (prominent disclosure shown by the app). Until accepted, field sync ' +

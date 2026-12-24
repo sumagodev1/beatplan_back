@@ -49,7 +49,7 @@ export class SyncController {
 
   @Post('push')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. ' +
