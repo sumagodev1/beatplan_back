@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -11,6 +12,7 @@ import {
   webOtpLogin,
   type WebSession,
 } from '../support/harness.js';
+import { NOTIFICATION_EVENT_TYPES, OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { grantToRole } from '../support/rbac.js';
 
 const api = '/api/v1';
@@ -57,6 +59,27 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
   const shift = (d: string, n: number) =>
     new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
+  /**
+   * The set-up leaves events behind, and with JOBS_ENABLED=true a dispatcher of this process or another one turns them
+   * into notifications of A while a test runs. They are all delivered before the first snapshot.
+   */
+  const delivered = async () => {
+    await h.app.get(OutboxDispatcher).drain(new Date(), { tenantId: A.tenantId });
+    await vi.waitFor(
+      async () =>
+        expect(
+          await h.owner.outboxEvent.count({
+            where: {
+              tenantId: A.tenantId,
+              eventType: { in: [...NOTIFICATION_EVENT_TYPES] },
+              status: { in: ['PENDING', 'FAILED'] },
+              availableAt: { lte: new Date() },
+            },
+          }),
+        ).toBe(0),
+      { timeout: 20_000, interval: 100 },
+    );
+  };
   const snapshot = async () => {
     const t = { tenantId: A.tenantId };
     const sel = { id: true, version: true } as const;
@@ -464,6 +487,7 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
       .map(([, x]) => x);
 
   it('cross-tenant: the other organization admin never reads or changes A records', async () => {
+    await delivered();
     const before = await snapshot();
     for (const r of routes) {
       const res = await call(r, adminB);
@@ -488,6 +512,7 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
   });
 
   it('out of scope: a manager of another branch cannot read or change the field user work', async () => {
+    await delivered();
     const before = await snapshot();
     const mine = [id.correction, id.leave, id.task, id.claim, id.visit, id.day, id.request, id.file].filter(Boolean);
     for (const r of routes) {
@@ -513,6 +538,7 @@ describeDb('Phase 9 attack suite — field work endpoints', () => {
   });
 
   it('field user on manager actions, auditor writes: refused and nothing changes', async () => {
+    await delivered();
     const before = await snapshot();
     const managerWrites = routes.filter(
       (r) => r.m !== 'get' && !r.path.startsWith('/files') && !r.path.startsWith('/me/'),
