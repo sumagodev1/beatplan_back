@@ -4,7 +4,7 @@
  * holds data of an earlier release, and the current seed must run on it (twice, idempotent).
  *
  *   1. drops / creates the database `<TEST db>_upgrade` on the TEST_DATABASE_URL server (owner connection);
- *   2. checks the base release (git tag, default `phase-08`) out into a temporary worktree, migrates and seeds it with
+ *   2. checks the base release (git tag, default `phase-10`; `npm run test:upgrade` passes it) out into a temporary worktree, migrates and seeds it with
  *      that release's own code (its DEMO data, NODE_ENV=development);
  *   3. applies this tree's migrations (`prisma migrate deploy`), the API role, and the current seed twice;
  *   4. asserts: one published version per (organization, workflow), every default-only organization on the current
@@ -18,12 +18,12 @@
  */
 import 'dotenv/config';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 
-const base = process.argv[2] ?? 'phase-08';
+const base = process.argv[2] ?? 'phase-10';
 // scenario `customized`: before the upgrade the organization published its own task workflow (published_by set) — the
 // upgrade must keep it as the published version
 const customized = process.argv[3] === 'customized';
@@ -97,16 +97,20 @@ try {
   run(tree, 'npx', ['tsx', 'prisma/seed.ts']);
   const [before] = await query(`SELECT count(*)::int AS n FROM visits`);
   log(`base seeded (${before.n} visits)`);
-  // Phase 10 N.16: people the organization added in the app before the upgrade hold the employee code / the active
-  // mobile the Phase 10 DEMO team would use — the seed must reuse them as they are (no duplicate, no overwrite)
+  // Phase 10 N.16: people the organization added in the app before the upgrade are kept as they are by the seed (no
+  // duplicate, no overwrite, no login or role added). From a phase-10 base the DEMO team (EMP-0002, 9876543214) already
+  // exists, so the app-made people use codes / mobiles of their own.
   const appMade = await query(`
     INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
     SELECT gen_random_uuid(), t.id, v.code, v.name, v.mobile, now()
-      FROM tenants t, (VALUES ('EMP-0002', 'App-made Employee', '9000000002'),
-                              ('APP-0099', 'App-made Mobile Holder', '9876543214')) v(code, name, mobile)
+      FROM tenants t, (VALUES ('APP-0101', 'App-made Employee', '9000000101'),
+                              ('APP-0102', 'App-made Mobile Holder', '9876543299')) v(code, name, mobile)
      WHERE t.tenant_code = 'DEMO'
+       AND NOT EXISTS (SELECT 1 FROM users x WHERE x.tenant_id = t.id
+                        AND (lower(x.employee_code) = lower(v.code) OR x.mobile = v.mobile))
     RETURNING id::text, employee_code, full_name, mobile`);
-  log(`app-made people with the Phase 10 DEMO code / mobile: ${appMade.length}`);
+  if (appMade.length !== 2) throw new Error(`app-made people not created: ${appMade.length}`);
+  log(`app-made people: ${appMade.length}`);
   // Phase 10 review H6: an organization created from a stale template (its MANAGER role misses a key, nobody edited it)
   // and an Org Admin role a person edited (history row with an actor) that misses another key
   const [staleMgr] = await query(`
@@ -128,6 +132,13 @@ try {
   log(
     'stale-template organization: MANAGER without task.record.escalate, ORG_ADMIN edited without leave.balance.manage',
   );
+  // the one-time repair (Phase 10 review H6) runs as a migration; a base that already holds it cannot run it again —
+  // then the upgrade must leave both roles exactly as the organization has them
+  const repairInBase = existsSync(path.join(tree, 'prisma/migrations/20270205500000_phase10_system_role_repair'));
+  const rolesBefore = await query(
+    `SELECT id::text, permission_keys FROM roles WHERE id = ANY($1::uuid[]) ORDER BY id`,
+    [[staleMgr.id, editedAdmin.id]],
+  );
   // Phase 10 §11.9.4: the DEMO organization saved its own Marathi term for `attendance` — the upgrade changes only the
   // platform default (उपस्थिती → हजेरी), never the organization's own term
   const [ownTerm] = await query(`
@@ -137,24 +148,26 @@ try {
        AND NOT EXISTS (SELECT 1 FROM tenant_terminology x WHERE x.tenant_id = t.id AND x.term_key = 'attendance')
     RETURNING id::text`);
   log(`organization term for attendance saved: ${ownTerm ? 'yes' : 'already there'}`);
-  // Phase 10 §11.9.6: in the customized scenario the organization already saved its own `plan_daily_own` rule (inactive,
-  // two levels up) — the migration and the seed must keep it; otherwise the default arrives
+  // Phase 10 §11.9.6: in the customized scenario the organization changed the `plan_daily_own` rule the release gave it
+  // (inactive, two levels up, published as its own version 2) — the migrations and the seed must keep it; otherwise the
+  // default stays as it is
   let ownRule = null;
   if (customized) {
-    [ownRule] = await query(`
-      WITH r AS (
-        INSERT INTO approval_rules (id, tenant_id, key, labels, entity_key, status, published_version, draft, draft_dirty, updated_at)
-        SELECT gen_random_uuid(), t.id, 'plan_daily_own', '{"en":"Our own daily plan rule"}'::jsonb, 'plan', 'INACTIVE', 1,
-               '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
-               false, now()
-          FROM tenants t WHERE t.tenant_code = 'DEMO'
-        RETURNING id, tenant_id, key)
+    const def =
+      '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}';
+    [ownRule] = await query(
+      `WITH r AS (
+        UPDATE approval_rules r SET status = 'INACTIVE', labels = '{"en":"Our own daily plan rule"}'::jsonb,
+               published_version = r.published_version + 1, draft = $1::jsonb, draft_dirty = false, updated_at = now()
+          FROM tenants t WHERE t.id = r.tenant_id AND t.tenant_code = 'DEMO' AND r.key = 'plan_daily_own'
+        RETURNING r.id, r.tenant_id, r.key, r.published_version)
       INSERT INTO approval_rule_versions (id, tenant_id, rule_id, rule_key, version, definition, reason)
-      SELECT gen_random_uuid(), r.tenant_id, r.id, r.key, 1,
-             '{"triggerActions":["submit"],"steps":[{"route":{"type":"LEVELS_UP","levels":2},"mode":"ANY"}],"selfApproval":"FORBIDDEN"}'::jsonb,
-             'organization rule'
-        FROM r RETURNING rule_id::text AS id`);
-    log('scenario customized: organization rule plan_daily_own saved before the upgrade');
+      SELECT gen_random_uuid(), r.tenant_id, r.id, r.key, r.published_version, $1::jsonb, 'organization rule'
+        FROM r RETURNING rule_id::text AS id`,
+      [def],
+    );
+    if (!ownRule) throw new Error('plan_daily_own not found on the base DEMO organization');
+    log('scenario customized: organization changed the rule plan_daily_own before the upgrade');
   }
   let own = null;
   let ownClaim = null;
@@ -172,7 +185,7 @@ try {
                            ORDER BY u.created_at LIMIT 1)
                           WHERE d.key = 'expense_claim' AND d.is_published RETURNING d.id::text, d.version`);
     if (claimWf) log(`scenario customized: expense_claim workflow v${claimWf.version} published by a person`);
-    // Phase 10: from a phase-09 base the organization's expense_claim already carries every action the code runs —
+    // Phase 10: from a phase-09 (or later) base the organization's expense_claim already carries every action the code runs —
     // then the upgrade keeps it published (like the task workflow); the M13 replacement applies to older shapes only
     if (claimWf) {
       const [r] = await query(
@@ -266,28 +279,38 @@ try {
       problems.push(`organization rule plan_daily_own changed: ${JSON.stringify(r)}`);
   } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1' || dailyRules[0].priority !== '-1000')
     problems.push(`default rule plan_daily_own missing or wrong: ${JSON.stringify(dailyRules[0])}`);
-  // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
-  // once and left as the organization saved it (also by the seed)
-  const [repaired] = await query(
-    `SELECT count(*)::int AS n FROM audit_logs WHERE entity_id = $1 AND action = 'role.permissions_repaired'
-        AND metadata -> 'addedKeys' ? 'task.record.escalate'`,
-    [staleMgr.id],
-  );
-  const [mgrHist] = await query(
-    `SELECT count(*)::int AS n FROM role_versions WHERE role_id = $1::uuid AND actor_user_id IS NULL
-        AND reason LIKE 'Sumago release (Phase 10)%'`,
-    [staleMgr.id],
-  );
-  if (!repaired?.n || !mgrHist?.n) problems.push('stale MANAGER role not repaired with history + audit');
-  const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
-  if (adm.permission_keys.includes('leave.balance.manage'))
-    problems.push('edited ORG_ADMIN role changed by the upgrade');
-  const listed = await query(
-    `SELECT metadata FROM audit_logs WHERE entity_id = $1 AND action = 'role.repair_skipped'`,
-    [editedAdmin.id],
-  );
-  if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('leave.balance.manage'))
-    problems.push(`edited ORG_ADMIN role not listed once: ${JSON.stringify(listed)}`);
+  if (repairInBase) {
+    // the role an organization person edited stays exactly as saved (a role nobody edited may follow the template:
+    // seedTenant rewrites the DEMO system roles nobody edited on every run)
+    const [admAfter] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
+    const admBefore = rolesBefore.find((r) => r.id === editedAdmin.id);
+    if (JSON.stringify(admAfter?.permission_keys) !== JSON.stringify(admBefore?.permission_keys))
+      problems.push(`edited ORG_ADMIN role changed by the upgrade: ${JSON.stringify(admAfter)}`);
+    log('role repair (Phase 10 H6) already in the base: the edited role left as it was');
+  } else {
+    // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
+    // once and left as the organization saved it (also by the seed)
+    const [repaired] = await query(
+      `SELECT count(*)::int AS n FROM audit_logs WHERE entity_id = $1 AND action = 'role.permissions_repaired'
+          AND metadata -> 'addedKeys' ? 'task.record.escalate'`,
+      [staleMgr.id],
+    );
+    const [mgrHist] = await query(
+      `SELECT count(*)::int AS n FROM role_versions WHERE role_id = $1::uuid AND actor_user_id IS NULL
+          AND reason LIKE 'Sumago release (Phase 10)%'`,
+      [staleMgr.id],
+    );
+    if (!repaired?.n || !mgrHist?.n) problems.push('stale MANAGER role not repaired with history + audit');
+    const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
+    if (adm.permission_keys.includes('leave.balance.manage'))
+      problems.push('edited ORG_ADMIN role changed by the upgrade');
+    const listed = await query(
+      `SELECT metadata FROM audit_logs WHERE entity_id = $1 AND action = 'role.repair_skipped'`,
+      [editedAdmin.id],
+    );
+    if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('leave.balance.manage'))
+      problems.push(`edited ORG_ADMIN role not listed once: ${JSON.stringify(listed)}`);
+  }
   // Phase 10 N.16: the app-made people are kept as they were, nobody duplicated
   for (const u of appMade) {
     const [now] = await query(

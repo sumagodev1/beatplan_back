@@ -11,12 +11,12 @@
  * Deliberate breaks are listed in docs/openapi-breaking-allow.json ({ "<ref>": ["<finding>", …] }) with a reason in
  * docs/DECISIONS_LOG.md.
  *
- *   node scripts/openapi-breaking.mjs [ref=phase-08]
+ *   node scripts/openapi-breaking.mjs [ref=phase-10]
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
-const ref = process.argv[2] ?? 'phase-08';
+const ref = process.argv[2] ?? 'phase-10';
 const cur = JSON.parse(readFileSync(process.env.OPENAPI_FILE ?? 'docs/openapi.json', 'utf8'));
 let base;
 try {
