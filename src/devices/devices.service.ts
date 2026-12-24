@@ -1,4 +1,4 @@
-import { correctionView, requestProfileCorrection } from '../people/employee-profile.js';
+import { correctionView, correctionWaiting, lockUser, requestProfileCorrection } from '../people/employee-profile.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AppVersionService } from '../app-config/app-version.service.js';
@@ -192,6 +192,7 @@ export class DevicesService {
     input: { name?: string; email?: string; correction?: { fields: string[]; note?: string | null } },
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await lockUser(tx, auth.userId);
       const before = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!before) throw unauthenticated('TOKEN_INVALID', 'User not found');
       const emailChanges =
@@ -217,6 +218,20 @@ export class DevicesService {
         if (taken > 0)
           throw new AppError('DUPLICATE', 'This e-mail is already used by another user', { field: 'email' });
       }
+      // the same confirmation once more (the phone sends it again when no answer came): nothing new, nobody is told twice
+      const waiting = input.correction
+        ? await correctionWaiting(tx, auth.tenantId, auth.userId, input.correction)
+        : null;
+      if (
+        before.profileConfirmedAt &&
+        (input.name === undefined || input.name === before.name) &&
+        !emailChanges &&
+        (!input.correction || waiting)
+      )
+        return {
+          profileConfirmedAt: before.profileConfirmedAt.toISOString(),
+          correctionRequest: waiting ? correctionView(waiting) : null,
+        };
       const now = new Date();
       const user = await tx.user.update({
         where: { id: auth.userId },

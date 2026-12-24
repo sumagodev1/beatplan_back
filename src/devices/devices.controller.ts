@@ -52,6 +52,7 @@ export class DevicesController {
   }
 
   @Patch('profile/confirm')
+  @Idempotent({ repeatable: true })
   @ApiOperation({ summary: 'One-time profile confirmation after first login (MB-05)' })
   @ApiZodBody('ProfileConfirmRequest')
   @ApiEnvelope('ProfileConfirmResponse')
