@@ -41942,7 +41942,10 @@
               "IMPACT_CONFIRMATION_REQUIRED",
               "EXCEEDS_PARENT",
               "CONSENT_REQUIRED",
-              "INSUFFICIENT_BALANCE"
+              "INSUFFICIENT_BALANCE",
+              "EXPORT_NOT_READY",
+              "EXPORT_EXPIRED",
+              "EXPORT_SCOPE_CHANGED"
             ]
           },
           "message": {

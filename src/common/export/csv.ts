@@ -3,8 +3,11 @@ import { AppError } from '../errors/app-error.js';
 
 export type CsvCell = string | number | boolean | null | undefined;
 
-/** Cells that a spreadsheet would run as a formula are prefixed with a quote (CSV injection, OWASP). */
-const FORMULA_START = /^[=+\-@\t\r]/;
+/**
+ * Cells that a spreadsheet would run as a formula are prefixed with a quote (CSV injection, OWASP): also after leading
+ * spaces, which some programs drop, and with the full-width signs of Asian keyboards.
+ */
+const FORMULA_START = /^(?:[\t\r]|\s*[=+\-@＝＋－＠])/;
 
 /** One CSV cell (shared by every export, review M2 / SEC9-M2): formula-start strings quoted with `'`, RFC 4180 escaping. */
 export function csvCell(v: CsvCell): string {

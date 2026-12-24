@@ -103,13 +103,14 @@ export class FilesModule implements OnModuleInit {
         ),
     });
     // Dynamic entity records: registered by EntityRecordsService (record view permission + scope, Phase 10).
-    // Exports: the person who asked for them.
+    // Synchronous exports: the person who asked for them. The file of an export job (`source`) has its own download,
+    // which asks for the current access again; it is not reachable here.
     this.parents.register({
       type: 'export_job',
       visible: async (tx, auth, list) =>
         ids(
           await tx.$queryRaw<{ id: string }[]>`
-            SELECT e.id::text FROM export_jobs e WHERE e.id = ANY(${list}::uuid[]) AND e.created_by = ${auth.userId}::uuid`,
+            SELECT e.id::text FROM export_jobs e WHERE e.id = ANY(${list}::uuid[]) AND e.created_by = ${auth.userId}::uuid AND e.source IS NULL`,
         ),
       canAttach: () => Promise.resolve(false),
     });

@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream';
 import { Body, Controller, Get, HttpCode, Param, Post, Put, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -8,6 +9,7 @@ import { FileCompleteRequest, FilePresignUploadRequest } from '../contracts/file
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { AuthenticatedOnly } from '../rbac/decorators.js';
 import { FilesService } from './files.service.js';
+import { attachmentHeader } from './storage.adapter.js';
 
 /**
  * PHASE9_CONTRACT §1 / §11.1 — files (WEB + MOBILE). No permission of their own: access follows the parent record
@@ -96,8 +98,10 @@ export class FileBlobController {
     // Phase 10: the admin web shows images with <img src=signed link> from its own origin; access here is the signed
     // token, so this route alone allows cross-origin reads (helmet keeps same-origin on every other response)
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    if (f.fileName)
-      res.setHeader('Content-Disposition', `attachment; filename="${f.fileName.replace(/["\\\r\n]/g, '_')}"`);
-    res.status(200).send(f.body);
+    if (f.fileName) res.setHeader('Content-Disposition', attachmentHeader(f.fileName));
+    res.setHeader('Content-Length', f.sizeBytes);
+    res.status(200);
+    // streamed: an export may be far larger than the memory of the server; a client that leaves ends the read
+    pipeline(f.stream, res, () => undefined);
   }
 }

@@ -71,11 +71,23 @@ async function moduleData(tx: Tx): Promise<Record<string, number>> {
   return Object.fromEntries(modules.map((m) => [m.key, metrics[m.usageMetric!] ?? 0]));
 }
 
-/** Stored file bytes of the organization (Phase 9 files service; quota + usage metering). */
+/**
+ * Stored file bytes of the organization (Phase 9 files service; quota + usage metering). Export files are deleted after
+ * a week and have their own monthly limit, so they do not use up the storage of the plan (PHASE11_CONTRACT §6.5).
+ */
 export async function storedBytes(tx: Tx): Promise<number> {
   const [r] = await tx.$queryRaw<{ n: bigint | null }[]>`
     SELECT sum(size_bytes)::bigint AS n FROM file_metadata
-     WHERE status IN ('PENDING_UPLOAD', 'READY', 'QUARANTINED') AND purged_at IS NULL`;
+     WHERE status IN ('PENDING_UPLOAD', 'READY', 'QUARANTINED') AND purged_at IS NULL AND purpose <> 'EXPORT'`;
+  return Number(r?.n ?? 0);
+}
+
+/** Rows of the exports finished in the organization's current month (jobs of the export runner). */
+export async function exportRowsThisMonth(tx: Tx): Promise<number> {
+  const [r] = await tx.$queryRaw<{ n: bigint | null }[]>`
+    SELECT sum(j.row_count)::bigint AS n FROM export_jobs j JOIN tenants t ON t.id = j.tenant_id
+     WHERE j.source IS NOT NULL AND j.status IN ('READY', 'EXPIRED')
+       AND j.finished_at >= date_trunc('month', now() AT TIME ZONE t.timezone) AT TIME ZONE t.timezone`;
   return Number(r?.n ?? 0);
 }
 
@@ -85,6 +97,7 @@ export type TenantUsage = {
   hierarchyDepthUsed: number;
   maxDevicesOfOneUser: number;
   storageGb: number;
+  exportRowsThisMonth: number;
   moduleRecords: Record<string, number>;
 };
 
@@ -104,6 +117,7 @@ export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = treeLe
     maxDevicesOfOneUser: devices.reduce((m, d) => Math.max(m, d._count._all), 0),
     // Phase 9 files: stored bytes of READY / QUARANTINED / waiting files (file_metadata, not purged)
     storageGb: (await storedBytes(tx)) / 1024 ** 3,
+    exportRowsThisMonth: await exportRowsThisMonth(tx),
     moduleRecords,
   };
 }
@@ -114,11 +128,16 @@ export async function currentUsage(tx: Tx, levels: HierarchyLevelSource = treeLe
  * the exact figure (`usedFor`, bytes for uploads) — never with this one.
  */
 export function shownUsed(key: string, u: TenantUsage): number | null {
+  if (key === LIMIT_KEYS.exportRowsPerMonth) return u.exportRowsThisMonth;
   const v = usedFor(key, u);
   return v === null ? null : Math.ceil(v);
 }
 
-/** Usage figure that a LIMIT key is compared with (exact; storage in fractional GB). */
+/**
+ * Usage figure that a LIMIT key is compared with (exact; storage in fractional GB). The export rows of a month are not
+ * here: what was exported is no stock that a smaller plan would have to hold, so it never blocks a change of the plan;
+ * the export itself compares them.
+ */
 export function usedFor(key: string, u: TenantUsage): number | null {
   switch (key) {
     case LIMIT_KEYS.maxUsers:

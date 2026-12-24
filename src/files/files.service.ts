@@ -674,13 +674,16 @@ export class FilesService {
   }
 
   /** GET /files/blob/:token (local driver). */
-  async blobGet(token: string): Promise<{ body: Buffer; mime: string; fileName: string | null }> {
+  async blobGet(
+    token: string,
+  ): Promise<{ stream: Readable; sizeBytes: number; mime: string; fileName: string | null }> {
     const t = verifyBlobToken(this.secret, token, 'GET');
     const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
-    if (!f || f.status !== 'READY' || f.deletedAt) throw notFound();
-    const body = await this.storage.read(t.k);
-    if (!body) throw notFound();
-    return { body, mime: t.c ?? f.mime ?? 'application/octet-stream', fileName: t.n ?? f.fileName };
+    if (!f || f.status !== 'READY' || f.deletedAt || !(this.storage instanceof LocalDiskStorageAdapter))
+      throw notFound();
+    const o = await this.storage.open(t.k);
+    if (!o) throw notFound();
+    return { ...o, mime: t.c ?? f.mime ?? 'application/octet-stream', fileName: t.n ?? f.fileName };
   }
 
   // ───────────────────────────── jobs ─────────────────────────────

@@ -14,6 +14,7 @@ export const LIMIT_KEYS = {
   maxHierarchyLevels: 'max_hierarchy_levels',
   storageGb: 'storage_gb',
   maxDevicesPerUser: 'max_devices_per_user',
+  exportRowsPerMonth: 'export_rows_per_month',
 } as const;
 
 export type CatalogueItem = { key: string; kind: string; isActive: boolean };

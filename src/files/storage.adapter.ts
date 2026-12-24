@@ -1,9 +1,21 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import type { Readable } from 'node:stream';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { copyFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { pipeline, type Readable } from 'node:stream';
 import path from 'node:path';
 import { AppError } from '../common/errors/app-error.js';
+
+/**
+ * `attachment` header for a name in any script: an ASCII fallback and the UTF-8 name (RFC 6266 / 5987). A raw Hindi name
+ * is not allowed in a header.
+ */
+export function attachmentHeader(fileName: string): string {
+  const name = fileName.replace(/[\p{Cc}\p{Surrogate}]/gu, '_');
+  const ascii = name.replace(/[^ -~]|["\\%]/gu, '_');
+  return `attachment; filename="${ascii}"${ascii === name ? '' : `; filename*=UTF-8''${rfc3986(name)}`}`;
+}
 
 /** A short-lived signed request the client sends straight to the object store (or the local blob route). */
 export type SignedUrl = { url: string; headers: Record<string, string>; expiresAt: Date };
@@ -27,6 +39,8 @@ export abstract class FileStorageAdapter {
   abstract delete(key: string): Promise<void>;
   /** Server-side write (exports): the server produces the object itself. */
   abstract put(key: string, body: Buffer, mime: string): Promise<void>;
+  /** As `put`, from a file on the server's disk, without reading it into memory (large exports). */
+  abstract putFile(key: string, file: string, mime: string): Promise<void>;
   /**
    * Where the client's presigned PUT writes (SEC9-M4). S3: a staging key `<key>.upload`; `complete` checks its size,
    * hashes and scans it, then copies it to the final key (the only key `presignGet` signs) and deletes the staging
@@ -146,6 +160,29 @@ export class LocalDiskStorageAdapter extends FileStorageAdapter {
     await writeFile(f, body);
   }
 
+  async putFile(key: string, file: string): Promise<void> {
+    const f = this.file(key);
+    await mkdir(path.dirname(f), { recursive: true });
+    const part = `${f}.${randomBytes(6).toString('hex')}.part`;
+    try {
+      await copyFile(file, part);
+      await rename(part, f);
+    } catch (e) {
+      await rm(part, { force: true });
+      throw e;
+    }
+  }
+
+  /** The object as a stream for the blob route, null when it does not exist. */
+  async open(key: string): Promise<{ stream: Readable; sizeBytes: number } | null> {
+    try {
+      const h = await open(this.file(key), 'r');
+      return { stream: h.createReadStream(), sizeBytes: (await h.stat()).size };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * SEC9-M3: stream a request body to `<key>.<rnd>.part`, counting bytes and aborting past `maxBytes` (nothing is
    * buffered in memory). Returns the part path; `commitPart` renames it into place, `discardPart` removes it.
@@ -211,7 +248,15 @@ export type S3Config = { endpoint: string; region: string; bucket: string; acces
  * AWS Signature V4 query-string presigning (path-style URLs, works with MinIO and S3). No SDK dependency: every call —
  * the client's PUT / GET and the server's HEAD / GET / DELETE / PUT — goes through a presigned URL.
  */
-export function presignS3(c: S3Config, method: string, key: string, ttlSeconds: number, now = new Date()): string {
+export function presignS3(
+  c: S3Config,
+  method: string,
+  key: string,
+  ttlSeconds: number,
+  now = new Date(),
+  /** further signed query parameters, e.g. response-content-disposition */
+  extra: Record<string, string> = {},
+): string {
   const u = new URL(c.endpoint);
   const amzDate = now
     .toISOString()
@@ -226,6 +271,7 @@ export function presignS3(c: S3Config, method: string, key: string, ttlSeconds: 
     ['X-Amz-Date', amzDate],
     ['X-Amz-Expires', String(ttlSeconds)],
     ['X-Amz-SignedHeaders', 'host'],
+    ...Object.entries(extra),
   ];
   const canonicalQuery = q
     .map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`)
@@ -256,9 +302,16 @@ export class S3StorageAdapter extends FileStorageAdapter {
       expiresAt: new Date(Date.now() + ttl * 1000),
     });
   }
-  presignGet(o: { key: string }, ttl: number) {
+  presignGet(o: { key: string; fileName: string | null }, ttl: number) {
     return Promise.resolve({
-      url: presignS3(this.c, 'GET', o.key, ttl),
+      url: presignS3(
+        this.c,
+        'GET',
+        o.key,
+        ttl,
+        new Date(),
+        o.fileName ? { 'response-content-disposition': attachmentHeader(o.fileName) } : {},
+      ),
       headers: {},
       expiresAt: new Date(Date.now() + ttl * 1000),
     });
@@ -279,6 +332,24 @@ export class S3StorageAdapter extends FileStorageAdapter {
       headers: { 'Content-Type': mime },
     });
     if (!r.ok) throw new AppError('INTERNAL_ERROR', 'Object store write failed', { status: r.status });
+  }
+  /** `fetch` sends a stream without its length, which S3 refuses: node's own client with Content-Length does it. */
+  async putFile(key: string, file: string, mime: string) {
+    const url = new URL(presignS3(this.c, 'PUT', key, 900));
+    const { size } = await stat(file);
+    const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = send(url, { method: 'PUT', headers: { 'Content-Type': mime, 'Content-Length': size } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+        res.on('error', reject);
+      });
+      // no byte moved for two minutes: the attempt fails and is tried again
+      req.setTimeout(120_000, () => req.destroy(new Error('Object store does not answer')));
+      req.on('error', reject);
+      pipeline(createReadStream(file), req, (e) => e && reject(e));
+    });
+    if (status < 200 || status > 299) throw new AppError('INTERNAL_ERROR', 'Object store write failed', { status });
   }
   async delete(key: string) {
     await fetch(presignS3(this.c, 'DELETE', key, 60), { method: 'DELETE' });
