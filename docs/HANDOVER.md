@@ -1,478 +1,487 @@
 # Sumago Beatplan — Project Handover
 
-Written 2026-12-22 (IST), during Phase 10. Last updated 2026-12-22 night, when the work was **paused by the owner** (all builders and local servers stopped; nothing uncommitted in any repository). Use it to continue the work from **any Claude account or by any developer**
-with no earlier conversation. Read it top to bottom once. After that, `PROGRESS.md` is the live status file: it is
-updated after every task, and it wins over this document where they disagree.
+Last updated: 2026-12-24 (end of Phase 10).
 
-All paths are relative to the workspace folder
-`/Users/sumagoinfotechpvtltd/Documents/BeatPlan/` unless shown as absolute paths. The original copy is `HANDOVER.md` in
-the workspace root. The same text is committed as `docs/HANDOVER.md` in each of the three repositories.
+Use this document to continue the work from **any Claude account, or as a new developer**, without any earlier
+conversation. Read it once from top to bottom. After that, `PROGRESS.md` is the live status file. It is updated after
+every task. Where the two disagree, `PROGRESS.md` wins.
+
+Paths are relative to the workspace folder `/Users/sumagoinfotechpvtltd/Documents/BeatPlan/`. The master copy of this
+file is `HANDOVER.md` in that folder. Each repository also holds a copy as `docs/HANDOVER.md`.
 
 ---
 
 ## 1. What the product is
 
-Sumago Beatplan is a multi-tenant SaaS platform for managing field and office staff. Every setting is data, so there
-are no hard-coded business rules. One cloud backend and one mobile app (Android and iOS) serve many client
-organizations. Each organization has its own data, kept separate from the others, and its own hierarchy, roles,
-permissions, custom records, forms, workflows, terminology and policies. The business cycle runs from organization setup
-to hierarchy, employees, territory, customers, targets and monthly, weekly and daily plans. Then come approvals, the
-field day (attendance, visits, tasks, expenses), results and exceptions (missed or pending work, absences), carry-forward
-and replanning, and finally dashboards and the next planning cycle. A Super Admin team at Sumago runs the platform:
-organizations, plans, subscriptions and app versions.
+Beatplan is one cloud system for companies that have field staff (sales, service, inspection). Many companies use the
+same system. Each company sees only its own data.
+
+A company sets up its own hierarchy, roles, permissions, customer types, forms, approval steps, words and rules. These
+are data, not program code. The daily cycle is:
+
+1. Set up the organization, its people, areas and customers.
+2. Set targets and make monthly, weekly and daily plans. Get them approved.
+3. Work in the field: attendance, visits, tasks, expenses. The phone works offline.
+4. Handle missed work and absences. Open work is carried forward and never disappears.
+5. Close the week, look at the results, plan again.
+
+A Super Admin team at Sumago runs the platform: organizations, plans, subscriptions, app versions.
 
 ### The three repositories
 
-| Folder | What it is | GitHub remote | Current branch | Head at time of writing |
-|---|---|---|---|---|
-| `beatplan_back/` | Backend API: NestJS, Prisma, PostgreSQL (FORCE row-level security), in-process jobs. It is the **single source of truth** for contracts (OpenAPI, permission keys, error codes, form engine). | https://github.com/sumagodev1/beatplan_back.git | `phase-10-mobile` | `e2c6289` (main `c174066`) |
-| `beatplan_front/` | Admin web app (React + Vite): Super Admin, Organization, Manager, Employee and Partner portals | https://github.com/sumagodev1/beatplan_front.git | `phase-10-mobile` | `134de66` (main `78c2843`) |
-| `beatplan_mobileapp/` | Mobile app (Expo React Native, Expo Router, encrypted SQLite, offline-first) | https://github.com/sumagodev1/beatplan_mobileapp.git | `phase-10-mobile` | `af2522d` (main `d957ad7`) |
+| Folder | What it is | GitHub |
+|---|---|---|
+| `beatplan_back/` | Server (API). NestJS, Prisma, PostgreSQL. **It defines the contract** for both clients. | https://github.com/sumagodev1/beatplan_back.git |
+| `beatplan_front/` | Web app. React and Vite. Super Admin, Organization, Manager and Employee portals; the Partner portal comes in Phase 12. | https://github.com/sumagodev1/beatplan_front.git |
+| `beatplan_mobileapp/` | Phone app for Android and iOS. Expo React Native, encrypted database, offline first. | https://github.com/sumagodev1/beatplan_mobileapp.git |
 
-The workspace root (`CLAUDE.md`, `PROGRESS.md`, `HANDOVER.md`, `docs/`, `.claude/agents/`) is **not** a git
-repository. Those files exist only on this Mac, so back them up if you move machines. Copies of the generated docs also
-travel in each repository's `docs/` folder.
+The workspace folder itself (`CLAUDE.md`, `PROGRESS.md`, `HANDOVER.md`, `docs/`, `.claude/agents/`) is **not** a git
+repository. These files exist only on this Mac. Back them up before you change machines.
 
 ---
 
 ## 2. Status
 
-### Phases 0–9: done
+### What is built, phase by phase
 
-Phases 0 to 9 are complete, merged to `main` and tagged `phase-00` … `phase-09` in all three repositories. In every
-phase all seven end-of-phase review agents ran, and every finding was fixed or logged.
+Phases 0 to 9 are merged to `main` and tagged in all three repositories. (Phase 1 has no tag of its own; it was merged
+with `phase-00`.)
 
-| Phase | Content |
+| Phase | What it gives | State |
+|---|---|---|
+| 0 | Repositories, study of the existing web app, architecture papers, automatic checks (CI) | Done, `phase-00` |
+| 1 | Server foundation: data of each organization kept apart in the database, standard answers, audit trail, safe repeats | Done, in `phase-00` |
+| 2 | Sign-in with OTP or password, lockout, sessions, devices, maintenance mode, forced app update | Done, `phase-02` |
+| 3 | Super Admin: organizations, plans, subscriptions, limits, branding, support access | Done, `phase-03` |
+| 4 | Permissions, roles, data scope, policies, web / mobile sign-in rights | Done, `phase-04` |
+| 5 | Hierarchy trees for reporting and territory, with history and safe restructuring | Done, `phase-05` |
+| 6 | Studio: own record types, forms, workflows, approval rules, lists, words | Done, `phase-06` |
+| 7 | Organization setup, employees, teams, territories, customers with duplicate check, beats, imports | Done, `phase-07` |
+| 8 | Monthly, weekly and daily plans, targets, missed work, carry-forward, issues, week closure | Done, `phase-08` |
+| 9 | Field work on the server and web: files, notifications, attendance, leave, GPS, visits, tasks, expenses | Done, `phase-09` |
+| 10 | The complete phone app (see below) | Done, `phase-10` (merged 2026-12-24) |
+| 11 | Insights: KPI engine, dashboards, reports, exports | **Next** |
+| 12 | Integrations, single sign-on, partner portal | Not started |
+| 13 | Industry blueprints | Not started |
+| 14 | Hardening and production readiness | Not started |
+
+The tasks and exit criteria of every phase are in `docs/BUILD_GUIDE.md`, Part K.
+
+### Phase 10 — the phone app
+
+What it contains:
+- **Field work**: check-in with selfie, breaks, "Start field work", visits with purpose form, photos, signature,
+  documents, QR and follow-up, tasks, expenses, leave, corrections, positions in the background.
+- **Offline**: all of this can be done without a network. Work is sent once, later. Conflicts are shown and the person
+  decides.
+- **Own daily plan**: a person with the permission `plan.own.create` plans a day and sends it for approval.
+- **Records and forms**: the organization's own record types and forms, all 22 field types, drafts, "My submissions".
+- **Managers**: team today, one person's day, team map, joint visits, exceptions, replanning, team tasks, approvals one
+  by one or in bulk, delegation.
+- **Notifications** that open the right screen, settings, a permission centre, maps, English / Hindi / Marathi, dark mode.
+- **Server and web additions** that the phone needs. They are listed in `docs/generated/PHASE10_CONTRACT.md` §11.
+
+Where the code is (2026-12-24, all pushed):
+
+| Repository | Branch | Commit |
+|---|---|---|
+| `beatplan_back` | `main`, tag `phase-10` | `db668e0`, then documents only |
+| `beatplan_front` | `main`, tag `phase-10` | `63cdfe1`, then documents only |
+| `beatplan_mobileapp` | `main`, tag `phase-10` | `a7d3bd0`, then documents only |
+
+Test results:
+
+| Repository | Result |
 |---|---|
-| 0 | Bootstrap, git, discovery of the existing web app, architecture docs, agents, CI |
-| 1 | Backend foundation: FORCE RLS, response envelope, audit / outbox, idempotency |
-| 2 | Auth (OTP, password, lockout), sessions, devices, app config, maintenance, force update |
-| 3 | Super Admin, subscriptions, plans, quotas, entitlements, branding |
-| 4 | RBAC: permission catalogue, roles, data scope, policy engine, login channel |
-| 5 | Dynamic hierarchy trees (reporting, territory), restructure with history |
-| 6 | Metadata engines: custom entities (Studio), form engine, workflows, approvals, masters, terminology |
-| 7 | Org setup, people, territory, customers (duplicates), beats, imports |
-| 8 | Planning (monthly / weekly / daily), targets, missed work, carry-forward, issues, week closure |
-| 9 | Field execution: files, notifications, attendance, leave, GPS tracking, visits, tasks, expenses, approvals, web monitoring |
+| Server | 875 unit tests, 1057 integration tests in 130 files, 17 end-to-end tests: all pass. The night run passes. No breaking change in the contract. The upgrade from `phase-09` passes with default and with customized data. The performance suite passes, 12 of 12. All of this is for `db668e0`. |
+| Web | 2539 unit tests pass; 9 more run only on a build server (CI). Complete Playwright run: 856 passed, 0 failed. |
+| Web at night (fixed clock, Sunday 00:30) | Last run on `d31165b`: 830 passed, 10 skipped, 2 failed. The 2 failures were a mistake in the test, fixed in `f39db52`. **This run was not repeated for the later web changes.** The 10 skipped tests need a plan for the next week, which the sample data does not have (`docs/GAPS.md`). |
+| Phone | 3051 Jest tests in 147 suites pass, run twice, and again at 8 different dates and times. |
+| Code review | Last word for server, web and phone: safe to merge (`docs/generated/PHASE10_CODE_REVIEW3.md`). |
+| Security audit | Safe to merge. No critical, high or medium finding; three low ones, of which one is fixed (`docs/generated/PHASE10_SECURITY_AUDIT3.md`, "After audit 3"). It covers the server up to `db668e0` and the phone up to `d25308a`. |
 
-Phases 11 (Insights), 12 (Integrations, SSO, partner), 13 (Industry blueprints) and 14 (Hardening and production
-readiness) have not started. Their tasks and exit criteria are in `docs/BUILD_GUIDE.md` Part K.
+Simulator rounds (iPhone simulator, real server):
 
-### Phase 10: mobile application (in progress)
+| Round | Result |
+|---|---|
+| 1 | Not ready. The defects were fixed. |
+| 2 | All exit steps of the phase passed. The findings were fixed. |
+| 3 | No critical and no high defect. Three medium points about positions and conflicts were fixed. |
+| 4 | Stopped early. Nobody could check in on a day that already had a leave or absent entry. Fixed on the server and the phone. |
+| 5 | The defect of round 4 is gone. Two new high defects: a correction request that never reached the server, and an unplanned visit made offline that did not ask for its form. Both fixed. |
+| 6 | No critical and no high defect. The fixes of round 5 work. Two medium points were fixed: the route of a day was lost after a rejected correction, and one card gave wrong advice. |
+| 7 | Not ready. After a sign-out nobody could save a signature until the app was restarted (S1). The card of a break offered the wrong check-out time (S2). Both fixed. |
+| 8 | S1 and S2 work. Not ready, because of T1: after a correction with only a check-in time was approved, the phone tracked a person who had already checked out. Fixed. The choice between two check-out times (see the rules below) was not tried in this round. |
+| 9 | No critical and no high defect, ready to merge. Tracking stays off after a check-out (T1), and the choice between two check-out times works, also with a bad connection. Five small points are in `docs/GAPS.md`. |
 
-Work is on branch `phase-10-mobile` in all three repositories. The plan is `docs/generated/PHASE10_CONTRACT.md` §10:
-steps N.1–N.18. The backend records the final API shapes in §11.1–§11.6.
+The reports are `docs/generated/PHASE10_TEST_REPORT.md` (round 1) and `PHASE10_TEST_REPORT2.md` (round 2 in parts 1 and
+2, then one part per round).
 
-| Step | Repo | What | Status (2026-12-22) | Commits |
-|---|---|---|---|---|
-| N.1 | back | Mobile navigation seed and gates, `attendance.startFieldWorkStep` policy, `deviceTimeRequiredFromBuild` setting, hi / mr policy labels | **Done** | `a0e5dc7`, `36e1942` |
-| N.2 | mobile | gen:api, navigation registry, hi / mr number and time formatting | **Done** | `ed131f4` |
-| N.3 | back | Offline custom records + form submissions sync, records sort, M.2-#23 test block, Asset e2e | **Done** | `13734a6`, `ffe1fa9` |
-| N.4 | back | Manager / field read mirrors for the phone | **Done** | `447baf3` |
-| N.5 | back | Start field work, deviceTime by build, plannable issues to plans, tracking batch meta | **Done** | `fbe719f` |
-| N.6 | back | Push transport (mock / Expo / FCM / APNs), hints, notification open | **Done** | `978d789` |
-| N.7 | mobile | Native layer: adapters and mocks, app config permissions, privacy manifest, build number 2 | **Done** | `37fc6a3` |
-| N.8 | mobile | Permission centre, device-permission gate, battery guidance | **Done** | `7e68c7d` |
-| N.9 | mobile | Media: check-in selfie, visit photo / signature / documents, upload pipeline | **Mostly done.** Check the customer-add photo and the sync-centre media rows (contract §1.2 and §2.3) before closing. | `ae0c8ed`, `af2522d` |
-| N.10 | mobile | Form renderer (all 22 field types), drafts, Records hub, Forms, Asset exit test | **Done** | `8d6a461`, `96216fd` |
-| N.11 | mobile | Tasks, expenses, leave, attendance corrections, day summary, activity | **Done** | `5a429f4` |
-| N.12 | mobile | Start field work screen, background tracker, GPS buffer and batches, own day positions (list; a real map needs the owner's map key) | **Done** (Jest 1614/1614 twice) | `cd1fc57` |
-| N.13 | mobile | Manager: team live, member day, join / leave joint visit, team map, exceptions + replanning, team tasks, full approvals | **Next.** The builder was stopped just as it started; nothing of N.13 is committed. Start it fresh. | — |
-| N.14 | mobile | Push + deep links + hints + badge; settings (theme, notification preferences, quiet hours, privacy, device info) | Pending | — |
-| N.15 | front | Web §8: form uploads (done), records sort and offline toggle (done), new badges and FIELD_WORK_STARTED (done), Policy Center label (done), Super Admin app-version field `deviceTimeRequiredFromBuild` (done, `802fa21`), gen:api (done from back `36e1942`). Notification open + record deep links committed (`f8c86c3`). The builder was stopped before its final gates: re-run tsc, lint, Vitest, build, `gen:api:check` and full Playwright, and check the `?record=` deep link in the records workspace works. | **Mostly done** | `af0825d`, `18962a3`, `59a3869`, `9ab7433`, `134de66`, `802fa21`, `f8c86c3` |
-| N.16 | back | DEMO seed: evidence BLOCK, latest build 2, Asset + offline shelf check, manager team day; re-runnable | **Done** | `880d710`, `d20f581`, `e2c6289` |
-| N.17 | mobile | EAS profiles, `app.config` env handling, Maestro flows 02–04 / 08 updated and 22–35 written, README, `STORE_DISCLOSURES.md` | Pending | — |
-| N.18 | all | End-of-phase agents, fix all, merge `phase-10-mobile` → `main`, tag `phase-10` | Pending | — |
+### Attendance rules that changed at the end of Phase 10
 
-To see the live state, run `git -C <repo> log --oneline main..phase-10-mobile` and `git -C <repo> status --short` in
-each repository.
+- **A person can check in today even if the day already has an entry** such as leave, absent, weekly off or holiday. The
+  leave stays visible. A past day that is closed can only be changed by a correction.
+- **Half-day leave:** only the working half is expected. Late and early are judged against that half. Work on a full
+  leave day, weekly off or holiday is never late.
+- **Every day counts once.** Worked + Absent + Leave + Off = all days. "Late", "half-day leave" and "worked on an off
+  day" are details of those days, not extra days.
+- **Leave decided after the work:** the day is calculated again. The result is the same in either order. The recorded
+  work stays.
+- **A day marked present by a correction without times** takes no check-in from the phone. The person asks for a
+  correction with the real times. The phone fills them in.
+- **A correction with a check-out earlier than the check-in** means the next day (night shift). The screen says so.
+- **On the phone, a visit waits for the check-in of its day.** Positions of that day also wait, until the check-in or a
+  correction is accepted. After a rejected correction they wait as long as the person may ask again (7 days by default).
+- **Checked out means checked out.** After the check-out the phone records no more positions, also when the server has not
+  accepted the check-out yet. One exception: the server refuses a check-out that is earlier than something already
+  recorded that day. Then the day stays open and the person checks out again.
+- **Two different check-out times.** If the server has an earlier check-out than the phone, the phone shows both times.
+  The person asks for a correction or keeps the server's time. Nothing is removed without a confirmation.
+- **A visit the server refused to complete** can be completed again with everything already entered, or put back in
+  progress.
+- **"Today" is always the organization's day**, never the UTC date. This matters between 00:00 and 05:30 in India.
 
-**Phase 10 exit criteria (Part K).** Maestro flows must pass for:
-- login → check-in → visit offline → app killed → reopen → sync with no duplicates
-- conflict shown and resolved
-- revoked device wiped
-- force update screen
+The exact rules are in `docs/generated/PHASE10_CONTRACT.md` §11.13 to §11.16 and in `docs/DECISIONS_LOG.md`, P10-MF74 to
+P10-MF79.
 
-Maestro is not installed. Until it is, the flows are written, and the same steps are proven on the iOS simulator (the
-method is in contract §9.4), by the backend M.2-#23 integration block and by Jest. The Phase 6 "Asset" exit test must
-also run on mobile.
+### Date fields on the web: what happened and what is open
 
----
+Date-time fields in web forms saved the time on the wrong clock (in India up to 5 and a half hours off). They now use the
+organization's clock. A second fault: while a person types a year on the keyboard, the browser first reports year 0002,
+0020 and so on. A change to the date field used on all screens caused new faults, so it was taken back. Now only the
+fields in organization forms and the date filters kept in the page address have their own date control. **All other date
+fields can still save an unfinished year** if the person does not notice. The planned solution is a rule on the server
+(Phase 11). Details: `docs/DECISIONS_LOG.md`, P10-W46 to P10-W49.
 
-## 3. How work is done (standing rules)
+### What is not proven
 
-The full rules are in `CLAUDE.md` (workspace root) and `docs/BUILD_GUIDE.md`. In short:
-
-1. **Do not ask the owner questions.** Use the defaults in BUILD_GUIDE Part C. Log every new assumption in
-   `docs/DECISIONS_LOG.md`.
-2. **Work phase by phase** (Part K, Phase 0 → 14). Do not start a phase until the previous one meets its exit criteria.
-   Each phase has a contract in `docs/generated/PHASEnn_CONTRACT.md`, which is written first and lists modules in order.
-   The backend lands each step first and appends its final shapes (§11.x). The clients follow.
-3. **At the end of each phase, run these 7 agents in this order** (definitions in `.claude/agents/`) and fix everything
-   they report:
-   1. test-engineer
-   2. tenant-security-auditor
-   3. code-reviewer
-   4. ui-reviewer
-   5. mobile-tester
-   6. requirements-auditor
-   7. docs-keeper
-
-   `.claude/agents/i18n-reviewer.md` also exists as an optional extra.
-4. **Git rules.**
-   - Create a branch `phase-XX-name` in each repository the phase changes (now: `phase-10-mobile`).
-   - Make small, clear commits ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-   - **Commit and push each module as soon as it is green.** Do not wait for the end of the phase.
-   - When the phase is green: `git checkout main && git merge --no-ff phase-XX-name`, then `git tag phase-XX`, then
-     `git push origin main phase-XX-name --tags`.
-   - **Never force-push**, never rewrite `main` history, never commit secrets or `.env` files.
-5. **No real secrets.** Use `.env.example` placeholders and mock adapters for maps, SMS, WhatsApp, push, payments,
-   e-mail, malware scanning and background location.
-6. **When blocked by the owner** (licence, store account, cloud account): build the adapter and a mock, record it in
-   `docs/GAPS.md`, and continue.
-7. **Never delete or edit anything in `docs/source/`** (the original requirement documents). Never touch anything
-   outside the workspace folder.
-8. **Update `PROGRESS.md` after every task**: phase, done, in progress, test status, gaps.
-9. **Workspace docs are not committed.** `PROGRESS.md`, `docs/*.md` and `docs/generated/*` live in the workspace root.
-   Each repository's `docs/` folder holds only its own committed files, for example `beatplan_back/docs/openapi.json`.
-10. **Engineering rules that must never be broken.**
-    - Every request goes through these steps in order: auth → tenant (from the token) → org status → app version →
-      device → channel → permission → data scope → entitlement / quota → validation → transaction with RLS tenant →
-      audit / outbox → standard response.
-    - Never trust tenant, owner or manager IDs sent by the client.
-    - Attendance and visits are separate records.
-    - Pending work never disappears.
-    - Mobile is offline-first: the outbox carries operation IDs, the server is idempotent, the server wins, and
-      conflicts are visible to the user.
-    - Every screen has loading, empty, error, offline (mobile) and permission-denied states.
-    - All text goes through i18n (en / hi / mr) and tenant terminology.
-    - A feature counts as done only when it has backend validation, authorization, scope, audit, the web and mobile UI
-      (where relevant) and automated tests.
+Say this openly when you report on Phase 10:
+- The build guide asks for **Maestro** flows. Maestro is not installed. Flows 01–35 are written but have never been run.
+- Nothing has been tested on a real phone or on Android. Real camera, QR scan, GPS while driving, push through Apple or
+  Google, battery use, small phones and a full day of background tracking are not proven.
+- The phone's last change (`a7d3bd0`, the check-out that is too early) was made after round 9 had started. It is proven
+  by automated tests, not on the simulator.
+- The security audit did not see the phone changes after `d25308a`, nor the web changes of the last night. The code
+  reviewer checked those.
+- The web was tested in Chromium only, not in Firefox or Safari. The web night run is older than the last web changes.
+- In the last performance run every step stayed within its limit, but most were slower than the day before (day close for
+  10,000 people: 30 seconds instead of 23). Steps that had not changed were slower too, so the Mac was probably busy.
 
 ---
 
-## 4. Local setup and commands
+## 3. What to do next, exactly
 
-### 4.1 Machine facts (this build Mac)
+### 3.1 Close Phase 10
 
-- **Node 22.23.3** through nvm. Every repository has `.nvmrc` = `22.23.3`. Switch with
-  `source ~/.nvm/nvm.sh && nvm use`, or prefix commands with `PATH=$HOME/.nvm/versions/node/v22.23.3/bin:$PATH`.
-- After switching Node versions, run `npm rebuild re2` in `beatplan_back`.
-- The package manager is **npm** (`package-lock.json`), not pnpm.
-- **Docker is not installed**, so the backend uses an **embedded PostgreSQL 16** with no PostGIS and no Redis.
-- **Ports in use**:
+Skip this section if the tag `phase-10` exists in all three repositories (`git tag -l phase-10`).
 
-  | Port | Used by |
-  |---|---|
-  | 5432 | PostgreSQL (embedded) |
-  | 3000 | Backend API |
-  | 5190 | Web dev server against the live backend |
-  | 5197 | Playwright mock server (`E2E_PORT`) |
-  | **8082** | Beatplan Metro |
-  | 8081 | **Belongs to another project.** Do not use it and do not stop it. |
+1. **Read simulator round 9.** It is "Part 9" at the end of `docs/generated/PHASE10_TEST_REPORT2.md`. If it is missing,
+   the round was not finished. Then test on the phone: tracking stays off after a check-out when only the check-in was
+   corrected (T1 in part 8), and a check-out where the server has an earlier time (case 4 in part 8). Fix every critical
+   or high finding before you go on.
+2. **Join the phone branch** (a simple forward move):
+   `cd beatplan_mobileapp && git checkout phase-10-mobile && git merge --ff-only phase-10-mobile-fix3`
+3. **Fill in the marked places** in this file, `PROGRESS.md` and `docs/TRACEABILITY.md`. Copy the finished
+   `HANDOVER.md` to `docs/HANDOVER.md` in each repository and commit it there.
+4. **Merge and tag** in each of the three repositories:
+   ```bash
+   git checkout main && git pull
+   git merge --no-ff phase-10-mobile
+   git tag phase-10
+   git push origin main phase-10-mobile phase-10
+   ```
+5. **Update `PROGRESS.md`**: phase table, status line, "RESUME HERE".
 
-- **iOS simulator**: "iPhone 16 Pro" (iOS 18.0), UDID `9F6B4F31-922A-4159-B4EF-75B8EA111823`, with the Beatplan
-  development app installed. Bundle id `com.sumago.beatplan.development` (production `com.sumago.beatplan`), URL scheme
-  `beatplan`. A second booted simulator (iPhone 17 Pro, iOS 26.4) does not have the app.
-- **Not installed**: Maestro, Android emulator / `adb`, Docker. Watchman is broken and disabled in the Metro and Jest
-  config.
+### 3.2 Start Phase 11 (Insights)
 
-### 4.2 Backend (`beatplan_back`)
+1. In each repository: `git checkout main && git pull && git checkout -b phase-11-insights`.
+2. **The first commit is in `beatplan_back/package.json`.** Change the base tag from `phase-09` to `phase-10` in
+   `test:upgrade` (it appears twice) and in `openapi:breaking` (once). From then on, both checks compare with the
+   Phase 10 release.
+3. **In the same commit, adapt `scripts/upgrade-check.mjs`.** Changing the tag alone is not enough. The script adds test
+   people with the code `EMP-0002` and the mobile `9876543214`, and an approval rule `plan_daily_own`. The Phase 10
+   demo data already has these, so the script would stop with a duplicate error. Give the test people other values, and
+   change the existing rule instead of adding it. (Found by reading the code; not run.)
+4. Run `npm run test:upgrade` and `npm run openapi:breaking`. Both must pass before anything else is built.
+5. **Then make the small fixes that Phase 10 left for later, in this order.** Each has a row in `docs/GAPS.md`:
+   1. Phone: tracking can start again after the check-out when the phone's clock was behind by more than the time worked.
+   2. Server: refuse dates outside a sensible range (for example the year 0027), for web, phone and imports.
+   3. Server: a half-day leave without a check-in counts as a full leave day in the totals.
+   4. Server: the two open low points of the last security audit. The auditor's test is ready:
+      `docs/generated/phase10-audit4-specs/phase10-security-audit4.int-spec.ts`. The third point (phone) is already fixed.
+   5. Web: the two points in the date filters (`src/components/ui/UrlDateFilter.tsx`). The reviewer's tested lines are in
+      `docs/generated/PHASE10_CODE_REVIEW3.md`.
+   6. The other rows dated 2026-12-24, for example sample plans for the next week, so that the web night run covers all
+      planning tests.
+6. Write `docs/generated/PHASE11_CONTRACT.md`: scope, screens, API, tests, order of work. Read BUILD_GUIDE Part K
+   (Phase 11), I.7 and the rows in `docs/GAPS.md` that name Phase 11.
+7. Build module by module. The server goes first, then web and phone.
 
-Copy `.env.example` to `.env` once. It holds local placeholders only: `NODE_ENV`, `PORT`, `DATABASE_URL` (restricted
-API role), `MIGRATION_DATABASE_URL` (owner role), `TEST_DATABASE_URL` (database `beatplan_test`), the JWT secrets, OTP
-settings including a dev-only fixed OTP, provider switches (`EMAIL_PROVIDER`, `SMS_PROVIDER`, `PUSH_PROVIDER`,
-`STORAGE_DRIVER`), job switches and others. Never put real keys there, and never commit `.env`.
+When the KPI "attendance percent" is built, count worked days, not only days with the status Present (`docs/GAPS.md`).
+
+Phase 11 in short: a KPI engine with fixed definitions and scheduled snapshots, 7 dashboard templates, all standard
+reports with Excel / CSV / PDF exports as background jobs, a report builder, calendar and map views. It is finished when
+KPI values match hand-calculated examples, exports never show data outside a person's scope, and an export of
+1 million rows completes as a job.
+
+---
+
+## 4. Run it on this Mac
+
+### 4.1 Facts
+
+- **Node 22.23.3**: `source ~/.nvm/nvm.sh && nvm use 22.23.3`. The server and phone repositories have an `.nvmrc`. The
+  web repository has none, so name the version there.
+- After changing the Node version, run `npm rebuild re2` in `beatplan_back`.
+- Use **npm**. `CLAUDE.md` writes `pnpm`, but all three repositories have a `package-lock.json`.
+- Docker is not installed. The server uses an **embedded PostgreSQL 16**, without PostGIS and Redis.
+- iOS simulator: "iPhone 16 Pro" (iOS 18.0). App id `com.sumago.beatplan.development`.
+- Maestro and an Android emulator are not installed.
+
+| Port | Used by |
+|---|---|
+| 5432 | PostgreSQL |
+| 3000 | Server (API) |
+| 5190 | Web, connected to the local server |
+| 5197 and 5198 | Playwright tests (`E2E_PORT=5197`; the next port serves the production build) |
+| 8082 | Metro for the phone app |
+| 8081 | **Another project. Do not use it and do not stop it.** |
+
+### 4.2 Server
 
 ```bash
 cd beatplan_back
+cp -n .env.example .env    # first time only, keeps an existing file; local placeholder values, never real keys, never commit .env
 npm install
-npm run db:embedded          # terminal 1, keep running. PostgreSQL 16 on 5432, databases beatplan + beatplan_test,
-                             # data in .local/pgdata (git-ignored)
-npm run prisma:migrate       # = prisma migrate deploy + node scripts/db-roles.mjs (creates the restricted API login role)
-npm run prisma:seed          # platform catalogue + DEMO organization; safe to run again
-npm run build
-npm start                    # http://localhost:3000/api/v1 (Swagger at /api/v1/docs); or `npm run dev` for watch mode
+npm run db:embedded        # terminal 1, keep it open; makes the databases beatplan and beatplan_test
+npm run prisma:migrate     # terminal 2; creates the tables AND the restricted database role the API uses
+npm run prisma:seed        # demo data; safe to run again
+npm run build && npm start # http://localhost:3000/api/v1, API pages at /api/v1/docs
 ```
 
-Tests and contract checks:
+`npm run dev` starts the server in watch mode instead. After you pull new code, run `prisma:migrate`, `prisma:seed`,
+`build` and `start` again.
 
-| Command | What |
-|---|---|
-| `npm run lint && npm run typecheck` | Static checks |
-| `npm test` | Unit tests (no database) |
-| `npm run test:int` | Integration tests against `TEST_DATABASE_URL` |
-| `npm run test:e2e` | HTTP journeys against real PostgreSQL |
-| `npm run test:perf` | 10 000-employee performance specs |
-| `npm run test:upgrade` | Builds the `phase-09` release with its DEMO data in a temporary database, applies the current migrations and seeds twice (default and customized scenarios) |
-| `npm run openapi` | Regenerates `docs/openapi.json`, `docs/authz-seed.json` and the role matrix. **Then run `gen:api` in both clients.** |
-| `npm run openapi:breaking` | Must show 0 breaking changes against tag `phase-09` |
-
-**Rule: integration, e2e, perf and upgrade suites must never run at the same time.** They share the test database and
-will break each other. Run them one after another.
-
-### 4.3 Web (`beatplan_front`)
+### 4.3 Web
 
 ```bash
 cd beatplan_front
 npm install
-npm run dev                                      # mock mode, http://localhost:5173 (no backend needed)
-VITE_API_MODE=live VITE_API_BASE_URL=http://localhost:3000/api/v1 npx vite --port 5190   # against the local backend
-npm run lint && npm run typecheck && npm test    # Vitest
-E2E_PORT=5197 npm run test:e2e                   # Playwright mock journeys + axe (first time: npx playwright install chromium)
-npm run gen:api                                  # regenerate API types from ../beatplan_back/docs/openapi.json
-npm run gen:api:check                            # fails if the generated code is stale
+npm run dev                # sample data in the browser, no server needed: http://localhost:5173
+# with the local server:
+VITE_API_MODE=live VITE_API_BASE_URL=http://localhost:3000/api/v1 npx vite --port 5190
 ```
 
-The live Playwright specs are opt-in. They need `E2E_LIVE=1` plus `E2E_API_URL`, `E2E_ORG_CODE`,
-`E2E_ORG_IDENTIFIER`, `E2E_ORG_PASSWORD` and `E2E_SA_EMAIL` / `E2E_SA_PASSWORD`, all taken from the environment and
-never from the repository. Ready-made examples are in `beatplan_front/README.md`. The Phase 9 live spec is
-`e2e/live/fieldwork.live.spec.ts`.
-
-### 4.4 Mobile (`beatplan_mobileapp`)
+### 4.4 Phone (iOS simulator)
 
 ```bash
 cd beatplan_mobileapp
 npm install
-npm run ios        # builds and installs the DEVELOPMENT CLIENT on the simulator (needed after native module changes)
+npm run ios -- --port 8082 # builds and installs the development app; needed after a change of native packages
 EXPO_PUBLIC_API_MODE=live EXPO_PUBLIC_API_BASE_URL=http://localhost:3000/api/v1 \
-  npx expo start --dev-client --port 8082        # Metro for Beatplan on 8082 (never 8081)
-xcrun simctl openurl 9F6B4F31-922A-4159-B4EF-75B8EA111823 "beatplan://expo-development-client/?url=http%3A%2F%2Flocalhost%3A8082"
+  npx expo start --dev-client --port 8082
 ```
 
-The last command points the dev client at Metro on port 8082. You can also enter `http://localhost:8082` in the dev
-client launcher.
+- Without the two variables the app uses its built-in sample server.
+- Always give the port. Without it, Expo takes 8081.
+- Use `localhost`, not the Mac's network address, if you want to test photos on the simulator. The app refuses test
+  photos and test positions for any other server (`beatplan_mobileapp/README.md`).
+- A development app built before Phase 10 cannot start this code. Build it again.
+- A real phone needs the Mac's network address, and `API_PUBLIC_URL` in the server's `.env` must have the same address.
+  Upload links come from the server.
 
-**Rebuild the development client** (`npm run ios`) whenever native modules change. Phase 10 step N.7 added camera,
-image picker, notifications, task manager, svg, maps, the date-time picker and others, so a client built before
-`37fc6a3` cannot load the current JavaScript. Metro alone is not enough.
+### 4.5 Demo logins — LOCAL TEST VALUES ONLY
 
-`.env.example` (copy it to `.env.local`) lists only `APP_ENV`, `EXPO_PUBLIC_API_MODE` (`mock` or `live`) and
-`EXPO_PUBLIC_API_BASE_URL`. A real phone needs the Mac's network address and the backend's `API_PUBLIC_URL`, because
-upload links come from the server.
+The seed creates these accounts in a local database. They are not real accounts. The server refuses the fixed OTP in
+production. The reference is "Dev logins" in `beatplan_back/README.md`.
 
-| Command | What |
-|---|---|
-| `npm run typecheck && npm run lint` | Static checks |
-| `npm test` (run **twice** at phase end), `npm run test:coverage` | Jest. Includes `src/__tests__/contractDrift.test.ts`, which fails when the app drifts from the backend contract. |
-| `npm run gen:api` | Types, authz seed and the copied form engine from `../beatplan_back/docs` and `packages/form-engine` |
-| `npm run doctor` | expo-doctor (expected 20/20) |
-| `npm run test:e2e` (`maestro test e2e/`) | Maestro flows in `e2e/flows/`. **Maestro is not installed**, so these cannot run yet. |
-| `npm run bump:build` | Raises `version.json` buildNumber (currently 2) |
+Organization code `DEMO`, password `Demo@1234`, OTP `123456`.
 
-Simulator testing without Maestro (contract §9.4):
-- Drive the app through Metro's Hermes inspector (`http://localhost:8082/json`).
-- Use `xcrun simctl` for screenshots, terminate / launch, `push`, `location` and `privacy grant|revoke`.
-
----
-
-## 5. Demo logins (LOCAL TEST VALUES ONLY)
-
-> These accounts exist **only in a local development database** created by the seed. They are not real credentials
-> and must never be used anywhere else. The seed data is in `beatplan_back/prisma/seed-demo.ts` and
-> `prisma/seed-demo-phase10.ts`. The table "Dev logins" in `beatplan_back/README.md` is the reference.
-
-Organization code: `DEMO`. Seeded password for DEMO users: `Demo@1234`. The development OTP is the fixed dev code from
-`OTP_DEV_FIXED_CODE` in `.env.example` (`123456`). The backend refuses it in production.
-
-| Who | Where they sign in | Identifier |
+| Who | Where | Sign in with |
 |---|---|---|
-| Super Admin (platform) | Web `/sa` | `superadmin@beatplan.local`. The password is the value of `SEED_SUPERADMIN_PASSWORD` in your local `.env` (see the backend README). |
-| Org Admin of DEMO | Web (organization portal) | `admin@demo.local` or mobile `9876543212` |
-| Rahul Patil, field employee | Mobile app | mobile `9876543210` (OTP or password) |
-| Sneha Kulkarni, manager (Rahul's manager) | Web manager portal + mobile | mobile `9876543211` |
-| Priya Deshmukh, field employee in Sneha's team (checked in today with visits) | Mobile | mobile `9876543213` (fresh database only; skipped on the existing local dev database) |
-| Amit Shinde, field employee in Sneha's team (not checked in, one planned visit) | Mobile | mobile `9876543214` |
+| Org Admin | Web | `admin@demo.local` |
+| Rahul, field employee | Phone | `9876543210` |
+| Sneha, manager | Web and phone | `9876543211` |
+| Priya, field employee in Sneha's team | Phone | `9876543213` (new database only; the long-used local database on this Mac does not have her) |
+| Amit, field employee in Sneha's team | Phone | `9876543214` |
+| Super Admin | Web, `/sa` | `superadmin@beatplan.local`; the password is in the same "Dev logins" table, unless you set `SEED_SUPERADMIN_PASSWORD` in `.env` before the first seed (the `.env` on this Mac does not set it) |
+
+The local database also holds test data from the simulator rounds. It is listed in the test reports ("left behind").
 
 ---
 
-## 6. Where everything lives
+## 5. Tests
 
-### 6.1 Documents (workspace root, not committed)
+### 5.1 Commands
+
+| Repository | Command | What it checks |
+|---|---|---|
+| Server | `npm run lint && npm run typecheck` | Code rules and types |
+| | `npm test` | Unit tests, no database |
+| | `npm run test:int` | Integration tests with the database `beatplan_test` |
+| | `npm run test:e2e` | Complete journeys through the API |
+| | `npm run test:night` | Unit tests with the clock at 00:30 and 23:30 India time, then the database tests for the hours after midnight |
+| | `npm run test:perf` | Speed with 10,000 employees and more |
+| | `npm run test:upgrade` | An older release with data is upgraded to the current code |
+| | `npm run openapi:breaking` | The contract still works for older clients |
+| Web | `npm run lint && npm run typecheck` | Code rules and types |
+| | `CI=true npm test` | Unit and component tests, with the contract tests switched on |
+| | `E2E_PORT=5197 npm run test:e2e` | Browser tests and accessibility (first time: `npx playwright install chromium`) |
+| | `E2E_PORT=5197 npm run test:e2e:night` | The same browser tests with the browser clock at Sunday 27 December 2026, 00:30 India time. `E2E_CLOCK=<date and time>` sets another moment, `E2E_TZ` another time zone. 10 planning tests skip on a Sunday. |
+| | `npm run gen:api:check` | The generated API code is current |
+| Phone | `npm run typecheck && npm run lint` | Code rules and types |
+| | `npm test` | Jest, with contract tests. Run it twice at the end of a phase. |
+| | `npm run test:dates` | The whole Jest run at 8 moments: weekday, Sunday, holidays, year change, 00:30 and 23:30. About 8 minutes. For one moment: `BEATPLAN_FAKE_NOW=2027-01-17T06:30:00Z npm test` |
+| | `npm run doctor` | Expo setup, expected 20 of 20 |
+| | `npm run test:e2e` | Maestro flows. **Cannot run until Maestro is installed.** |
+
+The web tests against a running server are opt-in (`E2E_LIVE=1` and accounts from the environment). Examples are in
+`beatplan_front/README.md`.
+
+### 5.2 Pitfalls
+
+- **One database suite at a time.** `test:int`, `test:e2e`, `test:perf` and the last part of `test:night` all
+  empty `beatplan_test` when they start. Two runs at once destroy each other. This also holds for a second working copy with the same `.env`.
+- **Database tests are skipped when the database is off.** The run then looks green. Check that the number of passed
+  tests is right.
+- **Performance tests need quiet time.** Stop other test runs, builds and simulators first. On a busy Mac the time
+  limits fail without a real fault.
+- **The upgrade check needs its test database.** `TEST_DATABASE_URL` and `DATABASE_URL` must be set and PostgreSQL must
+  run. The check makes its own database, `beatplan_test_upgrade`, and a temporary git working copy of the base tag. After
+  an aborted run, `git worktree prune` cleans up.
+- **One Vite test server per project.** Do not start two Playwright runs in the same web folder. They share one Vite
+  cache, and Playwright reuses a server that already answers on the port. An old server then tests old code.
+- **Without `CI=true`** the web contract tests are skipped when the server repository is missing.
+- **Contract tests read the server folder next to the client.** If that folder is on another commit, they fail or prove
+  nothing. Point them to the right copy:
+  - Web: `OPENAPI_SPEC=/path/to/openapi.json`
+  - Phone: `BEATPLAN_BACK_DIR=/path/to/beatplan_back`. The test of the notification list runs only when this is set.
+- **Do not use `git stash` when a repository has several working copies (worktrees).** All of them share one stash, so
+  you can apply or lose another person's changes. Make a commit on your own branch instead.
+- **Tests must not depend on the date or the hour.** Many failed only at night or on a Sunday; they were fixed. In tests
+  and in code, use the organization's day, never the UTC date. Run the night and date commands above before a merge.
+
+---
+
+## 6. How the contract sync works
+
+The server decides the shape of all data. The clients never guess it.
+
+1. Change the server. The shapes are in `beatplan_back/src/contracts/`.
+2. In `beatplan_back` run `npm run openapi`. It writes `docs/openapi.json`, `docs/authz-seed.json` (permissions, menus,
+   policy fields) and the role matrix.
+3. Run `npm run openapi:breaking`. It must show 0 findings. Phones in the field stay on old versions, so add new fields
+   and do not remove or rename old ones.
+4. **Commit the server.** Generate the clients only from a committed state.
+5. Run `npm run gen:api` in **both** clients. It writes the types, the permission data and a copy of the form engine.
+   Never edit generated files by hand.
+6. Check: `npm run gen:api:check` in the web, `npm test` in the phone (`contractDrift.test.ts`).
+7. Write the final shape into §11 of the phase contract in `docs/generated/`.
+
+The contract has 451 paths at the end of Phase 10 (432 after Phase 9) and 131 permission keys. Both clients were
+generated from the contract of server `db668e0` (checked on 2026-12-24).
+
+---
+
+## 7. How work is done
+
+The full rules are in `CLAUDE.md`. In short:
+
+1. Do not ask the owner questions. Use the defaults in BUILD_GUIDE Part C and write each new assumption into
+   `docs/DECISIONS_LOG.md`.
+2. Work phase by phase. Do not start a phase before the one before it is finished.
+3. Write the phase contract first. Then build the modules in order, server first.
+4. Use one branch per phase and repository, for example `phase-11-insights`. Make small commits. **Commit and push each
+   module as soon as it is green.** Never force-push, never rewrite `main`, never commit secrets or `.env` files.
+5. At the end of the phase, run these agents in this order and fix what they report (`.claude/agents/`):
+   test-engineer, tenant-security-auditor, code-reviewer, ui-reviewer, mobile-tester, requirements-auditor, docs-keeper.
+   Each finding is fixed, or logged in `docs/GAPS.md` with a phase or an owner.
+6. When everything is green: merge to `main`, tag `phase-XX`, push.
+7. If only the owner can provide something, build an adapter with a stand-in, log it in `docs/GAPS.md` and go on.
+8. Never change `docs/source/`. Never touch anything outside the workspace folder.
+9. Update `PROGRESS.md` after every task.
+
+Rules that must never be broken: the organization always comes from the sign-in token; every request is checked for
+permission and data scope; attendance and visits are separate; open work never disappears; the phone never loses work;
+every text comes from the language files and the organization's own words.
+
+---
+
+## 8. Where to find things
 
 | File | What it is for |
 |---|---|
-| `CLAUDE.md` | Standing instructions (read every session) |
-| `PROGRESS.md` | **Live status.** The "RESUME HERE" section and the phase table. Read first every session. |
-| `HANDOVER.md` | This document |
-| `docs/BUILD_GUIDE.md` | Full specification. Part C defaults, Part K phases, Part M testing, Part O docs, Part Q release gates, Appendix 2 checklists. |
-| `docs/source/` | Original requirement documents. **Read only; never edit or delete.** |
-| `docs/DECISIONS_LOG.md` | Every assumption and decision, dated |
-| `docs/GAPS.md` | Open items: owner actions, infrastructure waits, items planned for later phases, closed history |
-| `docs/TRACEABILITY.md` | Requirement → code / test mapping, with a close-out per phase |
-| `docs/generated/README.md` | Index of every generated document |
-| `docs/generated/PHASEnn_CONTRACT.md` | Phase contracts (scope, screens, API, tests, module order, final shapes §11) |
-| `docs/generated/PHASEnn_*REVIEW*`, `*_SECURITY_AUDIT*`, `*_TEST_REPORT*` | End-of-phase agent reports |
-| `docs/generated/SYSTEM_ARCHITECTURE.md`, `SOFTWARE_ARCHITECTURE.md`, `MOBILE_ARCHITECTURE.md` | Architecture |
-| `docs/generated/HIERARCHY_ENGINE.md`, `FORM_ENGINE.md`, `ORG_SETUP_ENGINE.md`, `FIELD_EXECUTION_GUIDE.md` | Plain-language guides to each engine (with runbooks) |
-| `docs/generated/PLAN_AND_VISIT_STATE_MACHINES.md`, `DATA_SCOPE_RULES.md`, `ROLE_PERMISSION_CHANNEL_MATRIX.md`, `PRD_TRACEABILITY_MATRIX.md`, `CONFLICT_RESOLUTIONS.md` | State machines, scope rules, matrices, source conflicts |
-| `OWNER_README.md`, `START_PROMPT.md` | How the owner originally started the automated build |
+| `PROGRESS.md` | Live status. Read it first. |
+| `docs/BUILD_GUIDE.md` | The full specification |
+| `docs/source/` | The original requirements. Read only. |
+| `docs/DECISIONS_LOG.md` | Every decision, with date |
+| `docs/GAPS.md` | What is open, who must act, what was closed |
+| `docs/TRACEABILITY.md` | Requirement → code and test. Section (m) is Phase 10. |
+| `docs/generated/README.md` | Index of all generated documents |
+| `docs/generated/PHASE10_CONTRACT.md` | Rules and API of Phase 10. §11 says how it was really built; later parts replace earlier ones. |
 
-### 6.2 Key code areas
-
-**beatplan_back**
-- `src/` holds one folder per module: `auth`, `security`, `platform`, `rbac`, `hierarchy`, `entities` / `forms` /
-  `workflows` / approvals, `org`, `customers`, `planning`, `fieldwork` areas (attendance, visits, tracking, tasks,
-  expenses), `files`, `notifications`, `push`, `sync`, `mobile` (the `/mobile/*` mirrors).
-- `src/contracts` holds the Zod contracts.
-- `prisma/schema.prisma` and `prisma/migrations/` (each migration must be upgrade-safe).
-- `prisma/seed*.ts` are the seeds (`seed-demo-phase10.ts` is the latest).
-- `packages/form-engine/` is the shared form engine; the clients copy it with `gen:api`.
-- `scripts/` holds `dev-db.mjs`, `db-roles.mjs`, `upgrade-check.mjs`, `openapi-breaking.mjs`.
-- `test/integration/phaseN-*.int-spec.ts`, `test/e2e/`, `test/perf/` are the test suites.
-- `docs/openapi.json` and `docs/authz-seed.json` are the contracts both clients generate from.
-
-**beatplan_front**
-- `src/portals/` holds the portals: `sa` (Super Admin), organization, manager, employee, partner.
-- `src/features/<area>/` holds the screens, API calls, schemas and mocks of each area.
-- `src/features/forms/FormRenderer.tsx` is the web form renderer.
-- `src/api/generated/` is generated; do not edit it by hand.
-- `src/i18n/` holds the translations.
-- `e2e/` holds the Playwright tests (`e2e/live/` for the live specs).
-
-**beatplan_mobileapp**
-- `src/app/` holds the Expo Router screens (`(app)/(tabs)`, drawer screens).
-- `src/core/api/` holds the live API, the mock server, the generated types and the contracts.
-- `src/core/db/` holds the encrypted SQLite stores.
-- `src/core/sync/` holds the outbox, push / pull and conflicts.
-- `src/core/native/` holds the device adapters and their mocks (location, camera, push, permissions).
-- `src/core/tracking/` holds the GPS buffer and tracker (N.12).
-- `src/ui/forms/` is the form renderer.
-- `src/generated/form-engine/` is copied by `gen:api`; never edit it.
-- `src/i18n/locales/{en,hi,mr}.json` hold the translations.
-- `e2e/flows/` holds the Maestro flows 01–21.
-- `app.config.ts`, `eas.json` and `version.json` are the build configuration.
+| Repository | Main folders |
+|---|---|
+| Server | `src/<module>/` (auth, rbac, hierarchy, entities, forms, workflows, approvals, planning, visits, attendance, tracking, sync …), `src/contracts/`, `prisma/` (tables, migrations, seeds), `packages/form-engine/`, `test/`, `scripts/` |
+| Web | `src/portals/` (portals), `src/features/<area>/` (screens, API calls, sample server), `src/api/generated/`, `src/i18n/`, `e2e/` |
+| Phone | `src/app/` (screens), `src/core/` (sync, database, device functions, tracking, push), `src/ui/`, `src/i18n/locales/`, `e2e/flows/` (Maestro) |
 
 ---
 
-## 7. How to resume Phase 10 exactly
+## 9. Open gaps and owner items
 
-1. **Read** `CLAUDE.md`, `PROGRESS.md` (RESUME HERE), this file, and `docs/generated/PHASE10_CONTRACT.md` (§1 screens,
-   §2 native, §3 forms, §4 manager, §5 push, §6 EAS, §9 tests, §10 order, §11 final backend shapes, §12 decisions D-1 …
-   D-22).
-2. **Check each repository**: run `git status --short` and `git log --oneline -5` on `phase-10-mobile`.
-   - At the pause on 2026-12-22 every repository was clean (nothing uncommitted, nothing unpushed). Heads:
-     back `phase-10-mobile` (handover commit on top of `e2c6289`), front `f8c86c3`, mobile `cd1fc57`.
-   - If you find uncommitted work anyway, finish it, test it and commit it. Do not throw it away.
-3. **Start the stack** (section 4): database, migrate, seed, backend, web on 5190, Metro on 8082. Rebuild the dev client
-   if it is older than N.7.
-4. **Finish the remaining steps in this order:**
-   1. **N.12 (mobile)** is done (`cd1fc57`). Prove the tracker on the simulator later with a location route
-      (`xcrun simctl location`) during the mobile-tester run.
-   2. **N.9 leftovers (mobile).** Customer-add photo and the sync-centre media rows, if they are missing.
-   3. **N.15 leftovers (web).** Finish any uncommitted web work. Run `gen:api:check`, Vitest and Playwright.
-   4. **N.13 (mobile).** Manager screens. They are online-only and use only the `/mobile/*` mirrors (§11.3, D-22), with
-      a 60-second poll and push hints (D-10). Test with the manager login `9876543211`. On a fresh database the team is Rahul, Priya (`9876543213`) and Amit (`9876543214`); on the existing local dev database Priya is skipped (her employee code was already used by an app-made person), so the team there is Rahul and Amit.
-   5. **N.14 (mobile).** Push, deep links (catalogue links from §11.5; re-check auth and scope; same-user rule D-18),
-      badge, and settings.
-   6. **N.17 (mobile).**
-      - `eas.json` profiles and `app.config.ts` env handling (§6; no secrets, owner placeholders).
-      - Update Maestro flows 02–04 and 08; write flows 22–35.
-      - Update the README; write `STORE_DISCLOSURES.md`.
-      - Make `appConfig.test.ts` pass.
-   7. **N.18 (all).** Run the end-of-phase sequence below.
-5. **After any backend contract change**:
-   1. Run `npm run openapi` in the backend, then `openapi:breaking` (0 findings).
-   2. Run `npm run gen:api` in **both** clients.
-   3. The web `gen:api:check` and the mobile `contractDrift` test must both be green.
-6. **Before each commit**, run lint, typecheck and the relevant tests. Then commit and push the phase branch (one module
-   at a time). Then update `PROGRESS.md`.
-7. **End-of-phase sequence (N.18).**
-   1. Run the 7 agents in order: test-engineer → tenant-security-auditor → code-reviewer → ui-reviewer → mobile-tester →
-      requirements-auditor → docs-keeper.
-   2. Each agent writes its report into `docs/generated/PHASE10_*`. Fix every finding, or log it in GAPS /
-      DECISIONS_LOG with a phase or an owner.
-   3. Back: unit, integration (run twice, never in parallel), e2e, perf, `test:upgrade`, `openapi:breaking`.
-   4. Web: Vitest, Playwright, live spec.
-   5. Mobile: Jest twice, expo-doctor 20/20, contractDrift, simulator proof of the exit flows recorded in
-      `PHASE10_TEST_REPORT.md`.
-   6. Then, in each repository: `git checkout main && git pull && git merge --no-ff phase-10-mobile`, then
-      `git tag phase-10`, then `git push origin main phase-10-mobile --tags`.
-   7. In the backend, move the `test:upgrade` and `openapi:breaking` base tag from `phase-09` to `phase-10` in
-      `package.json` as the first commit of Phase 11.
-   8. Update PROGRESS.md (phase table, RESUME HERE).
-8. **Then start Phase 11 (Insights).** Write `docs/generated/PHASE11_CONTRACT.md` first, then create branch
-   `phase-11-insights`.
+`docs/GAPS.md` is the complete list. For each item a stand-in works today.
+
+**Only the owner can provide:**
+- **Test tools**: Maestro on the build Mac, an Android emulator, one iPhone and one Android phone for a real device round.
+  Optional: Docker Desktop.
+- **Store and build accounts**: Apple Developer, Google Play, Expo / EAS with project id, signing, store texts (drafts are
+  in `beatplan_mobileapp/docs/STORE_DISCLOSURES.md`).
+- **Push**: Firebase project and Apple push key.
+- **Location and maps**: licence for a background-location SDK, a maps key (Android shows no map without one), a
+  geocoding provider.
+- **Messages**: accounts for SMS, WhatsApp and e-mail.
+- **Operations**: cloud hosting, domain and certificates, file scanner, payment gateway, a second sign-in step for the
+  Super Admin.
+- **Decisions and reviews**: legal review of location data, real prices, a Hindi and a Marathi speaker to read the app,
+  whether the web needs Hindi and Marathi.
+- **A question to customers**: did anyone save date-time fields in web forms before 24 December 2026? Those times may be
+  wrong and cannot be repaired automatically (`docs/GAPS.md`).
+
+**Known limits of the phone app:**
+- An iPhone records a position when the person moves about 50 metres, not every few minutes. The licensed SDK solves this.
+- Android can delay background sending to save battery.
+- The app uses its own date picker on purpose (decision P10-MF51).
+
+**For later phases:** dashboards, performance, reports and the report builder on the web still say "This area is being
+connected" (Phase 11). Integrations and the partner portal come in Phase 12, blueprints in Phase 13. Background jobs run
+inside one server process until Redis is available (Phase 14).
 
 ---
 
-## 8. Owner items still needed
+## 10. More pitfalls
 
-The team cannot supply these. Mocks or placeholders are in place, and each item is listed in `docs/GAPS.md` ("Owner
-action needed").
-
-- Apple Developer and Google Play accounts, store listing ids, signing, and store declarations (Play
-  background-location declaration, App Store notes, privacy labels).
-- Expo / EAS account and `projectId` for cloud builds.
-- Firebase project (`google-services.json`) and the APNs key for real push.
-- Licence for a background-location SDK (production background GPS).
-- Maps provider key (Google or another provider) and a geocoding provider.
-- SMS (MSG91-style, with DLT templates), WhatsApp and e-mail (SMTP / SES / SendGrid) provider accounts.
-- Malware-scanning service for uploads.
-- DPDP legal review of location processing (consent text, retention).
-- Online payment gateway and real plan / add-on prices.
-- Platform MFA method.
-- Custom-domain DNS / TLS / CDN.
-- Cloud hosting.
-- Tooling on the build Mac:
-  - **Install Maestro**, so the mobile E2E flows can run.
-  - **Install an Android emulator.**
-  - Optionally install Docker Desktop (gives PostGIS and Redis) and fix Watchman.
-- An owner decision on whether the admin web needs Hindi / Marathi.
+- **Migrations must work on databases that already hold data.** Run `npm run test:upgrade` after every new migration.
+  Never edit a migration that was pushed. Add a new one.
+- **The demo seed runs again on used databases.** Never assume that a code or phone number is free.
+- **Port busy?** Find the program with `lsof -nP -iTCP:<port> -sTCP:LISTEN`. Stop only programs you started.
+- **After a restart of the Mac**, the database, server, web and Metro are all off. Start them as in section 4.
+- **Several agents or people may work in one repository.** Add and commit only your own files. Do not reset other
+  people's work.
+- **Temporary working copies** from this session are in `/private/tmp`. They can vanish. The commits named in section 2
+  are on GitHub. `git worktree prune` removes the dead entries.
+- **CocoaPods text error**: run `export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`.
+- **Long unattended runs**: run `caffeinate -dimsu` in a spare terminal so that the Mac stays awake.
 
 ---
 
-## 9. Known pitfalls (learned the hard way)
+## 11. First ten minutes
 
-- **Migrations must be safe on databases that already hold data.** Run `npm run test:upgrade` after every migration.
-  A migration that works on an empty database can still fail on a real one.
-- **The DEMO seed must be idempotent on a used database.** It runs again on databases where people were added through
-  the app. Phase 10 hit a unique-key error on an employee code (fixed in `e2c6289`). Never assume seeded ids or codes
-  are free. Reuse existing people and never take over core DEMO people.
-- **Client contract drift.** After any backend change to DTOs, routes, permissions or the form engine, run
-  `npm run openapi` in the backend and then `npm run gen:api` in both clients. Otherwise the web `gen:api:check` and the
-  mobile `contractDrift` test fail. Generate from the backend's **committed** state.
-- **Development database vs test database.**
-  - `beatplan` is the development database (seeded, used by the running app).
-  - `beatplan_test` is used by the integration and e2e tests, which reset it.
-  - `test:upgrade` uses its own temporary database.
-  - Do not point tests at the development database, and re-seed the development database after migrations.
-- **Never run integration, e2e, perf or upgrade suites in parallel.** They share the test database.
-- **Rebuild the dev client** after native module changes. A stale client fails at start with "missing native module".
-- **Port clashes.** 8081 belongs to another project, so use 8082 for Beatplan Metro. Web live is on 5190 and Playwright
-  on 5197. If a port is busy, find the owner with `lsof -nP -iTCP:<port> -sTCP:LISTEN` and stop **only processes you
-  started**.
-- **Restart after a reboot.** After a Mac restart the embedded database, the backend, the web server and Metro are all
-  stopped. Start them again as in section 4.
-- **Usage limits pause work.** When the Claude account reaches its usage limit, the session stops. Open Claude Code
-  again in the workspace folder and say "Read PROGRESS.md and HANDOVER.md and continue" (or just "continue").
-  Temporary instructions such as "pause at 50 % usage tonight" apply only to the night they were given; by default work
-  continues.
-- **Keep the Mac awake** during long unattended runs: run `caffeinate -dimsu` in a spare terminal, or use the Energy
-  settings. A sleeping Mac stops the servers and the session.
-- **Shared working trees.** Several agents may work in the same repository. Commit only your own files
-  (`git add <your files>`, then `git commit -- <paths>`), pull with rebase before pushing, and never reset, stash or
-  delete someone else's changes.
-- **Environment.** Use Node 22, and run `npm rebuild re2` after switching Node versions. If CocoaPods fails with an
-  encoding error, run `export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`.
-
----
-
-## 10. First 10 minutes on a new account
-
-1. Open a terminal in `/Users/sumagoinfotechpvtltd/Documents/BeatPlan` and start `claude` there, so that `CLAUDE.md`
-   and `.claude/agents/` load.
-2. Read `CLAUDE.md`, `PROGRESS.md` (RESUME HERE) and this `HANDOVER.md`.
-3. Check git access with `gh auth status`, or with `git -C beatplan_back fetch` (the account needs write access to
-   github.com/sumagodev1).
-4. In each repository, run `git status --short` and `git log --oneline -3`. Confirm the branch is `phase-10-mobile`, and
-   note any uncommitted work.
-5. Run `source ~/.nvm/nvm.sh && nvm use` (Node 22.23.3).
-6. Backend: start `npm run db:embedded` (its own terminal), then run `npm run prisma:migrate && npm run prisma:seed &&
-   npm run build && npm start`. Check `http://localhost:3000/api/v1/docs`.
-7. Web: start the live dev server on 5190 and sign in as the DEMO Org Admin.
-8. Mobile: start Metro on **8082** and open the dev client on the iPhone 16 Pro simulator. Rebuild with `npm run ios` if
-   it fails to start. Sign in as Rahul (`9876543210`).
-9. Run quick checks: backend `npm test`, web `npm test`, mobile `npm test`. All three should be green before you change
-   anything.
-10. Continue at section 7 with the first step that is not done, and update `PROGRESS.md` after every task.
+1. Open a terminal in the workspace folder and start `claude` there, so that `CLAUDE.md` and the agents load.
+2. Read `CLAUDE.md`, `PROGRESS.md` and this file.
+3. Check access: `git -C beatplan_back fetch`. You need write access to github.com/sumagodev1.
+4. In each repository run `git status --short`, `git branch --show-current` and `git log --oneline -3`. Compare with
+   section 2. If there is unfinished work, finish it. Do not throw it away.
+5. Start the server, the web and the phone (section 4) and sign in.
+6. Run the unit tests of all three repositories. They must be green before you change anything.
+7. Continue with the first open step in section 3.
