@@ -138,13 +138,15 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     const [key, before] = [randomUUID(), await tasks()];
     const query = pg.Client.prototype.query as unknown as (...a: unknown[]) => unknown;
     const textOf = (q: unknown) => (typeof q === 'string' ? q : ((q as { text?: string } | null)?.text ?? ''));
-    let [armed, lost] = [false, 0];
+    // only the connection that saved the task loses its answer: others commit at the same time
+    let [armed, lost] = [null as pg.Client | null, 0];
+    const arm = (c: pg.Client) => (armed = c);
     vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...a: unknown[]) {
       const text = textOf(a[0]);
-      if (/INSERT INTO "public"."tasks"/.test(text)) armed = true;
+      if (/INSERT INTO "public"."tasks"/.test(text)) arm(this);
       const r = query.apply(this, a);
-      if (!armed || text !== 'COMMIT') return r as never;
-      armed = false;
+      if (armed !== this || text !== 'COMMIT') return r as never;
+      armed = null;
       lost++;
       return Promise.resolve(r).then(() => {
         throw new Error('Connection terminated unexpectedly');
