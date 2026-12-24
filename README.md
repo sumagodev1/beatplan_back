@@ -292,6 +292,16 @@ set `TRUST_PROXY` (default `false`: X-Forwarded-For is ignored). Password-reset 
 | Duplicate check (Phase 7) | `PROBE_RATE_LIMIT_TTL_SECONDS` (default 60) + `PROBE_RATE_LIMIT_MAX` (per session + IP, default 30) — limits `POST /admin/customers/duplicates/check` so it cannot be used to list customers |
 | Dev services | `REDIS_URL`, `SMTP_HOST`, `SMTP_PORT` (not used by code yet); `S3_*` (used with `STORAGE_DRIVER=s3`) |
 
+### Installing the update of 2026-12-24 (load, repeated requests, background jobs)
+
+1. No migration, no seed, no new package, no required setting.
+2. Before: `max_connections` of PostgreSQL must be above instances × `DB_POOL_MAX` (20; it was 10 before), plus one for
+   every background job that is running, plus a reserve for migrations and maintenance. Otherwise set `DB_POOL_MAX` lower.
+3. Install and restart all API instances together. For a short time old and new ones may run side by side (tested: the
+   same `Idempotency-Key` at both saves once), but an old instance gives no sign of life: a request that works longer than
+   10 minutes there may be started a second time by a new one.
+4. Going back: install the earlier version and restart; the database needs no step.
+
 ## Test, build and contract
 
 ```bash
