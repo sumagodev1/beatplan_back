@@ -1,20 +1,34 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import type { PlatformAuditQuery, SecurityEventQuery } from '../contracts/support.js';
-import { addDays, dayToDate } from '../common/dates.js';
+import { addDays, startOfDayIn } from '../common/dates.js';
 import { assertExportSize } from '../common/export/csv.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import { APP_CONFIG } from '../config/config.module.js';
+import type { AppConfig } from '../config/config.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-const range = (from?: string, to?: string) =>
+/**
+ * Phase 11: `from` / `to` are days of the platform (JOBS_TIMEZONE, as the platform's reports and exports), not UTC
+ * days — a row of 00:30 in the platform's time zone belongs to that day.
+ */
+const range = (tz: string, from?: string, to?: string) =>
   from || to
-    ? { createdAt: { ...(from ? { gte: dayToDate(from) } : {}), ...(to ? { lt: dayToDate(addDays(to, 1)) } : {}) } }
+    ? {
+        createdAt: {
+          ...(from ? { gte: startOfDayIn(from, tz) } : {}),
+          ...(to ? { lt: startOfDayIn(addDays(to, 1), tz) } : {}),
+        },
+      }
     : {};
 
 /** Platform audit log (SA-12) and platform security events (SA-12 / SA-13), filtered and paged, newest first. */
 @Injectable()
 export class PlatformLogsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
 
   private async names(ids: (string | null)[]) {
     const unique = [...new Set(ids.filter((x): x is string => !!x))];
@@ -34,7 +48,7 @@ export class PlatformLogsService {
       ...(q.entityId ? { entityId: q.entityId } : {}),
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.actorPlatformUserId ? { actorPlatformUserId: q.actorPlatformUserId } : {}),
-      ...range(q.from, q.to),
+      ...range(this.config.JOBS_TIMEZONE, q.from, q.to),
     };
     const total = await this.prisma.client.platformAuditLog.count({ where });
     if (opts.exportMax !== undefined) assertExportSize(total, opts.exportMax);
@@ -69,7 +83,7 @@ export class PlatformLogsService {
     const where: Prisma.PlatformSecurityEventWhereInput = {
       ...(q.type ? { type: q.type } : {}),
       ...(q.platformUserId ? { platformUserId: q.platformUserId } : {}),
-      ...range(q.from, q.to),
+      ...range(this.config.JOBS_TIMEZONE, q.from, q.to),
     };
     const [rows, total] = await Promise.all([
       this.prisma.client.platformSecurityEvent.findMany({

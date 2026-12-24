@@ -67327,13 +67327,13 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "Days worked with an approved half-day leave (also in `attended`; never in `leave`)."
+                "description": "Days worked with an approved half-day leave: in `attended`, or in `absent` when the day was closed as ABSENT (too little work); never in `leave`."
               },
               "workedOnOffDay": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
+                "description": "Days worked although full-day leave, weekly off or holiday: in `attended`, or in `absent` when the day was closed as ABSENT; never in `leave` / `weeklyOff` / `holiday`."
               },
               "leaveDays": {
                 "type": "number",
@@ -67593,13 +67593,13 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "Days worked with an approved half-day leave (also in `attended`; never in `leave`)."
+                "description": "Days worked with an approved half-day leave: in `attended`, or in `absent` when the day was closed as ABSENT (too little work); never in `leave`."
               },
               "workedOnOffDay": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
+                "description": "Days worked although full-day leave, weekly off or holiday: in `attended`, or in `absent` when the day was closed as ABSENT; never in `leave` / `weeklyOff` / `holiday`."
               },
               "leaveDays": {
                 "type": "number",

@@ -230,12 +230,14 @@ export const AttendanceRegisterRow = z
       halfDayLeave: z
         .number()
         .int()
-        .describe('Days worked with an approved half-day leave (also in `attended`; never in `leave`).'),
+        .describe(
+          'Days worked with an approved half-day leave: in `attended`, or in `absent` when the day was closed as ABSENT (too little work); never in `leave`.',
+        ),
       workedOnOffDay: z
         .number()
         .int()
         .describe(
-          'Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`).',
+          'Days worked although full-day leave, weekly off or holiday: in `attended`, or in `absent` when the day was closed as ABSENT; never in `leave` / `weeklyOff` / `holiday`.',
         ),
       /** Phase 11 (additive): half-day leave without a check-in is half a leave day */
       leaveDays: z
