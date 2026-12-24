@@ -122,6 +122,20 @@ describeDb('What a 503 says about the saved data', () => {
     expect([r.status, r.body.error.details.reason, r.body.error.retryable]).toEqual([503, 'RESULT_UNKNOWN', false]);
   });
 
+  it('a first transaction is saved, the second meets a deadlock: RESULT_UNKNOWN, not "retry"', async () => {
+    const prisma = h.app.get(PrismaService);
+    const before = await tasks();
+    const orig = prisma.withTenant.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+    vi.spyOn(prisma, 'withTenant').mockImplementation(async (...a: unknown[]) => {
+      const r = await orig(...a);
+      if (!String(a[1]).includes('this.wf(tx)')) return r;
+      throw Object.assign(new Error('Transaction failed due to a write conflict or a deadlock.'), { code: 'P2034' });
+    });
+    const r = await create();
+    expect([r.status, r.body.error.details?.reason, r.body.error.retryable]).toEqual([503, 'RESULT_UNKNOWN', false]);
+    expect(await tasks()).toBe(before + 1);
+  });
+
   it('Redis or the file storage refuses the connection: an unexpected error, not a busy database', async () => {
     const down = Object.assign(new Error(`connect ECONNREFUSED ${randomUUID()}`), { code: 'ECONNREFUSED' });
     vi.spyOn(h.app.get(AuditService), 'record').mockRejectedValueOnce(down);

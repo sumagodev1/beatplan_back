@@ -85,16 +85,11 @@ export function toErrorEnvelope(
       unexpected: false,
     };
   }
-  // A concurrent transaction won (Serializable conflict / deadlock): the client may simply retry.
-  if (isSerializationFailure(exception)) {
-    return {
-      ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
-      unexpected: false,
-    };
-  }
   // Part of the request is saved, or nobody knows (no answer to COMMIT). "Try again" would save twice, unless the
-  // request carries an Idempotency-Key: then the second attempt is told what happened to the first.
-  if (exception instanceof CommitOutcomeUnknownError || (request.saved && isDatabaseBusy(exception))) {
+  // request carries an Idempotency-Key: then the second attempt is told what happened to the first. This comes before
+  // the deadlock answer below, which says "retry" as well.
+  const failed = isDatabaseBusy(exception) || isSerializationFailure(exception);
+  if (exception instanceof CommitOutcomeUnknownError || (request.saved && failed)) {
     const again = !!request.repeatable;
     return {
       ...build(
@@ -106,6 +101,13 @@ export function toErrorEnvelope(
       ),
       unexpected: true,
       ...(again ? { retryAfterSeconds: BUSY_RETRY_SECONDS } : {}),
+    };
+  }
+  // A concurrent transaction won (Serializable conflict / deadlock): the client may simply retry.
+  if (isSerializationFailure(exception)) {
+    return {
+      ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
+      unexpected: false,
     };
   }
   // The database has no free connection, lost one, or the transaction ran over its time: nothing was saved, try again.
