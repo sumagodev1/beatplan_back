@@ -12,7 +12,12 @@ export type BackDateReason =
   /** it is removed, but other nodes were still below it on those days (until they left or were deleted) */
   | 'CHILDREN_REMAIN'
   /** on those days the new parent was below the node (the old structure holds until that ended) */
-  | 'CYCLE';
+  | 'CYCLE'
+  /**
+   * the node really had another parent (or did not exist) after the day asked: its change starts on the first day of
+   * its last unbroken run under the parent this change replaces — a later real move is never overwritten
+   */
+  | 'MOVED_LATER';
 
 export type BackDatePlan = {
   /** per touched node: the day its new state starts (>= the day asked) */
@@ -25,8 +30,10 @@ type Period = { parent: string | null; lo: IsoDay; hi: IsoDay | null };
 
 /**
  * A back-dated structure change (restructure with `effectiveFrom` = F before today) restates only what it changes:
- * every touched node gets its live state (parent, or removed) from day F on — but never on a day where that would
- * leave a node without its ancestors or make a cycle with the history of the nodes it does not change. On such a day
+ * every touched node gets its live state (parent, or removed) from day F on — but never before the first day of its last
+ * unbroken run under the parent this change replaces (a real later move or a deletion and restore is kept:
+ * MOVED_LATER), and never on a day where that would leave a node without its ancestors or make a cycle with the
+ * history of the nodes it does not change. On such a day
  * the node's old history holds, and its change starts on the first later day where the structure is whole. Nodes
  * the change does not touch keep their history (a node deleted after F keeps its place until its deletion day).
  *
@@ -96,12 +103,34 @@ export async function planBackDated(
   };
   const cuts = new Map<string, IsoDay>();
   const reason = new Map<string, BackDateReason>();
+  /**
+   * First day of the node's last unbroken run with the parent it has before this change (its open structure row; the
+   * history is written after this plan): walking back over touching periods with the same parent. Null without an
+   * open row (a node without history, or one this change removes).
+   */
+  const runStart = (n: string): IsoDay | null => {
+    const ps = periods.get(n) ?? [];
+    let cur: Period | undefined = ps.find((p) => p.hi === null);
+    if (!cur) return null;
+    const parent = cur.parent;
+    for (;;) {
+      const lo: IsoDay = cur.lo;
+      const prev: Period | undefined = ps.find((p) => p.hi === lo && p.parent === parent);
+      if (!prev) return lo;
+      cur = prev;
+    }
+  };
+  const existedOn = (n: string, d: IsoDay) =>
+    (periods.get(n) ?? []).some((p) => p.lo <= d && (p.hi === null || p.hi > d));
   for (const n of touched) {
-    const e = firstDay(n);
-    // a node that existed only after F changes from its first day on (new nodes, without history, from F)
+    const l = liveOf.get(n);
+    const removed = !l || l.deleted;
+    // removed nodes: from F (their children keep them while they remain, CHILDREN_REMAIN); nodes without history
+    // (new ones): from F
+    const e = removed ? firstDay(n) : runStart(n);
     if (e && e > F) {
       cuts.set(n, e > today ? today : e);
-      reason.set(n, 'NODE_LATER');
+      reason.set(n, removed || !existedOn(n, F) ? 'NODE_LATER' : 'MOVED_LATER');
     } else cuts.set(n, F);
   }
   type State = { exists: boolean; parent: string | null };
