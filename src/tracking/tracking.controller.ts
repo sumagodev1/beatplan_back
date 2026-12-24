@@ -77,6 +77,7 @@ export class MobileTrackingController {
 
   @Post('consent')
   @HttpCode(200)
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Accept the background-location disclosure for the current text version + tracking policy hash (400 VALIDATION_FAILED issue STALE_VERSION)',

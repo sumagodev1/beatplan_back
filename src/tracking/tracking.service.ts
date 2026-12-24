@@ -16,6 +16,7 @@ import type {
 import { Prisma } from '../generated/prisma/client.js';
 import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
 import { PolicyService } from '../policy/policy.service.js';
+import { lockUser } from '../people/employee-profile.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { DisclosureService } from '../rbac/disclosure.service.js';
 import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
@@ -133,6 +134,8 @@ export class TrackingService {
     meta: { ip: string | null; appVersion: string | null },
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The consent is evidence: of two requests at the same moment the second one finds the first one's record.
+      await lockUser(tx, auth.userId);
       const { p } = await this.policyOf(tx, auth.tenantId, auth.userId);
       const state = await this.consentState(tx, auth.userId, p);
       const issues = consentIssues(state, input);

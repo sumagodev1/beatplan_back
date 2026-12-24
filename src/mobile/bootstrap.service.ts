@@ -10,6 +10,7 @@ import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { AuditService } from '../common/audit/audit.service.js';
+import { lockUser } from '../people/employee-profile.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
@@ -187,6 +188,7 @@ export class LocationDisclosureService {
       ]);
     }
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      await lockUser(tx, auth.userId);
       const user = await tx.user.findUnique({ where: { id: auth.userId } });
       if (!user) throw new AppError('UNAUTHENTICATED', 'User not found');
       if (user.locationDisclosureAcceptedAt && user.locationDisclosureVersion === textVersion) {
