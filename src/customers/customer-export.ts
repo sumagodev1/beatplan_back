@@ -112,7 +112,7 @@ export async function customerExportRows(
            c.priority, c.visit_frequency AS "visitFrequency", c.visit_every_days AS "visitEveryDays", c.status,
            c.verification_status AS "verificationStatus", c.phone, c.email, c.tax_id AS "taxId", c.address,
            c.address_line2 AS "addressLine2", c.city, c.district, c.state, c.pin_code AS "pinCode", c.lat, c.lng,
-           n.code AS "territoryCode", n.name AS territory, coalesce(u.employee_code, u.name) AS "assignedEmployee"
+           n.code AS "territoryCode", n.name AS territory, coalesce(u.employee_code, u.full_name) AS "assignedEmployee"
       FROM (SELECT c.* FROM customers c WHERE ${where} AND ${from} ORDER BY c.code, c.id LIMIT ${limit}) c
       LEFT JOIN hierarchy_nodes n ON n.id = c.territory_node_id
       LEFT JOIN users u ON u.id = c.assigned_user_id
