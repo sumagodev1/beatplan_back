@@ -34,7 +34,8 @@ ALTER TABLE "hierarchy_closure_history" ADD CONSTRAINT "hierarchy_closure_histor
 -- Guard: one pair (ancestor, descendant) is never valid twice on one day (whatever the depth). Empty periods never
 -- overlap anything. btree_gist exists since Phase 5.
 ALTER TABLE "hierarchy_closure_history" ADD CONSTRAINT "hierarchy_closure_history_no_overlap"
-  EXCLUDE USING gist ("tenant_id" WITH =, "tree_key" WITH =, "descendant_id" WITH =, "ancestor_id" WITH =,
+  -- most selective columns first: a GiST index led by tenant / tree made every check walk the organization's entries
+  EXCLUDE USING gist ("descendant_id" WITH =, "ancestor_id" WITH =, "tenant_id" WITH =, "tree_key" WITH =,
                       daterange("valid_from", "valid_to") WITH &&);
 
 ALTER TABLE "hierarchy_closure_history" ENABLE ROW LEVEL SECURITY;
@@ -48,6 +49,35 @@ CREATE POLICY tenant_isolation_policy ON "hierarchy_closure_history"
 REVOKE UPDATE, DELETE ON TABLE "hierarchy_closure_history" FROM beatplan_app;
 GRANT SELECT, INSERT ON TABLE "hierarchy_closure_history" TO beatplan_app;
 GRANT UPDATE ("valid_to") ON TABLE "hierarchy_closure_history" TO beatplan_app;
+
+-- Statistics of the hierarchy tables the closure is computed from and written to, refreshed when they drifted (more
+-- changed rows since the last ANALYZE than 1 000 or a fifth of the table): after a mass change (nodes imported, a fill
+-- block, a whole-tree restructure) the plans of the closure rebuilds depend on them — stale ones made the live rebuild
+-- of a 10 000-node tree take 26–31 s instead of 1 s and a fill block 3–4× slower — and the API role may not ANALYZE
+-- (not the owner). SECURITY DEFINER, no parameters: it can only analyze these three tables. Called at the start of
+-- hierarchy_closure_history_rebuild and of every live closure rebuild (closureRebuildTree).
+CREATE OR REPLACE FUNCTION hierarchy_closure_analyze() RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  r RECORD;
+  v_done BOOLEAN := false;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass AS t, c.reltuples, COALESCE(s.n_mod_since_analyze, 0) AS m
+      FROM pg_class c LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+     WHERE c.oid IN ('public.hierarchy_nodes'::regclass, 'public.hierarchy_closure'::regclass,
+                     'public.hierarchy_closure_history'::regclass)
+  LOOP
+    IF r.reltuples < 0 OR r.m > GREATEST(1000, r.reltuples * 0.2) THEN
+      EXECUTE format('ANALYZE %s', r.t);
+      v_done := true;
+    END IF;
+  END LOOP;
+  RETURN v_done;
+END
+$$;
+REVOKE ALL ON FUNCTION hierarchy_closure_analyze() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION hierarchy_closure_analyze() TO beatplan_app;
 
 -- One period of a closure row, as computed by hierarchy_closure_history_rebuild (hi NULL = still valid).
 CREATE TYPE "hierarchy_closure_period" AS ("anc" UUID, "des" UUID, "depth" INTEGER, "lo" DATE, "hi" DATE);
@@ -72,6 +102,8 @@ DECLARE
   v_runs "hierarchy_closure_period"[];
   v_rows INTEGER;
   v_n INTEGER;
+  v_exact JSONB;
+  v_start JSONB;
 BEGIN
   IF v_tenant IS NULL THEN
     RAISE EXCEPTION 'hierarchy_closure_history_rebuild: no organization in app.current_tenant_id';
@@ -84,6 +116,7 @@ BEGIN
   IF v_from IS NULL THEN
     RETURN 0;
   END IF;
+  PERFORM hierarchy_closure_analyze();
 
   -- 1. the periods from v_from on
   WITH RECURSIVE rel(node_id) AS (
@@ -128,6 +161,15 @@ BEGIN
             FROM grp GROUP BY grp.anc, grp.des, grp.depth, grp.g) g;
   v_runs := COALESCE(v_runs, ARRAY[]::"hierarchy_closure_period"[]);
 
+  -- Steps 2 and 3 compare the existing rows with the computed periods through two key maps (jsonb objects: a lookup
+  -- per row, no join for the planner to get wrong — right after a mass change the statistics are old, the API role
+  -- may not ANALYZE, and a nested loop over the array took 10 s for one block of 1 600 nodes).
+  SELECT COALESCE(jsonb_object_agg(n.anc || '|' || n.des || '|' || n.depth || '|' || n.lo || '|' || COALESCE(n.hi::text, ''),
+                                   true), '{}'::jsonb),
+         COALESCE(jsonb_object_agg(n.anc || '|' || n.des || '|' || n.depth, n.hi) FILTER (WHERE n.lo = v_from), '{}'::jsonb)
+    INTO v_exact, v_start
+    FROM unnest(v_runs) n;
+
   -- 2. rows from v_from on that are not computed again exactly: empty periods (the API role never deletes)
   UPDATE "hierarchy_closure_history" c SET "valid_to" = c."valid_from"
     FROM (SELECT o.cid FROM (SELECT x.ctid AS cid, x.* FROM "hierarchy_closure_history" x
@@ -138,16 +180,15 @@ BEGIN
                     JOIN "hierarchy_closure_history" x
                       ON x."tenant_id" = v_tenant AND x."tree_key" = p_tree AND x."descendant_id" = b.id
                    WHERE p_nodes IS NOT NULL) o
-            LEFT JOIN unnest(v_runs) n ON n.anc = o."ancestor_id" AND n.des = o."descendant_id" AND n.depth = o."depth"
-                                     AND n.lo = o."valid_from" AND n.hi IS NOT DISTINCT FROM o."valid_to"
            WHERE o."valid_from" >= v_from AND (o."valid_to" IS NULL OR o."valid_to" > o."valid_from")
-             AND n.anc IS NULL) x
+             AND NOT v_exact ? (o."ancestor_id" || '|' || o."descendant_id" || '|' || o."depth" || '|' || o."valid_from"
+                                || '|' || COALESCE(o."valid_to"::text, ''))) x
    WHERE c.ctid = x.cid;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
 
   -- 3. rows that began before v_from and run into it: on with the same row from v_from, or end at v_from
   UPDATE "hierarchy_closure_history" c SET "valid_to" = x.nt
-    FROM (SELECT o.cid, CASE WHEN n.anc IS NULL THEN v_from ELSE n.hi END AS nt
+    FROM (SELECT o.cid, CASE WHEN v_start ? k.k THEN (v_start ->> k.k)::date ELSE v_from END AS nt
             FROM (SELECT x.ctid AS cid, x.* FROM "hierarchy_closure_history" x
                    WHERE p_nodes IS NULL AND x."tenant_id" = v_tenant AND x."tree_key" = p_tree
                   UNION ALL
@@ -156,8 +197,7 @@ BEGIN
                     JOIN "hierarchy_closure_history" x
                       ON x."tenant_id" = v_tenant AND x."tree_key" = p_tree AND x."descendant_id" = b.id
                    WHERE p_nodes IS NOT NULL) o
-            LEFT JOIN unnest(v_runs) n ON n.anc = o."ancestor_id" AND n.des = o."descendant_id" AND n.depth = o."depth"
-                                     AND n.lo = v_from
+            CROSS JOIN LATERAL (SELECT o."ancestor_id" || '|' || o."descendant_id" || '|' || o."depth" AS k) k
            WHERE o."valid_from" < v_from AND (o."valid_to" IS NULL OR o."valid_to" > v_from)) x
    WHERE c.ctid = x.cid AND c."valid_to" IS DISTINCT FROM x.nt;
   GET DIAGNOSTICS v_n = ROW_COUNT;

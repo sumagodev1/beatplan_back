@@ -110,6 +110,9 @@ export async function closureRebuildTree(
   treeKey: string,
   opts: { history?: boolean } = {},
 ): Promise<number> {
+  // statistics of the hierarchy tables refreshed if they drifted (after an import the recursive closure query took
+  // 30 s instead of 1 s on stale ones; the API role may not ANALYZE — migration 20270207200000)
+  await db.$queryRaw`SELECT hierarchy_closure_analyze()`;
   await db.$executeRaw`DELETE FROM hierarchy_closure WHERE tree_key = ${treeKey}`;
   const rows = await db.$executeRaw`
     INSERT INTO hierarchy_closure (tenant_id, tree_key, ancestor_id, descendant_id, depth)

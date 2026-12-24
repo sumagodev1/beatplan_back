@@ -565,6 +565,29 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
         WHERE descendant_id = ${R.team}::uuid`,
     );
     expect(seen[0]!.n).toBe(0);
+
+    // statistics: the API role may not ANALYZE (Postgres only warns and skips), but the rebuild refreshes the closure
+    // tables' statistics through hierarchy_closure_analyze() once they drifted (stale ones made a fill block 3–4× slower)
+    const reltuples = async () =>
+      (
+        await h.owner.$queryRaw<{ n: number }[]>`SELECT reltuples::float8 AS n FROM pg_class
+          WHERE oid = 'hierarchy_closure_history'::regclass`
+      )[0]!.n;
+    const analyze = () =>
+      withTenantTx(
+        app,
+        T.tenantId,
+        (tx) => tx.$queryRaw<{ done: boolean }[]>`SELECT hierarchy_closure_analyze() AS done`,
+      ).then((r) => r[0]!.done);
+    await h.owner.$executeRaw`ANALYZE hierarchy_closure_history`;
+    await h.owner.$executeRaw`ANALYZE hierarchy_closure`;
+    await h.owner.$executeRaw`ANALYZE hierarchy_nodes`;
+    expect(await analyze()).toBe(false); // just analyzed: nothing to do
+    await h.owner.$executeRaw`UPDATE pg_class SET reltuples = -1 WHERE oid = 'hierarchy_closure_history'::regclass`;
+    expect(await attempt(Prisma.sql`ANALYZE hierarchy_closure_history`)).toBe('ok');
+    expect(await reltuples()).toBe(-1); // skipped: not the owner
+    expect(await analyze()).toBe(true);
+    expect(await reltuples()).toBeGreaterThanOrEqual(0);
   });
 
   it('property: closure history = "as of" structure after 200+ random restructures (today and back-dated) and node changes', async () => {

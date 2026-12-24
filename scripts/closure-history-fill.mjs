@@ -16,7 +16,8 @@ import pg from 'pg';
 import { pathToFileURL } from 'node:url';
 
 const MIN_BLOCK = 1;
-const MAX_BLOCK = 20_000;
+// a block of 1 000 nodes writes about 5 000 closure rows: ~0.3 s on an idle server, ~1 s on a loaded dev Mac
+const MAX_BLOCK = 1_000;
 
 /**
  * @param {{ connectionString: string, targetMs?: number, block?: number, maxBlocks?: number,
@@ -109,8 +110,8 @@ export async function fillClosureHistory(opts) {
           out.blocks++;
           out.rows += step.rows;
           out.maxBlockMs = Math.max(out.maxBlockMs, Math.round(ms));
-          // keep a block near the target time: scale by the measured time, at most halve or double per step
-          const factor = Math.min(2, Math.max(0.5, targetMs / Math.max(ms, 1)));
+          // keep a block near the target time: scale by the measured time, at most halve or grow by half per step
+          const factor = Math.min(1.5, Math.max(0.5, targetMs / Math.max(ms, 1)));
           if (factor < 1 || step.size === block)
             block = Math.min(MAX_BLOCK, Math.max(MIN_BLOCK, Math.floor(block * factor)));
         }
