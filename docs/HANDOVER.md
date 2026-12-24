@@ -1,13 +1,14 @@
 # Sumago Beatplan — Project Handover
 
-Last updated: 2026-12-24 (end of Phase 10).
+Last updated: 2026-12-24, 19:00 IST (in the middle of Phase 11; **work is paused** since 18:51, see 3.0).
 
 Use this document to continue the work from **any Claude account, or as a new developer**, without any earlier
 conversation. Read it once from top to bottom. After that, `PROGRESS.md` is the live status file. It is updated after
 every task. Where the two disagree, `PROGRESS.md` wins.
 
 Paths are relative to the workspace folder `/Users/sumagoinfotechpvtltd/Documents/BeatPlan/`. The master copy of this
-file is `HANDOVER.md` in that folder. Each repository also holds a copy as `docs/HANDOVER.md`.
+file is `HANDOVER.md` in that folder. Each repository also holds a copy as `docs/HANDOVER.md`,
+during Phase 11 on the branch `phase-11-insights` (`main` has the older copy from the end of Phase 10).
 
 ---
 
@@ -44,7 +45,7 @@ repository. These files exist only on this Mac. Back them up before you change m
 
 ### What is built, phase by phase
 
-Phases 0 to 9 are merged to `main` and tagged in all three repositories. (Phase 1 has no tag of its own; it was merged
+Phases 0 to 10 are merged to `main` and tagged in all three repositories. (Phase 1 has no tag of its own; it was merged
 with `phase-00`.)
 
 | Phase | What it gives | State |
@@ -60,7 +61,7 @@ with `phase-00`.)
 | 8 | Monthly, weekly and daily plans, targets, missed work, carry-forward, issues, week closure | Done, `phase-08` |
 | 9 | Field work on the server and web: files, notifications, attendance, leave, GPS, visits, tasks, expenses | Done, `phase-09` |
 | 10 | The complete phone app (see below) | Done, `phase-10` (merged 2026-12-24) |
-| 11 | Insights: KPI engine, dashboards, reports, exports | **Next** |
+| 11 | Insights: KPI engine, dashboards, reports, exports | **In progress** (section 3) |
 | 12 | Integrations, single sign-on, partner portal | Not started |
 | 13 | Industry blueprints | Not started |
 | 14 | Hardening and production readiness | Not started |
@@ -171,58 +172,98 @@ Say this openly when you report on Phase 10:
 
 ## 3. What to do next, exactly
 
-### 3.1 Close Phase 10
+**Phase 10 is closed** (merged and tagged). **Phase 11 (Insights) is half way.** Do not start it again and do not create its
+branches again: they exist. State of this section: 2026-12-24, 19:00 IST. For anything newer, line 3 of `PROGRESS.md` wins.
 
-Skip this section if the tag `phase-10` exists in all three repositories (`git tag -l phase-10`).
+### 3.0 Paused on 2026-12-24 at 18:51: how to go on
 
-1. **Read simulator round 9.** It is "Part 9" at the end of `docs/generated/PHASE10_TEST_REPORT2.md`. If it is missing,
-   the round was not finished. Then test on the phone: tracking stays off after a check-out when only the check-in was
-   corrected (T1 in part 8), and a check-out where the server has an earlier time (case 4 in part 8). Fix every critical
-   or high finding before you go on.
-2. **Join the phone branch** (a simple forward move):
-   `cd beatplan_mobileapp && git checkout phase-10-mobile && git merge --ff-only phase-10-mobile-fix3`
-3. **Fill in the marked places** in this file, `PROGRESS.md` and `docs/TRACEABILITY.md`. Copy the finished
-   `HANDOVER.md` to `docs/HANDOVER.md` in each repository and commit it there.
-4. **Merge and tag** in each of the three repositories:
-   ```bash
-   git checkout main && git pull
-   git merge --no-ff phase-10-mobile
-   git tag phase-10
-   git push origin main phase-10-mobile phase-10
-   ```
-5. **Update `PROGRESS.md`**: phase table, status line, "RESUME HERE".
+All work is stopped and saved. Every commit is on GitHub. Unfinished work is saved there too, on branches that start with
+`wip/`. It is **not tested and not reviewed**. Read it, then take it over into the branch in the last column.
 
-### 3.2 Start Phase 11 (Insights)
+| Saved branch | Repository | What is in it | Belongs to |
+|---|---|---|---|
+| `wip/phase-11-b3b-chunk-size` | server | The daily KPI step chooses its own size, to get under 2 s | `phase-11-back-b3b` |
+| `wip/phase-11-b3b-kpi-fix-p` | server | Test organization with a joiner, a leaver, an own plan and a joint visit | `phase-11-back-b3b` |
+| `wip/phase-11-b3c-sources` | server | Attendance, tasks, approvals, tracking and claims as KPI figures | `phase-11-back-b3c` |
+| `wip/phase-11-b7b-customer-export` | server | Routes of the customer export | `phase-11-back-b7b` |
+| `wip/phase-11-export-pages` | web | Export pages | `phase-11-insights` |
 
-1. In each repository: `git checkout main && git pull && git checkout -b phase-11-insights`.
-2. **The first commit is in `beatplan_back/package.json`.** Change the base tag from `phase-09` to `phase-10` in
-   `test:upgrade` (it appears twice) and in `openapi:breaking` (once). From then on, both checks compare with the
-   Phase 10 release.
-3. **In the same commit, adapt `scripts/upgrade-check.mjs`.** Changing the tag alone is not enough. The script adds test
-   people with the code `EMP-0002` and the mobile `9876543214`, and an approval rule `plan_daily_own`. The Phase 10
-   demo data already has these, so the script would stop with a duplicate error. Give the test people other values, and
-   change the existing rule instead of adding it. (Found by reading the code; not run.)
-4. Run `npm run test:upgrade` and `npm run openapi:breaking`. Both must pass before anything else is built.
-5. **Then make the small fixes that Phase 10 left for later, in this order.** Each has a row in `docs/GAPS.md`:
-   1. Phone: tracking can start again after the check-out when the phone's clock was behind by more than the time worked.
-   2. Server: refuse dates outside a sensible range (for example the year 0027), for web, phone and imports.
-   3. Server: a half-day leave without a check-in counts as a full leave day in the totals.
-   4. Server: the two open low points of the last security audit. The auditor's test is ready:
-      `docs/generated/phase10-audit4-specs/phase10-security-audit4.int-spec.ts`. The third point (phone) is already fixed.
-   5. Web: the two points in the date filters (`src/components/ui/UrlDateFilter.tsx`). The reviewer's tested lines are in
-      `docs/generated/PHASE10_CODE_REVIEW3.md`.
-   6. The other rows dated 2026-12-24, for example sample plans for the next week, so that the web night run covers all
-      planning tests.
-6. Write `docs/generated/PHASE11_CONTRACT.md`: scope, screens, API, tests, order of work. Read BUILD_GUIDE Part K
-   (Phase 11), I.7 and the rows in `docs/GAPS.md` that name Phase 11.
-7. Build module by module. The server goes first, then web and phone.
+On this Mac the same work is still open, uncommitted, in the work folders (`git worktree list`) and in `beatplan_front`.
+Compare before you take over the `wip/` branches, so that nothing is applied twice.
 
-When the KPI "attendance percent" is built, count worked days, not only days with the status Present (`docs/GAPS.md`).
+**First steps after the pause:**
 
-Phase 11 in short: a KPI engine with fixed definitions and scheduled snapshots, 7 dashboard templates, all standard
-reports with Excel / CSV / PDF exports as background jobs, a report builder, calendar and map views. It is finished when
-KPI values match hand-calculated examples, exports never show data outside a person's scope, and an export of
-1 million rows completes as a job.
+1. Start the database, the server and the web (section 4). At the pause the database was still running, because another
+   session of the owner uses the server on port 3000.
+2. **Phone app for the owner's test:** the release build was stopped shortly before its end. The two library files are already
+   on this Mac. Script and settings: `docs/generated/phase11-resume/r10-android-build.sh`, `kt.init.gradle`,
+   `localrel.init.gradle`. The library files are in the temporary folder that the script names; if they are gone, fetch them
+   again (names and sources: decision P11-C17 and the build plan in `docs/generated/PHASE11_ANDROID_TEST.md` and `PROGRESS.md`):
+   `react-android-0.88.2-release.aar` from repo.reactnative.dev and `hermes-android-260318099.0.5-release.aar` from Maven Central.
+3. **Server:** finish the daily KPI step (under 2 s with 10,000 people), then repeat the complete test run on the joined branch
+   `phase-11-back-kpi`. It was stopped in the middle and has no result.
+4. **Technical review of B3b** (locks, marks, isolation, two workers, a stopped process) was running and has no result. Repeat it.
+5. `docs/generated/phase11-resume/kpi-queue.patch`: one queue per database connection. To be applied after the merge, as a
+   commit of its own.
+
+### 3.1 Phase 11: which branch holds what
+
+The branch of the phase is `phase-11-insights` in all three repositories. Finished and reviewed work is merged
+there. (The branch has its own commits for this document, so a plain merge is needed, not only a forward move.) Other branches hold work that is not finished or not reviewed yet.
+
+| Repository | Branch | State |
+|---|---|---|
+| Server | `phase-11-insights` (`df0494d`) | Merged: preparation (B0), access rights (B1), team history (B2), KPI definitions (B7a), export basics (B3a), protection against overload and double saving |
+| Server | `phase-11-back-kpi` (`b1b60e8`) | Exports with their fixes, issue comments, values for the web, **joined with** `phase-11-back-b3b`. Its complete test run was stopped at the pause. When it is green and B3b is approved: merge into `phase-11-insights` |
+| Server | `phase-11-back-b3b` (`2762995`) | Daily and period KPI figures (B3b). Figures checked twice against an independent calculation. Open: the daily step took 6.5 s with 10,000 people and must be under 2 s; the technical review |
+| Server | `phase-11-back-b3c` | Next KPI part: attendance, tasks, approvals, tracking, claims. Started |
+| Server | `phase-11-back-b7b` | Customer export as Excel and CSV, then PDF (owner's permission for `pdfkit` and the Noto fonts is given, P11-C17) |
+| Web | `phase-11-insights` (`d9aeacf`) | KPI settings page, groundwork for figures (W1, first part). Export pages (W4, first half) in progress |
+| Phone | `phase-11-insights` (`3b27cda`) | All fixes from reviews and the simulator test. Next: the test on the owner's Android phone |
+
+Several branches are open in extra folders (`git worktree list` shows them). Look there for uncommitted work before you start.
+These folders are temporary. If they are gone, the commits are still in the repositories: check out the branch again.
+
+### 3.2 The order of the remaining work
+
+1. Bring B3b under 2 s per step, get the technical review, merge exports and B3b into `phase-11-insights`.
+2. Server modules in the order of `docs/generated/PHASE11_CONTRACT.md`, §12.1: B3c, B3d, B4a (values and breakdown), then B4b, B5
+   (dashboards), B6a to B6c (reports), B7b (exports), B8 (report builder), B9 (calendar and map), B10.
+3. Before B4a: visits handed over to a colleague make a follow-up item for the new person (decision P11-C48).
+4. Web W1 to W7 and phone P1 to P3, each as soon as its server module is merged (table "When this is pushed" in §12.1).
+   After every server merge: regenerate the API clients (section 6).
+5. The owner's phone test: 8 steps in `docs/generated/PHASE11_ANDROID_TEST.md`. The app file is put into
+   `docs/generated/phase11-android/`. Install it only together with the owner, never clear the app's data.
+6. End of the phase: the review agents in the order of `CLAUDE.md`, language check, simulator round, then merge with
+   `--no-ff` into `main` and tag `phase-11`. Server and web go to `main` together; the server is installed before the phone app,
+   because an older server refuses the new fields.
+
+Phase 11 is finished when KPI values match hand-calculated examples, exports never show data outside a person's scope, and an
+export of 1 million rows completes as a job (the last one is measured: CSV 17 s, Excel 30 s).
+
+### 3.3 Rules that were decided during Phase 11
+
+- **Independent check of figures:** a second agent calculates the expected values from the contract before it sees the
+  builder's numbers. The values for B3c are ready in
+  `docs/generated/phase11-resume/independent-figures-not-for-the-builder/` and must not be shown to the builder.
+- **Write transactions stay short** (target 0.5 s, limit 2 s). While a long one runs, no phone receives new entries.
+- **Only one complete test suite at a time on this Mac.** More than one uses up its network ports and gives false failures.
+- **Every review gets fixed before the merge,** with a test that fails on the old code.
+
+### 3.4 Fixes for the released version (Phase 10)
+
+Phase 10 has faults that Phase 11 fixes. Tested packages exist, in case people already work with Phase 10 every day. The
+recommendation is to wait for Phase 11; nothing goes to `main` before that without the owner's word.
+
+| Part | Branch | State |
+|---|---|---|
+| Server | `fix/phase-10-idempotency-review` (`9d621c8`) | 1,114 of 1,114 tests, approved. No database change. Restart all servers together; read its README on database connections |
+| Phone | `fix/phase-10-gate-order` (`cbcd85b`) | 3,054 of 3,054 tests, approved |
+| Web | not built | About 60 files. List in decisions P11-W34 to W41 |
+| Planning (new organizations) | `fix-new-org-planning` | First part is in `main`; the second part (server `49c16b5`, web `886f67a`) is in `phase-11-insights` |
+
+Until then: do not switch on maintenance or a forced update for organizations whose people use the app lock. The phone would
+jump between two screens without end.
 
 ---
 
@@ -447,6 +488,13 @@ every text comes from the language files and the organization's own words.
   whether the web needs Hindi and Marathi.
 - **A question to customers**: did anyone save date-time fields in web forms before 24 December 2026? Those times may be
   wrong and cannot be repaired automatically (`docs/GAPS.md`).
+
+**Release rules for the phone app (every release):**
+- Never change the Apple signing team, the bundle id (`com.sumago.beatplan`), the Android package name, the Android
+  signing key, the keychain access group or the key store names (`keychainService`, among them `beatplan.dbKeyCopy` of the
+  second copy of the database key) of an installed app. The key of the
+  phone's encrypted storage lives in the key store; after such a change the new build cannot reach it, and every phone
+  loses its unsent work (it can only reset the storage). Decision P11-M49.
 
 **Known limits of the phone app:**
 - An iPhone records a position when the person moves about 50 metres, not every few minutes. The licensed SDK solves this.
