@@ -213,13 +213,30 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
       await r.drain();
       await r.drain(); // paused: not tried a second time
       expect(tries.mock.calls.filter(([, id]) => id === j.id)).toHaveLength(i + 1);
+      expect(await queue.get(a, j.id)).toMatchObject({ status: 'QUEUED', waiting: 'DATABASE_BUSY' });
       pauseOver(r, j.id);
     }
     expect((await job(other.id)).status).toBe('READY');
     expect(await job(j.id)).toMatchObject({ status: 'QUEUED', attempt: 0, reason: null });
     slow = false;
+    let running: unknown;
+    hooks.beforeBatch = async () => {
+      running ??= await queue.get(a, j.id);
+    };
     await r.drain();
-    expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1 });
+    expect(running).toMatchObject({ status: 'RUNNING', waiting: null });
+    expect(await queue.get(a, j.id)).toMatchObject({ status: 'READY', waiting: null });
+    expect(await job(j.id)).toMatchObject({ attempt: 1 });
+  });
+
+  it('a mark nobody could clear ends by itself', async () => {
+    const j = await ask(5);
+    const mark = (ms: number) =>
+      h.owner.exportJob.update({ where: { id: j.id }, data: { busyUntil: new Date(Date.now() + ms) } });
+    await mark(60_000);
+    expect((await queue.get(a, j.id)).waiting).toBe('DATABASE_BUSY');
+    await mark(-1);
+    expect((await queue.get(a, j.id)).waiting).toBeNull();
   });
 
   it('a job that waits for a slow database for half an hour: one warning for operations, not one per try', async () => {
@@ -244,10 +261,10 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
   });
 
   it('the end of a running job cannot be announced: it does not run again and again', async () => {
-    const j = await ask(4_500, a, { people: true });
+    const j = await ask(4_500);
     closed = () => Promise.reject(new Error('listener fails'));
-    await another({ EXPORT_JOB_MAX_SUBJECTS: 100 }).drain();
-    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'TOO_MANY_SUBJECTS', attempt: 1 });
+    await another({ EXPORT_JOB_MAX_ROWS: 100 }).drain();
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'TOO_MANY_ROWS', attempt: 1 });
   });
 
   // ───────────────────────────── M4 ─────────────────────────────
@@ -300,19 +317,28 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
 
   // ───────────────────────────── M5 ─────────────────────────────
 
-  it('more people than can be checked at the download: the job ends with its own reason, nothing is stored', async () => {
+  it('more people than are stored one by one: the scope is stored as a hash, and any change of it refuses the file', async () => {
     const [many, few] = [await ask(4_500, a, { people: true }), await ask(100, b, { people: true })];
     await another({ EXPORT_JOB_MAX_SUBJECTS: 100 }).drain();
-    expect(await job(many.id)).toMatchObject({
-      status: 'FAILED',
-      reason: 'TOO_MANY_SUBJECTS',
-      attempt: 1,
-      progressRows: 0,
-    });
-    expect(await h.owner.fileMetadata.count({ where: { parentId: many.id } })).toBe(0);
-    expect((await job(few.id)).status).toBe('READY');
-    const s = await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: few.id } });
-    expect(s.userIds).toHaveLength(100);
+    expect(await job(many.id)).toMatchObject({ status: 'READY', rowCount: 4_500, scopeType: 'ORG', attempt: 1 });
+    const of = (id: string) => h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: id } });
+    expect(await of(many.id)).toMatchObject({ userIds: [], customerIds: [], nodeIds: [], scopeHash: 'same' });
+    const small = await of(few.id);
+    expect(small).toMatchObject({ scopeHash: null });
+    expect(small.userIds).toHaveLength(100);
+    await queue.download(a, many.id);
+    hooks.scopeHash = () => 'other';
+    await queue.download(b, few.id); // checked by its ids, not by the hash
+    await expect(queue.download(a, many.id)).rejects.toMatchObject({ code: 'EXPORT_SCOPE_CHANGED' });
+    expect(await job(many.id)).toMatchObject({ status: 'EXPIRED', reason: 'SCOPE_CHANGED' });
+  });
+
+  it('the scope of such a file changes while it is written: made again once, then FAILED', async () => {
+    const j = await ask(4_500, a, { people: true });
+    let n = 0;
+    hooks.scopeHash = () => `h${n++}`;
+    await another({ EXPORT_JOB_MAX_SUBJECTS: 100 }).drain();
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'SCOPE_CHANGED', attempt: 2 });
   });
 
   // ───────────────────────────── a busy database ─────────────────────────────
@@ -321,10 +347,15 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
     exportTimes.busyWaitMs = 5;
     const j = await ask(9_000);
     let busy = 0;
-    hooks.beforeBatch = (after) => {
+    const seen: unknown[] = [];
+    hooks.beforeBatch = async (after) => {
+      if (after === 6_000 && busy) seen.push((await queue.get(a, j.id)).waiting);
       if (after === 6_000 && busy++ < 4) throw prismaError('Unable to start a transaction in the given time.');
+      if (after === 8_000) seen.push((await queue.get(a, j.id)).waiting);
     };
     await another().drain();
+    // the person sees that the server is busy while the step is repeated, and no longer when it went through
+    expect(seen).toEqual([...Array<string>(4).fill('DATABASE_BUSY'), null]);
     expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1, rowCount: 9_000 });
     expect(busy).toBe(5);
   });

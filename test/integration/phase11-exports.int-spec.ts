@@ -189,7 +189,7 @@ describeDb('Phase 11 B7a — exports as background jobs', () => {
     for (const other of [adminB, systemActor(A.tenantId, A.userId)])
       for (const call of ['get', 'download', 'cancel'] as const)
         await expect(queue[call](other, j.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect((await queue.list(adminB)).map((x) => x.id)).not.toContain(j.id);
+    expect((await queue.list(adminB)).items.map((x) => x.id)).not.toContain(j.id);
     const { fileId } = await job(j.id);
     await h.http().get(`/api/v1/files/${fileId}`).set(web.headers).expect(404);
     await h.http().post(`/api/v1/files/${fileId}/presign-download`).set(web.headers).expect(404);
@@ -591,7 +591,7 @@ describeDb('Phase 11 B7a — exports as background jobs', () => {
       .get(FilesMaintenanceJob)
       .run({ asOf: A.today, asOfFixed: false, trigger: 'MANUAL', tenantId: A.tenantId });
     expect(await h.app.get(FileStorageAdapter).head(file.storageKey)).toBeNull();
-    expect((await queue.list(admin)).find((x) => x.id === j.id)).toMatchObject({ status: 'EXPIRED', rows: 5 });
+    expect((await queue.list(admin)).items.find((x) => x.id === j.id)).toMatchObject({ status: 'EXPIRED', rows: 5 });
     expect(await h.owner.exportJobSubject.count({ where: { jobId: j.id } })).toBe(0);
     await expect(queue.download(admin, j.id)).rejects.toMatchObject({ code: 'EXPORT_EXPIRED' });
   });

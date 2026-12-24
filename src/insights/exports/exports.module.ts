@@ -1,21 +1,32 @@
 import { Module, type OnModuleInit } from '@nestjs/common';
+import { UserLifecycleHooks } from '../../common/lifecycle/user-lifecycle.js';
 import { FilesMaintenanceJob } from '../../jobs/field-jobs.js';
 import { ExportAccessService } from './export-access.js';
-import { expireExports } from './export-job.js';
+import { ExportEvents } from './export-events.js';
+import { dropFilesOf, expireExports } from './export-job.js';
 import { ExportQueue } from './export-queue.service.js';
 import { ExportRunner } from './export-runner.js';
+import { ExportsController } from './exports.controller.js';
+import { ExportsService } from './exports.service.js';
 import { ExportSources } from './source.js';
 
 /**
- * Exports as background jobs (PHASE11_CONTRACT §6, module B7a): queue, runner, writers. Without a registered source
- * nothing can be exported; the routes and the reports as sources come with B7b.
+ * Exports as background jobs (PHASE11_CONTRACT §6): queue, runner, writers (B7a), routes, audit and notifications (B7b).
+ * The modules that own the data register their sources; without one nothing can be exported.
  */
 @Module({
-  providers: [ExportSources, ExportAccessService, ExportRunner, ExportQueue],
+  controllers: [ExportsController],
+  providers: [ExportSources, ExportAccessService, ExportEvents, ExportRunner, ExportQueue, ExportsService],
   exports: [ExportSources, ExportQueue],
 })
 export class ExportsModule implements OnModuleInit {
-  constructor(private readonly maintenance: FilesMaintenanceJob) {}
+  constructor(
+    private readonly maintenance: FilesMaintenanceJob,
+    private readonly sources: ExportSources,
+    private readonly events: ExportEvents,
+    private readonly access: ExportAccessService,
+    private readonly people: UserLifecycleHooks,
+  ) {}
 
   onModuleInit(): void {
     // after `purge` (order 10) deleted the objects whose time is over
@@ -23,6 +34,12 @@ export class ExportsModule implements OnModuleInit {
       key: 'exports',
       order: 20,
       run: async (tx, _t, _d, _h, now) => ({ exportsExpired: await expireExports(tx, now) }),
+    });
+    this.sources.onClosed((tx, job) => this.events.closed(tx, job));
+    // a deactivated person loses the files at once, somebody with other roles those the new roles do not allow (§6.6)
+    this.people.on(async (tx, e) => {
+      if (e.change === 'DEACTIVATED') await dropFilesOf(tx, 'ACCESS_LOST', e.userId);
+      if (e.change === 'ROLES_CHANGED') await this.access.dropRefused(tx, e.tenantId, e.userId);
     });
   }
 }

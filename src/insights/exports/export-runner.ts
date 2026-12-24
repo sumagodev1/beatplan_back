@@ -52,6 +52,8 @@ export const exportTimes = {
   patienceMs: 4 * 60_000,
   slowWarnMs: 30 * 60_000,
 };
+/** `waiting: DATABASE_BUSY` ends by itself this long after the pause, also when nobody could clear it. */
+const BUSY_NOTE_MS = 15_000;
 /** A job that cannot be taken because of a mistake: pauses before the next try, then it is ended. */
 const STUCK_PAUSE_MS = [60_000, 5 * 60_000];
 const STUCK_FOREVER_MS = 60 * 60_000;
@@ -63,13 +65,7 @@ const isBusy = (error: unknown): boolean => {
 };
 
 type FailReason =
-  | 'TOO_MANY_ROWS'
-  | 'TOO_MANY_SUBJECTS'
-  | 'FILE_TOO_LARGE'
-  | 'TIME_LIMIT'
-  | 'QUOTA_EXCEEDED'
-  | 'SCOPE_CHANGED'
-  | 'NOT_AVAILABLE';
+  'TOO_MANY_ROWS' | 'FILE_TOO_LARGE' | 'TIME_LIMIT' | 'QUOTA_EXCEEDED' | 'SCOPE_CHANGED' | 'NOT_AVAILABLE';
 /** Ends the run without a retry. */
 class StopRun extends Error {
   constructor(
@@ -194,7 +190,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
           this.stuck.delete(c.id);
           if (j) return j;
         } catch (e) {
-          if (isBusy(e)) throw e;
+          if (isBusy(e)) {
+            await this.noteBusy(c.tenantId, c.id, POLL_MS);
+            throw e;
+          }
           await this.setAside(c.tenantId, c.id, e);
         }
       }
@@ -222,6 +221,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       else logger.info({ tenantId, jobId, minutes }, 'export job not taken in time, it is tried again');
       const until = now + STUCK_PAUSE_MS[0]!;
       this.stuck.set(jobId, { fails: known?.fails ?? 0, until, slowSince, warned: known?.warned || warn });
+      await this.noteBusy(tenantId, jobId, STUCK_PAUSE_MS[0]!);
       return;
     }
     const fails = (known?.fails ?? 0) + 1;
@@ -288,6 +288,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
             leaseUntil: new Date(now.getTime() + EXPORT_LEASE_MS),
             startedAt: now,
             progressRows: 0,
+            busyUntil: null,
           },
         });
       },
@@ -313,6 +314,21 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     return this.prisma.withTenant(run.tenantId, (tx) => this.own(tx, run, { ...this.lease(), ...data }));
   }
 
+  /**
+   * Tells the person that the job waits for the database (`waiting`). The database is slow at this moment, so this may
+   * fail as well: then the answer only shows less.
+   */
+  private async noteBusy(tenantId: string, jobId: string, pauseMs: number, attempt?: number): Promise<void> {
+    const busyUntil = new Date(Date.now() + pauseMs + BUSY_NOTE_MS);
+    const where: Prisma.ExportJobWhereInput =
+      attempt === undefined
+        ? { id: jobId, status: { in: ['QUEUED', 'RUNNING'] } }
+        : { id: jobId, status: 'RUNNING', attempt };
+    await this.prisma
+      .withTenant(tenantId, (tx) => tx.exportJob.updateMany({ where, data: { busyUntil } }))
+      .catch((e: unknown) => logger.info({ err: e, jobId }, 'export not marked as waiting for the database'));
+  }
+
   /** Repeats a transaction while the database is busy. For steps that may run twice only. */
   private async patient<T>(run: Run, fn: () => Promise<T>): Promise<T> {
     const until = Date.now() + exportTimes.patienceMs;
@@ -323,7 +339,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         if (!isBusy(e) || this.stopping || Date.now() + wait > until) throw e;
         logger.warn({ err: e, jobId: run.jobId, wait }, 'database busy: the step of the export is repeated');
       }
-      await new Promise((r) => setTimeout(r, wait));
+      await Promise.all([
+        new Promise((r) => setTimeout(r, wait)),
+        this.noteBusy(run.tenantId, run.jobId, wait, run.attempt),
+      ]);
     }
   }
 
@@ -407,7 +426,15 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
 
     await writer.begin();
+    // the scope the file begins with: a file about too many people for a list is held against its hash
+    const scope = await step('READ', (tx, grant, read, viewer) =>
+      read(async () => ({
+        type: source.access.scopeType(grant),
+        hash: await source.access.scopeHash(tx, viewer, job.definition, grant),
+      })),
+    );
     const subjects = new SubjectSet(this.config.EXPORT_JOB_MAX_SUBJECTS);
+    let hashed = false;
     let rows = 0;
     for (let after: Prisma.JsonValue | null = null, more = true; more;) {
       if (this.stopping) throw new StopRun('SHUTDOWN');
@@ -418,10 +445,9 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
       rows += b.rows.length;
       if (rows > maxRows) throw new StopRun('FAILED', 'TOO_MANY_ROWS');
-      // until the hash of the scope exists (§6.6), a file about more people than can be checked is not made
-      if (!subjects.add(b.subjects)) throw new StopRun('FAILED', 'TOO_MANY_SUBJECTS');
+      hashed = !subjects.add(b.subjects);
       if (b.rows.length) await writer.rows(b.rows);
-      await this.patient(run, () => this.save(run, { progressRows: rows }));
+      await this.patient(run, () => this.save(run, { progressRows: rows, busyUntil: null }));
       after = b.next;
       more = after !== null;
     }
@@ -431,7 +457,11 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
 
     const collected = subjects.view();
     const valid = await step('READ', (tx, grant, read, viewer) =>
-      read(() => source.access.stillValid(tx, viewer, { ...job, subjects: collected }, grant)),
+      read(async () => {
+        if (hashed && (await source.access.scopeHash(tx, viewer, job.definition, grant)) !== scope.hash) return false;
+        const made = { subjects: collected, hashed, scopeType: scope.type, startedAt: run.startedAt };
+        return source.access.stillValid(tx, viewer, { ...job, ...made }, grant);
+      }),
     );
     if (!valid) throw j.reason === 'SCOPE_CHANGED' ? new StopRun('FAILED', 'SCOPE_CHANGED') : new StopRun('AGAIN');
 
@@ -477,10 +507,15 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         progressRows: rows,
         sizeBytes: BigInt(spool.bytes),
         fileId,
+        scopeType: scope.type,
+        busyUntil: null,
         finishedAt: new Date(),
         expiresAt: retainUntil,
       });
-      await tx.exportJobSubject.create({ data: { jobId: run.jobId, tenantId: run.tenantId, ...collected } });
+      const scopeHash = hashed ? scope.hash : null;
+      await tx.exportJobSubject.create({
+        data: { jobId: run.jobId, tenantId: run.tenantId, ...collected, scopeHash },
+      });
       await tx.fileMetadata.update({
         where: { id: fileId },
         data: { status: 'READY', scanStatus: 'CLEAN', completedAt: new Date() },
@@ -570,7 +605,8 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     logger.error({ err: e, jobId: run.jobId, attempt: run.attempt }, 'export attempt failed');
     const busy = isBusy(e) ? run.busyAttempts + 1 : 0;
     // the database was away for longer than the patience: no mistake of this job, it waits again
-    if (busy && busy < BUSY_ATTEMPTS) await keep({ ...again, busyAttempts: busy });
+    if (busy && busy < BUSY_ATTEMPTS)
+      await keep({ ...again, busyAttempts: busy, busyUntil: new Date(Date.now() + POLL_MS + BUSY_NOTE_MS) });
     else if (busy || run.attempt - run.busyAttempts >= EXPORT_ATTEMPTS) await this.end(run, 'FAILED', 'INTERNAL_ERROR');
     // the lease ends after the pause: this process or any other one takes the job then
     else await keep({ leaseUntil: new Date(Date.now() + retryDelayMs(run.attempt)) });

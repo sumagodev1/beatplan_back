@@ -2,10 +2,11 @@ import { outsideTx } from '../../src/prisma/tx-scope.js';
 import { AppError } from '../../src/common/errors/app-error.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
 import type { ExportSource } from '../../src/insights/exports/source.js';
+import { scopeHashOf } from '../../src/insights/exports/subjects.js';
 import { PERM } from '../../src/rbac/permission-keys.js';
 import type { ScopeService, Visible } from '../../src/rbac/scope.service.js';
 
-/** Export sources for tests only (B7a): the product registers its first source with B7b. */
+/** Export sources for tests only (B7a); the product's first one is the customer list (B7b). */
 
 /** `people`: every row is about another person (its number as an id) */
 export type NumbersDef = { rows: number; pauseMs: number; people?: boolean };
@@ -18,6 +19,8 @@ export type Hooks = {
   /** SQL run inside the batch */
   sql?: Prisma.Sql;
   stillValid?: (attempt: number) => boolean;
+  /** Everything the person may see, as the frame compares it for files about very many people */
+  scopeHash?: () => string;
   mayDownload?: () => boolean;
 };
 
@@ -29,6 +32,8 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       requires: () => ['report.standard.view'],
       modules: () => ['reports'],
       grant: (_tx, viewer) => Promise.resolve({ person: viewer.auth.userId }),
+      scopeType: () => 'ORG',
+      scopeHash: () => Promise.resolve(hooks.scopeHash?.() ?? 'same'),
       stillValid: (_tx, _v, job) => Promise.resolve(hooks.stillValid?.(job.attempt) ?? true),
       mayDownload: () => Promise.resolve(hooks.mayDownload?.() ?? true),
     },
@@ -94,6 +99,8 @@ export function customersSource(
       requires: () => [PERM.customerView],
       modules: () => ['reports'],
       grant: (_tx, viewer) => Promise.resolve(scope.visible(viewer.auth, PERM.customerView)),
+      scopeType: (g) => g.scope,
+      scopeHash: (tx, _v, _d, g) => scopeHashOf(scope, tx, g),
       stillValid: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),
       mayDownload: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),
     },

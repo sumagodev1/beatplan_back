@@ -2800,6 +2800,8 @@ model ExportJob {
   attempt        Int       @default(0)
   /// Attempts that ended because the database was busy or away: they do not count as mistakes of the job
   busyAttempts   Int       @default(0) @map("busy_attempts")
+  /// Paused or repeating a step because the database is slow, until this moment at the latest
+  busyUntil      DateTime? @map("busy_until") @db.Timestamptz(3)
   leaseUntil     DateTime? @map("lease_until") @db.Timestamptz(3)
   leaseOwner     String?   @map("lease_owner")
   scopeType      String?   @map("scope_type")

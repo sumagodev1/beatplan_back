@@ -9,6 +9,8 @@ const good: ExportSource<{ a: 1 }, { scope: string }, number> = {
     requires: () => ['report.standard.view'],
     modules: () => ['reports'],
     grant: () => Promise.resolve({ scope: 'x' }),
+    scopeType: () => 'ORG',
+    scopeHash: () => Promise.resolve('x'),
     stillValid: () => Promise.resolve(true),
     mayDownload: () => Promise.resolve(true),
   },
@@ -26,14 +28,17 @@ describe('export sources', () => {
     expect(() => s.register({ ...good, key: 'Bad key' })).toThrow('not valid');
   });
 
-  it.each(['requires', 'modules', 'grant', 'stillValid', 'mayDownload'] as const)('refuses one without %s', (part) => {
-    const s = new ExportSources();
-    const { [part]: _left, ...access } = good.access;
-    // @ts-expect-error the compiler refuses it as well
-    const broken: typeof good = { ...good, access };
-    expect(() => s.register(broken)).toThrow(`no access check (${part})`);
-    expect(s.get('test.one')).toBeUndefined();
-  });
+  it.each(['requires', 'modules', 'grant', 'scopeType', 'scopeHash', 'stillValid', 'mayDownload'] as const)(
+    'refuses one without %s',
+    (part) => {
+      const s = new ExportSources();
+      const { [part]: _left, ...access } = good.access;
+      // @ts-expect-error the compiler refuses it as well
+      const broken: typeof good = { ...good, access };
+      expect(() => s.register(broken)).toThrow(`no access check (${part})`);
+      expect(s.get('test.one')).toBeUndefined();
+    },
+  );
 
   it('refuses one without any access rule', () => {
     const { access: _left, ...rest } = good;
@@ -43,7 +48,7 @@ describe('export sources', () => {
   });
 
   it.each(['requires', 'modules'] as const)('an empty list of %s allows nobody', async (part) => {
-    const access = new ExportAccessService(null!, null!);
+    const access = new ExportAccessService(null!, null!, null!);
     vi.spyOn(access, 'viewer').mockResolvedValue({
       auth: { tenantId: 't', tenantCode: 'T', userId: 'u', sessionId: '' },
       authz: { permissions: new Set(['report.export.run', 'report.standard.view']), roles: [] },

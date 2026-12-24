@@ -3,8 +3,10 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { TenantStatus } from '../generated/prisma/enums.js';
+import { dropFilesOf } from '../insights/exports/export-job.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { isTenantOperating } from '../tenancy/tenant-access.js';
 
 /** PLATFORM_USER = a Super Admin request; SYSTEM = a platform job (e.g. subscription expiry). */
 export type LifecycleActor = { type: 'PLATFORM_USER'; id: string } | { type: 'SYSTEM'; job: string };
@@ -139,6 +141,8 @@ export class TenantLifecycleService {
         })
       ).count;
     }
+    // the files of finished exports go at once (PHASE11_CONTRACT §6.6)
+    if (!isTenantOperating(to)) await dropFilesOf(tx, 'ACCESS_LOST');
     const platformActorId = actor.type === 'PLATFORM_USER' ? actor.id : null;
     await tx.tenantStatusHistory.create({
       data: {

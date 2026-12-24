@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery } from './common.js';
+import { CustomersQuery } from './customers.js';
 
 /** Phase 11 contracts (PHASE11_CONTRACT §8.2): KPI definitions and the measure catalogue. */
 
@@ -192,8 +193,90 @@ export const KpiList = z
         version: z.number().int(),
         /** Has its own value for a closed week (§2.7) */
         frozenAtClosure: z.boolean(),
+        /** Built on period measures (whole weeks and months): it cannot be split by day (§8.2a) */
+        period: z.boolean(),
       }),
     ),
     omitted: z.array(z.object({ code: z.string(), reason: z.enum(['MODULE', 'PERMISSION']) })),
   })
   .meta({ id: 'KpiList' });
+
+// ───────────────────────────── Exports as background jobs (§6, §13.B7b) ─────────────────────────────
+
+const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);
+export const EXPORT_LISTS = ['CUSTOMERS'] as const;
+/** What is exported. Reports, views and builder queries are added here when they are sources (§6.1). */
+export const ExportSourceRef = z
+  .object({ list: z.enum(EXPORT_LISTS) })
+  .strict()
+  .meta({ id: 'ExportSourceRef' });
+
+/** The filters of GET /admin/customers, without page and sort: the file is in the order of the customer code. */
+export const CustomerExportFilters = CustomersQuery.omit({ page: true, pageSize: true, sort: true })
+  .strict()
+  .meta({ id: 'CustomerExportFilters' });
+
+export const ExportCreateRequest = z
+  .object({
+    source: ExportSourceRef,
+    filters: CustomerExportFilters.default({}),
+    /** PDF is known but not available: 400 NOT_AVAILABLE with the formats that are */
+    format: ExportFormat,
+    /** Language of the headings; left out: the language of the person */
+    locale: z.enum(['en', 'hi', 'mr']).optional(),
+  })
+  .strict()
+  .meta({ id: 'ExportCreateRequest' });
+
+export const ExportListQuery = PageQuery;
+
+export const ExportJob = z
+  .object({
+    id: z.uuid(),
+    source: ExportSourceRef,
+    filters: z.record(z.string(), z.unknown()),
+    /** The filters to show, in the language of the job */
+    info: z.array(z.object({ label: z.string(), value: z.string() })),
+    title: z.string(),
+    format: ExportFormat,
+    locale: z.string(),
+    status: z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED', 'EXPIRED']),
+    /** Why a job is FAILED, CANCELLED or EXPIRED (§13.B7b) */
+    reason: z.string().nullable(),
+    /** QUEUED or RUNNING, but paused or repeating a step because the database is slow; it goes on by itself */
+    waiting: z.enum(['DATABASE_BUSY']).nullable(),
+    /** Written so far; READY and EXPIRED: rows of the file */
+    rows: z.number().int(),
+    totalRows: z.number().int(),
+    totalEstimated: z.boolean(),
+    orderApplied: z.enum(['REQUESTED', 'DEFAULT']),
+    sizeBytes: z.number().int().nullable(),
+    fileName: z.string().nullable(),
+    canRepeat: z.boolean(),
+    createdAt: z.string(),
+    startedAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+    expiresAt: z.string().nullable(),
+  })
+  .meta({ id: 'ExportJob' });
+export const ExportJobList = z.array(ExportJob).meta({ id: 'ExportJobList' });
+
+export const ExportDownload = z
+  .object({ url: z.string(), expiresAt: z.string(), fileName: z.string() })
+  .meta({ id: 'ExportDownload' });
+
+export const ExportOptions = z
+  .object({
+    /** false: exports are not in the plan (feature data_export) */
+    available: z.boolean(),
+    /** Lists the caller may export now */
+    lists: z.array(z.enum(EXPORT_LISTS)),
+    formats: z.array(z.object({ format: ExportFormat, maxRows: z.number().int() })),
+    /** Up to this many rows a screen uses its direct export */
+    syncMaxRows: z.number().int(),
+    maxWaiting: z.number().int(),
+    keepDays: z.number().int(),
+    /** Rows of this month of the organization, with waiting and running jobs; limit null = no limit */
+    monthlyRows: z.object({ used: z.number().int(), limit: z.number().int().nullable() }),
+  })
+  .meta({ id: 'ExportOptions' });

@@ -36,7 +36,7 @@ sources.onClosed(async (tx) => {
 const runner = new ExportRunner(
   prisma,
   sources,
-  new ExportAccessService(authz, entitlements),
+  new ExportAccessService(authz, entitlements, sources),
   files,
   storage,
   entitlements,

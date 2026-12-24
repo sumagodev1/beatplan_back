@@ -241,7 +241,9 @@ export class ApprovalsService implements OnModuleInit {
         (await this.moduleOn(tx)) ? this.rules.watchedFields(tx, entityKey, transitions) : new Set<string>(),
     });
     // Deactivation / exit / transfer of a person: their pending steps are re-routed in the same transaction.
-    this.lifecycle?.on((tx, e) => this.rerouteForUser(tx, e.userId, e.change));
+    this.lifecycle?.on(async (tx, e) => {
+      if (e.change !== 'ROLES_CHANGED') await this.rerouteForUser(tx, e.userId, e.change);
+    });
   }
 
   /**

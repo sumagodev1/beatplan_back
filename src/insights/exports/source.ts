@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
-import type { ExportJob, Prisma } from '../../generated/prisma/client.js';
+import type { DataScope, ExportJob, Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import type { ExportCell, ExportColumn } from './table.js';
@@ -49,6 +49,17 @@ export class SubjectSet {
 }
 
 export type ExportJobRef<D> = { id: string; attempt: number; definition: D; locale: string };
+/**
+ * What is known about a finished file: whose records are in it, and the scope it was made with. `hashed`: there were
+ * more people than are stored one by one, so the lists are empty; the frame has already compared the hash of the scope.
+ */
+export type ExportFileRef<D> = ExportJobRef<D> & {
+  subjects: ExportSubjects;
+  hashed: boolean;
+  scopeType: string;
+  /** Start of the attempt that made the file */
+  startedAt: Date;
+};
 
 /**
  * Who may have the rows of a source. All of it is needed: a source without it cannot be registered (checked when the
@@ -63,15 +74,17 @@ export type ExportAccess<D, G> = {
   modules(definition: D): readonly string[];
   /** The person's scope now, for the SQL of the rows; null = nothing may be read. Asked before every batch. */
   grant(tx: Tx, viewer: ExportViewer, definition: D): Promise<G | null>;
+  /** Widest scope the rows were read with (audit, download check). */
+  scopeType(grant: G): DataScope;
+  /**
+   * Everything the person may see now, as one value that changes when it changes: used instead of the ids when a file is
+   * about more people than are stored one by one (`exports/subjects.ts` has it for the usual scopes).
+   */
+  scopeHash(tx: Tx, viewer: ExportViewer, definition: D, grant: G): Promise<string>;
   /** After the last batch: is everything that went into the file still in the scope? false = the job runs again once. */
-  stillValid(
-    tx: Tx,
-    viewer: ExportViewer,
-    job: ExportJobRef<D> & { subjects: ExportSubjects },
-    grant: G,
-  ): Promise<boolean>;
+  stillValid(tx: Tx, viewer: ExportViewer, file: ExportFileRef<D>, grant: G): Promise<boolean>;
   /** At every download, after keys and modules were checked again: may the person still have this file? */
-  mayDownload(tx: Tx, viewer: ExportViewer, job: ExportJobRef<D> & { subjects: ExportSubjects }): Promise<boolean>;
+  mayDownload(tx: Tx, viewer: ExportViewer, file: ExportFileRef<D>, grant: G): Promise<boolean>;
 };
 
 export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = Prisma.JsonValue> = {
@@ -110,7 +123,7 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
 };
 
 export type ExportClosed = (tx: Tx, job: ExportJob) => Promise<void>;
-const ACCESS = ['requires', 'modules', 'grant', 'stillValid', 'mayDownload'] as const;
+const ACCESS = ['requires', 'modules', 'grant', 'scopeType', 'scopeHash', 'stillValid', 'mayDownload'] as const;
 
 /** Sources of exports, registered by their modules when the server starts (B7b: reports). */
 @Injectable()

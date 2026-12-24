@@ -215,7 +215,8 @@ export class KpiDefinitionsService {
         if (!v?.formula) continue; // switched off or waiting to be defined again: in no answer (§2.5)
         const a = kpiAccess(v.formula, formulas, { permissions: authz.permissions, modules, own });
         if (!a.allowed) omitted.push({ code: k.code, reason: a.reason });
-        else
+        else {
+          const d = derivedOn(k, all, today);
           items.push({
             code: k.code,
             labels: k.labels,
@@ -223,8 +224,10 @@ export class KpiDefinitionsService {
             direction: v.direction,
             thresholds: v.thresholds,
             version: v.version,
-            frozenAtClosure: derivedOn(k, all, today).frozenAtClosure,
+            frozenAtClosure: d.frozenAtClosure,
+            period: d.period,
           });
+        }
       }
       return { items, omitted };
     });

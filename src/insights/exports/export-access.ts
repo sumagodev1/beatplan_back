@@ -2,12 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { RequestContext } from '../../common/context/request-context.js';
 import { AppError } from '../../common/errors/app-error.js';
 import type { ErrorCode } from '../../contracts/error-codes.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { AuthzService } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { enabledModules } from '../../saas/entitlements.js';
-import type { ExportSource, ExportViewer } from './source.js';
+import { isTenantOperating } from '../../tenancy/tenant-access.js';
+import { dropFile, storedOf } from './export-job.js';
+import { type ExportSource, ExportSources, type ExportViewer } from './source.js';
 
 export const DATA_EXPORT = 'data_export';
 type Refused = { allowed: false; code: ErrorCode; details: Record<string, unknown> };
@@ -31,6 +34,7 @@ export class ExportAccessService {
   constructor(
     private readonly authz: AuthzService,
     private readonly entitlements: EntitlementService,
+    private readonly sources: ExportSources,
   ) {}
 
   async check(
@@ -58,7 +62,7 @@ export class ExportAccessService {
 
   async viewer(tx: Tx, tenantId: string, userId: string): Promise<ExportViewer | Refused> {
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
-    if (!tenant || !['ACTIVE', 'TRIAL'].includes(tenant.status))
+    if (!tenant || !isTenantOperating(tenant.status))
       return refuse('TENANT_SUSPENDED', { status: tenant?.status ?? null });
     const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } });
     if (user?.status !== 'ACTIVE') return refuse('ACCOUNT_INACTIVE', { status: user?.status ?? null });
@@ -72,6 +76,21 @@ export class ExportAccessService {
       authz,
       modules: new Set(enabledModules(plan.entitlements)),
     };
+  }
+
+  /**
+   * Finished files of a person whose roles changed: those whose keys, module or scope they have lost are deleted. A scope
+   * that only became smaller is found at the download, which compares it with the content of the file.
+   */
+  async dropRefused(tx: Tx, tenantId: string, userId: string): Promise<void> {
+    const jobs = await tx.exportJob.findMany({
+      where: { createdBy: userId, status: 'READY', source: { not: Prisma.DbNull } },
+    });
+    for (const j of jobs) {
+      const s = this.sources.get(j.kind);
+      const c = s && (await this.check(tx, userId, tenantId, s, storedOf(j).definition));
+      if (!c?.allowed) await dropFile(tx, j, 'ACCESS_LOST');
+    }
   }
 
   /** Runs code of a source with the person's current scopes, so ScopeService answers as it does for a request. */
