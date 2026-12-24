@@ -910,9 +910,31 @@ export class RestructureService {
     // Closure in SQL, same transaction (whole tree: restructures touch every path through a level).
     if (req.operation !== 'ADD_BOTTOM_LEVEL') {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${REBUILD_STATEMENT_TIMEOUT}'`);
-      // Phase 11 (§2.8): a back-dated restructure also cuts the structure history of the touched nodes at its day
-      // (never before a node existed) and rebuilds the closure history of the tree from that day
-      await restructureHistory(tx, auth.tenantId, treeKey, touchedNodes, from < ctx.today ? from : null);
+      // Phase 11 (§13.B2): a back-dated restructure restates what it changes from its day on — node by node later
+      // where that day would leave a node without its ancestors or make a cycle (named in the preview) — and
+      // rebuilds the closure history of the nodes below from there
+      const { later } = await restructureHistory(
+        tx,
+        auth.tenantId,
+        treeKey,
+        touchedNodes,
+        from < ctx.today ? from : null,
+        {
+          dryRun: opts.dryRun,
+          today: ctx.today,
+        },
+      );
+      if (later.length)
+        impact.warnings.push({
+          code: 'BACK_DATE_LATER',
+          message: 'Some nodes can change only from a later day than the one asked: until then their old place holds',
+          params: {
+            askedFrom: from,
+            count: later.length,
+            // the first 100, earliest day first
+            nodes: later.slice(0, 100).map((l) => ({ nodeId: l.nodeId, code: l.code, from: l.from, reason: l.reason })),
+          },
+        });
     }
 
     // Impact: people, scope loss, quotas (every quota day, stable violation keys).

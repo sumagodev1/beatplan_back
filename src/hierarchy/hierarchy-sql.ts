@@ -1,6 +1,7 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { IsoDay } from '../common/dates.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { type BackDatePlan, historizeFrom, nodesBelow, planBackDated } from './back-dated.js';
 
 /**
  * SQL building blocks of the hierarchy engine (PHASE5_CONTRACT §2–§4). Every statement runs in the caller's tenant
@@ -172,57 +173,18 @@ export async function closureCheck(db: Db, treeKey: string): Promise<IntegrityCo
 
 // ───────────────────────────── structure history ─────────────────────────────
 
-/** The organization's time zone (current tenant), for day ↔ instant conversions inside one statement. */
-const ORG_TZ = Prisma.sql`COALESCE(
-  (SELECT t.timezone FROM tenants t WHERE t.id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid),
-  'UTC')`;
-
 /**
  * Closes the open history row of every node matching `where` (alias `n` on hierarchy_nodes) and opens one with the
  * node's current state (deleted nodes: closed only). Run AFTER the change, in the same transaction.
- *
- * `backDated` (a restructure with a past `effectiveFrom`, PHASE11_CONTRACT §2.8): the structure from the START of
- * that day (organization time zone) on is the structure after this change. So besides the nodes of `where`, every
- * node of the tree whose history changed on or after that instant is restated too (otherwise a day could mix the
- * restated state of some nodes with the older state of others — even a cycle). Each node is cut at that instant but
- * never before it existed (its first non-empty history row; a node without one, new in this change, starts at the
- * cut): rows that began before the cut end there; rows that began at or after it become empty periods
- * (valid_to = valid_from — the API role may only set valid_to, never delete); the new row starts at the cut.
- * Without `backDated` the cut is now() (the instant of the change), as before.
  */
-export async function historize(
-  db: Db,
-  tenantId: string,
-  where: Prisma.Sql,
-  backDated?: { from: IsoDay; treeKey: string } | null,
-): Promise<void> {
-  const cut = backDated ? Prisma.sql`(${backDated.from}::date::timestamp AT TIME ZONE ${ORG_TZ})` : Prisma.sql`now()`;
-  const changedSince = backDated
-    ? Prisma.sql`UNION
-      SELECT h.node_id FROM hierarchy_node_history h, c
-       WHERE h.tenant_id = ${tenantId}::uuid AND h.tree_key = ${backDated.treeKey}
-         AND (h.valid_to IS NULL OR h.valid_to > h.valid_from) AND (h.valid_from >= c.at OR h.valid_to > c.at)`
-    : Prisma.empty;
+export async function historize(db: Db, tenantId: string, where: Prisma.Sql): Promise<void> {
   await db.$executeRaw`
-    WITH c AS (SELECT ${cut} AS at),
-    tgt AS (SELECT n.id FROM hierarchy_nodes n WHERE ${where} ${changedSince}),
-    cut AS (
-      SELECT t.id AS node_id, GREATEST(c.at, COALESCE(
-        (SELECT min(h.valid_from) FROM hierarchy_node_history h
-          WHERE h.node_id = t.id AND (h.valid_to IS NULL OR h.valid_to > h.valid_from)), c.at)) AS at
-        FROM tgt t CROSS JOIN c
-    ), closed AS (
-      -- a data-modifying CTE always runs; the INSERT below reads the snapshot before it (the cut was taken there)
-      UPDATE hierarchy_node_history h
-         SET valid_to = CASE WHEN h.valid_from < cut.at THEN cut.at ELSE h.valid_from END
-        FROM cut
-       WHERE h.node_id = cut.node_id
-         AND (h.valid_to IS NULL OR (h.valid_to > cut.at AND h.valid_to > h.valid_from))
-    )
+    UPDATE hierarchy_node_history h SET valid_to = now()
+     WHERE h.valid_to IS NULL AND h.node_id IN (SELECT n.id FROM hierarchy_nodes n WHERE ${where})`;
+  await db.$executeRaw`
     INSERT INTO hierarchy_node_history (id, tenant_id, tree_key, node_id, parent_id, level_id, code, name, status, valid_from)
-    SELECT gen_random_uuid(), ${tenantId}::uuid, n.tree_key, n.id, n.parent_id, n.level_id, n.code, n.name, n.status, cut.at
-      FROM hierarchy_nodes n JOIN cut ON cut.node_id = n.id
-     WHERE n.deleted_at IS NULL`;
+    SELECT gen_random_uuid(), ${tenantId}::uuid, n.tree_key, n.id, n.parent_id, n.level_id, n.code, n.name, n.status, now()
+      FROM hierarchy_nodes n WHERE (${where}) AND n.deleted_at IS NULL`;
 }
 
 // ───────────────────────────── closure per day (PHASE11_CONTRACT §2.8) ─────────────────────────────
@@ -240,22 +202,38 @@ export async function closureHistorySync(
   treeKey: string,
   descendants?: Prisma.Sql,
 ): Promise<void> {
-  const onH = descendants ? Prisma.sql`AND h.descendant_id IN (${descendants})` : Prisma.empty;
+  const onO = descendants ? Prisma.sql`AND o.descendant_id IN (${descendants})` : Prisma.empty;
   const onC = descendants ? Prisma.sql`AND c.descendant_id IN (${descendants})` : Prisma.empty;
+  // today once per statement (a whole-tree change writes hundreds of thousands of rows)
+  const [row] = await db.$queryRaw<{ today: string }[]>`SELECT hierarchy_today()::text AS today`;
+  const today = row!.today;
+  // EXCEPT (not NOT EXISTS): the set difference reads both sides completely before a row is written. A NOT EXISTS
+  // anti-join can be planned as a nested loop over the open rows of the whole tree — on fresh statistics (right after
+  // the migration) it did, and then re-read the rows this same INSERT had already added: quadratic, minutes on a
+  // 10 000-node tree.
   await db.$executeRaw`
-    UPDATE hierarchy_closure_history h SET valid_to = GREATEST(h.valid_from, hierarchy_today())
-     WHERE h.tenant_id = ${tenantId}::uuid AND h.tree_key = ${treeKey} AND h.valid_to IS NULL ${onH}
-       AND NOT EXISTS (SELECT 1 FROM hierarchy_closure c
-                        WHERE c.tenant_id = ${tenantId}::uuid AND c.ancestor_id = h.ancestor_id
-                          AND c.descendant_id = h.descendant_id AND c.depth = h.depth AND c.tree_key = ${treeKey})`;
+    UPDATE hierarchy_closure_history h SET valid_to = GREATEST(h.valid_from, ${today}::date)
+      FROM (SELECT o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
+             WHERE o.tenant_id = ${tenantId}::uuid AND o.tree_key = ${treeKey} AND o.valid_to IS NULL ${onO}
+            EXCEPT
+            SELECT c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
+             WHERE c.tenant_id = ${tenantId}::uuid AND c.tree_key = ${treeKey} ${onC}) gone
+     WHERE h.tenant_id = ${tenantId}::uuid AND h.tree_key = ${treeKey} AND h.valid_to IS NULL
+       AND h.descendant_id = gone.descendant_id AND h.ancestor_id = gone.ancestor_id AND h.depth = gone.depth`;
   await db.$executeRaw`
     INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
-    SELECT ${tenantId}::uuid, ${treeKey}, c.ancestor_id, c.descendant_id, c.depth, hierarchy_today()
-      FROM hierarchy_closure c
-     WHERE c.tenant_id = ${tenantId}::uuid AND c.tree_key = ${treeKey} ${onC}
-       AND NOT EXISTS (SELECT 1 FROM hierarchy_closure_history h
-                        WHERE h.tenant_id = ${tenantId}::uuid AND h.tree_key = ${treeKey} AND h.ancestor_id = c.ancestor_id
-                          AND h.descendant_id = c.descendant_id AND h.depth = c.depth AND h.valid_to IS NULL)
+    SELECT ${tenantId}::uuid, ${treeKey}, n.ancestor_id, n.descendant_id, n.depth,
+           -- never before the end of the pair's last period: after a change of the organization's time zone to the west,
+           -- or a transaction that began before midnight and writes after one that began after it, "today" can be
+           -- earlier than a period another write already ended (guarded by hierarchy_closure_history_no_overlap)
+           GREATEST(${today}::date, (SELECT max(x.valid_to) FROM hierarchy_closure_history x
+                                      WHERE x.tenant_id = ${tenantId}::uuid AND x.tree_key = ${treeKey}
+                                        AND x.descendant_id = n.descendant_id AND x.ancestor_id = n.ancestor_id))
+      FROM (SELECT c.ancestor_id, c.descendant_id, c.depth FROM hierarchy_closure c
+             WHERE c.tenant_id = ${tenantId}::uuid AND c.tree_key = ${treeKey} ${onC}
+            EXCEPT
+            SELECT o.ancestor_id, o.descendant_id, o.depth FROM hierarchy_closure_history o
+             WHERE o.tenant_id = ${tenantId}::uuid AND o.tree_key = ${treeKey} AND o.valid_to IS NULL ${onO}) n
     ON CONFLICT (tenant_id, tree_key, ancestor_id, descendant_id, valid_from, depth) DO UPDATE SET valid_to = NULL`;
 }
 
@@ -263,14 +241,22 @@ export async function closureHistorySync(
  * Back-dated change from `from` on: the closure history of the tree is rebuilt from the structure history (SQL
  * function of migration 20270207200000_phase11_closure_history; RLS of the caller's organization).
  */
-export async function closureHistoryRebuildFrom(db: Db, treeKey: string, from: IsoDay): Promise<void> {
-  await db.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, ${from}::date)`;
+export async function closureHistoryRebuildFrom(
+  db: Db,
+  treeKey: string,
+  from: IsoDay,
+  nodes: string[] | null = null,
+): Promise<void> {
+  await db.$queryRaw`SELECT hierarchy_closure_history_rebuild(${treeKey}, ${from}::date, ${nodes}::uuid[])`;
 }
 
 /**
  * After a whole-tree structure change (restructure): closure rebuilt, structure history of the touched nodes written
- * and the closure history following — as of today, or, when `backDatedFrom` is a past day, cut at that day and
- * rebuilt from it (PHASE11_CONTRACT §2.8). Same transaction as the change.
+ * and the closure history following — as of today, or, when `backDatedFrom` is a past day, restated from that day for
+ * what the change touches only (planBackDated: a node's change starts later where the day asked would leave a node
+ * without its ancestors or make a cycle; those nodes are returned for the preview), then the closure history of the
+ * nodes below them rebuilt from the earliest such day (PHASE11_CONTRACT §13.B2, P11-B17). Same transaction as the
+ * change. `dryRun` (the preview, rolled back) plans but writes no history.
  */
 export async function restructureHistory(
   db: Db,
@@ -278,17 +264,30 @@ export async function restructureHistory(
   treeKey: string,
   touchedNodes: string[],
   backDatedFrom: IsoDay | null,
-): Promise<void> {
+  opts: { dryRun?: boolean; today?: IsoDay } = {},
+): Promise<{ later: BackDatePlan['later'] }> {
   const backDated = !!backDatedFrom && touchedNodes.length > 0;
-  await closureRebuildTree(db, tenantId, treeKey, { history: !backDated });
-  if (touchedNodes.length)
-    await historize(
-      db,
-      tenantId,
-      Prisma.sql`n.id = ANY(${touchedNodes}::uuid[])`,
-      backDated ? { from: backDatedFrom, treeKey } : null,
-    );
-  if (backDated) await closureHistoryRebuildFrom(db, treeKey, backDatedFrom);
+  await closureRebuildTree(db, tenantId, treeKey, { history: !backDated && !opts.dryRun });
+  if (!touchedNodes.length) return { later: [] };
+  if (!backDated) {
+    if (!opts.dryRun) await historize(db, tenantId, Prisma.sql`n.id = ANY(${touchedNodes}::uuid[])`);
+    return { later: [] };
+  }
+  const today = opts.today ?? (await hierarchyToday(db));
+  const plan = await planBackDated(db, tenantId, treeKey, touchedNodes, backDatedFrom, today);
+  if (opts.dryRun) return { later: plan.later };
+  // the nodes below, before the structure history changes (old and new places both count)
+  const from = [...plan.cuts.values()].reduce((m, d) => (d < m ? d : m), today);
+  const below = await nodesBelow(db, tenantId, treeKey, touchedNodes, from);
+  await historizeFrom(db, tenantId, plan.cuts);
+  const after = await nodesBelow(db, tenantId, treeKey, touchedNodes, from);
+  await closureHistoryRebuildFrom(db, treeKey, from, [...new Set([...below, ...after])]);
+  return { later: plan.later };
+}
+
+async function hierarchyToday(db: Db): Promise<IsoDay> {
+  const [r] = await db.$queryRaw<{ d: string }[]>`SELECT hierarchy_today()::text AS d`;
+  return r!.d;
 }
 
 /** Closure-history rows (alias c) valid on `day`: the state at the end of that day; empty periods never match. */

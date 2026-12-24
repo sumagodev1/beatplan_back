@@ -10,6 +10,8 @@ import {
   restructureHistory,
 } from '../../src/hierarchy/hierarchy-sql.js';
 import { createPrismaClient, type Tx, withTenantTx } from '../../src/prisma/prisma.service.js';
+import { inject } from 'vitest';
+import { fillClosureHistory } from '../../scripts/closure-history-fill.mjs';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -50,6 +52,31 @@ function expectedOn(hist: HistRow[], day: IsoDay): Set<string> {
   }
   return out;
 }
+/** Parent of every node valid at the end of `day` (absent = the node does not exist that day). */
+function stateOn(hist: HistRow[], day: IsoDay): Map<string, string | null> {
+  const at = endOf(day).getTime();
+  const parent = new Map<string, string | null>();
+  for (const h of hist)
+    if (h.valid_from.getTime() < at && (h.valid_to === null || h.valid_to.getTime() >= at))
+      parent.set(h.node_id, h.parent_id);
+  return parent;
+}
+/** Every day of [from, to] is a tree: each node's parent exists that day, and no node is its own ancestor. */
+function assertWhole(hist: HistRow[], from: IsoDay, to: IsoDay, label: string) {
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const p = stateOn(hist, d);
+    for (const [n, up] of p) {
+      expect(up === null || p.has(up), `${label} day ${d}: ${n} without its parent ${up}`).toBe(true);
+      const seen = new Set<string>();
+      for (let x: string | null = n; x; x = p.get(x) ?? null) {
+        expect(seen.has(x), `${label} day ${d}: cycle through ${x}`).toBe(false);
+        seen.add(x);
+      }
+    }
+  }
+}
+const sameMap = (a: Map<string, string | null>, b: Map<string, string | null>) =>
+  a.size === b.size && [...a].every(([k, v]) => b.has(k) && b.get(k) === v);
 /** Closure-history rows valid on `day` (valid_from <= day < valid_to; empty periods never). */
 function historyOn(rows: ClosRow[], day: IsoDay): Set<string> {
   const out = new Set<string>();
@@ -141,6 +168,32 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     const res = await post(s, `/trees/${tree}/restructure/apply`, { ...body, previewToken: pv.body.data.previewToken });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
   };
+  /**
+   * The fill of a tree that existed before the migration (scripts/closure-history-fill.mjs): its history is wiped and
+   * marked pending as the migration does, the fill is stopped after two blocks of `block` nodes and continued.
+   */
+  const refill = async (tenantId: string, trees: string[], block: number) => {
+    await h.owner.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      await tx.$executeRaw`DELETE FROM hierarchy_closure_history WHERE tenant_id = ${tenantId}::uuid`;
+      for (const tree of trees)
+        await tx.$executeRaw`INSERT INTO hierarchy_closure_history_fill (tenant_id, tree_key)
+          VALUES (${tenantId}::uuid, ${tree})`;
+    });
+    const connectionString = inject('ownerUrl');
+    const first = await fillClosureHistory({ connectionString, block, targetMs: 60_000, maxBlocks: 2 });
+    expect(first).toMatchObject({ blocks: 2, stopped: true });
+    const mid = await h.owner.hierarchyClosureHistoryFill.findMany({ where: { tenantId } });
+    expect(mid.reduce((n, r) => n + r.blocks, 0)).toBe(2);
+    expect(mid.some((r) => r.doneAt === null && r.nextAfter !== null)).toBe(true);
+    const rest = await fillClosureHistory({ connectionString, block, targetMs: 60_000 });
+    expect(rest.stopped).toBe(false);
+    const done = await h.owner.hierarchyClosureHistoryFill.findMany({ where: { tenantId } });
+    expect(done.map((r) => [r.treeKey, !!r.doneAt]).sort()).toEqual(trees.map((t) => [t, true]).sort());
+    // a second run finds nothing to do
+    expect(await fillClosureHistory({ connectionString })).toMatchObject({ trees: 0, blocks: 0 });
+    return { blocks: first.blocks + rest.blocks, maxBlockMs: Math.max(first.maxBlockMs, rest.maxBlockMs) };
+  };
   /** The "as of" API read of the whole tree → its closure (what screens and reports see). */
   const apiClosure = async (s: WebSession, tree: string, day: IsoDay) => {
     const full = (await get(s, `/trees/${tree}/full?asOf=${day}`).expect(200)).body.data as {
@@ -155,9 +208,9 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     return out;
   };
 
-  it('the fill (migration function) and the seed give the closure per day; today equals the live closure', async () => {
-    // another organization with its own hierarchy: the fill runs as the owner (RLS bypassed in the migration) and
-    // must read and write only the organization it is set to
+  it('the fill (stopped and continued, block by block) and the seed give the closure per day; today = live closure', async () => {
+    // another organization with its own hierarchy: the fill runs as the owner (who may bypass RLS) and must read and
+    // write only the organization it is set to
     const other = await seedTestTenant(h, 'C11E');
     const otherRows = () => h.owner.hierarchyClosureHistory.count({ where: { tenantId: other.tenantId } });
     const otherBefore = await otherRows();
@@ -166,19 +219,16 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     const today = todayIn(TZ);
     for (const tree of ['ORG_REPORTING', 'TERRITORY']) {
       await withTenantTx(app, T.tenantId, (tx) => assertConsistent(tx, tree, '2025-12-30', today, `seed ${tree}`));
-      // the migration fill: from the whole structure history (owner, as in the migration)
-      const before = await withTenantTx(app, T.tenantId, (tx) => load(tx, tree));
-      await h.owner.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${T.tenantId}, true)`;
-        await tx.$executeRaw`DELETE FROM hierarchy_closure_history
-          WHERE tenant_id = ${T.tenantId}::uuid AND tree_key = ${tree}`;
-        await tx.$queryRaw`SELECT hierarchy_closure_history_rebuild(${tree}, NULL)`;
-      });
-      const after = await withTenantTx(app, T.tenantId, (tx) => load(tx, tree));
-      const key = (r: ClosRow) =>
-        `${r.a}>${r.d}:${r.depth}@${r.valid_from.toISOString()}-${r.valid_to?.toISOString() ?? ''}`;
-      expect(after.clos.map(key).sort()).toEqual(before.clos.map(key).sort());
-      expect(after.clos.every((r) => r.valid_from.toISOString().startsWith('2026-01-01'))).toBe(true);
+    }
+    const trees = ['ORG_REPORTING', 'TERRITORY'];
+    const before = await withTenantTx(app, T.tenantId, async (tx) => Promise.all(trees.map((t) => load(tx, t))));
+    await refill(T.tenantId, trees, 1);
+    const after = await withTenantTx(app, T.tenantId, async (tx) => Promise.all(trees.map((t) => load(tx, t))));
+    const key = (r: ClosRow) =>
+      `${r.a}>${r.d}:${r.depth}@${r.valid_from.toISOString()}-${r.valid_to?.toISOString() ?? ''}`;
+    for (const [i, tree] of trees.entries()) {
+      expect(after[i]!.clos.map(key).sort(), tree).toEqual(before[i]!.clos.map(key).sort());
+      expect(after[i]!.clos.every((r) => r.valid_from.toISOString().startsWith('2026-01-01'))).toBe(true);
     }
     expect(await otherRows()).toBe(otherBefore);
   });
@@ -305,6 +355,183 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     // the people still see their own structure (scope through the closure) — the integrity check is green
     const ok = (await post(admin, '/trees/ORG_REPORTING/integrity-check', {}).expect(200)).body.data;
     expect(ok).toMatchObject({ ok: true });
+    // the fill of this history (as for a tree from before the migration), two nodes per block: the same closure per day
+    await refill(T.tenantId, ['ORG_REPORTING', 'TERRITORY'], 2);
+    for (const tree of ['ORG_REPORTING', 'TERRITORY'])
+      await withTenantTx(app, T.tenantId, (tx) => assertConsistent(tx, tree, '2025-12-30', today, `fill ${tree}`));
+  });
+
+  /** `k` days pass: everything stored moves `k` days back (via a far-away step: periods never overlap meanwhile). */
+  const pass = async (tenantId: string, k: number) => {
+    await h.owner.$executeRawUnsafe(
+      `UPDATE hierarchy_node_history SET valid_from = valid_from - interval '${k} days',
+              valid_to = valid_to - interval '${k} days' WHERE tenant_id = '${tenantId}'`,
+    );
+    for (const by of [-(k + 90000), 90000])
+      await h.owner.$executeRawUnsafe(
+        `UPDATE hierarchy_closure_history SET valid_from = valid_from + ${by}, valid_to = valid_to + ${by}
+          WHERE tenant_id = '${tenantId}'`,
+      );
+  };
+  /** Codes of the ancestors of `node` on `day` (closure history), nearest first. */
+  const ancestorsOn = async (tenantId: string, node: string, day: IsoDay) =>
+    (
+      await h.owner.$queryRaw<{ c: string }[]>`
+        SELECT n.code AS c FROM hierarchy_closure_history x JOIN hierarchy_nodes n ON n.id = x.ancestor_id
+         WHERE x.tenant_id = ${tenantId}::uuid AND x.descendant_id = ${node}::uuid
+           AND x.valid_from <= ${day}::date AND (x.valid_to IS NULL OR x.valid_to > ${day}::date)
+         ORDER BY x.depth`
+    ).map((r) => r.c);
+
+  it('review B2 #1: a back-dated change restates only what it changes — a deleted node keeps its place, the old parent holds until the new one exists, the preview names the later day', async () => {
+    const T = await seedTestTenant(h, 'C11R');
+    const tid = T.tenantId;
+    const R = T.nodeIds.ORG_REPORTING!;
+    await h.owner.tenant.update({ where: { id: tid }, data: { maxHierarchyLevels: 6 } });
+    const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const today = todayIn(TZ);
+    const codeOf = async (id: string) => (await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id } })).code;
+    const [rootC, mgrC, teamC] = [await codeOf(R.root!), await codeOf(R.mgr!), await codeOf(R.team!)];
+    // X below the manager; 10 days ago X is deleted; 5 days ago M2 is made and the team moves below it
+    const x = (
+      await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: R.mgr, code: 'XT', name: 'X', reason: 'x' })
+    ).body.data as { id: string; version: number };
+    await pass(tid, 20);
+    const del = await h
+      .http()
+      .delete(`${api}/admin/hierarchy/nodes/${x.id}`)
+      .set(hdr(admin))
+      .send({ reason: 'x', version: x.version });
+    expect(del.status, JSON.stringify(del.body)).toBe(200);
+    await pass(tid, 5);
+    const m2 = (
+      await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: R.root, code: 'M2', name: 'M2', reason: 'x' })
+    ).body.data as { id: string };
+    const team = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: R.team! } });
+    expect(
+      (await post(admin, `/nodes/${R.team}/move`, { newParentId: m2.id, version: team.version, reason: 'x' })).status,
+    ).toBe(200);
+    await pass(tid, 5);
+    const D = addDays(today, -12);
+    expect(await ancestorsOn(tid, x.id, D)).toEqual(['XT', mgrC, rootC]);
+    expect(await ancestorsOn(tid, R.team!, D)).toEqual([teamC, mgrC, rootC]);
+    // a zone above the manager and M2, back-dated 15 days
+    const lv = (await get(admin, '/trees/ORG_REPORTING/levels').expect(200)).body.data as { id: string }[];
+    const F = addDays(today, -15);
+    const body = {
+      operation: 'INSERT_MIDDLE_LEVEL',
+      aboveLevelId: lv[0]!.id,
+      level: { key: 'ZONE', labels: { en: 'Zone' } },
+      grouping: [{ newNode: { code: 'Z1', name: 'Z1' }, childNodeIds: [R.mgr, m2.id] }],
+      effectiveFrom: F,
+      reason: 'zones',
+    };
+    const pv = await post(admin, '/trees/ORG_REPORTING/restructure/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    const warn = (pv.body.data.impact.warnings as { code: string; params: Record<string, unknown> }[]).find(
+      (w) => w.code === 'BACK_DATE_LATER',
+    );
+    // M2 exists only from 5 days ago: it can move below the zone from then on
+    expect(warn?.params).toMatchObject({
+      askedFrom: F,
+      count: 1,
+      nodes: [{ nodeId: m2.id, code: 'M2', from: addDays(today, -5), reason: 'NODE_LATER' }],
+    });
+    const ap = await post(admin, '/trees/ORG_REPORTING/restructure/apply', {
+      ...body,
+      previewToken: pv.body.data.previewToken,
+    });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(200);
+    // X still existed 12 days ago — now below the zone, which exists from F; gone after its deletion
+    expect(await ancestorsOn(tid, x.id, D)).toEqual(['XT', mgrC, 'Z1', rootC]);
+    expect(await ancestorsOn(tid, x.id, addDays(today, -9))).toEqual([]);
+    // the team kept the manager until it moved (5 days ago); it never lost its ancestors
+    expect(await ancestorsOn(tid, R.team!, D)).toEqual([teamC, mgrC, 'Z1', rootC]);
+    expect(await ancestorsOn(tid, R.team!, addDays(today, -5))).toEqual([teamC, 'M2', 'Z1', rootC]);
+    expect(await ancestorsOn(tid, R.team!, addDays(today, -16))).toEqual([teamC, mgrC, rootC]);
+    for (const tree of ['ORG_REPORTING', 'TERRITORY'])
+      await withTenantTx(app, tid, async (tx) => {
+        await assertConsistent(tx, tree, addDays(today, -25), today, `review #1 ${tree}`);
+        assertWhole((await load(tx, tree)).hist, addDays(today, -25), today, `review #1 ${tree}`);
+      });
+  });
+
+  it('review B2 #2: no pair is valid twice on a day — time zone moved west and back, parallel changes', async () => {
+    const T = await seedTestTenant(h, 'C11Z');
+    const tid = T.tenantId;
+    const R = T.nodeIds.ORG_REPORTING!;
+    const admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const tz = (z: string) => h.owner.tenant.update({ where: { id: tid }, data: { timezone: z } });
+    const move = async (to: string) => {
+      const n = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: R.team! } });
+      return (await post(admin, `/nodes/${R.team}/move`, { newParentId: to, version: n.version, reason: 'x' })).status;
+    };
+    const overlaps = async () =>
+      (
+        await h.owner.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM hierarchy_closure_history a JOIN hierarchy_closure_history b
+            ON a.tenant_id = b.tenant_id AND a.tree_key = b.tree_key AND a.ancestor_id = b.ancestor_id
+           AND a.descendant_id = b.descendant_id AND (a.valid_from, a.depth) <> (b.valid_from, b.depth)
+           AND daterange(a.valid_from, a.valid_to) && daterange(b.valid_from, b.valid_to)
+         WHERE a.tenant_id = ${tid}::uuid`
+      )[0]!.n;
+    const openVsLive = async () =>
+      (
+        await h.owner.$queryRaw<{ missing: number; extra: number }[]>`
+          WITH a AS (SELECT ancestor_id, descendant_id, depth FROM hierarchy_closure WHERE tenant_id = ${tid}::uuid),
+               b AS (SELECT ancestor_id, descendant_id, depth FROM hierarchy_closure_history
+                      WHERE tenant_id = ${tid}::uuid AND valid_to IS NULL)
+          SELECT (SELECT count(*)::int FROM (SELECT * FROM a EXCEPT SELECT * FROM b) x) AS missing,
+                 (SELECT count(*)::int FROM (SELECT * FROM b EXCEPT SELECT * FROM a) y) AS extra`
+      )[0];
+    try {
+      // the organization's "today" goes back by a day (UTC+14 → UTC−11) between two moves, then forward again
+      await tz('Pacific/Kiritimati');
+      const m2 = (
+        await post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: R.root, code: 'M2', name: 'M2', reason: 'x' })
+      ).body.data as { id: string };
+      expect(await move(m2.id)).toBe(200);
+      await tz('Pacific/Pago_Pago');
+      expect(await move(R.mgr!)).toBe(200);
+      expect(await overlaps()).toBe(0);
+      expect(await move(m2.id)).toBe(200);
+      expect(await overlaps()).toBe(0);
+      await tz('Pacific/Kiritimati');
+      expect(await move(R.mgr!)).toBe(200);
+      expect(await overlaps()).toBe(0);
+      expect(await openVsLive()).toEqual({ missing: 0, extra: 0 });
+      // parallel moves of one node and a node created below it (the hierarchy lock orders them; versions refuse some)
+      await tz(TZ);
+      const ms: string[] = [];
+      for (let i = 0; i < 3; i++)
+        ms.push(
+          (
+            await post(admin, '/nodes', {
+              treeKey: 'ORG_REPORTING',
+              parentId: R.root,
+              code: `P${i}`,
+              name: `P${i}`,
+              reason: 'x',
+            })
+          ).body.data.id as string,
+        );
+      for (let k = 0; k < 3; k++) {
+        const n = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: R.team! } });
+        const st = await Promise.all([
+          ...ms.map((m) => post(admin, `/nodes/${R.team}/move`, { newParentId: m, version: n.version, reason: 'x' })),
+          post(admin, '/nodes', { treeKey: 'ORG_REPORTING', parentId: R.team, code: `C${k}`, name: 'c', reason: 'x' }),
+        ]);
+        expect(st.filter((r) => r.status === 200 || r.status === 201).length).toBeGreaterThanOrEqual(1);
+        expect(
+          st.every((r) => r.status < 500),
+          JSON.stringify(st.map((r) => r.status)),
+        ).toBe(true);
+      }
+      expect(await overlaps()).toBe(0);
+      expect(await openVsLive()).toEqual({ missing: 0, extra: 0 });
+    } finally {
+      await tz(TZ);
+    }
   });
 
   it('the API role may only add rows and change valid_to: no delete, no other column', async () => {
@@ -352,6 +579,7 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     });
     const today = todayIn(TZ);
     let restructures = 0;
+    const reasons: Record<string, number> = {};
     await fc.assert(
       fc.asyncProperty(fc.array(opArb, { minLength: 18, maxLength: 24 }), async (ops) => {
         // every run in its own tenant transaction as the API role, rolled back at the end
@@ -420,11 +648,61 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
                         : await remove(pick(c.node));
                   if (n) touched.push(n);
                 }
-                await restructureHistory(tx, T.tenantId, tree, touched, op.back ? addDays(today, -op.back) : null);
+                const F = op.back ? addDays(today, -op.back) : null;
+                const before = F ? (await load(tx, tree)).hist : [];
+                const { later } = await restructureHistory(tx, T.tenantId, tree, touched, F);
                 restructures++;
+                if (F && touched.length) {
+                  // a back-dated change restates only what it changes (P11-B17 as decided in the B2 review)
+                  const after = (await load(tx, tree)).hist;
+                  const t = new Set(touched);
+                  const key = (h: HistRow) =>
+                    `${h.node_id}|${h.parent_id}|${h.valid_from.toISOString()}|${h.valid_to?.toISOString() ?? ''}`;
+                  const others = (hs: HistRow[]) =>
+                    hs
+                      .filter((h) => !t.has(h.node_id))
+                      .map(key)
+                      .sort();
+                  expect(others(after), `op ${i}: nodes the change does not touch keep their history`).toEqual(
+                    others(before),
+                  );
+                  for (let d = addDays(today, -22); d < F; d = addDays(d, 1))
+                    expect(sameMap(stateOn(after, d), stateOn(before, d)), `op ${i}: day ${d} before F`).toBe(true);
+                  const cut = new Map(later.map((l) => [l.nodeId, l.from]));
+                  for (const n of touched) {
+                    const c = cut.get(n) ?? F;
+                    expect(c >= F).toBe(true);
+                    for (let d = F; d <= today; d = addDays(d, 1)) {
+                      const got = stateOn(after, d);
+                      if (d >= c)
+                        // from its day on, the live state (removed: gone)
+                        expect([got.has(n), got.get(n) ?? null], `op ${i}: ${n} on ${d} (from ${c})`).toEqual([
+                          parent.has(n),
+                          parent.get(n) ?? null,
+                        ]);
+                      // before its day, its old state
+                      else
+                        expect([got.has(n), got.get(n)], `op ${i}: ${n} on ${d} (old, from ${c})`).toEqual([
+                          stateOn(before, d).has(n),
+                          stateOn(before, d).get(n),
+                        ]);
+                    }
+                  }
+                  for (const l of later) reasons[l.reason] = (reasons[l.reason] ?? 0) + 1;
+                }
+                assertWhole((await load(tx, tree)).hist, addDays(today, -22), today, `op ${i}`);
               }
               await assertConsistent(tx, tree, addDays(today, -22), today, `op ${i} ${op.kind}`);
             }
+            // the fill of this history block by block (three descendants per block, deleted nodes included): the
+            // same closure per day as the writes above
+            const ids = (
+              await tx.$queryRaw<{ id: string }[]>`SELECT id::text AS id FROM hierarchy_nodes
+                WHERE tenant_id = ${T.tenantId}::uuid AND tree_key = ${tree} ORDER BY id`
+            ).map((r) => r.id);
+            for (let k = 0; k < ids.length; k += 3)
+              await tx.$queryRaw`SELECT hierarchy_closure_history_rebuild(${tree}, NULL, ${ids.slice(k, k + 3)}::uuid[])`;
+            await assertConsistent(tx, tree, addDays(today, -22), today, 'block fill');
             throw new Rollback();
           },
           { timeoutMs: 120_000 },
@@ -435,5 +713,9 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
       { numRuns: 24, seed: 20270207 },
     );
     expect(restructures).toBeGreaterThanOrEqual(200);
+    // the model met days that could not be restated as asked
+    process.stderr.write(`[closure-history property] later days by reason: ${JSON.stringify(reasons)}\n`);
+    expect(reasons.PARENT_LATER ?? 0).toBeGreaterThan(0);
+    expect(reasons.NODE_LATER ?? 0).toBeGreaterThan(0);
   }, 900_000);
 });
