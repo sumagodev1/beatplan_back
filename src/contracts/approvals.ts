@@ -364,7 +364,9 @@ export const ApprovalRequestDetail = ApprovalInboxItem.extend({
   history: z.array(ApprovalHistoryEntry),
   /**
    * Simulator part 2 N4: the stops of a plan request (entityKey plan; null otherwise and for HIDDEN), as they are now
-   * while pending, ordered by day and sequence (≤ 500; `planStopsTruncated` when more)
+   * while pending, ordered by day and sequence (≤ 500; `planStopsTruncated` when more). Phase 11 (SEC10-4 L2): once
+   * the request is decided, null for a reader other than the owner / requester whose approval scope no longer holds
+   * the owner.
    */
   planStops: z
     .array(

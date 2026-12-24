@@ -285,8 +285,10 @@ export class AttendanceService implements OnModuleInit {
     const own = !!same && same.userId === actor.userId && dateToDay(same.date) === p.date;
     const revive = own && !!same.deletedAt && !same.checkInAt && PLACEHOLDER_SOURCES.has(same.source);
     const inPlace = own && !same.checkInAt && same.source !== 'CORRECTION' && (!same.deletedAt || revive);
-    // (no details: the same answer as an id of another organization, refused by the unique key in sync-push)
-    if (same && !inPlace && !(own && !same.deletedAt)) throw reject('DUPLICATE', 'Record already exists');
+    // (no details: the same answer as an id of another organization, refused by the unique key in sync-push).
+    // Phase 11 (SEC10-4 L1): answered after the payload checks below, so a payload refused anyway gets the same answer
+    // for a colleague's row id as for an unknown id; before the evidence is referenced (nothing is written for it).
+    const idClash = !!same && !inPlace && !(own && !same.deletedAt);
     const open = await tx.attendanceDay.findFirst({
       where: {
         userId: actor.userId,
@@ -391,6 +393,7 @@ export class AttendanceService implements OnModuleInit {
         flags.push('OUTSIDE_GEOFENCE');
       }
     }
+    if (idClash) throw reject('DUPLICATE', 'Record already exists');
     let selfiePending = false;
     if (p.selfieFileId) {
       if (!this.files) throw reject('VALIDATION_FAILED', 'payload.selfieFileId: files are not available');
