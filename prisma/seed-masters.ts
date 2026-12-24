@@ -507,6 +507,11 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('TASK_UPDATE', 30, L('Task updates', 'कार्य अपडेट', 'काम अद्यतने')),
       v('ATTENDANCE_ALERT', 31, L('Attendance alerts', 'उपस्थिति अलर्ट', 'उपस्थिती इशारे')),
       v('WORKFLOW_UPDATE', 32, L('Record updates', 'रिकॉर्ड अपडेट', 'नोंद अद्यतने')),
+      // Phase 11 (§6.7, §8.1): in-app only by default (no push: nothing to do on the phone)
+      v('EXPORT_READY', 33, L('Exports', 'एक्सपोर्ट', 'एक्सपोर्ट'), { metadata: { defaultChannels: ['IN_APP'] } }),
+      v('PRODUCT_NOTICE', 34, L('Product notices', 'उत्पाद सूचनाएँ', 'उत्पादन सूचना'), {
+        metadata: { defaultChannels: ['IN_APP'] },
+      }),
     ],
   },
   ...PHASE7_MASTERS,

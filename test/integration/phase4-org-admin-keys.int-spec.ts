@@ -57,6 +57,11 @@ const LATER_KEYS = new Set([
   'leave.balance.manage',
   // Phase 9 audit P9-B3 (migration 20270126100000)
   'task.record.escalate',
+  // Phase 11 B1 (migration 20270207100000)
+  'kpi.definition.manage',
+  'dashboard.template.manage',
+  'report.view.share',
+  'report.data.view',
 ]);
 const ORG_ADMIN_KEYS = ROLE_TEMPLATES.find((t) => t.key === 'ORG_ADMIN')!.permissionKeys.filter(
   (k) => !LATER_KEYS.has(k),

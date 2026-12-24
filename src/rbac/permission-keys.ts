@@ -28,6 +28,11 @@ export const PERM = {
   attendanceView: 'att.record.view',
   attendanceMark: 'att.record.mark',
   reportExport: 'report.export.run',
+  // Phase 11 (§8.4)
+  kpiDefinitionManage: 'kpi.definition.manage',
+  dashboardTemplateManage: 'dashboard.template.manage',
+  reportViewShare: 'report.view.share',
+  reportDataView: 'report.data.view',
   auditView: 'audit.log.view',
   auditExport: 'audit.log.export',
   hierarchyView: 'hierarchy.node.view',

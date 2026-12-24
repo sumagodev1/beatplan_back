@@ -802,7 +802,49 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       '{{metric}}: अब तक {{target}} में से {{achieved}}',
       '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}',
     ),
-    { link: { route: 'targets', params: {} }, hint: 'no producer yet (KPI threshold job, Phase 11)' },
+    {
+      link: { route: 'targets', params: {} },
+      hint: 'the owner of the target and their manager (Phase 11 shortfall job, policy targets.shortfall*)',
+    },
+  ),
+  // ── Phase 11 (PHASE11_CONTRACT §6.7, §8.1) ──
+  // Report name and job id only: no link to the file is ever sent (the file is fetched from the exports screen).
+  e(
+    'export.ready',
+    'EXPORT_READY',
+    ['report', 'jobId'],
+    [],
+    L('Export ready', 'एक्सपोर्ट तैयार', 'एक्सपोर्ट तयार'),
+    L('Your export {{report}} is ready', 'आपका एक्सपोर्ट {{report}} तैयार है', 'तुमचा एक्सपोर्ट {{report}} तयार आहे'),
+    { hint: 'the person who asked for the export' },
+  ),
+  e(
+    'export.failed',
+    'EXPORT_READY',
+    ['report', 'jobId'],
+    [],
+    L('Export not created', 'एक्सपोर्ट नहीं बना', 'एक्सपोर्ट तयार झाला नाही'),
+    L(
+      'Your export {{report}} could not be created',
+      'आपका एक्सपोर्ट {{report}} नहीं बन सका',
+      'तुमचा एक्सपोर्ट {{report}} तयार होऊ शकला नाही',
+    ),
+    { hint: 'the person who asked for the export' },
+  ),
+  e(
+    'policy.productive_rule_option',
+    'PRODUCT_NOTICE',
+    [],
+    [],
+    L('New rule for productive visits', 'उत्पादक विज़िट के लिए नया नियम', 'उत्पादक भेटींसाठी नवीन नियम'),
+    L(
+      'A {{term.visit}} can now also count as productive when a form was submitted or a task was finished. Your organization keeps its current rule until you change it in the Policy Center.',
+      'अब कोई {{term.visit}} फ़ॉर्म जमा होने या कार्य पूरा होने पर भी उत्पादक गिनी जा सकती है। जब तक आप पॉलिसी सेंटर में इसे नहीं बदलते, आपके संगठन का मौजूदा नियम बना रहेगा।',
+      'आता फॉर्म सादर झाल्यावर किंवा काम पूर्ण झाल्यावरही {{term.visit}} उत्पादक मोजली जाऊ शकते. तुम्ही पॉलिसी सेंटरमध्ये बदल करेपर्यंत तुमच्या संस्थेचा सध्याचा नियम कायम राहील.',
+    ),
+    {
+      hint: 'holders of org.policy.manage in organizations that existed before Phase 11 (once, by the access migration)',
+    },
   ),
   e(
     'subscription.expiring',

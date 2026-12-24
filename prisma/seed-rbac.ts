@@ -766,6 +766,34 @@ export const PERMISSIONS: PermRow[] = [
     'beat_planning',
     L('Create own daily plan', 'अपना दैनिक प्लान बनाएँ', 'स्वतःचा दैनंदिन प्लॅन तयार करणे'),
   ),
+  // Phase 11 (PHASE11_CONTRACT §8.4): insights
+  P(
+    'report',
+    'kpi.definition.manage',
+    'WEB',
+    'reports',
+    L('Manage KPI definitions', 'KPI परिभाषाएँ प्रबंधित करें', 'KPI व्याख्या व्यवस्थापन'),
+    true,
+  ),
+  P(
+    'report',
+    'dashboard.template.manage',
+    'WEB',
+    null,
+    L('Configure dashboards and standard reports', 'डैशबोर्ड और मानक रिपोर्ट कॉन्फ़िगर करें', 'डॅशबोर्ड आणि मानक अहवाल संरचना'),
+    true,
+  ),
+  P('report', 'report.view.share', 'WEB', 'reports', L('Share report views', 'रिपोर्ट व्यू साझा करें', 'अहवाल दृश्ये शेअर करणे')),
+  // Reads the data of standard reports marked openWithDataView without the module's own view key; never RPT-06, 07,
+  // 21, never a sensitive column (GPS, phone) — §4.1. The Auditor's way to read field reports (P11-C11).
+  P(
+    'report',
+    'report.data.view',
+    'WEB',
+    'reports',
+    L('Read report data (read-only)', 'रिपोर्ट डेटा पढ़ें (केवल पढ़ना)', 'अहवाल माहिती वाचणे (फक्त वाचन)'),
+    true,
+  ),
 ];
 
 /**
@@ -901,6 +929,8 @@ const VIEWER = [
   'audit.log.view',
   'team.record.view',
   'org.calendar.view',
+  // Phase 11 (§8.4, P11-C11): field reports without the modules' view keys; still Web only, still no export
+  'report.data.view',
 ];
 
 export type RoleTemplateSeed = {
@@ -978,6 +1008,8 @@ export const ROLE_TEMPLATES: RoleTemplateSeed[] = [
       // Phase 8: the Business Head sets and publishes the organization's targets (P.2 step 1)
       'target.record.edit',
       'target.record.publish',
+      // Phase 11 (§8.4): shares saved report views with roles
+      'report.view.share',
       // I.11 "Web + Mobile": the BOTH keys calculate Mobile, so the template holds the mobile access key too
       // (Phase 4 audit P4-B2 — a calculated channel always comes with its access key).
       'portal.mobile.access',
@@ -1233,6 +1265,9 @@ export const DEMO_ROLES: DemoRoleSeed[] = [
       'report.builder.use',
       'report.export.run',
       'notify.center.view',
+      // Phase 11 (§8.4)
+      'report.view.share',
+      'report.data.view',
     ],
     expectedChannel: 'BOTH',
   },
@@ -1816,7 +1851,8 @@ export const NAVIGATION: NavSeed[] = [
     parent: 'org.insights',
     icon: 'FileBarChart',
     route: '/org/reports',
-    perms: ['report.standard.view', 'dashboard.org.view'],
+    // Phase 11 (§8.4): report.standard.view only (dashboard.org.view alone led to an empty page)
+    perms: ['report.standard.view'],
     module: 'reports',
   }),
   N('WEB_ORG', 'org-builder', L('Report builder', 'रिपोर्ट बिल्डर', 'अहवाल बिल्डर'), {
@@ -1825,6 +1861,35 @@ export const NAVIGATION: NavSeed[] = [
     route: '/org/reports/builder',
     perms: ['report.builder.use'],
     module: 'report_builder',
+  }),
+  // Phase 11 (PHASE11_CONTRACT §8.4, §7, §9): exports, calendar and map. Calendar and map open with any layer key (each
+  // layer checks its own key, module and scope; layers without permission are left out).
+  N('WEB_ORG', 'org-exports', L('Exports', 'एक्सपोर्ट', 'एक्सपोर्ट'), {
+    parent: 'org.insights',
+    icon: 'Download',
+    route: '/org/reports/exports',
+    perms: ['report.export.run'],
+    module: 'reports',
+  }),
+  N('WEB_ORG', 'org-calendar-view', L('Calendar', 'कैलेंडर', 'दिनदर्शिका'), {
+    parent: 'org.insights',
+    icon: 'Calendar',
+    route: '/org/calendar',
+    perms: ['plan.record.view', 'visit.record.view', 'task.record.view', 'att.record.view'],
+  }),
+  N('WEB_ORG', 'org-map', L('Map', 'नक्शा', 'नकाशा'), {
+    parent: 'org.insights',
+    icon: 'Map',
+    route: '/org/map',
+    perms: [
+      'customer.record.view',
+      'visit.record.view',
+      'plan.record.view',
+      'territory.node.view',
+      'beat.record.view',
+      'geofence.record.view',
+      'gps.live.view',
+    ],
   }),
   N('WEB_ORG', 'org.admin', L('Administration', 'प्रशासन', 'प्रशासन')),
   N('WEB_ORG', 'org-subscription', L('Subscription & usage', 'सदस्यता और उपयोग', 'सदस्यता आणि वापर'), {
@@ -1880,6 +1945,20 @@ export const NAVIGATION: NavSeed[] = [
     icon: 'FileClock',
     route: '/org/config-history',
     perms: ['config.version.view'],
+  }),
+  // Phase 11 (§3.4, §2.3): dashboard templates and standard report settings; KPI definitions
+  N('WEB_ORG', 'org-dashboards', L('Dashboards', 'डैशबोर्ड', 'डॅशबोर्ड'), {
+    parent: 'org.admin',
+    icon: 'LayoutTemplate',
+    route: '/org/settings/dashboards',
+    perms: ['dashboard.template.manage'],
+  }),
+  N('WEB_ORG', 'org-kpis', L('KPI definitions', 'KPI परिभाषाएँ', 'KPI व्याख्या'), {
+    parent: 'org.admin',
+    icon: 'Sigma',
+    route: '/org/settings/kpis',
+    perms: ['kpi.definition.manage'],
+    module: 'reports',
   }),
   // Manager views
   N('WEB_MANAGER', 'mgr.team', L('My team', 'मेरी टीम', 'माझी टीम')),
@@ -2018,6 +2097,27 @@ export const NAVIGATION: NavSeed[] = [
     perms: ['report.standard.view'],
     module: 'reports',
   }),
+  // Phase 11 (§7): team calendar and map
+  N('WEB_MANAGER', 'mgr-calendar', L('Team calendar', 'टीम कैलेंडर', 'टीम दिनदर्शिका'), {
+    parent: 'mgr.performance',
+    icon: 'Calendar',
+    route: '/mgr/calendar',
+    perms: ['plan.record.view', 'visit.record.view', 'task.record.view', 'att.record.view'],
+  }),
+  N('WEB_MANAGER', 'mgr-map', L('Team map', 'टीम नक्शा', 'टीम नकाशा'), {
+    parent: 'mgr.performance',
+    icon: 'Map',
+    route: '/mgr/map',
+    perms: [
+      'customer.record.view',
+      'visit.record.view',
+      'plan.record.view',
+      'territory.node.view',
+      'beat.record.view',
+      'geofence.record.view',
+      'gps.live.view',
+    ],
+  }),
   // Employee web
   N('WEB_EMPLOYEE', 'me.work', L('My work', 'मेरा काम', 'माझे काम')),
   N('WEB_EMPLOYEE', 'me-dash', L('My dashboard', 'मेरा डैशबोर्ड', 'माझा डॅशबोर्ड'), {
@@ -2052,6 +2152,12 @@ export const NAVIGATION: NavSeed[] = [
     route: '/me/tasks',
     perms: ['task.record.view'],
     module: 'tasks',
+  }),
+  // Phase 11 (§7.1): my own calendar needs no key
+  N('WEB_EMPLOYEE', 'me-calendar', L('My calendar', 'मेरा कैलेंडर', 'माझी दिनदर्शिका'), {
+    parent: 'me.work',
+    icon: 'Calendar',
+    route: '/me/calendar',
   }),
   N('WEB_EMPLOYEE', 'me.me', L('Me', 'मैं', 'मी')),
   N('WEB_EMPLOYEE', 'me-attendance', L('My attendance', 'मेरी उपस्थिति', 'माझी उपस्थिती'), {
@@ -2200,6 +2306,20 @@ export const NAVIGATION: NavSeed[] = [
     route: 'map',
     gate: 'mobile.tracking',
     module: 'gps_tracking',
+  }),
+  // Phase 11 (§10): my figures and my calendar need no key (own figures); team figures with a dashboard key
+  N('MOBILE_DRAWER', 'my-figures', L('My figures', 'मेरे आँकड़े', 'माझे आकडे'), {
+    icon: 'stats-chart',
+    route: 'my-figures',
+  }),
+  N('MOBILE_DRAWER', 'team-figures', L('Team figures', 'टीम के आँकड़े', 'टीमचे आकडे'), {
+    icon: 'bar-chart',
+    route: 'team-figures',
+    perms: ['dashboard.team.view', 'dashboard.org.view'],
+  }),
+  N('MOBILE_DRAWER', 'calendar', L('Calendar', 'कैलेंडर', 'दिनदर्शिका'), {
+    icon: 'calendar-number',
+    route: 'calendar',
   }),
   N('MOBILE_DRAWER', 'activity', L('My activity', 'मेरी गतिविधि', 'माझी कृती'), { icon: 'time', route: 'activity' }),
   N('MOBILE_DRAWER', 'permissions', L('App permissions', 'ऐप अनुमतियाँ', 'ॲप परवानग्या'), {

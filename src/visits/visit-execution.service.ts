@@ -778,8 +778,9 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     visitId: string,
   ): Promise<boolean> {
     for (const code of codes) if ((await this.masterMeta(tx, 'visit_outcome', code))?.productive === true) return true;
-    if (pol.productiveRule === 'OUTCOME_OR_FORM') return form;
-    if (pol.productiveRule === 'OUTCOME_OR_TASK') {
+    const rule = pol.productiveRule;
+    if ((rule === 'OUTCOME_OR_FORM' || rule === 'OUTCOME_OR_FORM_OR_TASK') && form) return true;
+    if (rule === 'OUTCOME_OR_TASK' || rule === 'OUTCOME_OR_FORM_OR_TASK') {
       // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
       const wf = await loadPublishedWorkflow(tx, 'task');
       const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);

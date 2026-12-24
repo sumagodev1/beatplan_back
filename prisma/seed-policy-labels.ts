@@ -181,4 +181,17 @@ export const POLICY_LABELS_HI_MR: Record<string, { hi: string; mr: string }> = {
     hi: 'इससे पुरानी सूचनाएँ पुश न करें',
     mr: 'यापेक्षा जुन्या सूचना पुश करू नका',
   },
+  // Phase 11 (§8.6): target shortfall notice
+  'targets.shortfallNotify': {
+    hi: 'लक्ष्य पीछे रहने पर लोगों को बताएँ',
+    mr: 'लक्ष्य मागे पडल्यास लोकांना कळवा',
+  },
+  'targets.shortfallPoints': {
+    hi: 'इससे अधिक पीछे (बीते समय के प्रतिशत अंक)',
+    mr: 'यापेक्षा जास्त मागे (गेलेल्या वेळेचे टक्के गुण)',
+  },
+  'targets.shortfallFromElapsedPct': {
+    hi: 'अवधि के इतने हिस्से के बाद से जाँचें',
+    mr: 'कालावधीच्या इतक्या भागानंतर तपासा',
+  },
 };

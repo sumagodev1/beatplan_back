@@ -37,6 +37,7 @@ export const POLICY_SECTION_KEYS = [
   'leave',
   'expense',
   'files',
+  'targets',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -571,9 +572,11 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
   {
     path: 'visit.productiveRule',
     kind: 'select',
-    default: 'OUTCOME',
+    // Phase 11 (§8.1, P11-C27): new organizations count a productive outcome, a submitted form or a finished task (the
+    // guide's rule); the access migration writes OUTCOME into every existing organization without an own value first.
+    default: 'OUTCOME_OR_FORM_OR_TASK',
     label: 'A visit is productive when',
-    options: ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'],
+    options: ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK', 'OUTCOME_OR_FORM_OR_TASK'],
     orgOnly: true,
   },
   // Phase 9 module 8 (PHASE9_CONTRACT §8)
@@ -692,6 +695,30 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     kind: 'bool',
     default: false,
     label: 'Start field work step after check-in',
+  },
+  // Phase 11 (PHASE11_CONTRACT §8.6, GAPS P9-B2): target shortfall notice. For a published target of a running period
+  // the owner and their manager are told once when elapsed % >= shortfallFromElapsedPct and achievement % < elapsed % -
+  // shortfallPoints. Organization, node and role layers (Policy Center).
+  { path: 'targets.shortfallNotify', kind: 'bool', default: true, label: 'Tell people when a target falls behind' },
+  {
+    path: 'targets.shortfallPoints',
+    kind: 'number',
+    default: 20,
+    label: 'Behind by more than (percentage points of the elapsed time)',
+    min: 1,
+    max: 100,
+    unit: '%',
+    integer: true,
+  },
+  {
+    path: 'targets.shortfallFromElapsedPct',
+    kind: 'number',
+    default: 50,
+    label: 'Check from this share of the period onwards',
+    min: 0,
+    max: 100,
+    unit: '%',
+    integer: true,
   },
 ];
 

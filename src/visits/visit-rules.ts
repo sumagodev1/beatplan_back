@@ -11,7 +11,7 @@ export type VisitPolicy = {
   signatureRequired: boolean;
   requireAttendance: boolean;
   startFieldWorkStep: boolean;
-  productiveRule: 'OUTCOME' | 'OUTCOME_OR_FORM' | 'OUTCOME_OR_TASK';
+  productiveRule: ProductiveRule;
   evidenceMissingAction: 'BLOCK' | 'FLAG';
   shortDurationAction: 'BLOCK' | 'FLAG';
   mockLocationAction: 'BLOCK' | 'FLAG';
@@ -28,6 +28,14 @@ export type PurposeRule = {
   minDurationMin: number | null;
   outcomeRequired: boolean;
 };
+
+/**
+ * Options of the policy `visit.productiveRule` (PHASE9_CONTRACT §6; Phase 11 §8.1 adds OUTCOME_OR_FORM_OR_TASK = the
+ * guide's rule). The policy field (prisma/seed-policy.ts) holds the same list and the default; the fallback below is
+ * used only when the field is missing altogether.
+ */
+export const PRODUCTIVE_RULES = ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK', 'OUTCOME_OR_FORM_OR_TASK'] as const;
+export type ProductiveRule = (typeof PRODUCTIVE_RULES)[number];
 
 const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const b = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
@@ -49,7 +57,7 @@ export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
     requireAttendance: b(v.requireAttendance, true),
     // Phase 10 (§7.4): with requireAttendance, "attendance" also means field work started
     startFieldWorkStep: b(a.startFieldWorkStep, false),
-    productiveRule: s(v.productiveRule, ['OUTCOME', 'OUTCOME_OR_FORM', 'OUTCOME_OR_TASK'] as const, 'OUTCOME'),
+    productiveRule: s(v.productiveRule, PRODUCTIVE_RULES, 'OUTCOME_OR_FORM_OR_TASK'),
     evidenceMissingAction: s(v.evidenceMissingAction, BF, 'BLOCK'),
     shortDurationAction: s(v.shortDurationAction, BF, 'BLOCK'),
     mockLocationAction: s(g.mockLocationAction, BF, 'FLAG'),
