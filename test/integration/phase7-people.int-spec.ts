@@ -9,6 +9,7 @@ import {
   type WebSession,
 } from '../support/harness.js';
 import { ImportRunner } from '../../src/imports/import-runner.js';
+import { dayToDate } from '../../src/common/dates.js';
 
 const api = '/api/v1';
 
@@ -304,6 +305,46 @@ describeDb('Phase 7 — employees, teams, employee territories, employee import 
     // MH inactive → unknown at validation (only ACTIVE nodes are offered)
     expect(d2).toMatchObject({ status: 'DONE', createdCount: 1 });
     expect(await h.owner.user.count({ where: { tenantId: A.tenantId, employeeCode: 'IMP-9' } })).toBe(0);
+  });
+
+  // Phase 11 review of B0 (#5): a joining date stored before the year range existed is sent back unchanged
+  it('employee import keeps an unchanged stored joining date outside the year range; a changed one is a row error', async () => {
+    const field = await h.owner.user.findUniqueOrThrow({ where: { id: A.userId } });
+    const before = await h.owner.employeeProfile.findFirstOrThrow({ where: { userId: A.userId } });
+    await h.owner.employeeProfile.update({ where: { id: before.id }, data: { joiningDate: dayToDate('0027-01-26') } });
+    try {
+      const row = (jd: string, designation: string) =>
+        'employee_code,name,mobile,roles,designation,joining_date\n' +
+        `${field.employeeCode},${field.name},${field.mobile},FIELD_EMPLOYEE,${designation},${jd}\n`;
+      // same stored date (both written forms), another field changed: the row is valid and the date stays
+      for (const jd of ['0027-01-26', '26/01/0027']) {
+        const job = (await upload(row(jd, 'SALES_EXECUTIVE'), 'fileName=jd.csv&mode=COMMIT').expect(202)).body.data;
+        const done = await waitJob(job.id);
+        expect(done, jd).toMatchObject({ status: 'DONE', invalidRows: 0 });
+        const p = await h.owner.employeeProfile.findFirstOrThrow({ where: { userId: A.userId } });
+        expect(p.joiningDate?.toISOString().slice(0, 10)).toBe('0027-01-26');
+        expect(p.designationCode).toBe('SALES_EXECUTIVE');
+      }
+      // a different date outside the range stays a row error
+      const bad = (await upload(row('0028-01-26', 'MERCHANDISER'), 'fileName=jd2.csv&mode=PREVIEW').expect(202)).body
+        .data;
+      expect(await waitJob(bad.id)).toMatchObject({ status: 'PREVIEW_READY', validRows: 0, invalidRows: 1 });
+      const inv = (await get(`/imports/${bad.id}/rows?status=INVALID`).expect(200)).body.data;
+      expect(inv[0].errors[0]).toMatchObject({ column: 'joining_date', code: 'DATE_OUT_OF_RANGE' });
+      // somebody else's stored date does not make it valid for a new person
+      const other = (
+        await upload(
+          'employee_code,name,mobile,roles,joining_date\nJD-NEW,New Person,9822100077,FIELD_EMPLOYEE,0027-01-26\n',
+          'fileName=jd3.csv&mode=PREVIEW',
+        ).expect(202)
+      ).body.data;
+      expect(await waitJob(other.id)).toMatchObject({ status: 'PREVIEW_READY', validRows: 0, invalidRows: 1 });
+    } finally {
+      await h.owner.employeeProfile.update({
+        where: { id: before.id },
+        data: { joiningDate: before.joiningDate, designationCode: before.designationCode },
+      });
+    }
   });
 
   it('authorization: field user cannot list / create employees; other organization cannot import into A', async () => {
