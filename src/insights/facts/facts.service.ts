@@ -257,6 +257,8 @@ export class FactsService implements OnModuleInit {
           days: [...seen.values()].map((r) => r.date),
         };
         await this.write(tx, await this.context(tx, tenantId, today), pairs);
+        // the weeks and months of these days, as the job does (§2.6 "Older periods")
+        await this.markPeriods(tx, tenantId, today, pairs.days);
       });
       return { fresh: true };
     } catch (e) {
