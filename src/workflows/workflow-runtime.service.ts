@@ -7,6 +7,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { ClientRequests, operationIdReused } from '../common/idempotency/client-requests.js';
 import { logger } from '../common/logging/logger.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
@@ -77,6 +78,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
     private readonly records: EntityRecordsService,
     private readonly forms: FormsService,
     private readonly catalogue: PermissionCatalogueService,
+    private readonly clientRequests: ClientRequests,
     @Optional() private readonly files?: FilesService,
     @Optional() private readonly sla?: SlaTimersService,
   ) {}
@@ -285,10 +287,21 @@ export class WorkflowRuntimeService implements OnModuleInit {
       // Lock the record first, then look for the operation (a duplicate waits here and then replays).
       const r = await this.records.assertRecordVisible(tx, auth, authz, entityKey, id, true);
       const prior = await tx.workflowTransitionLog.findFirst({ where: { operationId: input.operationId } });
+      const { transition, comment = null, evidence: proof = null, formValues = null } = input;
+      const sent = {
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        kind: 'RECORD_STEP' as const,
+        clientId: input.operationId,
+        content: [id, transition, comment, proof, formValues],
+      };
       if (prior) {
-        if (prior.recordId !== id || prior.actorUserId !== auth.userId) {
-          throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
-        }
+        if (
+          prior.recordId !== id ||
+          prior.actorUserId !== auth.userId ||
+          this.clientRequests.differs(prior.contentHash, sent)
+        )
+          throw operationIdReused();
         const names = await this.names(tx, [prior.actorUserId]);
         return {
           outcome: prior.outcome as 'APPLIED',
@@ -394,6 +407,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
         evidence,
         submissionId,
         operationId: input.operationId,
+        contentHash: this.clientRequests.contentHash(sent),
       };
       // Approval rules (§5): the record keeps its state and waits.
       const approval = this.approvals

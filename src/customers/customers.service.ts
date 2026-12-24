@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { assignmentName } from '../notifications/notification-format.js';
 import type { z } from 'zod';
@@ -7,6 +8,7 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
+import { ClientRequests, uuidOfOperation } from '../common/idempotency/client-requests.js';
 import type {
   CustomerCreateRequest,
   CustomerExportQuery,
@@ -112,6 +114,7 @@ export class CustomersService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly transfer: TransferService,
     private readonly records: EntityRecordsService,
+    private readonly clientRequests: ClientRequests,
   ) {}
 
   onModuleInit(): void {
@@ -336,7 +339,23 @@ export class CustomersService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const ctx = await this.ctx(tx, auth, PERM.customerCreate);
       const { fields, contacts, override } = fieldsOf(body);
+      const { operationId, duplicateOverride: _d, ...content } = body;
+      const sent = operationId
+        ? {
+            tenantId: auth.tenantId,
+            userId: auth.userId,
+            kind: 'CUSTOMER_CREATE' as const,
+            clientId: uuidOfOperation(operationId),
+            content: [content],
+          }
+        : null;
+      const id = randomUUID();
+      if (sent && !(await this.clientRequests.claim(tx, { ...sent, recordId: id }))) {
+        const { recordId } = (await this.clientRequests.earlier(tx, sent))!;
+        return this.detailOf(tx, ctx, await this.load(tx, auth, recordId, PERM.customerCreate));
+      }
       const c = await this.writer.create(tx, ctx, fields as CustomerFields & { name: string }, {
+        id,
         contacts,
         override,
         reason: body.reason ?? null,

@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestj
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import { hasOperationId, Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -26,12 +26,6 @@ import { RequiresModule } from '../saas/entitlement.guard.js';
 import { IssuesService } from './issues.service.js';
 import { PLANNING_MODULE } from './plan-store.js';
 import { ReplanningService } from './replanning.service.js';
-
-/** A reply with an `operationId` is recognised by the handler itself, without a key and after any time. */
-const hasOperationId = (body: unknown) => {
-  const id = (body as { operationId?: unknown } | null)?.operationId;
-  return typeof id === 'string' && id !== '';
-};
 
 const perms = (req: Request) => authzOf(req).permissions;
 
@@ -168,7 +162,7 @@ export class IssuesController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequireAnyPermission(PERM.issueCreate, PERM.issueRespond)
   @ApiOperation({ summary: 'Raise an issue (default: to my reporting manager)' })
   @ApiZodBody('IssueCreateRequest')
@@ -245,7 +239,7 @@ export class MobileIssuesController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @ApiOperation({ summary: 'Raise an issue to my reporting manager (Idempotency-Key = the operationId)' })
   @ApiZodBody('IssueCreateRequest')
   @ApiEnvelope('IssueDetail')

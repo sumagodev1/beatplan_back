@@ -78001,7 +78001,8 @@
           "PENDING_APPROVAL",
           "RECORD_LOCKED",
           "FIELD_WORK_NOT_STARTED",
-          "NOT_FROM_STATE"
+          "NOT_FROM_STATE",
+          "OPERATION_ID_REUSED"
         ]
       },
       "SyncPushResult": {

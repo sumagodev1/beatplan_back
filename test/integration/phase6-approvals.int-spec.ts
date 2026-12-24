@@ -260,6 +260,7 @@ describeDb('Phase 6 — approval & rule engine (§5, §11.6)', () => {
       action: 'APPROVE',
       version: 1,
       operationId: opId,
+      comment: 'fine',
     }).expect(201);
     expect(replay.body.data).toMatchObject({ status: 'APPROVED', replayed: true });
     const twice = await act(h, manager, requestId, 'APPROVE', 2).expect(409);

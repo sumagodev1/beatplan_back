@@ -4,6 +4,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { WorkflowDefinition } from '../contracts/bootstrap.js';
 import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { ClientRequests, operationIdReused } from '../common/idempotency/client-requests.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { logger } from '../common/logging/logger.js';
@@ -228,6 +229,7 @@ export class ApprovalsService implements OnModuleInit {
     private readonly workflow: WorkflowRuntimeService,
     private readonly entitlements: EntitlementService,
     private readonly config: TenantConfigService,
+    private readonly clientRequests: ClientRequests,
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {}
 
@@ -575,10 +577,22 @@ export class ApprovalsService implements OnModuleInit {
     // Serialize every decision on one request (ANY steps: the first approver wins, the next one gets ALREADY_DECIDED).
     await tx.$queryRaw`SELECT id FROM approval_requests WHERE id = ${id}::uuid FOR UPDATE`;
     const prior = await tx.approvalAction.findFirst({ where: { operationId: input.operationId } });
+    const { action, comment = null, delegateToUserId = null, itemAdjustments = null } = input;
+    const sent = {
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      kind: 'APPROVAL_ACTION' as const,
+      clientId: input.operationId,
+      content: [id, action, comment, delegateToUserId, itemAdjustments],
+    };
+    const op = { id: input.operationId, contentHash: this.clientRequests.contentHash(sent) };
     if (prior) {
-      if (prior.requestId !== id || prior.actorUserId !== auth.userId) {
-        throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
-      }
+      if (
+        prior.requestId !== id ||
+        prior.actorUserId !== auth.userId ||
+        this.clientRequests.differs(prior.contentHash, sent)
+      )
+        throw operationIdReused();
       return this.result(await tx.approvalRequest.findUniqueOrThrow({ where: { id } }), prior.action, true);
     }
     const req = await tx.approvalRequest.findFirst({ where: { id } });
@@ -605,12 +619,12 @@ export class ApprovalsService implements OnModuleInit {
     }
     if (input.action === 'CANCEL') {
       if (!isRequester) throw forbidden('NOT_REQUESTER', 'Only the requester can cancel');
-      await this.log(tx, req, 'CANCEL', auth.userId, input.comment ?? null, input.operationId, {});
+      await this.log(tx, req, 'CANCEL', auth.userId, input.comment ?? null, op, {});
       return this.result(await this.finish(tx, req, 'CANCELLED', auth.userId, input.comment ?? null), input.action);
     }
     if (input.action === 'COMMENT') {
       if (!participant) throw forbidden('NOT_APPROVER', 'You are not part of this request');
-      await this.log(tx, req, 'COMMENT', auth.userId, input.comment ?? null, input.operationId, {});
+      await this.log(tx, req, 'COMMENT', auth.userId, input.comment ?? null, op, {});
       await tx.approvalRequest.update({ where: { id: req.id }, data: { updatedAt: new Date() } });
       return this.result(req, input.action);
     }
@@ -657,16 +671,7 @@ export class ApprovalsService implements OnModuleInit {
           reason: { code: 'DELEGATED', params: { fromUserId: auth.userId } },
         },
       ]);
-      await this.log(
-        tx,
-        req,
-        'DELEGATE',
-        auth.userId,
-        input.comment ?? null,
-        input.operationId,
-        { toUserId: to },
-        onBehalf,
-      );
+      await this.log(tx, req, 'DELEGATE', auth.userId, input.comment ?? null, op, { toUserId: to }, onBehalf);
       await tx.approvalRequest.update({ where: { id: req.id }, data: { updatedAt: new Date() } });
       return this.result(req, input.action);
     }
@@ -681,7 +686,7 @@ export class ApprovalsService implements OnModuleInit {
       input.action === 'APPROVE' && input.itemAdjustments?.length && handler?.adjust
         ? await handler.adjust(tx, req, input.itemAdjustments, auth.userId)
         : {};
-    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, input.operationId, adjusted, onBehalf);
+    await this.log(tx, req, input.action, auth.userId, input.comment ?? null, op, adjusted, onBehalf);
     if (input.action !== 'APPROVE') {
       await tx.approvalStep.update({ where: { id: step.id }, data: { status, decidedAt: now } });
       return this.result(await this.finish(tx, req, status, auth.userId, input.comment ?? null), input.action);
@@ -796,7 +801,7 @@ export class ApprovalsService implements OnModuleInit {
     action: string,
     actor: string | null,
     comment: string | null,
-    operationId: string | null,
+    op: { id: string; contentHash: string } | null,
     details: Record<string, unknown>,
     onBehalfOf: string | null = null,
   ) {
@@ -810,7 +815,8 @@ export class ApprovalsService implements OnModuleInit {
         onBehalfOfUserId: onBehalfOf,
         comment,
         details: details as Prisma.InputJsonValue,
-        operationId,
+        operationId: op?.id ?? null,
+        contentHash: op?.contentHash ?? null,
       },
     });
   }

@@ -32,6 +32,8 @@ export type ProcessedOp = {
   serverVersion: number | null;
   /** who sent it (SEC9-L7: someone else's operation id is answered without the record); absent in old fakes */
   userId?: string;
+  /** what was sent (P11-K43); null / absent = not known */
+  contentHash?: string | null;
 };
 
 export type TenantSyncSettings = { policies: TenantPolicies; timezone: string };

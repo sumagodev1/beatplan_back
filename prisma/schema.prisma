@@ -1000,10 +1000,10 @@ model ClientRequest {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   userId      String   @map("user_id") @db.Uuid
-  /// TASK_COMMENT | PROFILE_CONFIRM | ISSUE_COMMENT
+  /// TASK_COMMENT | PROFILE_CONFIRM | ISSUE_COMMENT | ISSUE_CREATE | CUSTOMER_CREATE
   kind        String
   clientId    String   @map("client_id") @db.Uuid
-  /// task_history.id, issue_comments.id, or the user for a profile confirmation
+  /// task_history.id, issue_comments.id, issues.id, customers.id, or the user for a profile confirmation
   recordId    String   @map("record_id") @db.Uuid
   /// <key id>:<HMAC-SHA-256>
   contentHash String   @map("content_hash")
@@ -1027,6 +1027,8 @@ model ProcessedSyncOperation {
   status        String
   serverVersion Int?      @map("server_version")
   clientTime    DateTime? @map("client_time") @db.Timestamptz(3)
+  /// what was sent under operation_id (ClientRequests.contentHash); null = older row, not known
+  contentHash   String?   @map("content_hash")
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
@@ -2233,6 +2235,8 @@ model FormSubmission {
   submittedBy String    @map("submitted_by") @db.Uuid
   operationId String    @map("operation_id") @db.Uuid
   clientTime  DateTime? @map("client_time") @db.Timestamptz(3)
+  /// what was sent under operation_id (ClientRequests.contentHash); null = older row, not known
+  contentHash String?   @map("content_hash")
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
@@ -2291,6 +2295,8 @@ model WorkflowTransitionLog {
   submissionId      String?  @map("submission_id") @db.Uuid
   approvalRequestId String?  @map("approval_request_id") @db.Uuid
   operationId       String?  @map("operation_id") @db.Uuid
+  /// what was sent under operation_id (ClientRequests.contentHash); null = older row, not known
+  contentHash       String?  @map("content_hash")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])
@@ -2443,6 +2449,8 @@ model ApprovalAction {
   comment          String?
   details          Json     @default("{}")
   operationId      String?  @map("operation_id") @db.Uuid
+  /// what was sent under operation_id (ClientRequests.contentHash); null = older row, not known
+  contentHash      String?  @map("content_hash")
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, operationId])

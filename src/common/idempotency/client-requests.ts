@@ -8,16 +8,20 @@ import { FilesMaintenanceJob } from '../../jobs/field-jobs.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { AppError } from '../errors/app-error.js';
 
-export type ClientRequestKind = 'TASK_COMMENT' | 'PROFILE_CONFIRM' | 'ISSUE_COMMENT';
+export type ClientRequestKind =
+  'TASK_COMMENT' | 'PROFILE_CONFIRM' | 'ISSUE_COMMENT' | 'ISSUE_CREATE' | 'CUSTOMER_CREATE';
+/** Records that keep the operation id and its hash themselves. */
+export type OperationKind = 'FORM_SUBMISSION' | 'RECORD_STEP' | 'APPROVAL_ACTION' | 'SYNC_OPERATION';
 /** What a client sent under an id of its own. */
 export type SentByClient = {
   tenantId: string;
   userId: string;
-  kind: ClientRequestKind;
+  kind: ClientRequestKind | OperationKind;
   clientId: string;
-  /** What was sent, in a fixed order: the same id with something else is a mistake of the client */
+  /** What was sent, in a fixed order; nothing that changes by sending it again (clock, version read before) */
   content: readonly unknown[];
 };
+type Request = SentByClient & { kind: ClientRequestKind };
 export type EarlierRequest = { recordId: string; clientId: string; createdAt: Date };
 
 export const CLIENT_REQUESTS_KEY = 'client.requests';
@@ -59,21 +63,25 @@ export class ClientRequests implements OnModuleInit {
    * The words of a comment must not be found by trying them out in a copy of the table, so the hash has a key. It covers
    * whose row it is as well: the same words of two people do not look the same.
    */
-  private hash(o: SentByClient): string {
-    const text = JSON.stringify([o.tenantId, o.userId, o.kind, o.clientId, o.content]);
+  contentHash(o: SentByClient): string {
+    const text = JSON.stringify([o.tenantId, o.userId, o.kind, o.clientId.toLowerCase(), o.content], sortedKeys);
     return `${this.keyId}:${createHmac('sha256', this.secret).update(text).digest('hex')}`;
   }
 
+  /** Same id, other content? Without a hash, or with one made with an earlier key, it cannot be said: no. */
+  differs(stored: string | null | undefined, o: SentByClient): boolean {
+    return !!stored?.startsWith(`${this.keyId}:`) && stored !== this.contentHash(o);
+  }
+
   /**
-   * What this person sent under this id before, null when nothing. The same id with other content: 409. A hash made with
-   * an earlier key cannot be compared; the id alone then says that it is a repetition.
+   * What this person sent under this id before, null when nothing. The same id with other content: 409.
    */
-  async earlier(tx: Tx, o: SentByClient): Promise<EarlierRequest | null> {
+  async earlier(tx: Tx, o: Request): Promise<EarlierRequest | null> {
     const { tenantId, userId, kind, clientId } = o;
     const first = await tx.clientRequest.findUnique({
       where: { tenantId_userId_kind_clientId: { tenantId, userId, kind, clientId } },
     });
-    if (first?.contentHash.startsWith(`${this.keyId}:`) && first.contentHash !== this.hash(o))
+    if (this.differs(first?.contentHash, o))
       throw new AppError('CONFLICT', 'This clientId was already used for something else', { reason: 'CLIENT_ID_USED' });
     return first;
   }
@@ -82,10 +90,10 @@ export class ClientRequests implements OnModuleInit {
    * True = new, the caller writes `recordId` in this transaction. False = this was saved before: the caller changes
    * nothing. Two at the same moment: the second one waits for the first.
    */
-  async claim(tx: Tx, o: SentByClient & { recordId: string }): Promise<boolean> {
+  async claim(tx: Tx, o: Request & { recordId: string }): Promise<boolean> {
     const { tenantId, userId, kind, clientId, recordId } = o;
     const { count } = await tx.clientRequest.createMany({
-      data: [{ id: randomUUID(), tenantId, userId, kind, clientId, recordId, contentHash: this.hash(o) }],
+      data: [{ id: randomUUID(), tenantId, userId, kind, clientId, recordId, contentHash: this.contentHash(o) }],
       skipDuplicates: true,
     });
     if (count) return true;
@@ -113,6 +121,16 @@ export class ClientRequests implements OnModuleInit {
         SELECT id FROM client_requests WHERE created_at < ${cut} ORDER BY created_at LIMIT ${PURGE_CHUNK})`;
   }
 }
+
+/** The order of an object's keys is no content. */
+const sortedKeys = (_key: string, v: unknown): unknown =>
+  v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : v;
+
+/** Forms, record steps, approvals: the id belongs to somebody else's request, another record or other content. */
+export const operationIdReused = () =>
+  new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
 
 /**
  * The answer to a repetition when the person no longer sees the task or issue: their own comment is saved, and nothing

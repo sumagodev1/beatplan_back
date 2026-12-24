@@ -1471,7 +1471,7 @@ export const IssueCreateRequest = z
     toUserId: z.uuid().optional(),
     customerId: z.uuid().nullish(),
     visitId: z.uuid().nullish(),
-    /** the phone sends it (also the Idempotency-Key); ignored by the server */
+    /** P11-K43: the client's id of this issue; sent again after any time it is not raised twice */
     operationId: z.string().max(100).optional(),
   })
   .strict()

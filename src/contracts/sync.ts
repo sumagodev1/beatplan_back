@@ -112,6 +112,8 @@ export const SYNC_ERROR_REASONS = [
   'FIELD_WORK_NOT_STARTED',
   // Phase 10 (§7.3): the transition is not possible from the record's current state / its guard fails (permanent)
   'NOT_FROM_STATE',
+  // Phase 11 (P11-K43): CONFLICT — this operation id was already applied with other content
+  'OPERATION_ID_REUSED',
 ] as const;
 export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 

@@ -24,6 +24,11 @@ export type IdempotentOptions = {
    */
   repeatable?: boolean | ((body: unknown) => boolean);
 };
+/** `repeatable` where `operationId` is optional: with one, the handler recognises a repetition itself, at any time. */
+export const hasOperationId = (body: unknown): boolean => {
+  const id = (body as { operationId?: unknown } | null)?.operationId;
+  return typeof id === 'string' && id !== '';
+};
 /** Honour the Idempotency-Key header (replay the stored response for the same key + same body). */
 export const Idempotent = (options: IdempotentOptions = {}) =>
   applyDecorators(SetMetadata(IDEMPOTENT, options), ApiExtension(IDEMPOTENT_EXTENSION, true));

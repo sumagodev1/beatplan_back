@@ -214,6 +214,21 @@ export class IssuesService implements OnModuleInit {
   async create(auth: AuthContext, perms: ReadonlySet<string>, input: In<typeof IssueCreateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, ISSUE_PERMS);
+      const id = randomUUID();
+      if (input.operationId) {
+        const { operationId, ...content } = input;
+        const sent = {
+          tenantId: c.tenantId,
+          userId: c.actorId,
+          kind: 'ISSUE_CREATE' as const,
+          clientId: uuidOfOperation(operationId),
+          content: [content],
+        };
+        if (!(await this.clientRequests.claim(tx, { ...sent, recordId: id }))) {
+          const { recordId } = (await this.clientRequests.earlier(tx, sent))!;
+          return this.detailOf(tx, await this.load(tx, c, recordId), perms, c.actorId);
+        }
+      }
       if (input.typeCode) {
         const issues = await masterIssues(tx, [{ list: 'issue_type', code: input.typeCode, path: 'typeCode' }]);
         if (issues.length) throw invalid('Unknown issue type', issues);
@@ -257,6 +272,7 @@ export class IssuesService implements OnModuleInit {
         customerId: input.customerId ?? null,
         visitId: input.visitId ?? null,
         exceptionId: null,
+        id,
       });
       return this.detailOf(tx, issue, perms, c.actorId);
     });
@@ -274,6 +290,7 @@ export class IssuesService implements OnModuleInit {
       customerId: string | null;
       visitId: string | null;
       exceptionId: string | null;
+      id?: string;
     },
   ): Promise<Issue> {
     const wf = await loadPublishedWorkflow(tx, 'issue');
@@ -282,6 +299,7 @@ export class IssuesService implements OnModuleInit {
     const sla = await this.slaHours(tx, tenantId, x.owner);
     const issue = await tx.issue.create({
       data: {
+        id: x.id,
         tenantId,
         typeCode: x.typeCode,
         title: x.title,

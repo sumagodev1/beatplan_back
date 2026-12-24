@@ -131,7 +131,8 @@ describeDb('Phase 6 — forms: studio, published forms, submissions (§3)', () =
     });
     const again = await req('post', '/forms/shelf_audit/submissions', field, {
       operationId: opId,
-      values: { shelfShare: 99 },
+      values: { shelfShare: 40, competitor: false, competitorName: 'stale', category: 'A', extra: 1 },
+      customerId: A.customerIds[0],
     }).expect(201);
     expect(again.body.data.id).toBe(ok.body.data.id);
     const reuse = await req('post', '/forms/shelf_audit/submissions', admin, { operationId: opId, values: {} }).expect(

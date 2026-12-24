@@ -336,6 +336,7 @@ export class PrismaSyncStore implements SyncStore {
           entityId: p.entityId,
           serverVersion: p.serverVersion,
           userId: p.userId,
+          contentHash: p.contentHash,
         }
       : null;
   }
@@ -359,6 +360,7 @@ export class PrismaSyncStore implements SyncStore {
         status: p.status,
         serverVersion: p.serverVersion,
         clientTime: p.clientTime,
+        contentHash: p.contentHash ?? null,
       },
     });
   }

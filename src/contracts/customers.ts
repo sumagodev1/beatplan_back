@@ -214,7 +214,7 @@ export const CustomerCreateRequest = z
   .object({
     ...CustomerFieldsShape,
     reason: Reason.optional(),
-    /** Accepted for client compatibility; idempotency uses the Idempotency-Key header */
+    /** P11-K43: the client's id of this customer; sent again after any time it is not created twice */
     operationId: z.string().max(100).optional(),
   })
   .strict()
