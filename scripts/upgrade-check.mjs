@@ -212,6 +212,16 @@ try {
     `SELECT policy_settings -> 'visit' ->> 'productiveRule' AS rule FROM tenants WHERE tenant_code = 'DEMO'`,
   );
 
+  // Phase 11 B3a (§2.3): KPI definitions as Phase 8 left them; in the customized scenario the DEMO organization changed
+  // two of them — one can be translated, one cannot
+  const kpiInBase = existsSync(path.join(tree, 'prisma/migrations/20270208100000_phase11_kpi_definitions'));
+  if (customized && !kpiInBase)
+    await query(`
+      UPDATE kpi_definitions k SET version = 2, labels = '{"en":"Net sales"}'::jsonb,
+             definition = CASE k.code WHEN 'sales_value' THEN '{"source":"VISIT_FORM_FIELD","field":"netValue"}'::jsonb
+                                      ELSE '{"source":"SPREADSHEET"}'::jsonb END
+        FROM tenants t WHERE t.id = k.tenant_id AND t.tenant_code = 'DEMO' AND k.code IN ('sales_value', 'order_count')`);
+
   log('current migrations');
   process.stdout.write(run(root, 'npx', ['prisma', 'migrate', 'deploy']));
   run(root, 'node', ['scripts/db-roles.mjs']);
@@ -243,6 +253,30 @@ try {
                                    WHERE aggregate_id = 'phase-11:productive_rule_option'`);
     if (!notice?.n) p11Problems.push('no productive rule notice queued');
     log(`access migration (Phase 11 B1): productive rule ${ruleNow?.rule}, channels kept, edited role listed`);
+  }
+  if (!kpiInBase) {
+    const kpis = await query(`
+      SELECT t.tenant_code, k.code, k.active, k.version, k.labels ->> 'en' AS label, k.definition -> 'formula' AS formula,
+             k.definition ->> 'source' AS source,
+             (SELECT count(*)::int FROM kpi_versions v WHERE v.kpi_id = k.id AND v.version = k.version
+                 AND v.effective_from BETWEEN current_date - 402 AND current_date - 398) AS new_versions,
+             (SELECT count(*)::int FROM audit_logs a WHERE a.entity_id = k.id::text
+                 AND a.action = 'kpi.definition_upgrade_failed') AS failed
+        FROM kpi_definitions k JOIN tenants t ON t.id = k.tenant_id ORDER BY t.tenant_code, k.sort_order`);
+    const odd = kpis.filter((k) => {
+      const mine = customized && k.tenant_code === 'DEMO';
+      if (mine && k.code === 'order_count') return k.active || k.formula || k.failed !== 1;
+      if (mine && k.code === 'sales_value')
+        return !k.formula?.numerator?.['field:netValue'] || k.label !== 'Net sales' || k.version !== 3 || !k.active;
+      if (k.code === 'productivity_score') return k.active || k.new_versions !== 1;
+      return (
+        typeof k.formula !== 'object' || !k.formula || !k.source || !k.active || k.version !== 2 || k.new_versions !== 1
+      );
+    });
+    const orgs = new Set(kpis.map((k) => k.tenant_code)).size;
+    if (odd.length || !orgs || kpis.length !== orgs * 23)
+      p11Problems.push(`KPI definitions after the migration (${kpis.length}): ${JSON.stringify(odd)}`);
+    log(`KPI definitions (Phase 11 B3a): ${kpis.length} in ${orgs} organization(s), all with a formula or listed`);
   }
   log('current seed (1)');
   run(root, 'npx', ['tsx', 'prisma/seed.ts']);

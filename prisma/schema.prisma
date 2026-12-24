@@ -3296,7 +3296,8 @@ model KpiDefinition {
   unit        String
   /// SUM | AVG | RATIO
   aggregation String
-  /// { source, field?, numerator?, denominator?, phase? } — how the value is computed
+  /// { source, field?, … } (Phase 8 engine) + { formula, direction, thresholds? } (Phase 11 §2.3): the last saved
+  /// version. View keys, modules and "has a closed value" are derived in code, never stored
   definition  Json     @default("{}")
   active      Boolean  @default(true)
   version     Int      @default(1)
@@ -3316,6 +3317,9 @@ model KpiVersion {
   kpiId       String   @map("kpi_id") @db.Uuid
   version     Int
   definition  Json
+  /// Phase 11: first organization day the version applies to (NULL = written before Phase 11, no formula)
+  effectiveFrom DateTime? @map("effective_from") @db.Date
+  changeNote  String?  @map("change_note")
   actorUserId String?  @map("actor_user_id") @db.Uuid
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 

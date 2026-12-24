@@ -1055,19 +1055,7 @@ export const MobileTargets = z
   })
   .meta({ id: 'MobileTargets' });
 
-export const KpiDefinitionRow = z
-  .object({
-    id: z.string(),
-    code: z.string(),
-    labels: LanguageLabels,
-    unit: z.string(),
-    aggregation: z.string(),
-    definition: z.record(z.string(), z.unknown()),
-    active: z.boolean(),
-    version: z.number().int(),
-  })
-  .meta({ id: 'KpiDefinitionRow' });
-export const KpiDefinitionList = z.array(KpiDefinitionRow).meta({ id: 'KpiDefinitionList' });
+// KpiDefinitionRow / KpiDefinitionList: contracts/insights.ts (Phase 11)
 
 // ───────────────────────────── module 4: exceptions, actions, carry-forward (§11.4) ─────────────────────────────
 

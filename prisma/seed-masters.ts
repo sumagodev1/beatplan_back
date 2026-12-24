@@ -573,6 +573,18 @@ export const MASTER_DEFAULTS: MasterListSeed[] = [
       v('CLOSE', 6, L('Close', 'बंद करें', 'बंद करा'), { metadata: xa(ALL_KINDS, { reasonRequired: true }) }),
     ],
   },
+  {
+    // Phase 11 (§1.4): age groups of open work and open amounts, whole organization days; toDays null = no upper end
+    key: 'ageing_bucket',
+    labels: L('Age group', 'आयु वर्ग', 'कालावधी गट'),
+    values: [
+      v('D0_7', 1, L('0–7 days', '0–7 दिन', '0–7 दिवस'), { metadata: { fromDays: 0, toDays: 7 } }),
+      v('D8_30', 2, L('8–30 days', '8–30 दिन', '8–30 दिवस'), { metadata: { fromDays: 8, toDays: 30 } }),
+      v('D31_PLUS', 3, L('31 days and more', '31 दिन और अधिक', '31 दिवस आणि अधिक'), {
+        metadata: { fromDays: 31, toDays: null },
+      }),
+    ],
+  },
 ];
 
 /**
