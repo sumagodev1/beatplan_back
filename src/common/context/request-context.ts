@@ -28,6 +28,12 @@ export type RequestContextStore = {
   >;
   /** Keys of the granting roles the caller holds (TenantGuard, from the database) — `$ctx.roles` of expressions */
   roleKeys?: readonly string[];
+  /** The request may change data (POST, PUT, PATCH, DELETE) */
+  changes?: boolean;
+  /** Something of this request is saved, or may be (no answer to COMMIT): an error may not say "try again" any more */
+  saved?: boolean;
+  /** The request has an Idempotency-Key: sending it again never saves a second time */
+  repeatable?: boolean;
   /** X-Device-Id as sent by the client (mobile) */
   deviceKey?: string;
 };

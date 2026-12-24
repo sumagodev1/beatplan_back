@@ -22,6 +22,7 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
       userAgent: req.header('user-agent')?.slice(0, 512),
       deviceKey: req.header('x-device-id')?.trim().slice(0, 128) || undefined,
       channel,
+      changes: !['GET', 'HEAD', 'OPTIONS'].includes(req.method),
     },
     () => outsideTx(() => next()),
   );

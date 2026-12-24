@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { RequestContext } from '../common/context/request-context.js';
 import type { Tx } from './prisma.service.js';
 import type { TxScope } from './tx-scope.js';
 
@@ -22,10 +23,16 @@ export async function withCommitMark<T>(mark: CommitMark['mark'], fn: () => Prom
   });
 }
 
-/** Called by the one place that commits. A transaction that only read needs no mark and stays without a write. */
-export async function markCommit(tx: Tx, scope: TxScope): Promise<void> {
+/**
+ * Called by the one place that commits; true when the transaction has written something (only asked for in requests that
+ * may change data). One that only read needs no mark and stays without a write.
+ */
+export async function markCommit(tx: Tx, scope: TxScope): Promise<boolean> {
   const m = als.getStore();
-  if (m?.active && (await hasWritten(tx))) await m.mark(tx, scope);
+  if (!m?.active && !RequestContext.get()?.changes) return false;
+  if (!(await hasWritten(tx))) return false;
+  if (m?.active) await m.mark(tx, scope);
+  return true;
 }
 
 /** Has this transaction written anything? PostgreSQL gives a transaction its id with the first write. */

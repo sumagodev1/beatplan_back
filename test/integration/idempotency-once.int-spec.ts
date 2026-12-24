@@ -115,6 +115,8 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     vi.restoreAllMocks();
     expect(lost).toBe(1);
     expect(a.status).toBe(503);
+    // sending it again is safe, because the request has a key
+    expect(a.body.error).toMatchObject({ retryable: true, details: { reason: 'RESULT_UNKNOWN' } });
     expect(await tasks()).toBe(before + 1);
     const b = await create(key);
     expect([b.status, b.body.error?.details?.reason]).toEqual([409, 'ALREADY_SAVED']);
