@@ -277,9 +277,10 @@ describeDb(
         where: { tenantId: o.t.tenantId, plannedDate: D(o.today), status: { not: 'CANCELLED' } },
       });
       expect(original).toHaveLength(3);
-      // next week: the field user's day 1 is already published (one visit); the second employee has an empty week plan
+      // next week: the field user's day 1 is already published (one visit); the second employee has no work on day 1
+      // (an empty weekly plan cannot be submitted, so the plan holds a visit on day 3)
       await approvedWeek(o.admin, o.t.userId, nextDay1, [[a3, nextDay1]]);
-      await approvedWeek(o.admin, o.other, nextDay1, []);
+      await approvedWeek(o.admin, o.other, nextDay1, [[o.t.customerIds[11]!, shift(nextDay1, 2)]]);
       await send('post', '/admin/planning/daily/generate', { date: nextDay1 }, o.admin).expect(200);
       await send(
         'post',

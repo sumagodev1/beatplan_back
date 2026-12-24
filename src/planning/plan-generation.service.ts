@@ -622,6 +622,34 @@ export class PlanGenerationService implements OnModuleInit {
 
   // ───────────────────────────── impact preview ─────────────────────────────
 
+  /** Why generation from the owner's beats finds no customer in [from, to]; beats that can give work are not listed. */
+  private async beatGaps(tx: Tx, owner: string, from: IsoDay, to: IsoDay, working: ReadonlySet<IsoDay>) {
+    if (from > to) return [];
+    const rows = await tx.$queryRaw<
+      { id: string; name: string; no_days: boolean; days: Date[] | null; has_customers: boolean }[]
+    >`
+      SELECT b.id::text, b.name, cardinality(b.preferred_days) = 0 AS no_days,
+             array_agg(d.day) FILTER (WHERE EXTRACT(ISODOW FROM d.day)::int = ANY(b.preferred_days)) AS days,
+             EXISTS (SELECT 1 FROM beat_customers bc JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL
+                      WHERE bc.beat_id = b.id AND ${customerActiveSql(Prisma.sql`c`)}) AS has_customers
+        FROM beats b
+        JOIN (SELECT g::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') g) d
+          ON ${userOnBeatSql(Prisma.sql`b.id`, owner, Prisma.sql`d.day`)}
+       WHERE b.deleted_at IS NULL AND b.active
+       GROUP BY b.id ORDER BY b.name, b.id`;
+    if (!rows.length) return [{ code: 'NO_BEATS' as const, beatId: null, beatName: null }];
+    return rows.flatMap((r) => {
+      const code = r.no_days
+        ? ('NO_DAYS' as const)
+        : !r.has_customers
+          ? ('NO_CUSTOMERS' as const)
+          : (r.days ?? []).some((d) => working.has(dateToDay(d)))
+            ? null
+            : ('NO_DAY_LEFT' as const);
+      return code ? [{ code, beatId: r.id, beatName: r.name }] : [];
+    });
+  }
+
   /** Read-only checks before submit / publish: capacity, duplicates, non-working days, inactive customers. */
   async impact(auth: AuthContext, planId: string) {
     return this.prisma
@@ -661,8 +689,13 @@ export class PlanGenerationService implements OnModuleInit {
         const leavePending: PendingLeave[] = [];
         if (plan.ownerUserId)
           for (const p of this.pendingLeave) leavePending.push(...(await p(tx, plan.ownerUserId, from, to)));
+        const beatGaps =
+          plan.kind === 'WEEK' && plan.ownerUserId
+            ? await this.beatGaps(tx, plan.ownerUserId, from < c.today ? c.today : from, to, cal.working)
+            : [];
         return {
           planId: plan.id,
+          beatGaps,
           leavePending,
           policy: policyView(pol),
           waitingCarryForwards: waiting,
