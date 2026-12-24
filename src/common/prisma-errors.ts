@@ -46,7 +46,7 @@ const BUSY_CODES = new Set([
 const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE']);
 const BUSY_KINDS = new Set(['TooManyConnections', 'DatabaseNotReachable', 'ConnectionClosed', 'SocketTimeout']);
 const BUSY_TEXT =
-  /Connection terminated|timeout exceeded when trying to connect|too many (clients|connections)|Server has closed the connection/i;
+  /Connection terminated|Client has encountered a connection error|timeout exceeded when trying to connect|too many (clients|connections)|Server has closed the connection/i;
 
 /** Errors that came out of the database driver (markDatabaseErrors in prisma.service.ts, withSessionLock). */
 const fromDatabase = new WeakSet<object>();

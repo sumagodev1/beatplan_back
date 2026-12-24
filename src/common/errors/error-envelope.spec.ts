@@ -115,6 +115,7 @@ describe('standard success envelope', () => {
       { cause: { kind: 'ConnectionClosed' } },
       { meta: { driverAdapterError: { cause: { originalCode: '53300' } } } },
       { m: 'Connection terminated unexpectedly' },
+      { m: 'Client has encountered a connection error and is not queryable' },
     ]) {
       const r = e(busy);
       expect([r.status, r.retryAfterSeconds, r.unexpected], JSON.stringify(busy)).toEqual([503, 2, true]);
