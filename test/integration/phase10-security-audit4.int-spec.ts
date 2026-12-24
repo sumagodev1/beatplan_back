@@ -273,7 +273,10 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       for (const s of [field, fieldB, adminB, stranger, mate])
         for (const st of await tryAll(s)) expect([401, 403, 404, 409]).toContain(st);
       expect(JSON.stringify(await row(dayId))).toBe(before);
-      expect(await h.owner.auditLog.count({ where: { action: 'attendance.leave_recomputed' } })).toBe(0);
+      // counted in this organization only (other spec files of a full run write such rows too)
+      expect(
+        await h.owner.auditLog.count({ where: { action: 'attendance.leave_recomputed', tenantId: A.tenantId } }),
+      ).toBe(0);
       const ok = rq
         ? await post(`/approvals/requests/${rq.id}/actions`, mgr, {
             action: 'APPROVE',
@@ -285,7 +288,9 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
       const after = await row(dayId);
       expect(after.leaveTypeCode).toBe('CASUAL');
       expect(after.checkInAt?.toISOString()).toBe((JSON.parse(before) as { checkInAt: string }).checkInAt);
-      const audits = await h.owner.auditLog.findMany({ where: { action: 'attendance.leave_recomputed' } });
+      const audits = await h.owner.auditLog.findMany({
+        where: { action: 'attendance.leave_recomputed', tenantId: A.tenantId },
+      });
       expect(audits).toHaveLength(1);
       expect(audits[0]).toMatchObject({ tenantId: A.tenantId, entityId: dayId, actorUserId: A.managerId });
       expect(await h.owner.attendanceEvent.findFirst({ where: { dayId, kind: 'LEAVE_APPLIED' } })).toMatchObject({
