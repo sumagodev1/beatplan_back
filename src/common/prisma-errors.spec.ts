@@ -1,4 +1,4 @@
-import { isSerializationFailure, retryOnSerializationFailure } from './prisma-errors.js';
+import { isRolledBack, isSerializationFailure, retryOnSerializationFailure } from './prisma-errors.js';
 
 const conflict = () => Object.assign(new Error('could not serialize access'), { code: 'P2034' });
 
@@ -33,5 +33,27 @@ describe('serialization failure retry (contract C6)', () => {
       }),
     ).rejects.toThrow('boom');
     expect(calls).toBe(1);
+  });
+});
+
+describe('error of COMMIT', () => {
+  it('rolled back for certain only when PostgreSQL said so or the time was over', () => {
+    const e = (o: object, m = 'x') => Object.assign(new Error(m), o);
+    for (const x of [
+      e({ code: 'P2002' }),
+      conflict(),
+      e({ code: '23503' }),
+      e({ meta: { driverAdapterError: { cause: { originalCode: '23514' } } } }),
+      e({ code: 'P2028' }, 'A commit cannot be executed on an expired transaction. The timeout …'),
+    ])
+      expect(isRolledBack(x), JSON.stringify(x)).toBe(true);
+    for (const x of [
+      e({}, 'Connection terminated unexpectedly'),
+      e({ code: 'ECONNRESET' }),
+      e({ code: '57P01' }),
+      e({ code: '08006' }),
+      e({ code: 'P1017' }),
+    ])
+      expect(isRolledBack(x), JSON.stringify(x)).toBe(false);
   });
 });

@@ -3,7 +3,13 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { ZodError } from 'zod';
 import { ERROR_HTTP, type ErrorCode } from '../../contracts/error-codes.js';
 import type { ErrorEnvelope } from '../../contracts/common.js';
-import { isDatabaseBusy, isExclusionViolation, isSerializationFailure, isUniqueViolation } from '../prisma-errors.js';
+import {
+  CommitOutcomeUnknownError,
+  isDatabaseBusy,
+  isExclusionViolation,
+  isSerializationFailure,
+  isUniqueViolation,
+} from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 
 export type MappedError = { status: number; body: ErrorEnvelope; unexpected: boolean; retryAfterSeconds?: number };
@@ -28,7 +34,11 @@ export function zodIssues(err: ZodError): { path: string; message: string }[] {
 }
 
 /** Pure mapping from any thrown value to the standard error envelope (unit-tested). */
-export function toErrorEnvelope(exception: unknown, requestId: string): MappedError {
+export function toErrorEnvelope(
+  exception: unknown,
+  requestId: string,
+  request: { saved?: boolean; repeatable?: boolean } = {},
+): MappedError {
   const build = (code: ErrorCode, message: string, details?: unknown, status?: number, retryable?: boolean) => ({
     status: status ?? ERROR_HTTP[code].status,
     body: {
@@ -80,6 +90,22 @@ export function toErrorEnvelope(exception: unknown, requestId: string): MappedEr
     return {
       ...build('CONFLICT', 'The request conflicted with a concurrent change. Please retry.', undefined, 409, true),
       unexpected: false,
+    };
+  }
+  // Part of the request is saved, or nobody knows (no answer to COMMIT). "Try again" would save twice, unless the
+  // request carries an Idempotency-Key: then the second attempt is told what happened to the first.
+  if (exception instanceof CommitOutcomeUnknownError || (request.saved && isDatabaseBusy(exception))) {
+    const again = !!request.repeatable;
+    return {
+      ...build(
+        'INTERNAL_ERROR',
+        'The connection was interrupted while saving. Please check whether your change was saved before you repeat it.',
+        { reason: 'RESULT_UNKNOWN', ...(again ? { retryAfterSeconds: BUSY_RETRY_SECONDS } : {}) },
+        503,
+        again,
+      ),
+      unexpected: true,
+      ...(again ? { retryAfterSeconds: BUSY_RETRY_SECONDS } : {}),
     };
   }
   // The database has no free connection, lost one, or the transaction ran over its time: nothing was saved, try again.

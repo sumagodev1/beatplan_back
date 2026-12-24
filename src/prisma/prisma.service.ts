@@ -2,7 +2,8 @@ import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { APP_CONFIG } from '../config/config.module.js';
 import { markCommit } from './commit-mark.js';
-import { isDatabaseBusy } from '../common/prisma-errors.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { CommitOutcomeUnknownError, isDatabaseBusy, isRolledBack, markDatabaseError } from '../common/prisma-errors.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 import {
@@ -32,9 +33,37 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * were UTC, so a server whose PostgreSQL TimeZone is e.g. Asia/Kolkata shifted every raw timestamp by +5:30 (organization
  * "today" checks failed after 18:30 IST). Organization-local days are always computed with an explicit time zone.
  */
+/**
+ * Marks every error that comes out of the driver as one of the database. The same codes (ECONNRESET …) from Redis or
+ * the object store inside a handler are something else (isDatabaseBusy).
+ */
+class MarkingPg extends PrismaPg {
+  override async connect(): ReturnType<PrismaPg['connect']> {
+    return markErrorsOf(await super.connect());
+  }
+}
+function markErrorsOf<T extends object>(target: T): T {
+  return new Proxy(target, {
+    get(t, key) {
+      const v: unknown = Reflect.get(t, key, t);
+      if (typeof v !== 'function') return v;
+      return (...args: unknown[]) => {
+        const r: unknown = Reflect.apply(v, t, args);
+        if (!(r instanceof Promise)) return r;
+        return r.then(
+          (x: unknown) => (key === 'startTransaction' ? markErrorsOf(x as object) : x),
+          (e: unknown) => {
+            throw markDatabaseError(e);
+          },
+        );
+      };
+    },
+  });
+}
+
 export function createPrismaClient(databaseUrl: string, pool: { max?: number; timeoutMs?: number } = {}): PrismaClient {
   return new PrismaClient({
-    adapter: new PrismaPg({
+    adapter: new MarkingPg({
       connectionString: databaseUrl,
       options: '-c TimeZone=UTC',
       ...(pool.max ? { max: pool.max } : {}),
@@ -107,7 +136,9 @@ export class PrismaService implements OnModuleDestroy {
     assertNoOpenTx('withSessionLock');
     const { Client } = await import('pg');
     const conn = new Client({ connectionString: this.url, connectionTimeoutMillis: this.timeoutMs });
-    await conn.connect();
+    await conn.connect().catch((e: unknown) => {
+      throw markDatabaseError(e);
+    });
     try {
       const r = await conn.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [key]);
       if (!r.rows[0]?.ok) return { locked: false };
@@ -161,7 +192,8 @@ const QUICK_FAILURE_MS = 1_000;
 
 /**
  * The one place where a transaction is opened. It is opened again when the connection could not be had or was lost
- * BEFORE any work of the caller ran; once `fn` has begun nothing is ever repeated here.
+ * BEFORE any work of the caller ran; once `fn` has begun nothing is ever repeated here. When no answer to COMMIT comes,
+ * nobody knows whether it was saved: CommitOutcomeUnknownError.
  */
 async function runTx<T>(
   client: PrismaClient,
@@ -174,25 +206,35 @@ async function runTx<T>(
   assertNoOpenTx('transaction');
   for (let attempt = 0; ; attempt++) {
     const t0 = Date.now();
-    let begun = false;
+    let phase: 'OPEN' | 'WORK' | 'COMMIT' = 'OPEN';
+    let wrote = false;
     let scope: TxScope | null = null;
     try {
       const result = await client.$transaction(async (tx) => {
         await prepare(tx);
-        begun = true;
+        phase = 'WORK';
         scope = newScope(tx, kind, tenantId);
         const open = scope;
-        return inTxScope(open, async () => {
-          const value = await fn(tx);
-          await markCommit(tx, open);
-          return value;
+        const value = await inTxScope(open, async () => {
+          const v = await fn(tx);
+          wrote = await markCommit(tx, open);
+          return v;
         });
+        phase = 'COMMIT';
+        return value;
       }, opts);
+      if (wrote) RequestContext.set({ saved: true });
       for (const done of (scope as TxScope | null)?.afterCommit ?? []) done();
       return result;
     } catch (e) {
       const wait = START_RETRY_MS[attempt];
-      if (begun || wait === undefined || !isDatabaseBusy(e) || Date.now() - t0 > QUICK_FAILURE_MS) throw e;
+      const at = phase as 'OPEN' | 'WORK' | 'COMMIT';
+      // a request that only reads has nothing to lose: the busy database is the whole story
+      if (at === 'COMMIT' && !isRolledBack(e) && (wrote || !RequestContext.get())) {
+        RequestContext.set({ saved: true });
+        throw new CommitOutcomeUnknownError(e);
+      }
+      if (at !== 'OPEN' || wait === undefined || !isDatabaseBusy(e) || Date.now() - t0 > QUICK_FAILURE_MS) throw e;
       await new Promise((r) => setTimeout(r, wait + Math.random() * wait));
     }
   }

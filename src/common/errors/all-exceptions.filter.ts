@@ -9,7 +9,7 @@ import { toErrorEnvelope } from './error-envelope.js';
 export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
-    const mapped = toErrorEnvelope(exception, RequestContext.requestId());
+    const mapped = toErrorEnvelope(exception, RequestContext.requestId(), RequestContext.get());
     if (mapped.unexpected) {
       logger.error({ err: exception }, mapped.retryAfterSeconds ? 'database busy' : 'unhandled error');
     }

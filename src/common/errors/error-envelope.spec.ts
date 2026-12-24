@@ -5,6 +5,7 @@ import { ErrorEnvelope } from '../../contracts/common.js';
 import { ERROR_CODES, ERROR_HTTP } from '../../contracts/error-codes.js';
 import { paginated } from '../http/envelope.js';
 import { toSuccessEnvelope } from '../http/response.interceptor.js';
+import { CommitOutcomeUnknownError, markDatabaseError } from '../prisma-errors.js';
 import { AppError } from './app-error.js';
 import { toErrorEnvelope } from './error-envelope.js';
 
@@ -129,5 +130,32 @@ describe('standard success envelope', () => {
       {},
     ])
       expect(e(bug).status, JSON.stringify(bug)).toBe(500);
+  });
+
+  it('connection errors of Redis, file storage and others are no busy database', () => {
+    const refused = (o: object = {}) =>
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', ...o });
+    const other = toErrorEnvelope(refused(), 'r');
+    expect([other.status, other.retryAfterSeconds, other.body.error.details]).toEqual([500, undefined, undefined]);
+    for (const code of ['ECONNRESET', 'ETIMEDOUT', 'EPIPE']) {
+      expect(toErrorEnvelope(refused({ code }), 'r').status).toBe(500);
+      expect(toErrorEnvelope(markDatabaseError(refused({ code })), 'r').status).toBe(503);
+    }
+    expect(toErrorEnvelope(refused({ name: 'PrismaClientInitializationError' }), 'r').status).toBe(503);
+  });
+
+  it('"try again" is only said when nothing was saved, or when repeating is safe', () => {
+    const busy = Object.assign(new Error('x'), { code: 'P2024' });
+    const lost = new CommitOutcomeUnknownError(new Error('Connection terminated unexpectedly'));
+    const of = (e: unknown, request = {}) => {
+      const r = toErrorEnvelope(e, 'r', request);
+      const { reason } = r.body.error.details as { reason: string };
+      return [r.status, reason, r.body.error.retryable, r.retryAfterSeconds];
+    };
+    expect(of(busy)).toEqual([503, 'SERVER_BUSY', true, 2]);
+    expect(of(busy, { saved: true })).toEqual([503, 'RESULT_UNKNOWN', false, undefined]);
+    expect(of(busy, { saved: true, repeatable: true })).toEqual([503, 'RESULT_UNKNOWN', true, 2]);
+    expect(of(lost)).toEqual([503, 'RESULT_UNKNOWN', false, undefined]);
+    expect(of(lost, { repeatable: true })).toEqual([503, 'RESULT_UNKNOWN', true, 2]);
   });
 });

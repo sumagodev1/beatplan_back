@@ -41,35 +41,79 @@ const BUSY_CODES = new Set([
   '08003',
   '08004',
   '08006',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
 ]);
+/** Codes of the network, also used by Redis, the object store, …: a sign only on an error of the database connection. */
+const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE']);
 const BUSY_KINDS = new Set(['TooManyConnections', 'DatabaseNotReachable', 'ConnectionClosed', 'SocketTimeout']);
+const BUSY_TEXT =
+  /Connection terminated|timeout exceeded when trying to connect|too many (clients|connections)|Server has closed the connection/i;
+
+/** Errors that came out of the database driver (markDatabaseErrors in prisma.service.ts, withSessionLock). */
+const fromDatabase = new WeakSet<object>();
+export function markDatabaseError<E>(e: E): E {
+  if (typeof e === 'object' && e !== null) fromDatabase.add(e);
+  return e;
+}
+const isDatabaseError = (e: object): boolean =>
+  fromDatabase.has(e) || /^(PrismaClient|DriverAdapterError)/.test(String((e as { name?: unknown }).name));
+
+type Coded = { code?: unknown; originalCode?: unknown; kind?: unknown };
+/** Codes and kinds of an error, its cause and the driver's error inside it. */
+function signsOf(e: object): { codes: string[]; kinds: string[]; text: string } {
+  const x = e as Coded & {
+    message?: unknown;
+    cause?: Coded & { cause?: Coded };
+    meta?: { driverAdapterError?: { cause?: Coded } };
+  };
+  const all = [x, x.cause, x.cause?.cause, x.meta?.driverAdapterError?.cause].filter(
+    (c): c is Coded => typeof c === 'object' && c !== null,
+  );
+  const texts = (list: unknown[]) => list.filter((v): v is string => typeof v === 'string');
+  return {
+    codes: texts(all.flatMap((c) => [c.code, c.originalCode])),
+    kinds: texts(all.map((c) => c.kind)),
+    text: typeof x.message === 'string' ? x.message : '',
+  };
+}
+
+const TX_OVER_TIME = /expired transaction|timeout for this transaction/i;
 
 /**
- * The database could not serve the request right now (no free connection, connection lost, transaction over its time):
- * nothing was saved and the same request may work a moment later. A transaction used after its end ("already closed …
- * could not perform operation") is a mistake in the code and stays an unexpected error.
+ * The database could not serve the request right now (no free connection, connection lost, transaction over its time).
+ * The same request may work a moment later. A transaction used after its end ("already closed … could not perform
+ * operation") is a mistake in the code and stays an unexpected error; so do Redis, file storage and other services.
  */
 export function isDatabaseBusy(e: unknown): boolean {
   if (typeof e !== 'object' || e === null) return false;
-  const x = e as {
-    code?: unknown;
-    message?: unknown;
-    cause?: { kind?: unknown; code?: unknown; originalCode?: unknown };
-    meta?: { driverAdapterError?: { cause?: { kind?: unknown; code?: unknown; originalCode?: unknown } } };
-  };
-  const msg = typeof x.message === 'string' ? x.message : '';
-  if (x.code === 'P2028')
-    return /Unable to start a transaction|expired transaction|timeout for this transaction/i.test(msg);
-  if (typeof x.code === 'string' && BUSY_CODES.has(x.code)) return true;
-  for (const c of [x.cause, x.meta?.driverAdapterError?.cause]) {
-    if (!c || typeof c !== 'object') continue;
-    if (typeof c.kind === 'string' && BUSY_KINDS.has(c.kind)) return true;
-    if ([c.code, c.originalCode].some((k) => typeof k === 'string' && BUSY_CODES.has(k))) return true;
+  const { codes, kinds, text } = signsOf(e);
+  if (codes.includes('P2028')) return /Unable to start a transaction/i.test(text) || TX_OVER_TIME.test(text);
+  return (
+    codes.some((c) => BUSY_CODES.has(c)) ||
+    kinds.some((k) => BUSY_KINDS.has(k)) ||
+    BUSY_TEXT.test(text) ||
+    (isDatabaseError(e) && codes.some((c) => NETWORK_CODES.has(c)))
+  );
+}
+
+/**
+ * An error of COMMIT after which the transaction is certainly not saved: PostgreSQL answered with an error of its own
+ * (deferred constraint, serialization), or the time was over and it was rolled back. Any other error of COMMIT leaves
+ * it open, because the answer never came.
+ */
+export function isRolledBack(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  if (isUniqueViolation(e) || isExclusionViolation(e) || isSerializationFailure(e)) return true;
+  const { codes, text } = signsOf(e);
+  if (codes.includes('P2028')) return TX_OVER_TIME.test(text);
+  return codes.some((c) => /^(2[0-9A-Z]|4[0-9]|P0)[0-9A-Z]{3}$/.test(c) || c === 'P2003' || c === 'P2004');
+}
+
+/** The connection was lost while a transaction was being committed: it may be saved or not. */
+export class CommitOutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    super(`No answer to COMMIT: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'CommitOutcomeUnknownError';
   }
-  return /Connection terminated|timeout exceeded when trying to connect|too many (clients|connections)/i.test(msg);
 }
 
 /** Runs `fn` again (once by default) when it fails with a serialization failure; any other error propagates. */
