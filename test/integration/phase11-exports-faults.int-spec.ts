@@ -12,6 +12,7 @@ import type { AppConfig } from '../../src/config/config.schema.js';
 import { FilesService } from '../../src/files/files.service.js';
 import { FileStorageAdapter } from '../../src/files/storage.adapter.js';
 import { ImportRunner } from '../../src/imports/import-runner.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 import { ExportAccessService } from '../../src/insights/exports/export-access.js';
 import { ExportQueue } from '../../src/insights/exports/export-queue.service.js';
 import { ExportRunner, exportTimes } from '../../src/insights/exports/export-runner.js';
@@ -19,6 +20,7 @@ import { type ExportClosed, ExportSources } from '../../src/insights/exports/sou
 import { FilesMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { JobScheduler } from '../../src/jobs/scheduled-job.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { currentTx } from '../../src/prisma/tx-scope.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { type Hooks, numbersSource } from '../support/export-sources.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
@@ -29,6 +31,10 @@ const pgQuery = pg.Client.prototype.query as unknown as (...a: unknown[]) => unk
 const textOf = (q: unknown) => (typeof q === 'string' ? q : ((q as { text?: string } | null)?.text ?? ''));
 const prismaError = (message: string) =>
   Object.assign(new Error(message), { code: 'P2028', name: 'PrismaClientKnownRequestError' });
+const overTime = () =>
+  Promise.reject(
+    prismaError('A query cannot be executed on an expired transaction. The timeout for this transaction was 15000 ms'),
+  );
 
 describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', () => {
   let h: Harness;
@@ -62,6 +68,11 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
   const job = (id: string) => h.owner.exportJob.findUniqueOrThrow({ where: { id } });
   const maintain = (t: Tenant) =>
     h.app.get(FilesMaintenanceJob).run({ asOf: t.today, asOfFixed: false, trigger: 'MANUAL', tenantId: t.tenantId });
+  /** The pause of a job that could not be taken is over. */
+  const pauseOver = (r: ExportRunner, id: string) => {
+    const { stuck } = r as unknown as { stuck: Map<string, { until: number }> };
+    stuck.get(id)!.until = Date.now() - 1;
+  };
   /** What a request of a person of organization A looks like to the code it calls. */
   const requestOfA = (): RequestContextStore => ({
     requestId: 'request-of-A',
@@ -146,22 +157,68 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
       return claim(t, id);
     });
     const triedBad = () => tries.mock.calls.filter(([, id]) => id === bad.id).length;
-    const pauseOver = () => {
-      const { stuck } = r as unknown as { stuck: Map<string, { until: number }> };
-      stuck.get(bad.id)!.until = Date.now() - 1;
-    };
     await r.drain();
     expect((await job(good.id)).status).toBe('READY');
     expect(triedBad()).toBe(1);
     await r.drain();
     expect(triedBad()).toBe(1); // still paused
-    pauseOver();
+    pauseOver(r, bad.id);
     await r.drain();
     expect([triedBad(), (await job(bad.id)).status]).toEqual([2, 'QUEUED']);
-    pauseOver();
+    pauseOver(r, bad.id);
     await r.drain();
     expect(triedBad()).toBe(3);
     expect(await job(bad.id)).toMatchObject({ status: 'FAILED', reason: 'INTERNAL_ERROR' });
+  });
+
+  it('ended because it cannot be taken: the person is told once, nothing collected for it stays', async () => {
+    const j = await ask(5);
+    await h.owner.exportJobSubject.create({ data: { jobId: j.id, tenantId: A.tenantId, userIds: [a.userId] } });
+    const told: unknown[] = [];
+    closed = (_tx, x) => {
+      told.push([x.id, x.status, x.reason]);
+      return Promise.resolve();
+    };
+    const r = another();
+    vi.spyOn(r, 'claim').mockRejectedValue(new Error('broken row'));
+    for (let i = 0; i < 3; i++) {
+      await r.drain();
+      pauseOver(r, j.id);
+    }
+    expect((await job(j.id)).status).toBe('FAILED');
+    expect(told).toEqual([[j.id, 'FAILED', 'INTERNAL_ERROR']]);
+    expect(await h.owner.exportJobSubject.count({ where: { jobId: j.id } })).toBe(0);
+  });
+
+  it('the same when telling it fails: the job is ended all the same', async () => {
+    const j = await ask(5);
+    closed = () => Promise.reject(new Error('listener fails'));
+    const r = another();
+    vi.spyOn(r, 'claim').mockRejectedValue(new Error('broken row'));
+    for (let i = 0; i < 3; i++) {
+      await r.drain();
+      pauseOver(r, j.id);
+    }
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'INTERNAL_ERROR' });
+  });
+
+  it('taking a job is too slow, again and again: the job waits, and is made when the database is fast again', async () => {
+    const [j, other] = [await ask(5), await ask(5, b)];
+    const r = another();
+    const claim = r.claim.bind(r);
+    let slow = true;
+    const tries = vi.spyOn(r, 'claim').mockImplementation((t, id) => (slow && id === j.id ? overTime() : claim(t, id)));
+    for (let i = 0; i < 5; i++) {
+      await r.drain();
+      await r.drain(); // paused: not tried a second time
+      expect(tries.mock.calls.filter(([, id]) => id === j.id)).toHaveLength(i + 1);
+      pauseOver(r, j.id);
+    }
+    expect((await job(other.id)).status).toBe('READY');
+    expect(await job(j.id)).toMatchObject({ status: 'QUEUED', attempt: 0, reason: null });
+    slow = false;
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1 });
   });
 
   it('the end of a running job cannot be announced: it does not run again and again', async () => {
@@ -263,6 +320,46 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
     await r.onModuleDestroy();
   });
 
+  it('a step that ends its own connection every time: the job ends after ten times, and the person is told', async () => {
+    Object.assign(exportTimes, { busyWaitMs: 5, patienceMs: 20 });
+    hooks.sql = Prisma.sql`SELECT pg_terminate_backend(pg_backend_pid())`;
+    let [batches, told] = [0, 0];
+    hooks.beforeBatch = () => {
+      if (++batches > 60) delete hooks.sql; // without a limit the test would never end
+    };
+    closed = () => {
+      told++;
+      return Promise.resolve();
+    };
+    const j = await ask(5);
+    const r = another();
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'INTERNAL_ERROR', attempt: 10 });
+    expect(told).toBe(1);
+    await r.onModuleDestroy();
+  }, 60_000);
+
+  it('attempts lost to a busy database do not use up the three of the job', async () => {
+    Object.assign(exportTimes, { busyWaitMs: 5, patienceMs: 20 });
+    const j = await ask(5);
+    hooks.beforeBatch = (_after, attempt) => {
+      if (attempt <= 4) throw prismaError('Unable to start a transaction in the given time.');
+      if (attempt <= 6) throw new Error('a mistake');
+    };
+    const r = another();
+    const leaseOver = () =>
+      h.owner.exportJob.update({ where: { id: j.id }, data: { leaseUntil: new Date(Date.now() - 1000) } });
+    await r.drain(); // four times busy, then the first mistake
+    expect(await job(j.id)).toMatchObject({ status: 'RUNNING', attempt: 5 });
+    await leaseOver();
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'RUNNING', attempt: 6 });
+    await leaseOver();
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 7 });
+    await r.onModuleDestroy();
+  });
+
   it('a batch that is too slow is no busy database: it is not repeated and costs its attempt', async () => {
     exportTimes.busyWaitMs = 5;
     const j = await ask(10);
@@ -278,6 +375,21 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
     expect(n).toBe(1);
     expect(await job(j.id)).toMatchObject({ status: 'RUNNING', attempt: 1 }); // its lease ends after the pause
     await r.onModuleDestroy();
+  });
+
+  it('the lease ran out while the job is still written: the clean-up leaves its file alone', async () => {
+    const j = await ask(6_000);
+    const r = another();
+    let swept = -1;
+    hooks.beforeBatch = async (after) => {
+      if (after !== 2_000) return;
+      await h.owner.exportJob.update({ where: { id: j.id }, data: { leaseUntil: new Date(Date.now() - 1000) } });
+      swept = await r.sweep();
+    };
+    await r.drain();
+    expect(swept).toBe(0);
+    expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1, rowCount: 6_000 });
+    expect(await readdir(spool)).toEqual([]);
   });
 
   // ───────────────────────────── the stored object ─────────────────────────────
@@ -344,7 +456,15 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
       for (const n of [left, busy, object]) await writeFile(path.join(dirOf(t), n), 'x');
       for (const n of [left, object]) await utimes(path.join(dirOf(t), n), old, old);
     }
+    const st = h.app.get(FileStorageAdapter);
+    const sweep = st.sweepParts.bind(st);
+    let inTx: boolean | null = null;
+    vi.spyOn(st, 'sweepParts').mockImplementation((t, age) => {
+      inTx = currentTx() !== null;
+      return sweep(t, age);
+    });
     await maintain(A);
+    expect(inTx).toBe(false); // reading a large folder keeps no transaction open
     expect((await readdir(dirOf(A))).sort()).toEqual([busy, object]);
     expect((await readdir(dirOf(B))).sort()).toEqual([left, busy, object]);
   });

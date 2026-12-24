@@ -37,6 +37,8 @@ const HEARTBEAT_MS = 60_000;
 /** Jobs of other processes, expired leases and temporary files nobody needs any more. */
 const POLL_MS = 15_000;
 export const EXPORT_ATTEMPTS = 3;
+/** A busy database costs a job none of its attempts, but a step that ends its own connection looks the same: it ends. */
+const BUSY_ATTEMPTS = 10;
 const BATCH_TIMEOUT_MS = 120_000;
 const retryDelayMs = (attempt: number) => Math.min(60_000, 2_000 * 2 ** Math.max(0, attempt - 1));
 
@@ -74,7 +76,7 @@ class StopRun extends Error {
 }
 type Viewer = ExportViewer;
 type Attempt = { tenantId: string; jobId: string; attempt: number };
-type Run = Attempt & { userId: string; startedAt: Date };
+type Run = Attempt & { busyAttempts: number; userId: string; startedAt: Date };
 
 /**
  * Export runner (PHASE11_CONTRACT §6.2) after the pattern of ImportRunner. The database is the queue: any process may
@@ -91,6 +93,8 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private stopping = false;
   /** Jobs this process could not take because of a mistake; they do not stand in the way of the others meanwhile */
   private readonly stuck = new Map<string, { fails: number; until: number }>();
+  /** `<job>:<attempt>` this process is writing, whatever its lease says */
+  private readonly writing = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -196,23 +200,45 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     return null;
   }
 
-  /** One job that cannot be taken never stops the others: a pause, and after three tries it is ended. */
+  /**
+   * One job that cannot be taken never stops the others: a pause, and after three mistakes it is ended. Taking it was
+   * too slow: that is the database, not the job. The pause is the same, but it does not count.
+   */
   private async setAside(tenantId: string, jobId: string, error: unknown): Promise<void> {
-    const fails = (this.stuck.get(jobId)?.fails ?? 0) + 1;
-    const pause = STUCK_PAUSE_MS[fails - 1];
+    const slow = isOverTime(error);
+    const fails = (this.stuck.get(jobId)?.fails ?? 0) + (slow ? 0 : 1);
+    const pause = slow ? STUCK_PAUSE_MS[0] : STUCK_PAUSE_MS[fails - 1];
     logger.error({ err: error, tenantId, jobId, fails }, 'export job cannot be taken');
     this.stuck.set(jobId, { fails, until: Date.now() + (pause ?? STUCK_FOREVER_MS) });
     if (pause !== undefined) return;
-    // one statement and nothing else: whatever fails for this job, its end must not depend on it
-    await this.prisma
-      .withTenant(
-        tenantId,
-        (tx) => tx.$executeRaw`
+    const failed = (what: string) => (e: unknown) => {
+      logger.error({ err: e, tenantId, jobId }, what);
+      return null;
+    };
+    // whatever fails for this job, its end must not depend on it: without the message, one statement and nothing else
+    const end = (tell: boolean) =>
+      this.prisma.withTenant(tenantId, async (tx) => {
+        const n = await tx.$executeRaw`
           UPDATE export_jobs SET status = 'FAILED', reason = 'INTERNAL_ERROR', lease_until = NULL, finished_at = now()
            WHERE id = ${jobId}::uuid
-             AND (status = 'QUEUED' OR (status = 'RUNNING' AND (lease_until IS NULL OR lease_until <= now())))`,
-      )
-      .catch((e: unknown) => logger.error({ err: e, tenantId, jobId }, 'export job cannot be ended'));
+             AND (status = 'QUEUED' OR (status = 'RUNNING' AND (lease_until IS NULL OR lease_until <= now())))`;
+        if (n && tell) await this.sources.closed(tx, await tx.exportJob.findUniqueOrThrow({ where: { id: jobId } }));
+        return n;
+      });
+    const ended =
+      (await end(true).catch(failed('export ended without its notification'))) ??
+      (await end(false).catch(failed('export job cannot be ended')));
+    // 0: another process has it by now, so what was collected may be its own
+    if (ended)
+      await this.prisma
+        .withTenant(tenantId, (tx) => this.dropCollected(tx, jobId))
+        .catch(failed('leftovers of an ended export not deleted'));
+  }
+
+  /** Who the file is about, and the objects of attempts that did not finish. */
+  private async dropCollected(tx: Tx, jobId: string): Promise<void> {
+    await tx.exportJobSubject.deleteMany({ where: { jobId } });
+    await dropObjects(tx, jobId);
   }
 
   /** Takes one job, or null when another process has it by now or no place is free. */
@@ -232,10 +258,9 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         const now = new Date();
         if (!j || !(j.status === 'QUEUED' || (j.status === 'RUNNING' && (!j.leaseUntil || j.leaseUntil <= now))))
           return null;
-        if (j.status === 'RUNNING' && j.attempt >= EXPORT_ATTEMPTS) return { lastAttempt: j.attempt };
+        if (j.status === 'RUNNING' && j.attempt - j.busyAttempts >= EXPORT_ATTEMPTS) return { lastAttempt: j.attempt };
         // what an earlier attempt collected or uploaded is not used by this one
-        await tx.exportJobSubject.deleteMany({ where: { jobId } });
-        await dropObjects(tx, jobId);
+        await this.dropCollected(tx, jobId);
         return tx.exportJob.update({
           where: { id: jobId },
           data: {
@@ -298,6 +323,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       tenantId: j.tenantId,
       jobId: j.id,
       attempt: j.attempt,
+      busyAttempts: j.busyAttempts,
       userId: j.createdBy,
       startedAt: j.startedAt ?? new Date(),
     };
@@ -307,6 +333,8 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     }, HEARTBEAT_MS);
     beat.unref();
     let spool: SpoolFile | null = null;
+    const file = `${run.jobId}:${run.attempt}`;
+    this.writing.add(file);
     try {
       spool = await SpoolFile.create(this.dir, run.jobId, run.attempt, this.config.EXPORT_JOB_MAX_BYTES);
       await this.write(j, run, spool);
@@ -317,6 +345,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     } finally {
       clearInterval(beat);
       await spool?.remove().catch((e) => logger.warn({ err: e }, 'export spool file not deleted'));
+      this.writing.delete(file);
     }
   }
 
@@ -501,8 +530,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       },
     });
     if (!n.count) return;
-    await tx.exportJobSubject.deleteMany({ where: { jobId } });
-    await dropObjects(tx, jobId);
+    await this.dropCollected(tx, jobId);
     if (tell) await this.sources.closed(tx, await tx.exportJob.findUniqueOrThrow({ where: { id: jobId } }));
   }
 
@@ -522,9 +550,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       return;
     }
     logger.error({ err: e, jobId: run.jobId, attempt: run.attempt }, 'export attempt failed');
+    const busy = isBusy(e) ? run.busyAttempts + 1 : 0;
     // the database was away for longer than the patience: no mistake of this job, it waits again
-    if (isBusy(e)) await keep(again);
-    else if (run.attempt >= EXPORT_ATTEMPTS) await this.end(run, 'FAILED', 'INTERNAL_ERROR');
+    if (busy && busy < BUSY_ATTEMPTS) await keep({ ...again, busyAttempts: busy });
+    else if (busy || run.attempt - run.busyAttempts >= EXPORT_ATTEMPTS) await this.end(run, 'FAILED', 'INTERNAL_ERROR');
     // the lease ends after the pause: this process or any other one takes the job then
     else await keep({ leaseUntil: new Date(Date.now() + retryDelayMs(run.attempt)) });
     if (!this.stopping) setTimeout(() => this.kick(), retryDelayMs(run.attempt) + 50).unref();
@@ -536,9 +565,12 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     return path.resolve(this.config.EXPORT_SPOOL_DIR);
   }
 
-  /** Deletes temporary files whose attempt no longer runs (the process was killed). Other processes' files stay. */
+  /**
+   * Deletes temporary files whose attempt no longer runs (the process was killed). Other processes' files stay, and so
+   * does what this process is writing: its lease may have run out while the database was away, and is renewed after it.
+   */
   async sweep(): Promise<number> {
-    const files = await SpoolFile.leftovers(this.dir);
+    const files = (await SpoolFile.leftovers(this.dir)).filter((f) => !this.writing.has(`${f.jobId}:${f.attempt}`));
     if (!files.length) return 0;
     const live = await this.prisma.withPlatform((tx) =>
       tx.exportJob.findMany({

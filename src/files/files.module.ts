@@ -136,7 +136,10 @@ export class FilesModule implements OnModuleInit {
     this.maintenance.addStep({
       key: 'parts',
       order: 20,
-      run: async (_tx, tenantId) => ({ partsDeleted: await this.storage.sweepParts(tenantId, PART_MAX_AGE_MS) }),
+      // reads folders only: no transaction meanwhile
+      runChunked: async (_inTx, tenantId) => ({
+        partsDeleted: await this.storage.sweepParts(tenantId, PART_MAX_AGE_MS),
+      }),
     });
     // review L3: files attached to no record (detached receipts, uploads never referenced) are removed after
     // `files.orphanDays`; the purge step deletes their objects on its next run

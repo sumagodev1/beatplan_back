@@ -2755,6 +2755,8 @@ model ExportJob {
   sizeBytes      BigInt?   @map("size_bytes")
   fileId         String?   @map("file_id") @db.Uuid
   attempt        Int       @default(0)
+  /// Attempts that ended because the database was busy or away: they do not count as mistakes of the job
+  busyAttempts   Int       @default(0) @map("busy_attempts")
   leaseUntil     DateTime? @map("lease_until") @db.Timestamptz(3)
   leaseOwner     String?   @map("lease_owner")
   scopeType      String?   @map("scope_type")
