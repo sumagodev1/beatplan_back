@@ -40,7 +40,7 @@ const DAILY = [
 const PERIOD = ['coverage_due', 'coverage_visited', 'coverage_planned', 'visited_not_due', 'no_frequency'] as const;
 
 /** planned, done planned, missed, pending, carried, unplanned, completed, productive (§2.10 "Visits") */
-const visitRow = (r: Record<string, string>) =>
+const visitRow = (r: Record<string, string | null>) =>
   [
     'planned_visits',
     'completed_planned_visits',
@@ -142,7 +142,7 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
   it('sales, orders, collection, new customers and activities (§2.10)', async () => {
     const { A, B, C } = f.users;
     const { north, south, root } = f.nodes;
-    const pick = (r: Record<string, string>) => [
+    const pick = (r: Record<string, string | null>) => [
       r['field:orderValue'],
       r['outcome:ORDER'],
       r['field:collectionAmount'],

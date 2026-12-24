@@ -4,6 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { isDynMeasure, measureOf } from '../kpi/catalogue.js';
+import { B3B_COLUMNS } from './facts-sql.js';
 
 /**
  * Sums of the facts for a subject and period (PHASE11_CONTRACT §2.8, B3b): what the answers of B4a add up. Values are
@@ -13,7 +14,8 @@ import { isDynMeasure, measureOf } from '../kpi/catalogue.js';
  */
 export type FactSubject =
   { kind: 'ORG' } | { kind: 'USER'; ids: string[] } | { kind: 'NODE'; treeKey: string; ids: string[] };
-export type Sums = Record<string, string>;
+/** measure → numeric text; null = no value (a source not calculated yet, or no data that day) */
+export type Sums = Record<string, string | null>;
 export type SumsAnswer = { building?: { from: IsoDay }; rows: Map<string, Sums> };
 
 const COLUMN = /^[a-z_]+$/;
@@ -35,6 +37,10 @@ export class FactsReader {
       if (isDynMeasure(m))
         return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric), 0)::text AS ${Prisma.raw(`"${m}"`)}`;
       if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
+      // B3b columns are written for every computed person-day (0 = none); the others stay NULL until their source is
+      // calculated (B3c) or when it has no data that day (GPS): no value is null, never 0
+      if (!(B3B_COLUMNS as readonly string[]).includes(m))
+        return Prisma.sql`sum(f.${Prisma.raw(m)})::text AS ${Prisma.raw(`"${m}"`)}`;
       return Prisma.sql`COALESCE(sum(f.${Prisma.raw(m)}), 0)::text AS ${Prisma.raw(`"${m}"`)}`;
     });
     return Prisma.join(parts, ', ');
@@ -44,7 +50,7 @@ export class FactsReader {
   async daily(tx: Tx, s: FactSubject, from: IsoDay, to: IsoDay, measures: string[]): Promise<SumsAnswer> {
     const cols = this.select(measures);
     const rows = new Map<string, Sums>();
-    const put = (list: Record<string, string>[]) => {
+    const put = (list: Record<string, string | null>[]) => {
       for (const r of list) {
         const { k, ...rest } = r;
         rows.set(k!, rest);
@@ -90,7 +96,7 @@ export class FactsReader {
       ', ',
     );
     const rows = new Map<string, Sums>();
-    const put = (list: Record<string, string>[]) => {
+    const put = (list: Record<string, string | null>[]) => {
       for (const r of list) {
         const { k, ...rest } = r;
         rows.set(k!, rest);

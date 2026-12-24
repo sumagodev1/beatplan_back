@@ -471,6 +471,20 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     }
   });
 
+  it('no value is null, never 0: a column whose source is not calculated yet (B3c) reads null; B3b counts read 0', async () => {
+    const tid = T.tenantId;
+    const day = '2027-03-09';
+    await doneVisit(tid, T.userId, day, true);
+    await runMarks(tid);
+    const r = await asApp(tid, (tx) =>
+      h.app
+        .get(FactsReader)
+        .daily(tx, { kind: 'USER', ids: [T.userId, T.managerId] }, day, day, ['completed_visits', 'tasks_due']),
+    );
+    expect(r.rows.get(T.userId)).toEqual({ completed_visits: '1', tasks_due: null });
+    expect(r.rows.get(T.managerId)).toEqual({ completed_visits: '0', tasks_due: null });
+  });
+
   // ───────────────────────────── time zones, rollover ─────────────────────────────
 
   it('rollover at 00:10 organization time (Asia/Kolkata and America/New_York): yesterday and today for everybody, once a day', async () => {
