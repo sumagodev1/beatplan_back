@@ -46,7 +46,12 @@ const retryDelayMs = (attempt: number) => Math.min(60_000, 2_000 * 2 ** Math.max
  * A database that is busy or away for a moment: the same step is tried again, for less time than the lease lasts.
  * Changed by tests only.
  */
-export const exportTimes = { busyWaitMs: 1_000, busyMaxWaitMs: 15_000, patienceMs: 4 * 60_000 };
+export const exportTimes = {
+  busyWaitMs: 1_000,
+  busyMaxWaitMs: 15_000,
+  patienceMs: 4 * 60_000,
+  slowWarnMs: 30 * 60_000,
+};
 /** A job that cannot be taken because of a mistake: pauses before the next try, then it is ended. */
 const STUCK_PAUSE_MS = [60_000, 5 * 60_000];
 const STUCK_FOREVER_MS = 60 * 60_000;
@@ -92,7 +97,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private again = false;
   private stopping = false;
   /** Jobs this process could not take because of a mistake; they do not stand in the way of the others meanwhile */
-  private readonly stuck = new Map<string, { fails: number; until: number }>();
+  private readonly stuck = new Map<string, { fails: number; until: number; slowSince?: number; warned?: boolean }>();
   /** `<job>:<attempt>` this process is writing, whatever its lease says */
   private readonly writing = new Set<string>();
 
@@ -202,14 +207,27 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
 
   /**
    * One job that cannot be taken never stops the others: a pause, and after three mistakes it is ended. Taking it was
-   * too slow: that is the database, not the job. The pause is the same, but it does not count.
+   * too slow: that is the database, not the job. The pause is the same, but it does not count; operations are warned
+   * once when it goes on for long.
    */
   private async setAside(tenantId: string, jobId: string, error: unknown): Promise<void> {
-    const slow = isOverTime(error);
-    const fails = (this.stuck.get(jobId)?.fails ?? 0) + (slow ? 0 : 1);
-    const pause = slow ? STUCK_PAUSE_MS[0] : STUCK_PAUSE_MS[fails - 1];
+    const known = this.stuck.get(jobId);
+    const now = Date.now();
+    if (isOverTime(error)) {
+      const slowSince = known?.slowSince ?? now;
+      const minutes = Math.round((now - slowSince) / 60_000);
+      const warn = !known?.warned && now - slowSince >= exportTimes.slowWarnMs;
+      if (warn)
+        logger.warn({ alert: true, err: error, tenantId, jobId, minutes }, 'export waits: the database is slow');
+      else logger.info({ tenantId, jobId, minutes }, 'export job not taken in time, it is tried again');
+      const until = now + STUCK_PAUSE_MS[0]!;
+      this.stuck.set(jobId, { fails: known?.fails ?? 0, until, slowSince, warned: known?.warned || warn });
+      return;
+    }
+    const fails = (known?.fails ?? 0) + 1;
+    const pause = STUCK_PAUSE_MS[fails - 1];
     logger.error({ err: error, tenantId, jobId, fails }, 'export job cannot be taken');
-    this.stuck.set(jobId, { fails, until: Date.now() + (pause ?? STUCK_FOREVER_MS) });
+    this.stuck.set(jobId, { fails, until: now + (pause ?? STUCK_FOREVER_MS) });
     if (pause !== undefined) return;
     const failed = (what: string) => (e: unknown) => {
       logger.error({ err: e, tenantId, jobId }, what);

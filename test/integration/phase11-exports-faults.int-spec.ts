@@ -7,6 +7,7 @@ import { afterEach, vi } from 'vitest';
 import { AuditService } from '../../src/common/audit/audit.service.js';
 import { RequestContext, type RequestContextStore } from '../../src/common/context/request-context.js';
 import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
+import { logger } from '../../src/common/logging/logger.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { FilesService } from '../../src/files/files.service.js';
@@ -219,6 +220,27 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
     slow = false;
     await r.drain();
     expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1 });
+  });
+
+  it('a job that waits for a slow database for half an hour: one warning for operations, not one per try', async () => {
+    const j = await ask(5);
+    const r = another();
+    vi.spyOn(r, 'claim').mockImplementation(overTime);
+    const lines = vi.spyOn(logger, 'warn');
+    const warnings = () => lines.mock.calls.filter(([x]) => (x as { jobId?: string }).jobId === j.id);
+    const tryAgain = async () => {
+      await r.drain();
+      pauseOver(r, j.id);
+    };
+    await tryAgain();
+    await tryAgain();
+    expect(warnings()).toHaveLength(0);
+    const { stuck } = r as unknown as { stuck: Map<string, { slowSince: number }> };
+    stuck.get(j.id)!.slowSince -= 31 * 60_000;
+    for (let i = 0; i < 3; i++) await tryAgain();
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]![0]).toMatchObject({ alert: true, tenantId: A.tenantId, minutes: 31 });
+    expect((await job(j.id)).status).toBe('QUEUED');
   });
 
   it('the end of a running job cannot be announced: it does not run again and again', async () => {
