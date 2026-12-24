@@ -10,8 +10,15 @@ export const IDEMPOTENT = 'beatplan:idempotent';
 export const Public = () => SetMetadata(IS_PUBLIC, true);
 /** Authenticated route that runs before a device exists (device registration). */
 export const SkipDevice = () => SetMetadata(SKIP_DEVICE, true);
+export type IdempotentOptions = {
+  /**
+   * The handler recognises a repetition by the ids in the body (operationId, batchId, fileId, …): running it again after
+   * a failure is safe and gives the proper answer, so its key is never held back as "already saved".
+   */
+  repeatable?: boolean;
+};
 /** Honour the Idempotency-Key header (replay the stored response for the same key + same body). */
-export const Idempotent = () => SetMetadata(IDEMPOTENT, true);
+export const Idempotent = (options: IdempotentOptions = {}) => SetMetadata(IDEMPOTENT, options);
 
 export const IS_PLATFORM = 'beatplan:isPlatform';
 export const ALLOW_ARCHIVED_WRITE = 'beatplan:allowArchivedWrite';

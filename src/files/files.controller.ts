@@ -30,7 +30,7 @@ export class FilesController {
 
   @Post('presign-upload')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, ' +

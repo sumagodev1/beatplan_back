@@ -1,6 +1,7 @@
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { APP_CONFIG } from '../config/config.module.js';
+import { markCommit } from './commit-mark.js';
 import { isDatabaseBusy } from '../common/prisma-errors.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
@@ -180,7 +181,12 @@ async function runTx<T>(
         await prepare(tx);
         begun = true;
         scope = newScope(tx, kind, tenantId);
-        return inTxScope(scope, () => fn(tx));
+        const open = scope;
+        return inTxScope(open, async () => {
+          const value = await fn(tx);
+          await markCommit(tx, open);
+          return value;
+        });
       }, opts);
       for (const done of (scope as TxScope | null)?.afterCommit ?? []) done();
       return result;

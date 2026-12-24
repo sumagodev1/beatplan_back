@@ -90,7 +90,7 @@ export class MobileTrackingController {
 
   @Post('batches')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @ApiOperation({
     summary:
       'Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED',

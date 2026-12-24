@@ -23,7 +23,7 @@ export class DevicesController {
   @Post('devices/register')
   @HttpCode(200)
   @SkipDevice()
-  @Idempotent()
+  @Idempotent({ repeatable: true })
   @AllowArchivedWrite()
   @ApiOperation({
     summary:
