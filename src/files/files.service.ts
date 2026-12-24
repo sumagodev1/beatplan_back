@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { logger } from '../common/logging/logger.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { FileMeta, FileParentRef, FilePresignUploadRequest } from '../contracts/files.js';
@@ -52,6 +53,20 @@ export function fileMeta(f: FileMetadata): FileMeta {
     createdAt: f.createdAt.toISOString(),
     completedAt: f.completedAt?.toISOString() ?? null,
   };
+}
+
+/**
+ * The id of a file whose client sent none: derived from the Idempotency-Key, so that a repeated request finds the row of
+ * the first one. Tenant and user are part of it: the same key of someone else is another file.
+ */
+export function fileIdFromKey(tenantId: string, userId: string, key: string): string {
+  const b = createHash('sha256')
+    .update(JSON.stringify(['file', tenantId, userId, key]))
+    .digest()
+    .subarray(0, 16);
+  b[6] = (b[6]! & 0x0f) | 0x80; // UUID version 8 (own derivation), RFC 9562
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  return b.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }
 
 /** Result of referencing files from a record: `pending` = at least one is not READY yet (EVIDENCE_PENDING_UPLOAD). */
@@ -248,107 +263,129 @@ export class FilesService {
 
   /**
    * Upload finished: size, hash, content type (magic bytes), EXIF (flags only), duplicate hash, malware scan →
-   * READY | QUARANTINED | REJECTED. Idempotent: a READY file with the same hash answers its meta again.
+   * READY | QUARANTINED | REJECTED. Repeatable by the file's id: a finished file with the same hash answers its meta
+   * again.
+   *
+   * The uploaded object is the only copy until the row says otherwise, so it is removed after the commit. When the
+   * transaction rolls back or nobody knows how it ended, it stays: the repetition reads it, or removes it.
    */
   async complete(auth: AuthContext, id: string, sha256: string): Promise<FileMeta> {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const [locked] = await tx.$queryRaw<{ id: string }[]>`
+    const done = await this.prisma.withTenant(auth.tenantId, (tx) => this.finishUpload(tx, auth, id, sha256));
+    if (done.obsolete) await this.removeObsolete(done.obsolete);
+    return done.meta;
+  }
+
+  /** `obsolete`: the uploaded object is no longer needed once this transaction is saved. */
+  private async finishUpload(
+    tx: Tx,
+    auth: AuthContext,
+    id: string,
+    sha256: string,
+  ): Promise<{ meta: FileMeta; obsolete?: string }> {
+    const [locked] = await tx.$queryRaw<{ id: string }[]>`
         SELECT id::text FROM file_metadata WHERE id = ${id}::uuid FOR UPDATE`;
-      const f = locked ? await tx.fileMetadata.findUnique({ where: { id } }) : null;
-      if (!f || f.ownerUserId !== auth.userId || f.deletedAt) throw notFound();
-      if (f.status !== 'PENDING_UPLOAD') {
-        if (f.sha256 === sha256 && f.status !== 'MISSING') return fileMeta(f);
-        throw new AppError('CONFLICT', 'This file is not waiting for an upload', {
-          reason: 'NOT_PENDING',
-          status: f.status,
-        });
-      }
-      if (f.sha256 && f.sha256 !== sha256)
-        throw new AppError('CONFLICT', 'The hash differs from the one announced', { reason: 'HASH_MISMATCH' });
-      const purpose = (await this.purpose(f.purpose))!;
-      // SEC9-M4: size first (head), so an oversized object is never read into memory
-      const staging = this.storage.uploadKey(f.storageKey);
-      const head = await this.storage.head(staging);
-      if (!head) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
-      if (head.sizeBytes > purpose.maxBytes) {
-        await this.storage.delete(staging);
-        const rejected = await tx.fileMetadata.update({
-          where: { id },
-          data: { status: 'REJECTED', completedAt: new Date() },
-        });
-        await this.audit.record(tx, {
-          tenantId: auth.tenantId,
-          actorUserId: auth.userId,
-          action: 'file.rejected',
-          entity: 'file',
-          entityId: id,
-          after: { purpose: f.purpose, reason: 'TOO_LARGE', sizeBytes: head.sizeBytes, max: purpose.maxBytes },
-        });
-        return fileMeta(rejected);
-      }
-      const body = await this.storage.read(staging);
-      if (!body) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
-      const actual = createHash('sha256').update(body).digest('hex');
-      if (actual !== sha256 || (f.sizeBytes !== null && Number(f.sizeBytes) !== body.length))
-        throw new AppError('CONFLICT', 'The uploaded content does not match the announced file', {
-          reason: 'HASH_MISMATCH',
-        });
-      const mime = f.mime ?? '';
-      const detected = sniffMime(body);
-      const flags = new Set(f.flags);
-      let status = 'READY';
-      let exif: ExifInfo | null = null;
-      let scanStatus = 'PENDING';
-      if (!mimeMatches(mime, detected) || !purpose.allowedMime.includes(mime) || body.length > purpose.maxBytes) {
-        status = 'REJECTED';
-      } else {
-        if (detected === 'image/jpeg') exif = readJpegExif(body);
-        if (exif) await this.exifFlags(tx, f, exif, flags);
-        const dup = await tx.fileMetadata.findFirst({
-          where: {
-            sha256: actual,
-            id: { not: f.id },
-            status: 'READY',
-            NOT: f.parentId ? { parentId: f.parentId } : undefined,
-          },
-          select: { id: true },
-        });
-        if (dup) flags.add('DUPLICATE_HASH');
-        const scan = await this.scanner.scan(body, mime);
-        scanStatus = scan;
-        if (scan === 'INFECTED') status = 'QUARANTINED';
-        if (scan === 'ERROR') status = 'QUARANTINED';
-      }
-      if (staging !== f.storageKey) {
-        // SEC9-M4: only the checked bytes reach the final key; the staging object (and its upload link) is gone
-        if (status !== 'REJECTED') await this.storage.put(f.storageKey, body, mime || 'application/octet-stream');
-        await this.storage.delete(staging);
-      }
-      const saved = await tx.fileMetadata.update({
-        where: { id },
-        data: {
-          status,
-          scanStatus: status === 'REJECTED' ? 'PENDING' : scanStatus,
-          sha256: actual,
-          sizeBytes: BigInt(body.length),
-          exif: exif ? (exif as never) : undefined,
-          flags: [...flags],
-          completedAt: new Date(),
-        },
+    const f = locked ? await tx.fileMetadata.findUnique({ where: { id } }) : null;
+    if (!f || f.ownerUserId !== auth.userId || f.deletedAt) throw notFound();
+    const staging = this.storage.uploadKey(f.storageKey);
+    // without a staging key (local disk) the uploaded object is the file itself: only a refused one goes
+    const obsolete = (status: string) => (staging !== f.storageKey || status === 'REJECTED' ? staging : undefined);
+    if (f.status !== 'PENDING_UPLOAD') {
+      if (f.sha256 === sha256 && f.status !== 'MISSING') return { meta: fileMeta(f), obsolete: obsolete(f.status) };
+      throw new AppError('CONFLICT', 'This file is not waiting for an upload', {
+        reason: 'NOT_PENDING',
+        status: f.status,
       });
-      if (status === 'READY' && saved.parentType && saved.parentId)
-        await this.parents.get(saved.parentType)?.onReady?.(tx, saved.parentId);
-      if (status !== 'READY')
-        await this.audit.record(tx, {
-          tenantId: auth.tenantId,
-          actorUserId: auth.userId,
-          action: status === 'QUARANTINED' ? 'file.quarantined' : 'file.rejected',
-          entity: 'file',
-          entityId: id,
-          after: { purpose: f.purpose, declared: mime, detected, scan: scanStatus },
-        });
-      return fileMeta(saved);
+    }
+    if (f.sha256 && f.sha256 !== sha256)
+      throw new AppError('CONFLICT', 'The hash differs from the one announced', { reason: 'HASH_MISMATCH' });
+    const purpose = (await this.purpose(f.purpose))!;
+    // SEC9-M4: size first (head), so an oversized object is never read into memory
+    const head = await this.storage.head(staging);
+    if (!head) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
+    if (head.sizeBytes > purpose.maxBytes) {
+      const rejected = await tx.fileMetadata.update({
+        where: { id },
+        data: { status: 'REJECTED', completedAt: new Date() },
+      });
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: 'file.rejected',
+        entity: 'file',
+        entityId: id,
+        after: { purpose: f.purpose, reason: 'TOO_LARGE', sizeBytes: head.sizeBytes, max: purpose.maxBytes },
+      });
+      return { meta: fileMeta(rejected), obsolete: staging };
+    }
+    const body = await this.storage.read(staging);
+    if (!body) throw new AppError('CONFLICT', 'Nothing was uploaded yet', { reason: 'NOT_UPLOADED' });
+    const actual = createHash('sha256').update(body).digest('hex');
+    if (actual !== sha256 || (f.sizeBytes !== null && Number(f.sizeBytes) !== body.length))
+      throw new AppError('CONFLICT', 'The uploaded content does not match the announced file', {
+        reason: 'HASH_MISMATCH',
+      });
+    const mime = f.mime ?? '';
+    const detected = sniffMime(body);
+    const flags = new Set(f.flags);
+    let status = 'READY';
+    let exif: ExifInfo | null = null;
+    let scanStatus = 'PENDING';
+    if (!mimeMatches(mime, detected) || !purpose.allowedMime.includes(mime) || body.length > purpose.maxBytes) {
+      status = 'REJECTED';
+    } else {
+      if (detected === 'image/jpeg') exif = readJpegExif(body);
+      if (exif) await this.exifFlags(tx, f, exif, flags);
+      const dup = await tx.fileMetadata.findFirst({
+        where: {
+          sha256: actual,
+          id: { not: f.id },
+          status: 'READY',
+          NOT: f.parentId ? { parentId: f.parentId } : undefined,
+        },
+        select: { id: true },
+      });
+      if (dup) flags.add('DUPLICATE_HASH');
+      const scan = await this.scanner.scan(body, mime);
+      scanStatus = scan;
+      if (scan === 'INFECTED') status = 'QUARANTINED';
+      if (scan === 'ERROR') status = 'QUARANTINED';
+    }
+    // SEC9-M4: only the checked bytes reach the final key (the same bytes again when this is a repetition)
+    if (staging !== f.storageKey && status !== 'REJECTED')
+      await this.storage.put(f.storageKey, body, mime || 'application/octet-stream');
+    const saved = await tx.fileMetadata.update({
+      where: { id },
+      data: {
+        status,
+        scanStatus: status === 'REJECTED' ? 'PENDING' : scanStatus,
+        sha256: actual,
+        sizeBytes: BigInt(body.length),
+        exif: exif ? (exif as never) : undefined,
+        flags: [...flags],
+        completedAt: new Date(),
+      },
     });
+    if (status === 'READY' && saved.parentType && saved.parentId)
+      await this.parents.get(saved.parentType)?.onReady?.(tx, saved.parentId);
+    if (status !== 'READY')
+      await this.audit.record(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: status === 'QUARANTINED' ? 'file.quarantined' : 'file.rejected',
+        entity: 'file',
+        entityId: id,
+        after: { purpose: f.purpose, declared: mime, detected, scan: scanStatus },
+      });
+    return { meta: fileMeta(saved), obsolete: obsolete(status) };
+  }
+
+  /** The file is saved already: a store that does not answer now is no failure (`purge` removes this object too). */
+  private async removeObsolete(key: string): Promise<void> {
+    try {
+      await this.storage.delete(key);
+    } catch (e) {
+      logger.warn({ err: e, key }, 'uploaded object not removed');
+    }
   }
 
   private async exifFlags(tx: Tx, f: FileMetadata, exif: ExifInfo, flags: Set<string>): Promise<void> {
@@ -755,7 +792,9 @@ export class FilesService {
       select: { id: true, storageKey: true, status: true },
       take: 2000,
     });
-    for (const r of rows) await this.storage.delete(r.storageKey);
+    // and what an upload left under its own key (interrupted, or never completed)
+    for (const r of rows)
+      for (const key of new Set([r.storageKey, this.storage.uploadKey(r.storageKey)])) await this.storage.delete(key);
     if (rows.length)
       await tx.fileMetadata.updateMany({
         where: { id: { in: rows.map((r) => r.id) } },

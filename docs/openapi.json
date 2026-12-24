@@ -30081,6 +30081,17 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -30099,7 +30110,7 @@
             "bearer": []
           }
         ],
-        "summary": "Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | REJECTED. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED",
+        "summary": "Upload finished: size, hash, content type, EXIF (flags), duplicate hash, malware scan → READY | QUARANTINED | REJECTED. Repeatable: a finished file answers its state again. 409 CONFLICT HASH_MISMATCH / NOT_UPLOADED",
         "tags": [
           "files"
         ]
