@@ -146,7 +146,9 @@ export function isExclusionViolation(e: unknown): boolean {
  * transaction that timed out or was closed under it, a pool timeout or a dropped connection.
  */
 export function isRetryableDbError(e: unknown): boolean {
-  if (isSerializationFailure(e)) return true;
+  // the runner marks its rows in the same transaction, so running it again finds out whether it was saved
+  if (e instanceof CommitOutcomeUnknownError) return isRetryableDbError(e.cause);
+  if (isSerializationFailure(e) || isDatabaseBusy(e)) return true;
   if (typeof e !== 'object' || e === null) return false;
   const code = (e as { code?: unknown }).code;
   if (
