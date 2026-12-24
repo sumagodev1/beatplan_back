@@ -52,7 +52,15 @@ describeDb('RLS catalogue — every tenant_id table is FORCE-RLS isolated', () =
 
   it('finds the tenant tables (sanity)', () => {
     const names = rows.map((r) => r.table);
-    for (const t of ['users', 'roles', 'customers', 'visits', 'tenant_subscriptions', 'usage_daily']) {
+    for (const t of [
+      'users',
+      'roles',
+      'customers',
+      'visits',
+      'tenant_subscriptions',
+      'usage_daily',
+      'hierarchy_closure_history',
+    ]) {
       expect(names).toContain(t);
     }
   });

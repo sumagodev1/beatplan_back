@@ -58,6 +58,8 @@ describeDb('Phase 5 stress — 50k-node hierarchy', () => {
     });
     const [, state, city, district, beat] = lv.map((l) => l.id);
     await h.owner.$executeRaw`DELETE FROM node_user_assignments WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
+    await h.owner
+      .$executeRaw`DELETE FROM hierarchy_closure_history WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
     await h.owner.$executeRaw`DELETE FROM hierarchy_closure WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
     await h.owner.$executeRaw`DELETE FROM hierarchy_node_history WHERE tenant_id = ${tid}::uuid AND tree_key = ${tree}`;
     await h.owner

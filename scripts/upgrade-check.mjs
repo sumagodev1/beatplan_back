@@ -244,6 +244,26 @@ try {
     if (!notice?.n) p11Problems.push('no productive rule notice queued');
     log(`access migration (Phase 11 B1): productive rule ${ruleNow?.rule}, channels kept, edited role listed`);
   }
+  // Phase 11 B2 (§2.8): the closure per day, filled from the structure history, equals the live closure today
+  const closureToday = async () =>
+    (
+      await query(`WITH hist AS (
+        SELECT c.tenant_id, c.tree_key, c.ancestor_id, c.descendant_id, c.depth
+          FROM hierarchy_closure_history c JOIN tenants t ON t.id = c.tenant_id
+         WHERE c.valid_from <= (now() AT TIME ZONE t.timezone)::date
+           AND (c.valid_to IS NULL OR c.valid_to > (now() AT TIME ZONE t.timezone)::date)
+      ), live AS (SELECT tenant_id, tree_key, ancestor_id, descendant_id, depth FROM hierarchy_closure)
+      SELECT (SELECT count(*) FROM (SELECT * FROM live EXCEPT SELECT * FROM hist) x)::int AS missing,
+             (SELECT count(*) FROM (SELECT * FROM hist EXCEPT SELECT * FROM live) y)::int AS extra,
+             (SELECT count(*) FROM live)::int AS live`)
+    )[0];
+  const p11ClosureInBase = existsSync(path.join(tree, 'prisma/migrations/20270207200000_phase11_closure_history'));
+  if (!p11ClosureInBase) {
+    const c = await closureToday();
+    if (c.missing || c.extra || !c.live)
+      p11Problems.push(`closure history after the migration differs from the live closure: ${JSON.stringify(c)}`);
+    else log(`closure history migration (Phase 11 B2): ${c.live} live closure rows, all valid today`);
+  }
   log('current seed (1)');
   run(root, 'npx', ['tsx', 'prisma/seed.ts']);
   const first = (await counts())[0];
@@ -253,6 +273,11 @@ try {
   log(`rows after seed 1 / 2: ${JSON.stringify(first)} / ${JSON.stringify(second)}`);
 
   const problems = [...p11Problems];
+  {
+    const c = await closureToday();
+    if (c.missing || c.extra)
+      problems.push(`closure history after the seed differs from the live closure: ${JSON.stringify(c)}`);
+  }
   // Phase 11 B1: limits per plan, navigation correction
   const limits =
     await query(`SELECT p.key, e.limit_value FROM plan_entitlements e JOIN subscription_plans p ON p.id = e.plan_id

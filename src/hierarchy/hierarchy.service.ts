@@ -1448,7 +1448,7 @@ export class HierarchyService {
         });
       }
       await this.updateNodeVersioned(tx, id, input.version, { deletedAt: new Date() });
-      await closureRemoveNode(tx, id);
+      await closureRemoveNode(tx, auth.tenantId, node.treeKey, id);
       await historize(tx, auth.tenantId, Prisma.sql`n.id = ${id}::uuid`);
       await this.finishWrite(ctx, {
         treeKey: node.treeKey,
@@ -1487,12 +1487,13 @@ export class HierarchyService {
 
   /**
    * An assignment never starts before its node existed (code review M13): the node's first structure-history row,
-   * as a calendar day in the organization's timezone → 400 BEFORE_NODE_EXISTED. Restructures do not back-date
-   * structure, so a back-dated restructure only back-dates assignments (documented).
+   * as a calendar day in the organization's timezone → 400 BEFORE_NODE_EXISTED. Empty periods (cut by a back-dated
+   * restructure, Phase 11 §2.8) do not count.
    */
   private async assertNodeExisted(ctx: Ctx, nodeId: string, from: IsoDay) {
     const [r] = await ctx.tx.$queryRaw<{ first: Date | null }[]>`
-      SELECT min(h.valid_from) AS first FROM hierarchy_node_history h WHERE h.node_id = ${nodeId}::uuid`;
+      SELECT min(h.valid_from) AS first FROM hierarchy_node_history h
+       WHERE h.node_id = ${nodeId}::uuid AND (h.valid_to IS NULL OR h.valid_to > h.valid_from)`;
     if (!r?.first) return;
     const first = todayIn(ctx.tenant.timezone, r.first);
     if (from < first) {

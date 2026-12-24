@@ -18,7 +18,7 @@ import {
   treeViolations,
   type Violation,
 } from './hierarchy-quotas.js';
-import { bumpUsers, closureRebuildTree, historize, liveLevels, TERRITORY_TREE, validOn } from './hierarchy-sql.js';
+import { bumpUsers, liveLevels, restructureHistory, TERRITORY_TREE, validOn } from './hierarchy-sql.js';
 
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_DIFF = 500;
@@ -87,7 +87,9 @@ const overlaps = (aFrom: IsoDay, aTo: IsoDay | null, bFrom: IsoDay, bTo: IsoDay 
  * start − 1), new ones opened set-based; quota rows follow their level positions; structure history,
  * restructure_operations + hierarchy_versions snapshot; versions bumped; outbox `hierarchy.nodes_removed` (escalation
  * rule from the tree's settings) for the pending-approval consumer (Phase 6). Structure changes take effect at once:
- * a future `effectiveFrom` is refused (code review H3).
+ * a future `effectiveFrom` is refused (code review H3). A past `effectiveFrom` (Phase 11, §2.8) also back-dates the
+ * structure: the history of the touched nodes is cut at that day (never before a node existed) and the closure
+ * history of the tree is rebuilt from it.
  */
 @Injectable()
 export class RestructureService {
@@ -908,10 +910,9 @@ export class RestructureService {
     // Closure in SQL, same transaction (whole tree: restructures touch every path through a level).
     if (req.operation !== 'ADD_BOTTOM_LEVEL') {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${REBUILD_STATEMENT_TIMEOUT}'`);
-      await closureRebuildTree(tx, auth.tenantId, treeKey);
-      if (touchedNodes.length) {
-        await historize(tx, auth.tenantId, Prisma.sql`n.id = ANY(${touchedNodes}::uuid[])`);
-      }
+      // Phase 11 (§2.8): a back-dated restructure also cuts the structure history of the touched nodes at its day
+      // (never before a node existed) and rebuilds the closure history of the tree from that day
+      await restructureHistory(tx, auth.tenantId, treeKey, touchedNodes, from < ctx.today ? from : null);
     }
 
     // Impact: people, scope loss, quotas (every quota day, stable violation keys).
