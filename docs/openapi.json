@@ -67334,6 +67334,18 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
                 "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
+              },
+              "leaveDays": {
+                "type": "number",
+                "minimum": 0,
+                "multipleOf": 0.5,
+                "description": "The `leave` days counted in days: a full-day leave without a check-in is 1, a half-day leave without a check-in is 0.5. Show this as the leave total; `leave` stays the number of such days."
+              },
+              "halfDayLeaveNotWorked": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`."
               }
             },
             "required": [
@@ -67349,7 +67361,9 @@
               "workedMinutes",
               "attended",
               "halfDayLeave",
-              "workedOnOffDay"
+              "workedOnOffDay",
+              "leaveDays",
+              "halfDayLeaveNotWorked"
             ]
           }
         },
@@ -67586,6 +67600,18 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
                 "description": "Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`)."
+              },
+              "leaveDays": {
+                "type": "number",
+                "minimum": 0,
+                "multipleOf": 0.5,
+                "description": "The `leave` days counted in days: a full-day leave without a check-in is 1, a half-day leave without a check-in is 0.5. Show this as the leave total; `leave` stays the number of such days."
+              },
+              "halfDayLeaveNotWorked": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`."
               }
             },
             "required": [
@@ -67601,7 +67627,9 @@
               "workedMinutes",
               "attended",
               "halfDayLeave",
-              "workedOnOffDay"
+              "workedOnOffDay",
+              "leaveDays",
+              "halfDayLeaveNotWorked"
             ]
           }
         },

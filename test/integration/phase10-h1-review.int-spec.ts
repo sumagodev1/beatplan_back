@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { addDays, dayToDate, localTimeIn, startOfDayIn } from '../../src/common/dates.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
+import { FileStorageAdapter } from '../../src/files/storage.adapter.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
@@ -539,8 +540,64 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
       attended: 10,
       halfDayLeave: 1,
       workedOnOffDay: 3,
+      // Phase 11 (additive): the one unworked leave day is a full-day leave
+      leaveDays: 1,
+      halfDayLeaveNotWorked: 0,
     });
     const withStatus = rows.filter(([codes]) => codes.length).length;
     expect(t.attended! + t.absent! + t.leave! + t.weeklyOff! + t.holiday!).toBe(withStatus);
+  });
+
+  it('Phase 11: a half-day leave without a check-in is half a leave day in the totals and the export', async () => {
+    const p = await person();
+    const from = addDays(A.today, -6);
+    const day = (i: number) => addDays(from, i);
+    // 0: full-day leave, 1: half-day leave (approved), 2: half-day leave whose approval is gone (row note only),
+    // 3: half-day leave worked (in attended / halfDayLeave, not in leaveDays)
+    for (const [i, o] of [
+      [0, { note: null, in: false }],
+      [1, { note: 'HALF_DAY', in: false }],
+      [2, { note: 'HALF_DAY', in: false }],
+      [3, { note: null, in: true }],
+    ] as const)
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(day(i)),
+          source: o.in ? 'SYNC' : 'LEAVE',
+          checkInAt: o.in ? localTimeIn(day(i), '09:30', TZ) : null,
+          checkOutAt: o.in ? localTimeIn(day(i), '13:30', TZ) : null,
+          statusCode: o.in ? 'PRESENT' : 'LEAVE',
+          statusCodes: o.in ? ['PRESENT', 'LEAVE'] : ['LEAVE'],
+          workedMinutes: o.in ? 240 : null,
+          leaveTypeCode: 'CASUAL',
+          note: o.note,
+        },
+      });
+    await approvedRow(p.id, day(0), 'FULL');
+    await approvedRow(p.id, day(1), 'HALF');
+    await approvedRow(p.id, day(3), 'HALF');
+    const reg = await web('get', `/admin/attendance/register?from=${from}&to=${day(6)}&userId=${p.id}`);
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const t = reg.body.data[0].totals as Record<string, number>;
+    // before the fix: leave 3 and nothing else — each half-day leave counted as a full leave day
+    expect(t).toMatchObject({ leave: 3, leaveDays: 2, halfDayLeaveNotWorked: 2, attended: 1, halfDayLeave: 1 });
+    const ex = (await web('post', '/admin/attendance/exports', { from, to: day(6) }).expect(200)).body.data;
+    const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
+    const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
+    const head = csv[0]!.split(',');
+    expect(head[head.length - 1]).toBe('leave_days');
+    const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
+    const byDate = new Map(
+      csv
+        .filter((l) => l.startsWith(`${code},`))
+        .map((l) => {
+          const c = l.split(',');
+          return [c[3], c[c.length - 1]] as const;
+        }),
+    );
+    expect(Object.fromEntries(byDate)).toEqual({ [day(0)]: '1', [day(1)]: '0.5', [day(2)]: '0.5', [day(3)]: '' });
   });
 });

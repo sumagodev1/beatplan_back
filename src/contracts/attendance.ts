@@ -237,6 +237,20 @@ export const AttendanceRegisterRow = z
         .describe(
           'Days worked although full-day leave, weekly off or holiday (also in `attended`; never in `leave` / `weeklyOff` / `holiday`).',
         ),
+      /** Phase 11 (additive): half-day leave without a check-in is half a leave day */
+      leaveDays: z
+        .number()
+        .multipleOf(0.5)
+        .min(0)
+        .describe(
+          'The `leave` days counted in days: a full-day leave without a check-in is 1, a half-day leave without a check-in is 0.5. Show this as the leave total; `leave` stays the number of such days.',
+        ),
+      halfDayLeaveNotWorked: z
+        .number()
+        .int()
+        .describe(
+          'How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`.',
+        ),
     }),
   })
   .meta({ id: 'AttendanceRegisterRow' });

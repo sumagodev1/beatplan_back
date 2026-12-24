@@ -34,6 +34,22 @@ type TeamState = (typeof TEAM_DAY_STATES)[number];
 export const EXPORT_MAX_ROWS = 200_000;
 const EXPORT_CHUNK = 1000;
 
+/**
+ * Phase 11: the leave of a day that was NOT worked (no check-in, not marked by a correction) whose primary status is
+ * LEAVE, in days — 0.5 for a half-day leave (the approved part as it stands; the row's HALF_DAY note when no approval is
+ * found any more), else 1; null for any other day.
+ */
+export function leaveDayOf(
+  d: AttendanceDay,
+  m: AttMasters,
+  leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>,
+): 1 | 0.5 | null {
+  if (d.checkInAt || d.source === 'CORRECTION' || !d.statusCode) return null;
+  if (m.kindOfCode.get(d.statusCode) !== 'LEAVE') return null;
+  const part = leave.get(`${d.userId}|${dateToDay(d.date)}`)?.part;
+  return (part ? part !== 'FULL' : d.note === 'HALF_DAY') ? 0.5 : 1;
+}
+
 @Injectable()
 export class AttendanceAdminService {
   constructor(
@@ -152,6 +168,8 @@ export class AttendanceAdminService {
    *   `workedOnOffDay` (worked although full-day leave, weekly off or holiday).
    * present / late / earlyExit / halfDay / onDuty count the status kinds of the days as before (a day can be late and
    * early exit); `present` alone is NOT the number of days attended (a late day is not PRESENT).
+   * Phase 11 (additive): `leaveDays` = the `leave` days in days (a half-day leave without a check-in = 0.5) and
+   * `halfDayLeaveNotWorked` = how many of the `leave` days were such halves.
    */
   private totals(days: AttendanceDay[], m: AttMasters, leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>) {
     const t = {
@@ -168,6 +186,8 @@ export class AttendanceAdminService {
       attended: 0,
       halfDayLeave: 0,
       workedOnOffDay: 0,
+      leaveDays: 0,
+      halfDayLeaveNotWorked: 0,
     };
     const work = {
       PRESENT: 'present',
@@ -188,6 +208,11 @@ export class AttendanceAdminService {
       const worked = !!d.checkInAt || d.source === 'CORRECTION' || !(primary in off);
       if (!worked) {
         t[off[primary as keyof typeof off]]++;
+        const amount = leaveDayOf(d, m, leave);
+        if (amount !== null) {
+          t.leaveDays += amount;
+          if (amount < 1) t.halfDayLeaveNotWorked++;
+        }
         continue;
       }
       if (primary === 'ABSENT') t.absent++;
@@ -439,8 +464,12 @@ export class AttendanceAdminService {
             'worked_minutes',
             'late_minutes',
             'flags',
+            // Phase 11 (last column, additive): the day's leave in days when it was not worked — 1 or 0.5
+            'leave_days',
           ].join(','),
         ];
+        const masters = await this.ctx.masters(tx);
+        const leave = await this.ctx.leaveParts(tx, ids, input.from, input.to);
         for (const r of rows)
           for (const d of by.get(r.id) ?? [])
             lines.push(
@@ -456,6 +485,7 @@ export class AttendanceAdminService {
                 d.workedMinutes,
                 d.lateMinutes,
                 d.flags.join('|'),
+                leaveDayOf(d, masters, leave),
               ]
                 .map(esc)
                 .join(','),
