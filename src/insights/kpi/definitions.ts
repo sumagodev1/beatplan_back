@@ -8,7 +8,6 @@ import {
   type KpiPeer,
   type KpiThresholds,
   ownMeasures,
-  readFormula,
 } from './catalogue.js';
 
 /** `kpi_versions.definition.release` of the versions the Phase 11 upgrade wrote (→ `restated.on` = their created day). */
@@ -74,14 +73,14 @@ export function versionOn(versions: readonly KpiVersionView[], day: IsoDay): Kpi
   return usable.reduce<KpiVersionView | null>((a, v) => (!a || v.version < a.version ? v : a), null);
 }
 
-/** Versions that decide a day from `today` on: the one in force and the ones that start later. */
-export function liveVersions(versions: readonly KpiVersionView[], today: IsoDay): KpiVersionView[] {
-  const now = versionOn(versions, today);
+/** Versions that decide a day from `from` on: the one in force then and the ones that start later. */
+export function liveVersions(versions: readonly KpiVersionView[], from: IsoDay): KpiVersionView[] {
+  const now = versionOn(versions, from);
   if (!now) return [];
   const replaced = (v: KpiVersionView) =>
     versions.some((w) => w.formula && w.version > v.version && w.effectiveFrom! <= v.effectiveFrom!);
   return versions.filter(
-    (v) => v.formula && (v === now || (v.version > now.version && v.effectiveFrom! > today && !replaced(v))),
+    (v) => v.formula && (v === now || (v.version > now.version && v.effectiveFrom! > from && !replaced(v))),
   );
 }
 
@@ -89,9 +88,14 @@ export function liveVersions(versions: readonly KpiVersionView[], today: IsoDay)
 export const formulasOn = (kpis: readonly LoadedKpi[], day: IsoDay): Map<string, KpiFormula | null> =>
   new Map(kpis.map((k) => [k.code, versionOn(k.versions, day)?.formula ?? null]));
 
-/** The organization's KPIs as peers of a definition that is being saved (last saved version). */
-export const peersOf = (kpis: readonly LoadedKpi[]): Map<string, KpiPeer> =>
-  new Map(kpis.map((k) => [k.code, { unit: k.unit, active: k.active, formula: readFormula(k.definition) }]));
+/** The organization's KPIs as peers of a definition that starts on `start`: every version that applies from then on. */
+export const peersOf = (kpis: readonly LoadedKpi[], start: IsoDay): Map<string, KpiPeer> =>
+  new Map(
+    kpis.map((k) => [
+      k.code,
+      { unit: k.unit, active: k.active, formulas: liveVersions(k.versions, start).map((v) => v.formula!) },
+    ]),
+  );
 
 /**
  * `field:` / `outcome:` measures the daily facts must hold (`kpi_daily_facts.dyn`): of every version of every active

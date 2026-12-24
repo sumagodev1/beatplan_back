@@ -113,7 +113,7 @@ export class KpiDefinitionsService {
 
   // ───────────────────────────── views ─────────────────────────────
 
-  private view(k: LoadedKpi, all: LoadedKpi[], today: IsoDay) {
+  private view(k: LoadedKpi, all: LoadedKpi[], today: IsoDay, types: ReadonlyMap<string, string[]>) {
     const formula = readFormula(k.definition);
     const meta = readMeta(k.definition);
     const last = [...k.versions].reverse().find((v) => v.formula);
@@ -136,6 +136,7 @@ export class KpiDefinitionsService {
       direction: meta.direction,
       thresholds: meta.thresholds,
       sortOrder: k.sortOrder,
+      targetTypes: types.get(k.code) ?? [],
       standard: SEED.has(k.code),
       ...d,
     };
@@ -145,7 +146,8 @@ export class KpiDefinitionsService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const all = await this.load(tx);
       const today = await this.today(tx, auth.tenantId);
-      return all.map((k) => this.view(k, all, today));
+      const types = await this.targetTypes(tx);
+      return all.map((k) => this.view(k, all, today, types));
     });
   }
 
@@ -256,21 +258,29 @@ export class KpiDefinitionsService {
     return this.load(tx);
   }
 
-  /** Checks a formula of a request; `current` = the saved one of the same KPI (its own fields stay allowed). */
+  /**
+   * Checks a formula of a request that applies from `start` on; `current` = the ones the same KPI has (its own fields stay
+   * allowed).
+   */
   private async checked(
     tx: Tx,
     input: FormulaInput,
-    o: { code: string; unit: string; all: LoadedKpi[]; current: KpiFormula | null },
+    o: { code: string; unit: string; all: LoadedKpi[]; start: IsoDay; current: (KpiFormula | null)[] },
   ): Promise<KpiFormula> {
     const f: KpiFormula = { ...input, scale: input.scale ?? defaultScale(input.kind, o.unit) };
     const seed = SEED.get(o.code);
-    const reference = [seed?.formula, o.current];
+    const reference = [seed?.formula, ...o.current];
     // a target figure may be sent back unchanged with the rest of the form
     if (f.kind === 'TARGET' && reference.some((r) => sameFormula(r ?? null, f))) return f;
     const dynKnown = new Set((await this.dynCatalogue(tx)).map((x) => x.key));
     // what the KPI reads today, or read when it was delivered, stays allowed ("back to the standard")
     for (const r of reference) for (const k of r ? ownMeasures(r) : []) if (isDynMeasure(k)) dynKnown.add(k);
-    const issues: FieldIssue[] = formulaIssues(f, { code: o.code, unit: o.unit, peers: peersOf(o.all), dynKnown });
+    const issues: FieldIssue[] = formulaIssues(f, {
+      code: o.code,
+      unit: o.unit,
+      peers: peersOf(o.all, o.start),
+      dynKnown,
+    });
     if (!issues.length && seed) issues.push(...standardIssues(f, reference));
     if (issues.length) throw invalid('The formula is not valid', issues);
     return f;
@@ -293,7 +303,8 @@ export class KpiDefinitionsService {
         code: input.code,
         unit: input.unit,
         all,
-        current: null,
+        start,
+        current: [],
       });
       const issues = thresholdIssues(input.thresholds, input.direction);
       if (issues.length) throw invalid('The definition is not valid', issues);
@@ -351,19 +362,57 @@ export class KpiDefinitionsService {
         });
       const start = this.startDay(input, today);
       const saved = readFormula(k.definition);
-      const meta = readMeta(k.definition);
+      // What the request leaves out stays as it is on the new first day. The last saved version is no base: it may
+      // start later, and saving a threshold today must not bring its formula forward.
+      const base = versionOn(k.versions, start);
+      const now = versionOn(k.versions, today);
+      const restated = !!input.restateFrom;
+      if (restated) this.assertNoSilentReturn(input, base, now);
       const formula = input.formula
-        ? await this.checked(tx, input.formula, { code, unit: k.unit, all, current: saved })
-        : saved;
-      const direction = input.direction ?? meta.direction;
-      const thresholds = input.thresholds === undefined ? meta.thresholds : input.thresholds;
-      const issues = thresholdIssues(thresholds, direction);
+        ? await this.checked(tx, input.formula, {
+            code,
+            unit: k.unit,
+            all,
+            start,
+            current: [base?.formula ?? null, now?.formula ?? null, saved],
+          })
+        : (base?.formula ?? null);
+      const direction = input.direction ?? (base ?? readMeta(k.definition)).direction;
+      const thresholds = input.thresholds === undefined ? (base?.thresholds ?? null) : input.thresholds;
+
+      const redefined =
+        !!formula &&
+        (!sameFormula(formula, base?.formula ?? null) ||
+          direction !== base?.direction ||
+          JSON.stringify(thresholds) !== JSON.stringify(base.thresholds));
+      const waiting = liveVersions(k.versions, today).filter(
+        (v) => v.effectiveFrom! > today && v.effectiveFrom! > start,
+      );
+      // `replaceScheduled` alone takes a scheduled change back: today's definition is saved again without an end
+      const cancels = !!input.replaceScheduled && waiting.length > 0;
+      const writes = redefined || restated || cancels;
+      if (input.effectiveFrom && !writes)
+        throw invalid('Nothing changes on this day', [{ path: 'effectiveFrom', code: 'NOTHING_TO_CHANGE' }]);
+      if (restated && !formula)
+        throw invalid('Please define this figure again', [{ path: 'formula', code: 'REQUIRED' }]);
+      if (writes && waiting.length && !input.replaceScheduled)
+        throw new AppError('CONFLICT', 'A saved change of this KPI starts later and would be lost', {
+          reason: 'SCHEDULED_CHANGE',
+          version: waiting[0]!.version,
+          effectiveFrom: waiting[0]!.effectiveFrom,
+        });
+      const issues = writes ? thresholdIssues(thresholds, direction) : [];
       if (issues.length) throw invalid('The definition is not valid', issues);
 
       const active = input.active ?? k.active;
       if (active && !formula) throw invalid('Please define this figure again', [{ path: 'formula', code: 'REQUIRED' }]);
-      if (active && !k.active && formula?.kind === 'COMPOSITE') {
-        const off = Object.keys(formula.components!).filter((c) => !all.some((x) => x.code === c && x.active));
+      if (active && !k.active) {
+        // every version that applies from today on, with the one being saved
+        const kept = liveVersions(k.versions, today).filter((v) => !writes || v.effectiveFrom! < start);
+        const parts = [...kept.map((v) => v.formula), writes ? formula : null].flatMap((f) =>
+          Object.keys(f?.components ?? {}),
+        );
+        const off = [...new Set(parts)].filter((c) => !all.some((x) => x.code === c && x.active));
         if (off.length)
           throw invalid(
             'A component is switched off',
@@ -371,29 +420,19 @@ export class KpiDefinitionsService {
           );
       }
       if (!active && k.active) await this.assertUnused(tx, code, all, today);
-      if (formula && saved && formula.kind !== saved.kind && formula.kind !== 'RATIO')
-        this.assertNoComponent(code, all, today);
-
-      const redefined =
-        !!formula &&
-        (!sameFormula(formula, saved) ||
-          direction !== meta.direction ||
-          JSON.stringify(thresholds) !== JSON.stringify(meta.thresholds));
-      const restated = !!input.restateFrom;
-      if (input.effectiveFrom && !redefined)
-        throw invalid('Nothing changes on this day', [{ path: 'effectiveFrom', code: 'NOTHING_TO_CHANGE' }]);
-      if (restated && !formula)
-        throw invalid('Please define this figure again', [{ path: 'formula', code: 'REQUIRED' }]);
+      if (writes && formula!.kind !== 'RATIO') this.assertNoComponent(code, all, start < today ? start : today);
 
       const version = k.version + 1;
       // the Phase 8 keys (source, field, …) stay as they were: today's engine reads them until B4a
       const definition: Record<string, unknown> = { ...k.definition };
-      if (formula) Object.assign(definition, { formula, direction });
-      if (thresholds) definition.thresholds = thresholds;
-      else delete definition.thresholds;
+      if (writes) {
+        Object.assign(definition, { formula, direction });
+        if (thresholds) definition.thresholds = thresholds;
+        else delete definition.thresholds;
+      }
       const labels = input.labels ?? k.labels;
       const sortOrder = input.sortOrder ?? k.sortOrder;
-      const aggregation = SEED.has(code) || !formula ? k.aggregation : AGGREGATION[formula.kind];
+      const aggregation = SEED.has(code) || !writes ? k.aggregation : AGGREGATION[formula!.kind];
       await tx.kpiDefinition.update({
         where: { tenantId_code: { tenantId: auth.tenantId, code } },
         data: {
@@ -406,7 +445,7 @@ export class KpiDefinitionsService {
           updatedAt: new Date(),
         },
       });
-      if (redefined || restated)
+      if (writes)
         await this.writeVersion(
           tx,
           auth,
@@ -430,7 +469,13 @@ export class KpiDefinitionsService {
         before: { labels: k.labels, active: k.active, sortOrder: k.sortOrder, ...shown(k.definition) },
         after: { labels, active, sortOrder, ...shown(definition) },
         reason: input.reason,
-        metadata: { code, ...(redefined || restated ? { version, effectiveFrom: start } : {}) },
+        metadata: {
+          code,
+          ...(writes ? { version, effectiveFrom: start } : {}),
+          ...(writes && waiting.length
+            ? { replacedScheduled: waiting.map((v) => ({ version: v.version, effectiveFrom: v.effectiveFrom })) }
+            : {}),
+        },
       });
       return this.one(tx, code, today);
     });
@@ -442,7 +487,17 @@ export class KpiDefinitionsService {
       all.find((x) => x.code === code)!,
       all,
       today,
+      await this.targetTypes(tx),
     );
+  }
+
+  /** KPI code → codes of the active target types that use it. */
+  private async targetTypes(tx: Tx): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    for (const t of (await masterValues(tx, 'target_type')).values())
+      if (typeof t.metadata.kpiKey === 'string')
+        out.set(t.metadata.kpiKey, [...(out.get(t.metadata.kpiKey) ?? []), t.code]);
+    return out;
   }
 
   private startDay(input: { effectiveFrom?: string; restateFrom?: string; reason?: string }, today: IsoDay): IsoDay {
@@ -460,6 +515,26 @@ export class KpiDefinitionsService {
     if (!input.reason) issues.push({ path: 'reason', code: 'REQUIRED' });
     if (issues.length) throw invalid('The past cannot be calculated again like this', issues);
     return input.restateFrom;
+  }
+
+  /**
+   * A restatement replaces every version since its first day. A part the request leaves out comes from that day; when
+   * today's definition has another value there, saving would bring the old one back unnoticed, so it has to be sent.
+   */
+  private assertNoSilentReturn(
+    input: z.output<typeof KpiDefinitionUpdateRequest>,
+    base: KpiVersionView | null,
+    now: KpiVersionView | null,
+  ) {
+    if (!base || !now || base === now) return;
+    const issues: FieldIssue[] = [];
+    const need = (path: string) =>
+      issues.push({ path, code: 'REQUIRED', params: { changedSince: now.effectiveFrom, version: now.version } });
+    if (!input.formula && !sameFormula(base.formula, now.formula)) need('formula');
+    if (!input.direction && base.direction !== now.direction) need('direction');
+    if (input.thresholds === undefined && JSON.stringify(base.thresholds) !== JSON.stringify(now.thresholds))
+      need('thresholds');
+    if (issues.length) throw invalid('The definition was changed since this day. Please send it completely', issues);
   }
 
   /** kpi_versions is append-only for the API role: a version is never changed afterwards. */
@@ -489,12 +564,9 @@ export class KpiDefinitionsService {
 
   /** A KPI in use cannot be switched off: by an active target type, or as a component of an active KPI. */
   private async assertUnused(tx: Tx, code: string, all: LoadedKpi[], today: IsoDay) {
-    const types = [...(await masterValues(tx, 'target_type')).values()].filter((t) => t.metadata.kpiKey === code);
-    if (types.length)
-      throw new AppError('CONFLICT', 'This KPI is used by a target type', {
-        reason: 'IN_USE',
-        targetTypes: types.map((t) => t.code),
-      });
+    const targetTypes = (await this.targetTypes(tx)).get(code);
+    if (targetTypes)
+      throw new AppError('CONFLICT', 'This KPI is used by a target type', { reason: 'IN_USE', targetTypes });
     this.assertNoComponent(
       code,
       all.filter((x) => x.active),

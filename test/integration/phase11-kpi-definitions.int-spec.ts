@@ -549,6 +549,112 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       expect(versions.at(-1)).toMatchObject({ version: 1, effectiveFrom: null, formula: null });
     });
 
+    it('a change that is scheduled: nothing left out of a request comes from it, and it is never lost unnoticed', async () => {
+      const code = 'x_scheduled';
+      const old = {
+        kind: 'RATIO',
+        numerator: { productive_visits: 1 },
+        denominator: { completed_visits: 1 },
+        scale: 100,
+      };
+      const later = { ...old, numerator: { productive_visits: 2 } };
+      await send('post', '/admin/kpi-definitions', {
+        code,
+        labels: { en: 'S' },
+        unit: 'PERCENT',
+        formula: old,
+        direction: 'UP',
+      }).expect(200);
+      const k = await row(code);
+      const t = { good: 70, warn: 40 };
+      const planned = (await patch(code, { formula: later, effectiveFrom: day(20) })).body.data as Row;
+      expect(planned).toMatchObject({ definitionVersion: k.version + 1, versionInForce: k.versionInForce });
+
+      const lost = await patch(code, { thresholds: t });
+      expect([lost.status, lost.body.error.code, lost.body.error.details]).toEqual([
+        409,
+        'CONFLICT',
+        { reason: 'SCHEDULED_CHANGE', version: k.version + 1, effectiveFrom: day(20) },
+      ]);
+      // labels, order and state do not touch it
+      const named = (await patch(code, { labels: { en: 'Productive' }, sortOrder: 7 })).body.data as Row;
+      expect(named).toMatchObject({ formula: later, effectiveFrom: day(20), versionInForce: k.versionInForce });
+
+      // only the thresholds, from today: today's formula stays, the scheduled one is dropped on request and audited
+      const saved = (await patch(code, { thresholds: t, replaceScheduled: true })).body.data as Row;
+      expect(saved).toMatchObject({ formula: old, thresholds: t, effectiveFrom: A.today });
+      expect(saved.versionInForce).toBe(saved.version);
+      const audit = await h.owner.auditLog.findFirstOrThrow({
+        where: { tenantId: A.tenantId, action: 'kpi.definition_updated', entityId: k.id as string },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(audit.metadata).toMatchObject({
+        replacedScheduled: [{ version: k.version + 1, effectiveFrom: day(20) }],
+      });
+
+      // a change after the scheduled one builds on it and does not touch it
+      await patch(code, { formula: later, effectiveFrom: day(20) });
+      const after = (await patch(code, { thresholds: { good: 80, warn: 50 }, effectiveFrom: day(30) })).body
+        .data as Row;
+      expect(after).toMatchObject({ formula: later, effectiveFrom: day(30), versionInForce: saved.version });
+
+      // both are taken back: today's definition again, without an end
+      const back = (await patch(code, { replaceScheduled: true })).body.data as Row;
+      expect(back).toMatchObject({ formula: old, thresholds: t, effectiveFrom: A.today });
+      expect(back.versionInForce).toBe(back.version);
+    });
+
+    it('restateFrom without a formula: the formula of that day, never a scheduled one or an old one unnoticed', async () => {
+      const code = 'restated';
+      const base = {
+        kind: 'RATIO',
+        numerator: { completed_visits: 1 },
+        denominator: { planned_visits: 1 },
+        scale: 100,
+      };
+      const x = { code: `x_${code}`, labels: { en: 'R' }, unit: 'PERCENT', formula: base };
+      await send('post', '/admin/kpi-definitions', x).expect(200);
+      const next = { ...base, numerator: { completed_visits: 2 } };
+      const month = `${day(-40).slice(0, 7)}-01`;
+      const reason = 'Past months';
+      await patch(x.code, { formula: next, effectiveFrom: day(9) });
+      expect((await patch(x.code, { restateFrom: month, reason })).body.error.details).toMatchObject({
+        reason: 'SCHEDULED_CHANGE',
+      });
+      const restated = (await patch(x.code, { restateFrom: month, reason, replaceScheduled: true })).body.data as Row;
+      expect(restated).toMatchObject({ formula: base, effectiveFrom: month });
+      // changed today: the past has another formula, so the request has to name the one it means
+      await patch(x.code, { formula: next });
+      const unclear = await patch(x.code, { restateFrom: month, reason });
+      expect([unclear.status, codes(unclear)]).toEqual([400, ['formula:REQUIRED']]);
+      expect((await patch(x.code, { restateFrom: month, reason, formula: next })).body.data).toMatchObject({
+        formula: next,
+        effectiveFrom: month,
+      });
+    });
+
+    it('a component of a score is checked in every version that applies from the first day on', async () => {
+      const ratio = {
+        kind: 'RATIO',
+        numerator: { completed_visits: 1 },
+        denominator: { planned_visits: 1 },
+        scale: 100,
+      };
+      const score = { kind: 'COMPOSITE', components: { attendance_pct: 100 }, scale: 1 };
+      const own = (code: string, formula: object, more: object = {}) =>
+        send('post', '/admin/kpi-definitions', { code, labels: { en: code }, unit: 'PERCENT', formula, ...more });
+      const uses = (part: string) => ({ kind: 'COMPOSITE', components: { [part]: 100 }, scale: 1 });
+      // a ratio today, a score of its own later
+      await own('x_part_a', ratio).expect(200);
+      expect((await patch('x_part_a', { formula: score, effectiveFrom: day(10) })).status).toBe(200);
+      expect(codes(await own('x_uses_a', uses('x_part_a')))).toEqual(['formula.components.x_part_a:NOT_ALLOWED']);
+      // a score today, a ratio later: usable from that day on only
+      await own('x_part_b', score).expect(200);
+      expect((await patch('x_part_b', { formula: ratio, effectiveFrom: day(10) })).status).toBe(200);
+      expect(codes(await own('x_uses_b', uses('x_part_b')))).toEqual(['formula.components.x_part_b:NOT_ALLOWED']);
+      expect((await own('x_uses_b', uses('x_part_b'), { effectiveFrom: day(10) })).status).toBe(200);
+    });
+
     it('restateFrom: first of a month, at most 13 months back, with a reason, audited', async () => {
       const month = (back: number) => {
         const d = new Date(`${A.today.slice(0, 7)}-01T00:00:00Z`);
@@ -566,11 +672,12 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       expect(codes(await patch('attendance_pct', { restateFrom: month(1), effectiveFrom: day(1), reason }))).toEqual([
         'effectiveFrom:NOT_ALLOWED',
       ]);
-      const ok = await patch('attendance_pct', { restateFrom: month(13), reason });
+      const { formula } = await row('attendance_pct');
+      const ok = await patch('attendance_pct', { restateFrom: month(13), reason, formula });
       expect(ok.status, JSON.stringify(ok.body)).toBe(200);
       expect(ok.body.data).toMatchObject({ effectiveFrom: month(13), versionInForce: ok.body.data.version });
       const audit = await h.owner.auditLog.findFirstOrThrow({
-        where: { tenantId: A.tenantId, action: 'kpi.definition_restated' },
+        where: { tenantId: A.tenantId, action: 'kpi.definition_restated', entityId: ok.body.data.id as string },
       });
       expect(audit).toMatchObject({ reason, metadata: { code: 'attendance_pct', effectiveFrom: month(13) } });
     });

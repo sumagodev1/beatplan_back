@@ -269,7 +269,8 @@ export const WEIGHT_LIMIT = 1000;
 export const MAX_PARTS = 10;
 export const MAX_SCALE = 1_000_000;
 export type FormulaIssue = { path: string; code: string; params?: Record<string, unknown> };
-export type KpiPeer = { unit: string; active: boolean; formula: KpiFormula | null };
+/** `formulas` = of every version that applies from the first day of the saved definition on (none = to be defined again) */
+export type KpiPeer = { unit: string; active: boolean; formulas: readonly KpiFormula[] };
 
 /** Weights are decimals with at most 4 places, so they survive JSON → numeric exactly. */
 const exact = (x: number) => Math.abs(x * 10_000 - Math.round(x * 10_000)) < 1e-6;
@@ -318,7 +319,7 @@ export function formulaIssues(
       const peer = code === o.code ? undefined : o.peers.get(code);
       if (!peer) at(p, code === o.code ? 'NOT_ALLOWED' : 'UNKNOWN_KPI');
       // a composite of percentages only: never another composite, a target figure or an amount
-      else if (peer.formula?.kind !== 'RATIO' || peer.unit !== 'PERCENT')
+      else if (peer.unit !== 'PERCENT' || !peer.formulas.length || peer.formulas.some((x) => x.kind !== 'RATIO'))
         at(p, 'NOT_ALLOWED', { expected: 'RATIO, PERCENT' });
       else if (!peer.active) at(p, 'INACTIVE');
     }

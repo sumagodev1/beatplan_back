@@ -20,7 +20,7 @@ import { dynMeasuresOf, type KpiVersionView, liveVersions, type LoadedKpi, versi
 const seed = new Map(KPI_CATALOGUE.map((k) => [k.code, k]));
 const formulas = new Map<string, KpiFormula | null>(KPI_CATALOGUE.map((k) => [k.code, k.formula]));
 const peers = new Map<string, KpiPeer>(
-  KPI_CATALOGUE.map((k) => [k.code, { unit: k.unit, active: k.active ?? true, formula: k.formula }]),
+  KPI_CATALOGUE.map((k) => [k.code, { unit: k.unit, active: k.active ?? true, formulas: [k.formula] }]),
 );
 const dynKnown = new Set(['field:orderValue', 'field:collectionAmount', 'outcome:ORDER']);
 const check = (formula: KpiFormula, unit = 'COUNT', code = 'x_own') =>

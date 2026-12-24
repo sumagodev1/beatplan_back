@@ -73,6 +73,8 @@ export const KpiDefinitionRow = z
     direction: KpiDirection,
     thresholds: KpiThresholds.nullable(),
     sortOrder: z.number().int(),
+    /** Active target types that use it: it cannot be switched off, and without a formula they have no actual */
+    targetTypes: z.array(z.string()),
     /** One of the platform's KPIs: its structure is fixed, its weights are not */
     standard: z.boolean(),
     // derived by the server from the measure catalogue
@@ -118,6 +120,8 @@ export const KpiDefinitionUpdateRequest = z
     effectiveFrom: IsoDate.optional(),
     /** Calculate the past again: first day of a month, at most 13 months back; needs a reason */
     restateFrom: IsoDate.optional(),
+    /** Drops saved changes that would start after this one (without it: 409 CONFLICT SCHEDULED_CHANGE) */
+    replaceScheduled: z.boolean().optional(),
     reason: Note.optional(),
   })
   .strict()
