@@ -1382,7 +1382,10 @@ export class PlansService implements OnModuleInit {
     const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: actorId };
     if ((action === 'submit' || action === 'approve') && plan.kind === 'MONTH') await this.checkWithinTarget(tx, plan);
     if (action === 'submit') {
-      if (plan.kind === 'WEEK') await this.checkWithinCommitments(tx, plan);
+      if (plan.kind === 'WEEK') {
+        await this.assertHasWork(tx, plan);
+        await this.checkWithinCommitments(tx, plan);
+      }
       if (plan.kind !== 'MONTH') await this.checkLoad(tx, c, plan);
       Object.assign(data, { submittedBy: actorId, submittedAt: now });
     }
@@ -1421,6 +1424,14 @@ export class PlansService implements OnModuleInit {
     }
     saved = next;
     return next;
+  }
+
+  /** A weekly plan without any live item is not sent for approval: approved and published it would create no work. */
+  private async assertHasWork(tx: Tx, plan: Pick<Plan, 'id'>): Promise<void> {
+    const live = await tx.planItem.count({
+      where: { planId: plan.id, deletedAt: null, state: { in: LIVE_ITEM_STATES } },
+    });
+    if (!live) throw new AppError('CONFLICT', 'An empty plan cannot be submitted', { reason: 'PLAN_EMPTY' });
   }
 
   /** submit → request on the approval engine; no rule + policy says no approval → approve at once (system). */

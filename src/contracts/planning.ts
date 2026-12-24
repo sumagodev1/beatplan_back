@@ -600,6 +600,7 @@ export const PlanGenerateResult = z
 
 export const NON_WORKING_REASONS = ['WEEKLY_OFF', 'HOLIDAY', 'ABSENCE', 'LEAVE', 'NOT_WORKING_DAY'] as const;
 /** GET /admin/plans/:id/impact — read-only checks before submit / publish. */
+export const BEAT_GAPS = ['NO_BEATS', 'NO_DAYS', 'NO_DAY_LEFT', 'NO_CUSTOMERS'] as const;
 export const PlanImpact = z
   .object({
     planId: z.string(),
@@ -630,6 +631,16 @@ export const PlanImpact = z
       }),
     ),
     capacity: z.array(z.object({ date: z.string(), planned: z.number().int(), max: z.number().int() })),
+    /**
+     * WEEK plans: why generation from the owner's beats adds nothing (from today on). NO_BEATS = none assigned (beatId
+     * null); per beat: no preferred days, no working preferred day left this week, no active customers. At most 20;
+     * without beat.record.view one entry per code, without the beat's id and name.
+     */
+    beatGaps: z
+      .array(z.object({ code: z.enum(BEAT_GAPS), beatId: z.string().nullable(), beatName: z.string().nullable() }))
+      .optional(),
+    /** Number of reasons before the limit of `beatGaps` */
+    beatGapsTotal: z.number().int().optional(),
     duplicates: z.array(z.object({ date: z.string(), customerId: z.string(), itemIds: z.array(z.string()) })),
     nonWorkingConflicts: z.array(
       z.object({ itemId: z.string(), date: z.string(), reason: z.enum(NON_WORKING_REASONS) }),
