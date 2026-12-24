@@ -483,3 +483,315 @@ export async function lateVisitOfB(h: Harness, f: KpiFix) {
   });
   return v.id;
 }
+
+export type KpiFixP = Awaited<ReturnType<typeof buildKpiFixP>>;
+
+/**
+ * KPI-FIX-P (§2.10 v2.4): joiner J, leaver L, own daily plans of P, weekly plan with daily copies and a joint visit of
+ * Q, in an organization of its own (same week, "now", time zone and productive rule as KPI-FIX). Root > East, West;
+ * every customer belongs to the territory V1, where nobody has a place.
+ */
+export async function buildKpiFixP(
+  h: Harness,
+  prefix: string,
+  admin: (T: { code: string; adminEmail: string }) => Promise<WebSession>,
+  http: Http,
+) {
+  const T = await seedTestTenant(h, prefix);
+  const tenantId = T.tenantId;
+  const id = (name: string) => fixId(T.code, name);
+  const o = h.owner;
+  await o.tenant.update({ where: { id: tenantId }, data: { timezone: FIX.timeZone } });
+  const session = await admin(T);
+  await o.visit.updateMany({ where: { tenantId }, data: { deletedAt: new Date() } });
+  await o.customer.updateMany({ where: { tenantId }, data: { deletedAt: new Date() } });
+
+  const wf = async (key: string, category: string) => {
+    const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key, isPublished: true } });
+    const s = (w.definition as { states: { code: string; category: string }[] }).states.find(
+      (x) => x.category === category,
+    )!;
+    return { status: s.code, workflowVersion: w.version };
+  };
+  const visitDone = await wf('visit', 'DONE');
+  const planLive = await wf('plan', 'IN_PROGRESS');
+  const planOpen = await wf('plan', 'OPEN');
+  const verDone = await wf('customer_verification', 'DONE');
+
+  const top = async (treeKey: string) =>
+    (await o.hierarchyNode.findFirstOrThrow({ where: { tenantId, treeKey, parentId: null, deletedAt: null } })).id;
+  const root = await top('ORG_REPORTING');
+  const area = await top('TERRITORY');
+  const mk = async (treeKey: string, parentId: string, code: string) => {
+    const r = await http(session, 'post', '/admin/hierarchy/nodes', {
+      treeKey,
+      parentId,
+      code,
+      name: code,
+      reason: 'KPI-FIX-P',
+    });
+    if (r.status >= 300) throw new Error(`node ${code}: ${JSON.stringify(r.body)}`);
+    return r.body.data!.id!;
+  };
+  const east = await mk('ORG_REPORTING', root, 'EAST');
+  const west = await mk('ORG_REPORTING', root, 'WEST');
+  const v1 = await mk('TERRITORY', area, 'V1');
+
+  const person = async (name: string, n: number) =>
+    (
+      await o.user.create({
+        data: {
+          id: id(`user.${name}`),
+          tenantId,
+          employeeCode: `KFP-${name}`,
+          name: `Person ${name}`,
+          mobile: `91000000${n}0`,
+        },
+      })
+    ).id;
+  const J = await person('J', 1);
+  const L = await person('L', 2);
+  const P = await person('P', 3);
+  const Q = await person('Q', 4);
+  const place = (userId: string, nodeId: string, from: string, to: string | null = null) =>
+    o.nodeUserAssignment.create({
+      data: {
+        id: id(`place.${userId}.${from}`),
+        tenantId,
+        treeKey: 'ORG_REPORTING',
+        nodeId,
+        userId,
+        isPrimary: true,
+        effectiveFrom: D(from),
+        effectiveTo: to ? D(to) : null,
+      },
+    });
+  await place(J, east, '2027-01-06');
+  const lPlace = await place(L, east, '2026-11-01', '2027-01-06');
+  await place(P, east, '2026-11-01');
+  await place(Q, west, '2026-11-01');
+
+  // ten customers of V1, interval 7, no visit before the week; l1 and l2 were L's until the end of 6 January
+  const c: Record<string, string> = {};
+  const customer = async (name: string, assigned: string | null, extra: Record<string, unknown> = {}) =>
+    (c[name] = (
+      await o.customer.create({
+        data: {
+          id: id(`customer.${name}`),
+          tenantId,
+          name,
+          assignedUserId: assigned,
+          territoryNodeId: v1,
+          visitEveryDays: 7,
+          createdAt: new Date('2026-10-01T06:00:00Z'),
+          ...extra,
+        },
+      })
+    ).id);
+  await customer('l1', J);
+  await customer('l2', null);
+  for (const n of ['l3', 'l4']) await customer(n, J);
+  for (const n of ['p1', 'p2', 'p3']) await customer(n, P);
+  for (const n of ['q1', 'q2', 'q3']) await customer(n, Q);
+  const handOver = new Date('2027-01-06T18:30:00Z'); // 7 January 00:00 in Kolkata
+  for (const [n, after] of [
+    ['l1', J],
+    ['l2', null],
+  ] as const) {
+    await o.customerAssignment.create({
+      data: {
+        tenantId,
+        customerId: c[n]!,
+        userId: L,
+        territoryNodeId: v1,
+        validFrom: new Date('2026-10-01T06:00:00Z'),
+        validTo: handOver,
+      },
+    });
+    if (after)
+      await o.customerAssignment.create({
+        data: { tenantId, customerId: c[n]!, userId: after, territoryNodeId: v1, validFrom: handOver, validTo: null },
+      });
+  }
+
+  // ── periods and plans ──
+  const period = async (kind: string, start: string, end: string) => {
+    const found = await o.planningPeriod.findFirst({ where: { tenantId, kind, startDate: D(start) } });
+    return (
+      found ?? (await o.planningPeriod.create({ data: { tenantId, kind, startDate: D(start), endDate: D(end) } }))
+    ).id;
+  };
+  const week = await period('WEEK', FIX.from, FIX.to);
+  await period('WEEK', '2027-01-11', '2027-01-17');
+  await period('MONTH', '2027-01-01', '2027-01-31');
+  const day = (d: string) => period('DAY', d, d);
+  const plan = async (
+    owner: string,
+    periodId: string,
+    node: string,
+    kind = 'WEEK',
+    state = planLive,
+    origin: string | null = null,
+  ) =>
+    (await o.plan.create({ data: { tenantId, periodId, kind, ownerUserId: owner, nodeId: node, origin, ...state } }))
+      .id;
+  const planOf = {
+    L: await plan(L, week, east),
+    J: await plan(J, week, east),
+    Q: await plan(Q, week, west),
+    'P.mon': await plan(P, await day('2027-01-04'), east, 'DAY', planLive, 'OWN'),
+    'P.tue': await plan(P, await day('2027-01-05'), east, 'DAY', planLive, 'OWN'),
+    'P.wed': await plan(P, await day('2027-01-06'), east, 'DAY', planOpen, 'OWN'),
+  };
+
+  const visits: Record<string, string> = {};
+  const items: Record<string, string> = {};
+  const visit = async (name: string, userId: string, cust: string, d: string, outcome: string, form: object | null) => {
+    const vid = id(`visit.${name}`);
+    await o.visit.create({
+      data: {
+        id: vid,
+        tenantId,
+        customerId: c[cust]!,
+        userId,
+        plannedDate: D(d),
+        ...visitDone,
+        completedAt: new Date(`${d}T08:00:00Z`),
+        productive: await productiveBy(h, tenantId, vid, outcome, !!form),
+        outcome,
+      },
+    });
+    if (form)
+      await o.formSubmission.create({
+        data: {
+          tenantId,
+          formKey: 'visit_capture',
+          formVersion: 1,
+          entityKey: 'visit',
+          recordId: vid,
+          data: form,
+          submittedBy: userId,
+          operationId: randomUUID(),
+          createdAt: new Date(`${d}T09:00:00Z`),
+        },
+      });
+    return (visits[name] = vid);
+  };
+  const item = async (
+    name: string,
+    planId: string,
+    userId: string,
+    d: string,
+    state: string,
+    cust: string,
+    o2: { visit?: string; source?: string } = {},
+  ) => {
+    const i = await o.planItem.create({
+      data: {
+        id: id(`item.${name}`),
+        tenantId,
+        planId,
+        userId,
+        date: D(d),
+        itemType: 'VISIT',
+        state,
+        customerId: c[cust]!,
+        visitId: o2.visit ?? null,
+        sourceItemId: o2.source ?? null,
+      },
+    });
+    if (o2.visit) await o.visit.update({ where: { id: o2.visit }, data: { planItemId: i.id } });
+    return (items[name] = i.id);
+  };
+
+  // L (weekly plan; open visits stay with L, hand-over KEEP)
+  await item('L.mon.l1', planOf.L, L, '2027-01-04', 'EXECUTED', 'l1', {
+    visit: await visit('L.mon.l1', L, 'l1', '2027-01-04', 'ORDER', { orderValue: 500 }),
+  });
+  await item('L.wed.l2', planOf.L, L, '2027-01-06', 'EXECUTED', 'l2', {
+    visit: await visit('L.wed.l2', L, 'l2', '2027-01-06', 'NO_ORDER', null),
+  });
+  await item('L.thu.l2', planOf.L, L, '2027-01-07', 'PENDING', 'l2');
+  await item('L.fri.l3', planOf.L, L, '2027-01-08', 'PLANNED', 'l3');
+  // J (weekly plan)
+  await item('J.wed.l3', planOf.J, J, '2027-01-06', 'EXECUTED', 'l3', {
+    visit: await visit('J.wed.l3', J, 'l3', '2027-01-06', 'COLLECTION', { collectionAmount: 300 }),
+  });
+  await item('J.thu.l1', planOf.J, J, '2027-01-07', 'MISSED', 'l1');
+  await item('J.sat.l1', planOf.J, J, '2027-01-09', 'EXECUTED', 'l1', {
+    visit: await visit('J.sat.l1', J, 'l1', '2027-01-09', 'NO_ORDER', null),
+  });
+  // P (own daily plans; Wednesday's is not approved)
+  await item('P.mon.p1', planOf['P.mon'], P, '2027-01-04', 'EXECUTED', 'p1', {
+    visit: await visit('P.mon.p1', P, 'p1', '2027-01-04', 'ORDER', { orderValue: 250 }),
+  });
+  await item('P.mon.p2', planOf['P.mon'], P, '2027-01-04', 'MISSED', 'p2');
+  await item('P.tue.p2', planOf['P.tue'], P, '2027-01-05', 'EXECUTED', 'p2', {
+    visit: await visit('P.tue.p2', P, 'p2', '2027-01-05', 'NO_ORDER', null),
+  });
+  await item('P.wed.p3', planOf['P.wed'], P, '2027-01-06', 'PLANNED', 'p3');
+  // Q (weekly plan and its published daily copies); Tuesday is a joint visit with P
+  const qMon = await item('Q.mon.q1', planOf.Q, Q, '2027-01-04', 'EXECUTED', 'q1', {
+    visit: await visit('Q.mon.q1', Q, 'q1', '2027-01-04', 'ORDER', { orderValue: 1000 }),
+  });
+  const qTue = await item('Q.tue.q2', planOf.Q, Q, '2027-01-05', 'EXECUTED', 'q2', {
+    visit: await visit('Q.tue.q2', Q, 'q2', '2027-01-05', 'NO_ORDER', { remarks: 'joint' }),
+  });
+  const qWed = await item('Q.wed.q1', planOf.Q, Q, '2027-01-06', 'PENDING', 'q1');
+  for (const [d, src, st, cust] of [
+    ['2027-01-04', qMon, 'EXECUTED', 'q1'],
+    ['2027-01-05', qTue, 'EXECUTED', 'q2'],
+    ['2027-01-06', qWed, 'PENDING', 'q1'],
+  ] as const) {
+    const copy = await plan(Q, await day(d), west, 'DAY', planLive, null);
+    await item(`Q.copy.${d}`, copy, Q, d, st, cust, { source: src });
+  }
+  for (const [userId, role] of [
+    [Q, 'PRIMARY'],
+    [P, 'JOINT'],
+  ] as const)
+    await o.visitParticipant.create({
+      data: { tenantId, visitId: visits['Q.tue.q2']!, userId, role, joinedAt: new Date('2027-01-05T07:30:00Z') },
+    });
+
+  // new customers of L: w1 without verification on 6 January; w2 created on 5 January, verified on 8 January
+  await customer('w1', null, {
+    territoryNodeId: null,
+    visitEveryDays: null,
+    createdBy: L,
+    createdAt: new Date('2027-01-06T06:00:00Z'),
+    verificationStatus: null,
+  });
+  await customer('w2', null, {
+    territoryNodeId: null,
+    visitEveryDays: null,
+    createdBy: L,
+    createdAt: new Date('2027-01-05T06:00:00Z'),
+    verificationStatus: verDone.status,
+  });
+  await o.customerHistory.create({
+    data: {
+      tenantId,
+      customerId: c.w2!,
+      version: 2,
+      action: 'VERIFIED',
+      source: 'WEB',
+      createdAt: new Date('2027-01-08T06:00:00Z'),
+    },
+  });
+
+  return {
+    T,
+    tenantId,
+    session,
+    users: { J, L, P, Q },
+    nodes: { root, east, west, area, v1 },
+    customers: c,
+    visits,
+    items,
+    plans: planOf,
+    places: { L: lPlace.id },
+    periods: { week },
+    planLive,
+  };
+}

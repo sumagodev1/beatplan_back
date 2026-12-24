@@ -4,7 +4,7 @@ import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
-import { buildKpiFix, FIX, type KpiFix, lateVisitOfB } from '../fixtures/kpi-fix.js';
+import { buildKpiFix, buildKpiFixP, FIX, type KpiFix, type KpiFixP, lateVisitOfB } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -395,5 +395,112 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
       () => undefined,
     );
     expect(await cover(NODE('ORG_REPORTING', f.nodes.root))).toEqual([16, 11, 13]);
+  });
+});
+
+describeDb('Phase 11 B3b — KPI-FIX-P: joiner, leaver, own daily plans, joint visit (§2.10 v2.4)', () => {
+  let h: Harness;
+  let app: PrismaClient;
+  let f: KpiFixP;
+  beforeAll(async () => {
+    h = await createHarness();
+    app = createPrismaClient(h.appUrl);
+    f = await buildKpiFixP(
+      h,
+      'KFP',
+      (T) => webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD),
+      async (s, _m, path, body) =>
+        h
+          .http()
+          .post(`/api/v1${path}`)
+          .set({ ...s.headers, 'Idempotency-Key': crypto.randomUUID() })
+          .send(body),
+    );
+  }, 120_000);
+  afterAll(async () => {
+    await app.$disconnect();
+    await h.close();
+  });
+
+  const run = (only: string[]) =>
+    h.app.get(InsightsFactsJob).runTenant(f.tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only });
+  /** planned, done planned, missed, pending, completed, productive, sales, orders, collection, new customers */
+  const row = async (s: FactSubject) => {
+    const r = await withTenantTx(app, f.tenantId, (tx) =>
+      h.app.get(FactsReader).daily(tx, s, FIX.from, FIX.to, [...DAILY]),
+    );
+    expect(r.building).toBeUndefined();
+    const x = [...r.rows.values()][0]!;
+    expect(Number(x.unplanned_visits)).toBe(0);
+    return [
+      'planned_visits',
+      'completed_planned_visits',
+      'missed_visits',
+      'pending_visits',
+      'completed_visits',
+      'productive_visits',
+      'field:orderValue',
+      'outcome:ORDER',
+      'field:collectionAmount',
+      'new_customers',
+    ].map((k) => Number(x[k]));
+  };
+  /** due, covered, planned (and no frequency) */
+  const cover = async (s: FactSubject) => {
+    const r = await withTenantTx(app, f.tenantId, (tx) =>
+      h.app.get(FactsReader).period(tx, s, f.periods.week, FIX.to, [...PERIOD]),
+    );
+    const x = [...r.rows.values()][0]!;
+    return [Number(x.coverage_due), Number(x.coverage_visited), Number(x.coverage_planned), Number(x.no_frequency)];
+  };
+  const USER = (id: string): FactSubject => ({ kind: 'USER', ids: [id] });
+  const NODE = (tree: string, id: string): FactSubject => ({ kind: 'NODE', treeKey: tree, ids: [id] });
+  const ORG: FactSubject = { kind: 'ORG' };
+
+  it('visits, sales, orders, collection and new customers by person, East, West, Root and ORG', async () => {
+    expect((await run(['marks', 'period'])).stepsFailed ?? 0).toBe(0);
+    const { J, L, P, Q } = f.users;
+    expect(await row(USER(J))).toEqual([3, 2, 1, 0, 2, 1, 0, 0, 300, 0]);
+    expect(await row(USER(L))).toEqual([4, 2, 0, 2, 2, 1, 500, 1, 0, 2]);
+    expect(await row(USER(P))).toEqual([3, 2, 1, 0, 2, 1, 250, 1, 0, 0]); // the joint visit counts for Q only
+    expect(await row(USER(Q))).toEqual([3, 2, 0, 1, 2, 2, 1000, 1, 0, 0]); // the daily copies count nothing
+    expect(await row(NODE('ORG_REPORTING', f.nodes.east))).toEqual([8, 6, 2, 0, 6, 3, 750, 2, 300, 1]);
+    expect(await row(NODE('ORG_REPORTING', f.nodes.west))).toEqual([3, 2, 0, 1, 2, 2, 1000, 1, 0, 0]);
+    expect(await row(NODE('ORG_REPORTING', f.nodes.root))).toEqual([11, 8, 2, 1, 8, 5, 1750, 3, 300, 1]);
+    expect(await row(ORG)).toEqual([13, 8, 2, 3, 8, 5, 1750, 3, 300, 2]);
+    // by the place of the person in the territory tree: nobody has one
+    expect((await row(NODE('TERRITORY', f.nodes.v1))).slice(0, 5)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('coverage: person on 10 January, East, West, Root, ORG and V1', async () => {
+    const { J, L, P, Q } = f.users;
+    expect(await cover(USER(J))).toEqual([3, 2, 2, 0]);
+    expect(await cover(USER(P))).toEqual([3, 2, 2, 0]);
+    expect(await cover(USER(Q))).toEqual([3, 2, 2, 0]);
+    expect(await cover(USER(L))).toEqual([0, 0, 0, 0]);
+    expect(await cover(NODE('ORG_REPORTING', f.nodes.east))).toEqual([6, 4, 4, 0]);
+    expect(await cover(NODE('ORG_REPORTING', f.nodes.west))).toEqual([3, 2, 2, 0]);
+    expect(await cover(NODE('ORG_REPORTING', f.nodes.root))).toEqual([9, 6, 6, 0]);
+    expect(await cover(ORG)).toEqual([10, 7, 7, 2]);
+    expect(await cover(NODE('TERRITORY', f.nodes.v1))).toEqual([10, 7, 7, 0]);
+  });
+
+  it("change 1: L's last day is corrected to 5 January — L's Wednesday and w1 leave East", async () => {
+    await h.owner.nodeUserAssignment.update({
+      where: { id: f.places.L },
+      data: { effectiveTo: new Date('2027-01-05') },
+    });
+    expect((await run(['marks', 'period'])).stepsFailed ?? 0).toBe(0);
+    const e = await row(NODE('ORG_REPORTING', f.nodes.east));
+    expect([e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[9]]).toEqual([7, 5, 2, 0, 5, 3, 750, 0]);
+    expect(await row(ORG)).toEqual([13, 8, 2, 3, 8, 5, 1750, 3, 300, 2]);
+    expect(await row(USER(f.users.L))).toEqual([4, 2, 0, 2, 2, 1, 500, 1, 0, 2]);
+  });
+
+  it("change 2: P's plan of Wednesday comes into force", async () => {
+    await h.owner.plan.update({ where: { id: f.plans['P.wed'] }, data: f.planLive });
+    expect((await run(['marks', 'period'])).stepsFailed ?? 0).toBe(0);
+    expect((await row(USER(f.users.P))).slice(0, 4)).toEqual([4, 2, 1, 1]);
+    expect(await cover(USER(f.users.P))).toEqual([3, 2, 3, 0]);
   });
 });
