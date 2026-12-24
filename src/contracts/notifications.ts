@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LanguageLabels } from './common.js';
+import { IsoDateTime, LanguageLabels } from './common.js';
 
 /** PHASE9_CONTRACT §2 / §11.2 — notifications engine. */
 export const NOTIFY_CHANNELS = ['IN_APP', 'PUSH', 'EMAIL', 'SMS', 'WHATSAPP'] as const;
@@ -187,8 +187,8 @@ export const DeliveryQuery = z.object({
   channel: NotifyChannel.optional(),
   eventCode: z.string().max(64).optional(),
   userId: Uuid.optional(),
-  from: z.iso.datetime({ offset: true }).optional(),
-  to: z.iso.datetime({ offset: true }).optional(),
+  from: IsoDateTime.optional(),
+  to: IsoDateTime.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });

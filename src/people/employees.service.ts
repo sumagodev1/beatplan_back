@@ -1,3 +1,4 @@
+import { assertChangedDatesInRange, inYearRange } from '../common/date-range.js';
 import type { RoleChangeSource } from './role-history.js';
 import { Injectable } from '@nestjs/common';
 import { correctionView } from './employee-profile.js';
@@ -109,6 +110,14 @@ export class EmployeesService {
   }
 
   async upsertProfile(tx: Tx, tenantId: string, userId: string, p: ProfileInput) {
+    // an old joining date outside the year range may come back unchanged; a changed one must be in range
+    if (typeof p.joiningDate === 'string' && !inYearRange(p.joiningDate)) {
+      const stored = await tx.employeeProfile.findUnique({
+        where: { tenantId_userId: { tenantId, userId } },
+        select: { joiningDate: true },
+      });
+      assertChangedDatesInRange([{ path: 'profile.joiningDate', next: p.joiningDate, stored: stored?.joiningDate }]);
+    }
     const data = {
       ...(p.departmentCode !== undefined ? { departmentCode: p.departmentCode } : {}),
       ...(p.designationCode !== undefined ? { designationCode: p.designationCode } : {}),

@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { DEFAULT_YEAR_RANGE } from '../common/date-range.js';
 
 const secret = z.string().min(32, 'must be at least 32 characters');
 /** Placeholder markers from .env.example — never acceptable as a production secret. */
@@ -146,6 +147,12 @@ export const ConfigSchema = z
       .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
     /** Time zone of the job schedule (daily run times). */
     JOBS_TIMEZONE: z.string().default('Asia/Kolkata'),
+    /**
+     * Calendar years a date or date-time may carry on input (web, phone, imports, form answers): a year still being
+     * typed (0027) or one digit too many is a field error. Stored values outside it stay readable.
+     */
+    DATE_MIN_YEAR: z.coerce.number().int().min(1).max(9999).default(DEFAULT_YEAR_RANGE.minYear),
+    DATE_MAX_YEAR: z.coerce.number().int().min(1).max(9999).default(DEFAULT_YEAR_RANGE.maxYear),
     /** How often the scheduler checks for due jobs. */
     JOBS_TICK_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
     /**
@@ -202,6 +209,8 @@ export const ConfigSchema = z
     APNS_HOST: z.url().default('https://api.push.apple.com'),
   })
   .superRefine((c, ctx) => {
+    if (c.DATE_MIN_YEAR > c.DATE_MAX_YEAR)
+      ctx.addIssue({ code: 'custom', path: ['DATE_MAX_YEAR'], message: 'must not be before DATE_MIN_YEAR' });
     if (c.PLATFORM_JWT_ACCESS_SECRET === c.JWT_ACCESS_SECRET) {
       ctx.addIssue({
         code: 'custom',

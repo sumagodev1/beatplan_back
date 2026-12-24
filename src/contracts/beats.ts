@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LanguageLabels } from './common.js';
+import { inYearRangeRule, LanguageLabels } from './common.js';
 
 /**
  * PHASE7_CONTRACT §5 / §11.6 — beats: an ordered customer list, preferred weekdays, effective-dated assignments
@@ -8,7 +8,7 @@ import { LanguageLabels } from './common.js';
  */
 const Reason = z.string().trim().min(1).max(500);
 const MasterCode = z.string().trim().min(1).max(64);
-const IsoDate = z.iso.date();
+const IsoDate = z.iso.date().refine(...inYearRangeRule);
 const BeatCode = z
   .string()
   .trim()

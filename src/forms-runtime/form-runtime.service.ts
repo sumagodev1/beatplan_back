@@ -1,3 +1,4 @@
+import { inYearRange, yearRange } from '../common/date-range.js';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { Injectable } from '@nestjs/common';
@@ -312,6 +313,7 @@ export class FormRuntimeService {
     if (readOnly.length) throw validationFailed('Some values cannot be changed', readOnly);
     const cleaned = clean(schema, values, ctx);
     const errors: FieldError[] = validate(schema, cleaned, ctx);
+    errors.push(...yearRangeErrors(schema.fields, cleaned, opts.previous ?? {}, ''));
     if (!errors.length && opts.previous)
       errors.push(...(await this.inactiveMasterErrors(tx, schema, cleaned, opts.previous)));
     if (!errors.length) {
@@ -465,6 +467,56 @@ function previousMasterCodes(schema: FormSchema, previous: Record<string, unknow
       const s = out.get(list) ?? new Set<string>();
       s.add(c);
       out.set(list, s);
+    }
+  }
+  return out;
+}
+
+/**
+ * Date / date-time answers whose year is outside the configured range (src/common/date-range.ts) — only where the answer
+ * is new or changed: an old stored answer outside the range stays readable and the record stays editable in its other
+ * fields. Engine codes MIN / MAX with the range's first / last day, so every client already words them.
+ */
+export function yearRangeErrors(
+  fields: readonly Field[],
+  values: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  prefix: string,
+): FieldError[] {
+  const out: FieldError[] = [];
+  for (const f of fields) {
+    const v = values[f.key];
+    const path = `${prefix}${f.key}`;
+    if ((f.type === 'date' || f.type === 'datetime') && typeof v === 'string' && v !== previous[f.key]) {
+      const m = /^(\d{4})-/.exec(v);
+      if (!m || inYearRange(v)) continue;
+      const r = yearRange();
+      const low = Number(m[1]) < r.minYear;
+      const limit = low ? `${String(r.minYear).padStart(4, '0')}-01-01` : `${String(r.maxYear).padStart(4, '0')}-12-31`;
+      out.push({
+        path,
+        code: low ? 'MIN' : 'MAX',
+        params: { kind: f.type, limit: f.type === 'date' ? limit : `${limit}T${low ? '00:00:00' : '23:59:59'}Z` },
+      });
+    } else if (f.type === 'repeat' && Array.isArray(v)) {
+      const before = Array.isArray(previous[f.key]) ? (previous[f.key] as unknown[]) : [];
+      v.forEach((row, i) => {
+        if (!row || typeof row !== 'object') return;
+        // a row's old answer: the same row id when rows carry one, else the row at the same place
+        const rowId = (row as Record<string, unknown>).id;
+        const old =
+          (rowId !== undefined
+            ? before.find((b) => !!b && typeof b === 'object' && (b as Record<string, unknown>).id === rowId)
+            : before[i]) ?? {};
+        out.push(
+          ...yearRangeErrors(
+            f.fields ?? [],
+            row as Record<string, unknown>,
+            old as Record<string, unknown>,
+            `${path}.${i}.`,
+          ),
+        );
+      });
     }
   }
   return out;

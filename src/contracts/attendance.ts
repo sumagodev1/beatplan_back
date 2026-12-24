@@ -1,12 +1,15 @@
 import { z } from 'zod';
-import { IsoDate } from './common.js';
+import { inYearRangeRule, IsoDate, IsoDateTime } from './common.js';
 import { FileMeta } from './files.js';
 import { AttendanceRecord } from './records.js';
 
 /** PHASE9_CONTRACT §3 (attendance + corrections). Shapes recorded in §11.3. */
 
 const Labels = z.record(z.string(), z.string());
-const Month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-MM');
+const Month = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-MM')
+  .refine(...inYearRangeRule);
 
 export const MobileAttendanceToday = z
   .object({
@@ -78,8 +81,8 @@ export const AttendanceCorrectionCreate = z
     id: z.uuid().optional(),
     date: IsoDate,
     kind: z.enum(CORRECTION_KINDS),
-    requestedCheckInAt: z.iso.datetime({ offset: true }).nullish(),
-    requestedCheckOutAt: z.iso.datetime({ offset: true }).nullish(),
+    requestedCheckInAt: IsoDateTime.nullish(),
+    requestedCheckOutAt: IsoDateTime.nullish(),
     workTypeCode: z.string().max(64).nullish(),
     reasonCode: z.string().min(1).max(64),
     remark: z.string().max(2000).nullish(),

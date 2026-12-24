@@ -1,6 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { z } from 'zod';
+import { withoutYearRange } from '../../src/common/date-range.js';
 import { buildOpenApiDocument } from '../../src/openapi/document.js';
 
 /**
@@ -76,7 +77,8 @@ export function installContractCheck(app: INestApplication) {
       appendFileSync(process.env.CONTRACT_CHECK_STATS, `${e ? 'checked' : 'undocumented'} ${route}\n`);
     if (!e) return;
     const issues: string[] = [];
-    const r = e.schema.safeParse(JSON.parse(JSON.stringify(b.data)));
+    // the year range is an input rule: an answer may hold a stored value from before it
+    const r = withoutYearRange(() => e.schema.safeParse(JSON.parse(JSON.stringify(b.data))));
     if (!r.success)
       issues.push(...r.error.issues.slice(0, 5).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`));
     if (e.paginated && !b.pagination) issues.push('pagination: missing');

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ScopesByPermission } from './admin.js';
 import { Email, Mobile } from './auth.js';
-import { IsoDate, LanguageLabels, PageQuery } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery, inYearRangeRule } from './common.js';
 import { FeatureKindValue, PlanPreflight } from './billing.js';
 import { LevelQuotaInput, Reason } from './tenants.js';
 
@@ -282,6 +282,7 @@ export const AdminUserCreateRequest = z
             const d = new Date(`${s}T00:00:00.000Z`);
             return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
           }, 'not a calendar date')
+          .refine(...inYearRangeRule)
           .optional(),
       })
       .strict()

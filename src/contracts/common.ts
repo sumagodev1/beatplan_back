@@ -1,3 +1,4 @@
+import { inYearRange, yearRangeMessage } from '../common/date-range.js';
 import { z } from 'zod';
 import { ERROR_CODES } from './error-codes.js';
 
@@ -47,12 +48,27 @@ export type SuccessEnvelope<T> = {
   pagination?: { nextCursor: string | null; hasMore: boolean; page?: number; pageSize?: number; total?: number };
 };
 
-/** Calendar date YYYY-MM-DD */
-/** Calendar date YYYY-MM-DD that really exists (2027-02-30 is refused): checked by a UTC round trip. */
-export const IsoDate = z
+/**
+ * Calendar date YYYY-MM-DD that really exists (2027-02-30 is refused): checked by a UTC round trip; its year in the
+ * configured range (src/common/date-range.ts, DATE_MIN_YEAR / DATE_MAX_YEAR — "0027" is a field error).
+ */
+const IsoDateFormat = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
   .refine((s) => {
     const d = new Date(`${s}T00:00:00.000Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
   }, 'Expected a valid YYYY-MM-DD date');
+/** The year-range rule as a refinement (shared by every date / date-time type of the contract). */
+export const inYearRangeRule = [inYearRange, { error: () => yearRangeMessage() }] as const;
+export const IsoDate = IsoDateFormat.refine(...inYearRangeRule);
+/**
+ * A date field of an UPDATE request that may hold an old value outside the year range: sent back unchanged it is
+ * accepted (the record stays editable in its other fields); the service checks a changed value
+ * (assertChangedDatesInRange).
+ */
+export const StoredIsoDate = IsoDateFormat;
+/** Instant with an offset (ISO 8601), year in the configured range. */
+export const IsoDateTime = z.iso.datetime({ offset: true }).refine(...inYearRangeRule);
+/** An instant of an UPDATE request that may hold an old value outside the range (see StoredIsoDate). */
+export const StoredIsoDateTime = z.iso.datetime({ offset: true });

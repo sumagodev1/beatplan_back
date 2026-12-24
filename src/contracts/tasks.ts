@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate } from './common.js';
+import { IsoDate, IsoDateTime, StoredIsoDateTime } from './common.js';
 import { FileMeta } from './files.js';
 import { PlanStateEntry } from './planning.js';
 
@@ -18,7 +18,7 @@ export const TaskCreateRequest = z
     description: z.string().max(4000).nullish(),
     categoryCode: z.string().min(1).max(64),
     priorityCode: z.string().max(64).nullish(),
-    dueAt: z.iso.datetime({ offset: true }),
+    dueAt: IsoDateTime,
     assignees: z
       .object({ userIds: z.array(z.uuid()).max(500).optional(), teamId: z.uuid().optional() })
       .strict()
@@ -163,7 +163,8 @@ export const TaskUpdateRequest = z
     version: z.number().int().min(1),
     title: z.string().trim().min(1).max(200).optional(),
     description: z.string().max(4000).nullish(),
-    dueAt: z.iso.datetime({ offset: true }).optional(),
+    // a stored due time outside the year range may be sent back unchanged; a changed one is checked by the service
+    dueAt: StoredIsoDateTime.optional(),
     priorityCode: z.string().max(64).nullish(),
   })
   .strict()

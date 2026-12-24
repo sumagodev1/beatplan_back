@@ -1,3 +1,4 @@
+import { assertChangedDatesInRange } from '../common/date-range.js';
 import { randomUUID } from 'node:crypto';
 import { SYSTEM_ACTOR } from '../notifications/catalogue.js';
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
@@ -997,6 +998,8 @@ export class TasksService implements OnModuleInit {
       if (this.catOf(wf, t.status) !== 'OPEN')
         throw new AppError('CONFLICT', 'Only open tasks can be edited', { reason: 'NOT_EDITABLE', status: t.status });
       if (!(await this.canManage(tx, auth, t))) throw notFound();
+      // an old due time outside the year range may come back unchanged; a changed one must be in range
+      assertChangedDatesInRange([{ path: 'dueAt', next: input.dueAt, stored: t.dueAt }]);
       if (input.priorityCode && !(await this.masterMeta(tx, 'priority', input.priorityCode)))
         throw invalid('Unknown priority', [{ path: 'priorityCode', code: 'OPTION', params: { list: 'priority' } }]);
       const saved = await tx.task.update({

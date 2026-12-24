@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AppPlatform } from './app-config.js';
 import { Email, Password } from './auth.js';
-import { LanguageLabels } from './common.js';
+import { IsoDateTime, LanguageLabels } from './common.js';
 
 /** Platform (Super Admin) boundary — docs/generated/PHASE2_CONTRACT.md §2. */
 export const PlatformLoginRequest = z
@@ -133,8 +133,8 @@ export const MaintenanceEnableRequest = z
     tenantId: z.uuid().optional(),
     platforms: z.array(MaintenancePlatform).min(1),
     message: LanguageLabels.refine((m) => !!m.en, 'message.en is required'),
-    startsAt: z.iso.datetime({ offset: true }),
-    endsAt: z.iso.datetime({ offset: true }).optional(),
+    startsAt: IsoDateTime,
+    endsAt: IsoDateTime.optional(),
     allowLogin: z.boolean(),
     reason: AuditReason,
   })

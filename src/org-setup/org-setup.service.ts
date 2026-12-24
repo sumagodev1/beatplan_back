@@ -1,3 +1,4 @@
+import { assertChangedDatesInRange } from '../common/date-range.js';
 import { readBranding } from '../tenants/branding.js';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
@@ -717,6 +718,8 @@ export class OrgSetupService {
       const h = await tx.holiday.findFirst({ where: { id, deletedAt: null } });
       if (!h) throw notFound('Holiday');
       if (h.version !== input.version) throw conflict('holiday', h.version);
+      // an old date outside the year range may come back unchanged; a changed one must be in range
+      assertChangedDatesInRange([{ path: 'date', next: input.date, stored: h.date }]);
       const issues = await this.holidayIssues(tx, input);
       if (issues.length) throw invalid('Invalid holiday', issues);
       const next = {

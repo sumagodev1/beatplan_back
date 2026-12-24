@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels } from './common.js';
+import { IsoDate, LanguageLabels, StoredIsoDate } from './common.js';
 
 /**
  * PHASE7_CONTRACT §1 / §11.1 — organization settings, calendars, shifts, weekly offs, holidays, employee calendars.
@@ -293,7 +293,8 @@ export const HolidayCreateRequest = z
 
 export const HolidayUpdateRequest = z
   .object({
-    date: IsoDate.optional(),
+    // an old date outside the year range may be sent back unchanged (the service checks a changed one)
+    date: StoredIsoDate.optional(),
     name: Name.optional(),
     labels: LanguageLabels.optional(),
     typeCode: z.string().trim().min(1).max(64).optional(),

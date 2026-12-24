@@ -1,3 +1,4 @@
+import { assertChangedDatesInRange } from '../common/date-range.js';
 import { randomUUID } from 'node:crypto';
 import { money } from '../notifications/notification-format.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
@@ -354,6 +355,23 @@ export class ExpensesService implements OnModuleInit {
     const initial = wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!;
     if (prior && prior.status !== initial.code)
       throw new AppError('CONFLICT', 'Only a draft can be edited', { reason: 'NOT_DRAFT', status: prior.status });
+    // dates outside the year range: an old value of this draft may come back unchanged, a new / changed one is refused
+    const priorItems = prior
+      ? new Map(
+          (await tx.expenseItem.findMany({ where: { claimId: prior.id }, select: { id: true, date: true } })).map(
+            (it) => [it.id, it.date],
+          ),
+        )
+      : new Map<string, Date>();
+    assertChangedDatesInRange([
+      { path: 'periodFrom', next: input.periodFrom, stored: prior?.periodFrom },
+      { path: 'periodTo', next: input.periodTo, stored: prior?.periodTo },
+      ...input.items.map((it, i) => ({
+        path: `items.${i}.date`,
+        next: it.date,
+        stored: it.id ? priorItems.get(it.id) : undefined,
+      })),
+    ]);
     if (input.periodTo < input.periodFrom || daysBetween(input.periodFrom, input.periodTo) > MAX_PERIOD_DAYS - 1)
       throw invalid('Invalid claim period', [
         { path: 'periodTo', code: 'RANGE', params: { maxDays: MAX_PERIOD_DAYS } },

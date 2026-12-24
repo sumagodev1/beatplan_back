@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LanguageLabels } from './common.js';
+import { inYearRangeRule, LanguageLabels } from './common.js';
 
 /**
  * PHASE8_CONTRACT §1–§2 / §11.1 — planning periods, monthly / weekly / daily plans, plan items, plan versions, change
@@ -9,7 +9,7 @@ import { LanguageLabels } from './common.js';
  */
 const Reason = z.string().trim().min(1).max(500);
 const MasterCode = z.string().trim().min(1).max(64);
-const IsoDate = z.iso.date();
+const IsoDate = z.iso.date().refine(...inYearRangeRule);
 const HhMm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM');
 const Version = z.number().int().min(1);
 

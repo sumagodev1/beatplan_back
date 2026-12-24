@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LanguageLabels } from './common.js';
+import { inYearRangeRule, LanguageLabels } from './common.js';
 
 /**
  * PHASE5_CONTRACT — dynamic hierarchy (`/admin/hierarchy/*`, bootstrap / `/auth/me` summary). Trees, levels, level
@@ -14,7 +14,8 @@ const IsoDate = z
   .refine((s) => {
     const d = new Date(`${s}T00:00:00.000Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-  }, 'not a calendar date');
+  }, 'not a calendar date')
+  .refine(...inYearRangeRule);
 export const HierarchyTreeKey = z
   .string()
   .min(1)

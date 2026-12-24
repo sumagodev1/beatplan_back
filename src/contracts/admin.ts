@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LanguageLabels } from './common.js';
+import { IsoDateTime, LanguageLabels } from './common.js';
 
 /** PHASE4_CONTRACT §3 — roles of the organization. */
 export const ROLE_STATUSES = [
@@ -189,8 +189,8 @@ export const AdminAuditQuery = z.object({
   entityId: z.string().trim().max(128).optional(),
   actorUserId: z.uuid().optional(),
   /** ISO date-times, inclusive `from`, exclusive `to` */
-  from: z.iso.datetime({ offset: true }).optional(),
-  to: z.iso.datetime({ offset: true }).optional(),
+  from: IsoDateTime.optional(),
+  to: IsoDateTime.optional(),
 });
 export const AdminAuditRow = z
   .object({

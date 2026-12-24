@@ -2,14 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { dateToDay, dayToDate } from '../common/dates.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import {
-  cell,
-  err,
-  parseBool,
-  parseDay,
   type AppliedRow,
+  cell,
+  dayCellError,
+  err,
   type ImportColumnDef,
   type ImportCtx,
   type ImportHandler,
+  parseBool,
+  parseDay,
   type RawRow,
   type RowError,
   type ValidatedRow,
@@ -118,7 +119,7 @@ export class HolidayImportHandler implements ImportHandler<State> {
     const errors: RowError[] = [];
     const date = parseDay(cell(r, 'date'));
     if (!cell(r, 'date')) errors.push(err('date', 'REQUIRED', 'Date is required'));
-    else if (!date) errors.push(err('date', 'INVALID_DATE', 'Use YYYY-MM-DD or DD/MM/YYYY'));
+    else if (!date) errors.push(dayCellError('date', cell(r, 'date')));
     const name = cell(r, 'name');
     if (!name) errors.push(err('name', 'REQUIRED', 'Name is required'));
     else if (name.length > 120) errors.push(err('name', 'TOO_LONG', 'At most 120 characters'));

@@ -5,13 +5,14 @@ import type { Tenant } from '../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Ctx } from '../hierarchy/hierarchy.service.js';
 import {
-  cell,
-  err,
-  parseDay,
   type AppliedRow,
+  cell,
+  dayCellError,
+  err,
   type ImportColumnDef,
   type ImportCtx,
   type ImportHandler,
+  parseDay,
   type RawRow,
   type RowError,
   type ValidatedRow,
@@ -269,7 +270,7 @@ export class EmployeeImportHandler implements ImportHandler<State> {
     const jd = cell(r, 'joining_date');
     if (jd) {
       const d = parseDay(jd);
-      if (!d) errors.push(err('joining_date', 'INVALID_DATE', 'Use YYYY-MM-DD or DD/MM/YYYY'));
+      if (!d) errors.push(dayCellError('joining_date', jd));
       else profile.joiningDate = d;
     }
     const ref = (col: string, m: Map<string, string>, what: string) => {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels } from './common.js';
+import { IsoDate, LanguageLabels, StoredIsoDate } from './common.js';
 
 /**
  * PHASE7_CONTRACT §2 / §11.2 — employees (users + employee_profiles), teams, employee territories (TERRITORY-tree
@@ -30,7 +30,8 @@ export const EmployeeProfileFields = z
     gradeCode: MasterCode.nullable(),
     /** master `employment_type` */
     employmentTypeCode: MasterCode.nullable(),
-    joiningDate: IsoDate.nullable(),
+    // an old value outside the year range may be sent back unchanged (the service checks a changed one)
+    joiningDate: StoredIsoDate.nullable(),
   })
   .meta({ id: 'EmployeeProfileFields' });
 

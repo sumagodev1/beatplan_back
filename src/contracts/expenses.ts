@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate } from './common.js';
+import { IsoDate, StoredIsoDate } from './common.js';
 
 /**
  * PHASE9_CONTRACT §8 — expense claims (phone: create / edit / submit / withdraw, also offline as sync entity
@@ -37,7 +37,8 @@ export const ExpenseItemInput = z
     /** client id (kept across saves) */
     id: z.uuid().optional(),
     typeCode: z.string().min(1).max(64),
-    date: IsoDate,
+    // StoredIsoDate: an old date of this draft may come back unchanged; a new / changed one must be in the year range
+    date: StoredIsoDate,
     amount: Money,
     description: z.string().max(1000).nullish(),
     distanceKm: z.number().min(0).max(5000).nullish(),
@@ -54,8 +55,9 @@ export const ExpenseClaimDraft = z
     /** client id (offline create) */
     id: z.uuid().optional(),
     title: z.string().trim().max(200).nullish(),
-    periodFrom: IsoDate,
-    periodTo: IsoDate,
+    // StoredIsoDate: see ExpenseItemInput.date (checked by the service)
+    periodFrom: StoredIsoDate,
+    periodTo: StoredIsoDate,
     items: z.array(ExpenseItemInput).max(100),
     customData: z.record(z.string(), z.unknown()).optional(),
   })

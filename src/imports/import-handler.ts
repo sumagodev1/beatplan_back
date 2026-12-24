@@ -1,3 +1,4 @@
+import { inYearRange, yearRange } from '../common/date-range.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import type { IsoDay } from '../common/dates.js';
 import type { ImportKind } from '../contracts/org-setup.js';
@@ -68,7 +69,10 @@ export const IMPORT_HANDLERS = Symbol('IMPORT_HANDLERS');
 export const cell = (row: RawRow, key: string) => (row.data[key] ?? '').trim();
 export const err = (column: string | null, code: string, message: string): RowError => ({ column, code, message });
 
-/** YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY or an Excel serial day → YYYY-MM-DD; null when not a real date. */
+/**
+ * YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY or an Excel serial day → YYYY-MM-DD; null when not a real date or its year is outside
+ * the configured range (DATE_MIN_YEAR / DATE_MAX_YEAR).
+ */
 export function parseDay(v: string): string | null {
   const s = v.trim();
   let y: number, m: number, d: number;
@@ -79,7 +83,18 @@ export function parseDay(v: string): string | null {
   else return excelSerialToDay(s);
   const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   const dt = new Date(`${iso}T00:00:00.000Z`);
-  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === iso ? iso : null;
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === iso && inYearRange(iso) ? iso : null;
+}
+
+/** The row error of a date cell `parseDay` refused: not a date, or a year outside the configured range. */
+export function dayCellError(column: string, v: string): RowError {
+  const s = v.trim();
+  const year = /^(\d{4})-/.exec(s)?.[1] ?? /[/.-](\d{4})$/.exec(s)?.[1];
+  if (year && !inYearRange(`${year}-01-01`)) {
+    const r = yearRange();
+    return err(column, 'DATE_OUT_OF_RANGE', `Use a year from ${r.minYear} to ${r.maxYear}`);
+  }
+  return err(column, 'INVALID_DATE', 'Use YYYY-MM-DD or DD/MM/YYYY');
 }
 
 /** yes / no / true / false / 1 / 0 / y / n (any case); '' → fallback; anything else → null (invalid). */

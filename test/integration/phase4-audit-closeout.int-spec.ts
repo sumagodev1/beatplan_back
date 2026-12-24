@@ -444,7 +444,10 @@ describeDb('Phase 4 audit close-out', () => {
       }[];
       expect(filtered.length).toBeGreaterThan(0);
       expect(filtered.every((r) => r.entityId === outsider)).toBe(true);
-      const future = (await get(admin, `/audit-logs?from=${encodeURIComponent('2999-01-01T00:00:00Z')}`).expect(200))
+      // Phase 11: a filter year outside the configured range (default 1900–2199) is a field error; the last year in
+      // range still finds nothing
+      await get(admin, `/audit-logs?from=${encodeURIComponent('2999-01-01T00:00:00Z')}`).expect(400);
+      const future = (await get(admin, `/audit-logs?from=${encodeURIComponent('2199-01-01T00:00:00Z')}`).expect(200))
         .body.data;
       expect(future).toEqual([]);
 
