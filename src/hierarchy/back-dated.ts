@@ -31,8 +31,8 @@ type Period = { parent: string | null; lo: IsoDay; hi: IsoDay | null };
 /**
  * A back-dated structure change (restructure with `effectiveFrom` = F before today) restates only what it changes:
  * every touched node gets its live state (parent, or removed) from day F on — but never before the first day of its last
- * unbroken run under the parent this change replaces (a real later move or a deletion and restore is kept:
- * MOVED_LATER), and never on a day where that would leave a node without its ancestors or make a cycle with the
+ * unbroken run under the parent this change replaces, nor before the run of a replaced parent that this change removes
+ * (a real later move or a deletion and restore is kept, also for the nodes below a removed node: MOVED_LATER), and never on a day where that would leave a node without its ancestors or make a cycle with the
  * history of the nodes it does not change. On such a day
  * the node's old history holds, and its change starts on the first later day where the structure is whole. Nodes
  * the change does not touch keep their history (a node deleted after F keeps its place until its deletion day).
@@ -103,34 +103,28 @@ export async function planBackDated(
   };
   const cuts = new Map<string, IsoDay>();
   const reason = new Map<string, BackDateReason>();
-  /**
-   * First day of the node's last unbroken run with the parent it has before this change (its open structure row; the
-   * history is written after this plan): walking back over touching periods with the same parent. Null without an
-   * open row (a node without history, or one this change removes).
-   */
-  const runStart = (n: string): IsoDay | null => {
-    const ps = periods.get(n) ?? [];
-    let cur: Period | undefined = ps.find((p) => p.hi === null);
-    if (!cur) return null;
-    const parent = cur.parent;
-    for (;;) {
-      const lo: IsoDay = cur.lo;
-      const prev: Period | undefined = ps.find((p) => p.hi === lo && p.parent === parent);
-      if (!prev) return lo;
-      cur = prev;
-    }
-  };
+  const runStart = (n: string): IsoDay | null => runStartOf(periods.get(n) ?? []);
+  /** Parent before this change (its open structure row). */
+  const openParent = (n: string) => (periods.get(n) ?? []).find((p) => p.hi === null)?.parent ?? null;
+  const isRemoved = (n: string) => !!liveOf.get(n)?.deleted;
   const existedOn = (n: string, d: IsoDay) =>
     (periods.get(n) ?? []).some((p) => p.lo <= d && (p.hi === null || p.hi > d));
   for (const n of touched) {
     const l = liveOf.get(n);
     const removed = !l || l.deleted;
-    // removed nodes: from F (their children keep them while they remain, CHILDREN_REMAIN); nodes without history
-    // (new ones): from F
-    const e = removed ? firstDay(n) : runStart(n);
+    // a node keeps its real history until the structure this change replaces was really true: its own last unbroken
+    // run under its parent, and — when that parent is removed by this change — the parent's run (and so on up through
+    // every removed node: a move of a removed node is never overwritten for the nodes below it). Removed nodes the
+    // same way (their children keep them while they remain, CHILDREN_REMAIN); nodes without history (new ones): from F
+    let e = removed ? (removedChainStart(n, periods, isRemoved) ?? firstDay(n)) : runStart(n);
+    if (!removed) {
+      const up = openParent(n);
+      const r = up && isRemoved(up) ? removedChainStart(up, periods, isRemoved) : null;
+      if (r && (!e || r > e)) e = r;
+    }
     if (e && e > F) {
       cuts.set(n, e > today ? today : e);
-      reason.set(n, removed || !existedOn(n, F) ? 'NODE_LATER' : 'MOVED_LATER');
+      reason.set(n, !existedOn(n, F) ? 'NODE_LATER' : 'MOVED_LATER');
     } else cuts.set(n, F);
   }
   type State = { exists: boolean; parent: string | null };
@@ -201,6 +195,81 @@ export async function planBackDated(
     if (c > F) later.push({ nodeId: n, code: liveOf.get(n)?.code ?? null, from: c, reason: reason.get(n)! });
   later.sort((a, b) => (a.from === b.from ? a.nodeId.localeCompare(b.nodeId) : a.from.localeCompare(b.from)));
   return { cuts, later };
+}
+
+/**
+ * First day of the last unbroken run with the parent of the open structure row (walking back over touching periods
+ * with the same parent). Null without an open row (a node without history).
+ */
+function runStartOf(ps: readonly Period[]): IsoDay | null {
+  let cur: Period | undefined = ps.find((p) => p.hi === null);
+  if (!cur) return null;
+  const parent = cur.parent;
+  for (;;) {
+    const lo: IsoDay = cur.lo;
+    const prev: Period | undefined = ps.find((p) => p.hi === lo && p.parent === parent);
+    if (!prev) return lo;
+    cur = prev;
+  }
+}
+
+/**
+ * Latest run start of `n` and of every node above it (by open structure rows) that this change removes: the day from
+ * which the structure a removal replaces was really true.
+ */
+function removedChainStart(
+  n: string,
+  periods: ReadonlyMap<string, Period[]>,
+  isRemoved: (x: string) => boolean,
+): IsoDay | null {
+  let best: IsoDay | null = null;
+  const seen = new Set<string>();
+  for (let x: string | null = n; x && isRemoved(x) && !seen.has(x);) {
+    seen.add(x);
+    const ps: Period[] = periods.get(x) ?? [];
+    const r = runStartOf(ps);
+    if (r && (!best || r > best)) best = r;
+    x = ps.find((p: Period) => p.hi === null)?.parent ?? null;
+  }
+  return best;
+}
+
+/**
+ * People on nodes a back-dated collapse / level removal takes away (coordinator decision 2026-12-24, P11-B29): their
+ * new place counts from the later of F and the day from which the structure it replaces was really true (the removed
+ * node's run under its parent, through every removed node above it); days before stay with the real place. Read before
+ * the change is written (the structure rows of the removed nodes are still open). Per removed node: that day (>= F,
+ * <= today).
+ */
+export async function removedNodeStarts(
+  db: Db,
+  tenantId: string,
+  treeKey: string,
+  removed: string[],
+  F: IsoDay,
+  today: IsoDay,
+): Promise<Map<string, IsoDay>> {
+  const out = new Map<string, IsoDay>();
+  if (!removed.length) return out;
+  const rows = await db.$queryRaw<{ node_id: string; parent_id: string | null; lo: string; hi: string | null }[]>`
+    WITH tz AS (SELECT COALESCE((SELECT t.timezone FROM tenants t WHERE t.id = ${tenantId}::uuid), 'UTC') AS z)
+    SELECT x.node_id::text, x.parent_id::text, x.lo::text, x.hi::text FROM (
+      SELECT h.node_id, h.parent_id, (h.valid_from AT TIME ZONE tz.z)::date AS lo, (h.valid_to AT TIME ZONE tz.z)::date AS hi
+        FROM hierarchy_node_history h, tz
+       WHERE h.tenant_id = ${tenantId}::uuid AND h.tree_key = ${treeKey} AND h.node_id = ANY(${removed}::uuid[])) x
+     WHERE x.hi IS NULL OR x.hi > x.lo`;
+  const periods = new Map<string, Period[]>();
+  for (const r of rows) {
+    if (!periods.has(r.node_id)) periods.set(r.node_id, []);
+    periods.get(r.node_id)!.push({ parent: r.parent_id, lo: r.lo, hi: r.hi });
+  }
+  const set = new Set(removed);
+  for (const n of removed) {
+    const r = removedChainStart(n, periods, (x) => set.has(x));
+    const d = r && r > F ? r : F;
+    out.set(n, d > today ? today : d);
+  }
+  return out;
 }
 
 /**

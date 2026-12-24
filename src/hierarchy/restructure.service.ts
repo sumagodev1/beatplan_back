@@ -18,6 +18,7 @@ import {
   treeViolations,
   type Violation,
 } from './hierarchy-quotas.js';
+import { removedNodeStarts } from './back-dated.js';
 import { bumpUsers, liveLevels, restructureHistory, TERRITORY_TREE, validOn } from './hierarchy-sql.js';
 
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -418,6 +419,8 @@ export class RestructureService {
     reason: string,
     impact: RestructureImpact,
     changes: DiffChange[],
+    /** per removed node: the first day of the new place (back-dated: later than `from` where it was really true later) */
+    startOf: ReadonlyMap<string, IsoDay> = new Map(),
   ): Promise<Set<string>> {
     const { tx, auth } = ctx;
     if (!nodeIds.length) return new Set();
@@ -441,16 +444,21 @@ export class RestructureService {
          AND (a.effective_to IS NULL OR a.effective_to >= a.effective_from)
        ORDER BY a.is_primary DESC, a.user_id, a.effective_from, a.id`;
     if (!rows.length) return new Set();
-    const plans = rows.map((r) => {
-      const eff = dateToDay(r.effective_from);
-      return {
-        r,
-        start: eff > from ? eff : from,
-        end: r.effective_to ? dateToDay(r.effective_to) : null,
-        target: targetOf({ userId: r.user_id, nodeId: r.node_id }),
-      };
-    });
-    const movedIds = new Set(rows.map((r) => r.id));
+    const plans = rows
+      .map((r) => {
+        const eff = dateToDay(r.effective_from);
+        const first = startOf.get(r.node_id) ?? from;
+        return {
+          r,
+          start: eff > first ? eff : first,
+          end: r.effective_to ? dateToDay(r.effective_to) : null,
+          target: targetOf({ userId: r.user_id, nodeId: r.node_id }),
+        };
+      })
+      // a placement that ends before its new place would count stays as it is (P11-B29)
+      .filter((p) => p.end === null || p.end >= p.start);
+    if (!plans.length) return new Set();
+    const movedIds = new Set(plans.map((p) => p.r.id));
     const existing = (
       await tx.$queryRaw<
         {
@@ -829,6 +837,38 @@ export class RestructureService {
             names: shown.map((id) => ({ userId: id, name: nameOf.get(id) ?? '' })),
           });
         }
+        // P11-B29: back-dated, a person's new place counts from the day the structure it replaces was really true
+        const startOf =
+          from < ctx.today
+            ? await removedNodeStarts(tx, auth.tenantId, treeKey, [...removed], from, ctx.today)
+            : new Map<string, IsoDay>();
+        const peopleLater = people.filter((p) => (startOf.get(p.node_id) ?? from) > from);
+        if (peopleLater.length) {
+          const named = await tx.user.findMany({
+            where: { id: { in: [...new Set(peopleLater.map((p) => p.user_id))].slice(0, 100) } },
+            select: { id: true, name: true },
+          });
+          const nameOf = new Map(named.map((u) => [u.id, u.name]));
+          impact.warnings.push({
+            code: 'BACK_DATE_PEOPLE_LATER',
+            message:
+              'Some people can move to their new place only from a later day than the one asked: until then their old place holds',
+            params: {
+              askedFrom: from,
+              count: new Set(peopleLater.map((p) => p.user_id)).size,
+              // the first 100, earliest day first
+              people: peopleLater
+                .map((p) => ({
+                  userId: p.user_id,
+                  name: nameOf.get(p.user_id) ?? '',
+                  nodeId: p.node_id,
+                  from: startOf.get(p.node_id)!,
+                }))
+                .sort((a, b) => (a.from === b.from ? a.userId.localeCompare(b.userId) : a.from.localeCompare(b.from)))
+                .slice(0, 100),
+            },
+          });
+        }
         const moved = await this.reassignPeople(
           ctx,
           treeKey,
@@ -838,6 +878,7 @@ export class RestructureService {
           req.reason,
           impact,
           changes,
+          startOf,
         );
         moved.forEach((u) => usersMoved.add(u));
         // Children of removed nodes are promoted to the grandparent (top level removed → they become roots).
