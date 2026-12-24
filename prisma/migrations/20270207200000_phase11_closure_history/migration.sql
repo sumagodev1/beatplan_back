@@ -31,6 +31,12 @@ ALTER TABLE "hierarchy_closure_history" ADD CONSTRAINT "hierarchy_closure_histor
 ALTER TABLE "hierarchy_closure_history" ADD CONSTRAINT "hierarchy_closure_history_descendant_fk"
   FOREIGN KEY ("tenant_id", "descendant_id") REFERENCES "hierarchy_nodes"("tenant_id", "id");
 
+-- Guard: one pair (ancestor, descendant) is never valid twice on one day (whatever the depth). Empty periods never
+-- overlap anything. btree_gist exists since Phase 5.
+ALTER TABLE "hierarchy_closure_history" ADD CONSTRAINT "hierarchy_closure_history_no_overlap"
+  EXCLUDE USING gist ("tenant_id" WITH =, "tree_key" WITH =, "descendant_id" WITH =, "ancestor_id" WITH =,
+                      daterange("valid_from", "valid_to") WITH &&);
+
 ALTER TABLE "hierarchy_closure_history" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "hierarchy_closure_history" FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation_policy ON "hierarchy_closure_history"
@@ -43,19 +49,29 @@ REVOKE UPDATE, DELETE ON TABLE "hierarchy_closure_history" FROM beatplan_app;
 GRANT SELECT, INSERT ON TABLE "hierarchy_closure_history" TO beatplan_app;
 GRANT UPDATE ("valid_to") ON TABLE "hierarchy_closure_history" TO beatplan_app;
 
+-- One period of a closure row, as computed by hierarchy_closure_history_rebuild (hi NULL = still valid).
+CREATE TYPE "hierarchy_closure_period" AS ("anc" UUID, "des" UUID, "depth" INTEGER, "lo" DATE, "hi" DATE);
+
 -- Rebuilds the closure history of one tree of the CURRENT organization (app.current_tenant_id) from
--- hierarchy_node_history, from day p_from on (NULL = the whole history): rows that began before p_from end at p_from,
--- rows that began on or after it become empty periods, then one row per unbroken run of days is written. The days are
--- the days on which a node history row starts or ends; on each, the closure of the node rows valid at the end of that
--- day (empty periods ignored) is computed. Runs as the caller (RLS applies); every statement also filters on the
--- organization itself, so a caller that bypasses RLS (the migration) reads and writes only that organization.
-CREATE OR REPLACE FUNCTION hierarchy_closure_history_rebuild(p_tree TEXT, p_from DATE) RETURNS INTEGER
+-- hierarchy_node_history, from day p_from on (NULL = the whole history). A structure row is valid on day D when it is
+-- valid at the END of D in the organization's time zone, so it covers the days [its start day, its end day); a closure
+-- row of depth k is the intersection of the k + 1 structure rows of its chain, and touching periods of one
+-- (ancestor, descendant, depth) are joined. The work is proportional to the number of structure rows, not to
+-- days × nodes. Then only what differs is written: a row that began before p_from ends at p_from (or runs on when the
+-- same row continues from p_from), a row from p_from on that is not computed again becomes an empty period, and the
+-- new periods are added. p_nodes (NULL = all) limits the work to the rows whose DESCENDANT is one of these nodes
+-- (blocks of the fill; the nodes below a back-dated change). Runs as the caller (RLS applies); every statement also
+-- filters on the organization itself, so a caller that bypasses RLS reads and writes only that organization.
+CREATE OR REPLACE FUNCTION hierarchy_closure_history_rebuild(p_tree TEXT, p_from DATE, p_nodes UUID[] DEFAULT NULL)
+RETURNS INTEGER
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
 DECLARE
   v_tenant UUID := NULLIF(current_setting('app.current_tenant_id', true), '')::uuid;
   v_tz TEXT;
   v_from DATE;
+  v_runs "hierarchy_closure_period"[];
   v_rows INTEGER;
+  v_n INTEGER;
 BEGIN
   IF v_tenant IS NULL THEN
     RAISE EXCEPTION 'hierarchy_closure_history_rebuild: no organization in app.current_tenant_id';
@@ -69,64 +85,148 @@ BEGIN
     RETURN 0;
   END IF;
 
-  UPDATE "hierarchy_closure_history" c
-     SET "valid_to" = CASE WHEN c."valid_from" < v_from THEN v_from ELSE c."valid_from" END
-   WHERE c."tenant_id" = v_tenant AND c."tree_key" = p_tree
-     AND (c."valid_to" IS NULL OR (c."valid_to" > v_from AND c."valid_to" > c."valid_from"));
-
-  WITH RECURSIVE ch AS (
-    SELECT (h."valid_from" AT TIME ZONE v_tz)::date AS d FROM "hierarchy_node_history" h
-     WHERE h."tenant_id" = v_tenant AND h."tree_key" = p_tree AND (h."valid_to" IS NULL OR h."valid_to" > h."valid_from")
+  -- 1. the periods from v_from on
+  WITH RECURSIVE rel(node_id) AS (
+    -- with p_nodes: those nodes and every node that was ever above one of them (all their chains can reach)
+    SELECT x FROM unnest(p_nodes) x
     UNION
-    SELECT (h."valid_to" AT TIME ZONE v_tz)::date FROM "hierarchy_node_history" h
-     WHERE h."tenant_id" = v_tenant AND h."tree_key" = p_tree AND h."valid_to" > h."valid_from"
-  ), days AS (
-    SELECT x.d, row_number() OVER (ORDER BY x.d) AS i, lead(x.d) OVER (ORDER BY x.d) AS next_d,
-           ((x.d + 1)::timestamp AT TIME ZONE v_tz) AS at
-      FROM (SELECT v_from AS d UNION SELECT ch.d FROM ch WHERE ch.d > v_from) x
-  ), hs AS MATERIALIZED (
-    SELECT dy.i, h."node_id", h."parent_id"
-      FROM days dy
-      JOIN "hierarchy_node_history" h ON h."tenant_id" = v_tenant AND h."tree_key" = p_tree AND h."valid_from" < dy.at
-                                     AND (h."valid_to" IS NULL OR h."valid_to" >= dy.at)
-  ), r(i, anc, des, depth, up) AS (
-    SELECT hs.i, hs."node_id", hs."node_id", 0, hs."parent_id" FROM hs
+    SELECT h."parent_id" FROM rel
+      JOIN "hierarchy_node_history" h ON h."tenant_id" = v_tenant AND h."node_id" = rel.node_id
+     WHERE h."tree_key" = p_tree AND h."parent_id" IS NOT NULL
+  ), src AS (
+    SELECT h."node_id", h."parent_id", h."valid_from", h."valid_to" FROM "hierarchy_node_history" h
+     WHERE p_nodes IS NULL AND h."tenant_id" = v_tenant AND h."tree_key" = p_tree
     UNION ALL
-    SELECT r.i, p."node_id", r.des, r.depth + 1, p."parent_id"
-      FROM r JOIN hs p ON p.i = r.i AND p."node_id" = r.up
+    SELECT h."node_id", h."parent_id", h."valid_from", h."valid_to" FROM "hierarchy_node_history" h
+      JOIN (SELECT DISTINCT rel.node_id FROM rel) rn ON rn.node_id = h."node_id"
+     WHERE p_nodes IS NOT NULL AND h."tenant_id" = v_tenant AND h."tree_key" = p_tree
+  ), hr AS MATERIALIZED (
+    -- structure rows as day periods [lo, hi) from v_from on (hi 'infinity' = still valid); empty ones left out
+    SELECT x.node_id, x.parent_id, GREATEST(x.lo, v_from) AS lo, x.hi FROM (
+      SELECT src."node_id", src."parent_id", (src."valid_from" AT TIME ZONE v_tz)::date AS lo,
+             COALESCE((src."valid_to" AT TIME ZONE v_tz)::date, 'infinity'::date) AS hi
+        FROM src) x
+     WHERE x.hi > x.lo AND x.hi > v_from
+  ), r(anc, des, depth, lo, hi, up) AS (
+    SELECT hr."node_id", hr."node_id", 0, hr.lo, hr.hi, hr."parent_id" FROM hr
+     WHERE p_nodes IS NULL OR hr."node_id" IN (SELECT unnest(p_nodes))
+    UNION ALL
+    SELECT p."node_id", r.des, r.depth + 1, GREATEST(r.lo, p.lo), LEAST(r.hi, p.hi), p."parent_id"
+      FROM r JOIN hr p ON p."node_id" = r.up AND p.lo < r.hi AND r.lo < p.hi
      WHERE r.depth < 1000
   ), seg AS (
-    SELECT r.anc, r.des, r.depth, r.i,
-           r.i - row_number() OVER (PARTITION BY r.anc, r.des, r.depth ORDER BY r.i) AS g
+    SELECT r.anc, r.des, r.depth, r.lo, r.hi,
+           CASE WHEN r.lo <= max(r.hi) OVER (PARTITION BY r.anc, r.des, r.depth ORDER BY r.lo, r.hi
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                THEN 0 ELSE 1 END AS brk
       FROM r
-  ), runs AS (
-    SELECT seg.anc, seg.des, seg.depth, min(seg.i) AS i0, max(seg.i) AS i1 FROM seg GROUP BY seg.anc, seg.des, seg.depth, seg.g
+  ), grp AS (
+    SELECT seg.*, sum(seg.brk) OVER (PARTITION BY seg.anc, seg.des, seg.depth ORDER BY seg.lo, seg.hi) AS g FROM seg
   )
+  SELECT array_agg(ROW(g.anc, g.des, g.depth, g.lo, g.hi)::"hierarchy_closure_period") INTO v_runs
+    FROM (SELECT grp.anc, grp.des, grp.depth, min(grp.lo) AS lo, NULLIF(max(grp.hi), 'infinity'::date) AS hi
+            FROM grp GROUP BY grp.anc, grp.des, grp.depth, grp.g) g;
+  v_runs := COALESCE(v_runs, ARRAY[]::"hierarchy_closure_period"[]);
+
+  -- 2. rows from v_from on that are not computed again exactly: empty periods (the API role never deletes)
+  UPDATE "hierarchy_closure_history" c SET "valid_to" = c."valid_from"
+    FROM (SELECT o.cid FROM (SELECT x.ctid AS cid, x.* FROM "hierarchy_closure_history" x
+                   WHERE p_nodes IS NULL AND x."tenant_id" = v_tenant AND x."tree_key" = p_tree
+                  UNION ALL
+                  -- the rows of the given nodes through the (tenant, tree, descendant) index
+                  SELECT x.ctid, x.* FROM (SELECT DISTINCT unnest(p_nodes) AS id) b
+                    JOIN "hierarchy_closure_history" x
+                      ON x."tenant_id" = v_tenant AND x."tree_key" = p_tree AND x."descendant_id" = b.id
+                   WHERE p_nodes IS NOT NULL) o
+            LEFT JOIN unnest(v_runs) n ON n.anc = o."ancestor_id" AND n.des = o."descendant_id" AND n.depth = o."depth"
+                                     AND n.lo = o."valid_from" AND n.hi IS NOT DISTINCT FROM o."valid_to"
+           WHERE o."valid_from" >= v_from AND (o."valid_to" IS NULL OR o."valid_to" > o."valid_from")
+             AND n.anc IS NULL) x
+   WHERE c.ctid = x.cid;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+  -- 3. rows that began before v_from and run into it: on with the same row from v_from, or end at v_from
+  UPDATE "hierarchy_closure_history" c SET "valid_to" = x.nt
+    FROM (SELECT o.cid, CASE WHEN n.anc IS NULL THEN v_from ELSE n.hi END AS nt
+            FROM (SELECT x.ctid AS cid, x.* FROM "hierarchy_closure_history" x
+                   WHERE p_nodes IS NULL AND x."tenant_id" = v_tenant AND x."tree_key" = p_tree
+                  UNION ALL
+                  -- the rows of the given nodes through the (tenant, tree, descendant) index
+                  SELECT x.ctid, x.* FROM (SELECT DISTINCT unnest(p_nodes) AS id) b
+                    JOIN "hierarchy_closure_history" x
+                      ON x."tenant_id" = v_tenant AND x."tree_key" = p_tree AND x."descendant_id" = b.id
+                   WHERE p_nodes IS NOT NULL) o
+            LEFT JOIN unnest(v_runs) n ON n.anc = o."ancestor_id" AND n.des = o."descendant_id" AND n.depth = o."depth"
+                                     AND n.lo = v_from
+           WHERE o."valid_from" < v_from AND (o."valid_to" IS NULL OR o."valid_to" > v_from)) x
+   WHERE c.ctid = x.cid AND c."valid_to" IS DISTINCT FROM x.nt;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_rows := v_rows + v_n;
+
+  -- 4. the new periods that no row holds yet (an empty period of the same key is reopened)
   INSERT INTO "hierarchy_closure_history"
     ("tenant_id", "tree_key", "ancestor_id", "descendant_id", "depth", "valid_from", "valid_to")
-  SELECT v_tenant, p_tree, runs.anc, runs.des, runs.depth, d0.d, d1.next_d
-    FROM runs JOIN days d0 ON d0.i = runs.i0 JOIN days d1 ON d1.i = runs.i1
+  SELECT v_tenant, p_tree, n.anc, n.des, n.depth, n.lo, n.hi FROM unnest(v_runs) n
+   WHERE NOT EXISTS (
+     SELECT 1 FROM "hierarchy_closure_history" o
+      WHERE o."tenant_id" = v_tenant AND o."tree_key" = p_tree AND o."descendant_id" = n.des
+        AND o."ancestor_id" = n.anc AND o."depth" = n.depth AND o."valid_from" <= n.lo
+        AND (o."valid_to" IS NULL OR (n.hi IS NOT NULL AND o."valid_to" >= n.hi))
+        AND (o."valid_to" IS NULL OR o."valid_to" > o."valid_from"))
   ON CONFLICT ("tenant_id", "tree_key", "ancestor_id", "descendant_id", "valid_from", "depth")
   DO UPDATE SET "valid_to" = EXCLUDED."valid_to";
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
-  RETURN v_rows;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_rows + v_n;
 END
 $$;
-GRANT EXECUTE ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE) TO beatplan_app;
+GRANT EXECUTE ON FUNCTION hierarchy_closure_history_rebuild(TEXT, DATE, UUID[]) TO beatplan_app;
+GRANT USAGE ON TYPE "hierarchy_closure_period" TO beatplan_app;
 
--- Fill: every tree of every organization from its whole structure history (the trees are read per organization:
--- hierarchy_trees is FORCE RLS).
+-- The fill of the trees that exist now is NOT done here: one migration transaction over every organization would hold
+-- the oldest open write transaction of the server for minutes, and the mobile sync pull only returns rows older than
+-- that (PHASE11_CONTRACT §13.B2). Each tree gets a progress row; scripts/closure-history-fill.mjs (part of
+-- `npm run prisma:migrate`, after `prisma migrate deploy`) fills it in short transactions, block by block, and continues
+-- where it stopped. Trees made later are written as they change and need no fill. A tree with a progress row whose
+-- done_at is empty has no complete history yet.
+CREATE TABLE "hierarchy_closure_history_fill" (
+    "tenant_id" UUID NOT NULL,
+    "tree_key" TEXT NOT NULL,
+    -- the blocks go by descendant node id; the last node id of the last block that was committed
+    "next_after" UUID,
+    "blocks" INTEGER NOT NULL DEFAULT 0,
+    "rows" BIGINT NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT now(),
+    "done_at" TIMESTAMPTZ(3),
+    CONSTRAINT "hierarchy_closure_history_fill_pkey" PRIMARY KEY ("tenant_id", "tree_key")
+);
+ALTER TABLE "hierarchy_closure_history_fill" ADD CONSTRAINT "hierarchy_closure_history_fill_tree_fk"
+  FOREIGN KEY ("tenant_id", "tree_key") REFERENCES "hierarchy_trees"("tenant_id", "key") ON DELETE CASCADE;
+ALTER TABLE "hierarchy_closure_history_fill" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "hierarchy_closure_history_fill" FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_policy ON "hierarchy_closure_history_fill"
+  USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+-- the API reads whether a tree is complete; only the fill script (owner) writes
+REVOKE INSERT, UPDATE, DELETE ON TABLE "hierarchy_closure_history_fill" FROM beatplan_app;
+GRANT SELECT ON TABLE "hierarchy_closure_history_fill" TO beatplan_app;
+
+-- one pending row per tree that has structure history now (a quick insert, no history computed here; the trees are read
+-- per organization: hierarchy_trees is FORCE RLS, and the migration role need not bypass it)
 DO $$
 DECLARE
   org UUID;
-  tree TEXT;
 BEGIN
   FOR org IN SELECT t."id" FROM "tenants" t ORDER BY t."id" LOOP
     PERFORM set_config('app.current_tenant_id', org::text, true);
-    FOR tree IN SELECT tr."key" FROM "hierarchy_trees" tr WHERE tr."tenant_id" = org ORDER BY tr."key" LOOP
-      PERFORM hierarchy_closure_history_rebuild(tree, NULL);
-    END LOOP;
+    INSERT INTO "hierarchy_closure_history_fill" ("tenant_id", "tree_key")
+    SELECT tr."tenant_id", tr."key" FROM "hierarchy_trees" tr
+     WHERE tr."tenant_id" = org
+       AND EXISTS (SELECT 1 FROM "hierarchy_node_history" h WHERE h."tenant_id" = org AND h."tree_key" = tr."key");
   END LOOP;
   PERFORM set_config('app.current_tenant_id', '', true);
 END
 $$;
+
+-- statistics for the new tables at once (the fill script analyzes again when it is done)
+ANALYZE "hierarchy_closure_history";
+ANALYZE "hierarchy_closure_history_fill";
