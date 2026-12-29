@@ -13,6 +13,8 @@ const ceiling = (name: string, ms: number) => Number(process.env[`PERF_${name}_C
 const PUSH_OVERHEAD = Number(process.env.PERF_KPI_PUSH_OVERHEAD ?? 1.1);
 /** bulk statements (imports, jobs): the statement trigger may at most double the time */
 const BULK_OVERHEAD = Number(process.env.PERF_KPI_BULK_OVERHEAD ?? 2);
+/** rounds of the bulk statement with and without the triggers, alternating which goes first */
+const BULK_ROUNDS = Number(process.env.PERF_KPI_BULK_ROUNDS ?? 5);
 /** §11.1: marks of 5 000 people × 2 days ≤ 60 s — measured here with N people × 2 days (the rollover) */
 const ROLLOVER_CEILING_MS = ceiling('KPI_ROLLOVER', 60_000);
 /** §2.6: no transaction of the facts job longer than about a second (2 s allowed for a busy laptop) */
@@ -161,16 +163,27 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
        WHERE u.tenant_id = $1::uuid AND u.employee_code LIKE 'KF-%'`;
     const c = await owner();
     try {
-      // without: in a transaction that is rolled back (the triggers off only inside it)
-      await c.query('BEGIN');
-      await markTriggers(c, false);
-      let t0 = performance.now();
+      // with and without, alternately (the order of the runs changed the result: review), each in a transaction that
+      // is rolled back; the median of each — then once for real, with the triggers
+      const once = async (on: boolean) => {
+        await c.query('BEGIN');
+        if (!on) await markTriggers(c, false);
+        const t0 = performance.now();
+        await c.query(sql, [tid, today()]);
+        const ms = performance.now() - t0;
+        await c.query('ROLLBACK');
+        return ms;
+      };
+      const withT: number[] = [];
+      const withoutT: number[] = [];
+      for (let k = 0; k < BULK_ROUNDS; k++)
+        for (const on of k % 2 ? [true, false] : [false, true]) (on ? withT : withoutT).push(await once(on));
+      times.bulkVisitsWithTriggers = Math.round(median(withT));
+      times.bulkVisitsWithoutTriggers = Math.round(median(withoutT));
+      process.stdout.write(
+        `[perf] phase11 facts bulk visits (ms, alternating): with ${JSON.stringify(withT.map(Math.round))} without ${JSON.stringify(withoutT.map(Math.round))}\n`,
+      );
       await c.query(sql, [tid, today()]);
-      times.bulkVisitsWithoutTriggers = Math.round(performance.now() - t0);
-      await c.query('ROLLBACK');
-      t0 = performance.now();
-      await c.query(sql, [tid, today()]);
-      times.bulkVisitsWithTriggers = Math.round(performance.now() - t0);
     } finally {
       await c.end();
     }
