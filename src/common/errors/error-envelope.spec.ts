@@ -114,6 +114,14 @@ describe('standard success envelope', () => {
       },
       { cause: { kind: 'ConnectionClosed' } },
       { meta: { driverAdapterError: { cause: { originalCode: '53300' } } } },
+      {
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: '57014', originalMessage: 'canceling statement due to statement timeout' },
+          },
+        },
+      },
       { m: 'Connection terminated unexpectedly' },
       { m: 'Client has encountered a connection error and is not queryable' },
     ]) {
@@ -128,6 +136,8 @@ describe('standard success envelope', () => {
     for (const bug of [
       { code: 'P2028', m: 'Transaction already closed: Could not perform operation.' },
       { code: 'P2010', cause: { kind: 'postgres', code: '42601' } },
+      // somebody cancelled the statement: not the limit
+      { code: 'P2010', cause: { code: '57014' }, m: 'canceling statement due to user request' },
       {},
     ])
       expect(e(bug).status, JSON.stringify(bug)).toBe(500);

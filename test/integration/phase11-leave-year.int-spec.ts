@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { RequestContext } from '../../src/common/context/request-context.js';
 import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
-import { LeavePreview, LeaveRequestRow } from '../../src/contracts/leave.js';
+import { LeaveBalanceRow, LeavePreview, LeaveRequestRow } from '../../src/contracts/leave.js';
 import { LeaveAccrualJob } from '../../src/jobs/field-jobs.js';
 import { LeaveAdminService } from '../../src/leave/leave-admin.service.js';
 import { LeaveService } from '../../src/leave/leave.service.js';
@@ -106,6 +106,7 @@ describeDb('Leave in the next leave year', () => {
         available: 0,
         requested: 1,
         year: 2027,
+        yearStartMonth: 1,
         typeCode: 'CASUAL',
         expected: true,
         parts: [{ year: 2027, requested: 1, posted: -1, accrual: 1, carryForward: 0, available: 0 }],
@@ -142,6 +143,65 @@ describeDb('Leave in the next leave year', () => {
     expect((await request(p, 'CASUAL', '2026-12-30', '2027-01-01')).status).toBe('PENDING');
   });
 
+  it('everything is posted: the years of the request are named all the same, one of them alone is short', async () => {
+    const p = await person();
+    await adjust(p, 'COMP_OFF', 2026, 7);
+    await adjust(p, 'COMP_OFF', 2027, 1);
+    const [from, to] = ['2026-12-30', '2027-01-04'];
+    const v = await preview(p, 'COMP_OFF', from, to);
+    const parts = [
+      { year: 2026, requested: 2, posted: 7, accrual: 0, carryForward: 0, available: 7 },
+      { year: 2027, requested: 3, posted: 1, accrual: 0, carryForward: 0, available: 1 },
+    ];
+    // the sum is enough, the second year is not
+    expect(v).toMatchObject({ days: 5, available: 8, afterApproval: 3, parts });
+    expect(v).not.toHaveProperty('expected');
+    const short = {
+      available: 1,
+      requested: 3,
+      year: 2027,
+      yearStartMonth: 1,
+      typeCode: 'COMP_OFF',
+      reason: 'YEAR_NOT_OPENED',
+      parts,
+    };
+    expect(await refused(request(p, 'COMP_OFF', from, to))).toEqual({ code: 'INSUFFICIENT_BALANCE', details: short });
+
+    await adjust(p, 'COMP_OFF', 2027, 2);
+    const r = await request(p, 'COMP_OFF', from, to);
+    const held = [
+      { ...parts[0], posted: 5, available: 5 },
+      { ...parts[1], posted: 0, available: 0 },
+    ];
+    // the figures beside `parts` stay those of the first year
+    expect(LeaveRequestRow.parse(r).balance).toEqual({ available: 5, afterApproval: 5, parts: held });
+    // several requests in one list: each has its own years
+    const one = await request(p, 'COMP_OFF', '2026-12-29');
+    const list = await asBoss((who) => admin.list(who, { userId: p, page: 1, pageSize: 20 } as never));
+    const balanceOf = (id: string) => list.data.find((x) => x.id === id)!.balance;
+    expect(balanceOf(one.id)).toEqual({ available: 4, afterApproval: 4 });
+    expect(balanceOf(r.id)).toMatchObject({ available: 4, parts: [{ year: 2026, available: 4 }, { year: 2027 }] });
+    const a = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: r.approvalRequestId! } });
+    expect((a.recordSnapshot as { data: object }).data).toMatchObject({
+      balanceExpected: false,
+      balanceParts: [parts[0], { ...parts[1], posted: 3, available: 3 }],
+    });
+  });
+
+  it('days expected in the second year only: `expected` of a request row stays that of the first year', async () => {
+    const p = await person();
+    await adjust(p, 'CASUAL', 2026, 2);
+    const r = await request(p, 'CASUAL', '2026-12-30', '2027-01-01');
+    expect(r.balance).toEqual({
+      available: 0,
+      afterApproval: 0,
+      parts: [
+        { year: 2026, requested: 2, posted: 0, accrual: 0, carryForward: 0, available: 0 },
+        { year: 2027, requested: 1, posted: -1, accrual: 1, carryForward: 0, available: 0 },
+      ],
+    });
+  });
+
   it('within the running year everything is posted: no expected days, the answer as before', async () => {
     const p = await person();
     const v = await preview(p, 'CASUAL', '2026-12-30');
@@ -149,7 +209,7 @@ describeDb('Leave in the next leave year', () => {
     expect(v).not.toHaveProperty('expected');
     expect(v).not.toHaveProperty('parts');
     const no = await refused(request(p, 'CASUAL', '2026-12-30'));
-    expect(no?.details).toEqual({ available: 0, requested: 1, year: 2026, typeCode: 'CASUAL' });
+    expect(no?.details).toEqual({ available: 0, requested: 1, year: 2026, yearStartMonth: 1, typeCode: 'CASUAL' });
   });
 
   it('the approver sees the expected days in the request and in the approval, not a minus', async () => {
@@ -213,7 +273,14 @@ describeDb('Leave in the next leave year', () => {
 
   it('a type nobody posts days for says so; the administrator can add them before the year begins', async () => {
     const p = await person();
-    const details = { available: 0, requested: 1, year: 2027, typeCode: 'COMP_OFF', reason: 'YEAR_NOT_OPENED' };
+    const details = {
+      available: 0,
+      requested: 1,
+      year: 2027,
+      yearStartMonth: 1,
+      typeCode: 'COMP_OFF',
+      reason: 'YEAR_NOT_OPENED',
+    };
     expect(await refused(request(p, 'COMP_OFF', '2027-01-04'))).toEqual({ code: 'INSUFFICIENT_BALANCE', details });
     await adjust(p, 'COMP_OFF', 2027, 1);
     expect((await request(p, 'COMP_OFF', '2027-01-04')).status).toBe('PENDING');
@@ -223,6 +290,32 @@ describeDb('Leave in the next leave year', () => {
       year: 2028,
       reason: 'YEAR_NOT_OPENED',
     });
+  });
+
+  it('the month in which the leave year begins comes with the balances, the refusal and the approval', async () => {
+    const p = await person();
+    const org = { where: { id: A.tenantId } };
+    const { policyDefaults } = await h.owner.tenant.findUniqueOrThrow(org);
+    const policy = policyDefaults as Record<string, object>;
+    const leaveRules = { ...policy.leave, yearStartMonth: 4 };
+    await h.owner.tenant.update({ ...org, data: { policyDefaults: { ...policy, leave: leaveRules } } });
+    try {
+      const of2026 = { year: 2026, yearStartMonth: 4 };
+      const own = await admin.mine(auth(p));
+      expect(own.balances.length).toBeGreaterThan(1);
+      for (const b of own.balances) expect(LeaveBalanceRow.strict().parse(b)).toMatchObject(of2026);
+      const list = await asBoss((who) => admin.balances(who, { userId: p, page: 1, pageSize: 50 }));
+      for (const b of list.data) expect(b).toMatchObject(of2026);
+      expect(await adjust(p, 'COMP_OFF', 2026, 1)).toMatchObject(of2026);
+      expect((await refused(adjust(p, 'COMP_OFF', 2026, -2)))?.details).toMatchObject(of2026);
+      // February belongs to the year that began in April
+      expect((await refused(request(p, 'COMP_OFF', '2027-02-01', '2027-02-02')))?.details).toMatchObject(of2026);
+      const r = await request(p, 'COMP_OFF', '2027-02-01');
+      const a = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: r.approvalRequestId! } });
+      expect((a.recordSnapshot as { data: object }).data).toMatchObject({ yearStartMonth: 4 });
+    } finally {
+      await h.owner.tenant.update({ ...org, data: { policyDefaults: policyDefaults as object } });
+    }
   });
 
   it('a person the job posts nothing for has nothing to expect', async () => {

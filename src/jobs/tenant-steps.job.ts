@@ -2,11 +2,12 @@ import { todayIn, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
 import type { PrismaService, Tx } from '../prisma/prisma.service.js';
 import type { EntitlementService } from '../saas/entitlement.service.js';
+import { isTenantOperating } from '../tenancy/tenant-access.js';
 import type { JobContext, ScheduledJob } from './scheduled-job.js';
 
 /**
  * One step of a per-organization job (the Phase 8 pattern, PHASE9_CONTRACT §10.4): its own transaction (RLS), run in
- * `order`, skipped while one of its `modules` is off, failures isolated (logged + counted, the next steps still run).
+ * `order`, skipped while one of its `modules` is off or the organization does not operate (but see `retention`), failures isolated (logged + counted, the next steps still run).
  * `everyMinutes`: scheduled runs skip the step until that long after its last run for the organization (manual runs
  * and tests run every step).
  */
@@ -15,6 +16,11 @@ export type TenantStep = {
   order: number;
   modules?: string[];
   everyMinutes?: number;
+  /**
+   * Deletes only what a promised period is over for (P11-K56): such a step runs for every organization, whatever its
+   * status, its modules and its subscription. All other steps are work for people: only where the organization operates.
+   */
+  retention?: true;
   /** the whole step in one transaction */
   run?: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
   /**
@@ -54,11 +60,19 @@ export abstract class TenantStepsJob implements ScheduledJob {
   ) {}
 
   addStep(step: TenantStep): void {
+    if (step.retention && step.modules)
+      throw new Error(`${this.key}.${step.key}: retention does not depend on a module`);
     this.steps.push(step);
   }
 
   stepKeys(): string[] {
     return [...this.steps].sort((a, b) => a.order - b.order).map((s) => s.key);
+  }
+
+  /** Steps that delete after a promised period */
+  retentionKeys(): string[] {
+    const keys = new Set(this.steps.filter((s) => s.retention).map((s) => s.key));
+    return this.stepKeys().filter((k) => keys.has(k));
   }
 
   /**
@@ -72,14 +86,16 @@ export abstract class TenantStepsJob implements ScheduledJob {
     const totals: Record<string, number> = {};
     const t = await this.prisma.client.tenant.findUniqueOrThrow({
       where: { id: tenantId },
-      select: { timezone: true },
+      select: { timezone: true, status: true },
     });
     const now = o.now ?? new Date();
     const day = o.day ?? todayIn(t.timezone, now);
     const hhmm = o.hhmm ?? localHhMm(t.timezone, now);
-    const modules = new Set(await this.entitlements.enabledModules(tenantId));
+    const operating = isTenantOperating(t.status);
+    const modules = new Set(operating ? await this.entitlements.enabledModules(tenantId) : []);
     for (const s of [...this.steps].sort((a, b) => a.order - b.order)) {
       if (o.only && !o.only.includes(s.key)) continue;
+      if (!operating && !s.retention) continue;
       if (s.modules?.some((m) => !modules.has(m))) {
         totals.stepsSkipped = (totals.stepsSkipped ?? 0) + 1;
         continue;
@@ -104,7 +120,11 @@ export abstract class TenantStepsJob implements ScheduledJob {
 
   async run(ctx: JobContext): Promise<Record<string, unknown>> {
     const tenants = await this.prisma.client.tenant.findMany({
-      where: { status: { in: ['ACTIVE', 'TRIAL'] }, ...(ctx.tenantId ? { id: ctx.tenantId } : {}) },
+      where: {
+        // a job with retention steps visits every organization; runTenant leaves out the other steps
+        ...(this.steps.some((s) => s.retention) ? {} : { status: { in: ['ACTIVE', 'TRIAL'] } }),
+        ...(ctx.tenantId ? { id: ctx.tenantId } : {}),
+      },
       select: { id: true },
     });
     const totals: Record<string, number> = {};
