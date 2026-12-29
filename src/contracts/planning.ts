@@ -230,6 +230,22 @@ export const PlanAction = z
   })
   .meta({ id: 'PlanAction' });
 
+/**
+ * P11-C50: a day of a submitted plan that is over the limit, or holds a customer twice, only because of work others put
+ * into it (hand-over, reassignment). Never a refusal; the approver sees it. `customers`: the visits others put in
+ * (CAPACITY_EXCEEDED) or the customers planned more than once (DUPLICATE_VISIT, planned / max null).
+ */
+export const PlanLoadWarning = z
+  .object({
+    code: z.enum(['CAPACITY_EXCEEDED', 'DUPLICATE_VISIT']),
+    date: IsoDate,
+    planned: z.number().int().nullable(),
+    max: z.number().int().nullable(),
+    customers: z.array(z.object({ id: z.uuid(), name: z.string().nullable() })),
+  })
+  .meta({ id: 'PlanLoadWarning' });
+export type PlanLoadWarning = z.infer<typeof PlanLoadWarning>;
+
 export const PlanVersionEntry = z
   .object({
     version: z.number().int(),
@@ -242,6 +258,8 @@ export const PlanVersionEntry = z
     actorName: z.string().nullable(),
     at: z.string(),
     itemCount: z.number().int(),
+    /** Phase 11 (P11-C50): what this submission warned about; also in `record.data.warnings` of its approval request */
+    warnings: z.array(PlanLoadWarning).optional(),
   })
   .meta({ id: 'PlanVersionEntry' });
 
