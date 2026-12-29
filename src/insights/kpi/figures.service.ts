@@ -264,14 +264,17 @@ export class FiguresService {
           (s, _i, all) => !(filtered && s.kind === 'ME' && all.length > 1),
         );
     for (const s of wanted) {
-      const subject = await this.access.subject(tx, c.auth, s);
-      if (!subject.own && !c.surfaces.length)
+      // before the id is looked up: without a key nobody learns whether it exists
+      const own = s.kind === 'ME' || (s.kind === 'USER' && s.id === c.auth.userId);
+      if (!own && !c.surfaces.length)
         throw new AppError('FORBIDDEN', 'You do not have access to this function', {
           permission: PERM.reportStandardView,
           anyOf: SURFACE_KEYS,
         });
-      const filters = this.access.filters(input.filters, subject);
+      const subject = await this.access.subject(tx, c.auth, s);
+      const { filters, error } = this.access.filters(input.filters, subject);
       const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
+      if (r && error) throw error;
       if (r) return { c, days, asked, closed, subject, filters, ...r };
     }
     throw new AppError('NOT_FOUND', 'Not found');
@@ -296,6 +299,9 @@ export class FiguresService {
     const items: Planned[] = [];
     const openings = new Map<string, Opening | null>();
     let asked = 0;
+    // a rule of the request that is broken is only said when the subject and the filters are in scope: an id outside
+    // answers like an unknown one (§8.3)
+    let broken: AppError | null = null;
     for (const code of input.codes) {
       const kpi = byCode.get(code)!;
       const version = this.versionFor(c, kpi, main);
@@ -305,15 +311,15 @@ export class FiguresService {
       let type: TargetType | null = null;
       if (version.formula.kind === 'TARGET') {
         if (o.byDay)
-          throw invalid('A target belongs to a whole week or month', [
+          broken ??= invalid('A target belongs to a whole week or month', [
             { path: o.byDay, code: 'NOT_ALLOWED', params: { code } },
           ]);
         if (!input.targetType)
-          throw invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
-        const found = types.get(input.targetType);
+          broken ??= invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
+        const found = types.get(input.targetType ?? '');
         if (found) type = targetTypeOf(found, types.values(), (code) => byCode.get(code)?.unit);
         else
-          throw invalid('Unknown type of target', [
+          broken ??= invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
           ]);
       }
@@ -321,7 +327,7 @@ export class FiguresService {
       const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
       const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
       if (o.noPeriods && derived.period)
-        throw invalid('This figure exists only for whole weeks and months', [
+        broken ??= invalid('This figure exists only for whole weeks and months', [
           { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },
         ]);
       const usesWhole = derived.period || derived.measures.some((m) => WHOLE_PERIOD.has(m));
@@ -378,6 +384,7 @@ export class FiguresService {
     const seen = asked
       ? items.length > 0
       : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+    if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }
 
