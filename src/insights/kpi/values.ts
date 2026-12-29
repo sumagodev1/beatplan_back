@@ -50,9 +50,7 @@ export class KpiValuesService {
     ask: (tx: Tx, c: FigureContext) => Promise<Input>,
   ): Promise<Answer> {
     const f = this.figures;
-    // two transactions: people with open changes are calculated in between, in a transaction of their own
-    const plan = await f.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await f.context(tx, auth, authz, modules);
+    const make = async (tx: Tx, c: FigureContext) => {
       const input = await ask(tx, c);
       const { bucket } = input;
       if (bucket && input.codes.length > MAX_TREND_CODES)
@@ -63,9 +61,8 @@ export class KpiValuesService {
         ...(bucket ? { trend: (d: FigureDays) => this.trend(d, bucket, c.today, c.weekStart) } : {}),
         ...(bucket === 'DAY' ? { noPeriods: 'bucket' } : {}),
       });
-    });
-    await f.refresh(plan);
-    return f.prisma.withTenant(auth.tenantId, async (tx) => {
+    };
+    return f.answer(auth, authz, modules, make, async (tx, plan) => {
       const e = await f.evaluate(tx, plan, null);
       const items = (await f.values(tx, plan, e, [TOTAL])).get(TOTAL)!;
       await f.logLocation(tx, plan, e);

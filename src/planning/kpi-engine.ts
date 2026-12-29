@@ -5,6 +5,7 @@ import { visitPlannedSql } from '../visits/visit-counts.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { masterValues } from './planning-masters.js';
+import { visitFormValueSql } from './visit-form-value.js';
 
 export type Subject = { kind: 'NODE' | 'USER'; id: string };
 export type KpiDef = {
@@ -127,7 +128,7 @@ export class KpiEngine {
   /**
    * Base measures of many subjects in one pass per source (review H7): subjects → the days of their users once, every
    * aggregate grouped by subject. Same definitions as the week closure (review H3 / M6): DONE-category visits, one form value
-   * per visit (latest submission carrying the field), planned work counted once (moved work counts once).
+   * per visit (latest submission of each form), planned work counted once (moved work counts once).
    */
   async measuresMany(
     tx: Tx,
@@ -265,7 +266,7 @@ export class KpiEngine {
          GROUP BY su.k, v.outcome`;
       for (const r of rows) out.get(r.k)![`outcome:${r.outcome}`] = Number(r.n);
     }
-    // numeric fields of visit forms (definition.field) — one value per DONE visit (latest submission with the field)
+    // numeric fields of visit forms (definition.field) — one value per DONE visit (visitFormValueSql)
     const fields = [
       ...new Set(
         defs
@@ -280,13 +281,11 @@ export class KpiEngine {
           SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
            WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
         fv AS (
-          SELECT DISTINCT ON (fs.record_id) v.user_id, v.planned_date AS date, (fs.data ->> ${f})::numeric AS x
-            FROM form_submissions fs JOIN visits v ON v.id = fs.record_id
-           WHERE fs.entity_key = 'visit' AND v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags)) AND v.user_id IN (SELECT user_id FROM su)
+          SELECT v.user_id, v.planned_date AS date, ${visitFormValueSql(Prisma.sql`v.id`, f)} AS x
+            FROM visits v
+           WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags)) AND v.user_id IN (SELECT user_id FROM su)
              AND v.planned_date BETWEEN ${from}::date AND ${to}::date
-             AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
-             AND (fs.data ->> ${f}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
-           ORDER BY fs.record_id, fs.created_at DESC, fs.id DESC)
+             AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status))
         SELECT su.k, COALESCE(sum(fv.x), 0) AS s FROM su JOIN fv ON fv.user_id = su.user_id
                AND fv.date BETWEEN su.d0 AND su.d1 GROUP BY su.k`;
       for (const m of out.values()) m[`field:${f}`] = 0;

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { addDays, dateToDay, type IsoDay, todayIn } from '../../common/dates.js';
@@ -88,6 +89,8 @@ export type Planned = {
 export type FigurePlan = {
   c: FigureContext;
   days: FigureDays & { periodId?: string };
+  /** All ranges of the answer; `closed` are the closed weeks among them */
+  asked: Days[];
   closed: Map<string, ClosedWeek>;
   subject: NamedSubject;
   filters: Filters;
@@ -125,15 +128,43 @@ export class FiguresService {
 
   // ───────────────────────────── the request ─────────────────────────────
 
+  /**
+   * One answer: the plan, then the people with open changes (each group in a transaction of its own), then the figures.
+   * The figures, the marks behind `asOf` and the closed weeks come from ONE state of the database: when the job finishes in
+   * between, the answer has neither its new numbers nor their time. A week that was closed since the plan changes versions
+   * and rights, so the plan is made again in that state.
+   */
+  async answer<T>(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    make: (tx: Tx, c: FigureContext) => Promise<FigurePlan>,
+    work: (tx: Tx, p: FigurePlan) => Promise<T>,
+  ): Promise<T> {
+    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now));
+    const plan = await this.prisma.withTenant(auth.tenantId, (tx) => open(tx, new Date()));
+    await this.refresh(plan);
+    const now = new Date(); // before the state is taken: `asOf` never claims more than it holds
+    return this.prisma.withTenant(
+      auth.tenantId,
+      async (tx) => {
+        const closed = await this.closedWeeks(tx, plan.asked);
+        const same = isDeepStrictEqual(closed, plan.closed);
+        return work(tx, same ? { ...plan, c: { ...plan.c, now } } : await open(tx, now));
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
   async context(
     tx: Tx,
     auth: AuthContext,
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
+    now: Date,
   ): Promise<FigureContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
     const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
-    const now = new Date();
     const clock: FigureClock = {
       tenantId: auth.tenantId,
       actorId: auth.userId,
@@ -210,7 +241,8 @@ export class FiguresService {
     const days = await this.days(tx, c, input.period);
     const before = input.compare ? previousDays(days, c.today) : null;
     const points = o.trend?.(days) ?? [];
-    const closed = await this.closedWeeks(tx, [days, ...(before ? [before.part, before.whole] : []), ...points]);
+    const asked = [days, ...(before ? [before.part, before.whole] : []), ...points];
+    const closed = await this.closedWeeks(tx, asked);
     const spot = (d: Days): Spot => ({ days: { from: d.from, to: d.to }, closed: closed.get(spotKey(d)) ?? null });
     const spots: Spots = {
       main: spot(days),
@@ -240,7 +272,7 @@ export class FiguresService {
         });
       const filters = this.access.filters(input.filters, subject);
       const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
-      if (r) return { c, days, closed, subject, filters, ...r };
+      if (r) return { c, days, asked, closed, subject, filters, ...r };
     }
     throw new AppError('NOT_FOUND', 'Not found');
   }
@@ -279,7 +311,7 @@ export class FiguresService {
         if (!input.targetType)
           throw invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
         const found = types.get(input.targetType);
-        if (found) type = targetTypeOf(found, (code) => byCode.get(code)?.unit);
+        if (found) type = targetTypeOf(found, types.values(), (code) => byCode.get(code)?.unit);
         else
           throw invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
