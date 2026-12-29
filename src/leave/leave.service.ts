@@ -384,6 +384,7 @@ export class LeaveService implements OnModuleInit {
           available: b.available,
           requested: b.requested,
           year: b.year,
+          yearStartMonth: pol.yearStartMonth,
           typeCode: input.typeCode,
           ...expectedAnswer(balances),
           // nothing is posted for that year by itself: an administrator adds the days
@@ -488,6 +489,7 @@ export class LeaveService implements OnModuleInit {
           // P11-L1: days that are not posted yet are in the two figures above
           balanceExpected: ev.expected.expected ?? false,
           ...(ev.expected.parts ? { balanceParts: ev.expected.parts } : {}),
+          yearStartMonth: ev.pol.yearStartMonth,
         },
         ownerUserId: actor.userId,
         nodeId: null,

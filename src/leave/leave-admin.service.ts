@@ -205,6 +205,7 @@ export class LeaveAdminService implements OnModuleInit {
           me?.name ?? null,
           t.code,
           year,
+          pol.yearStartMonth,
           t.labels,
         ),
       );
@@ -249,6 +250,7 @@ export class LeaveAdminService implements OnModuleInit {
     userName: string | null,
     typeCode: string,
     year: number,
+    yearStartMonth: number,
     labels: Record<string, string>,
   ): LeaveBalanceRow {
     const f = b ? figures(b) : { opening: 0, accrued: 0, used: 0, pending: 0, adjusted: 0 };
@@ -258,6 +260,7 @@ export class LeaveAdminService implements OnModuleInit {
       typeCode,
       typeLabels: labels,
       year,
+      yearStartMonth,
       ...f,
       available: availableOfRow(b),
       version: b?.version ?? 0,
@@ -306,6 +309,7 @@ export class LeaveAdminService implements OnModuleInit {
               u.name,
               t.code,
               year,
+              pol.yearStartMonth,
               t.labels,
             ),
           );
@@ -333,14 +337,15 @@ export class LeaveAdminService implements OnModuleInit {
         });
       // review UI M3: an adjustment never leaves a negative balance unless the type / policy allows negative leave
       const result = r2(availableOfRow(before) + input.delta);
+      const pol = await this.leave.policyOf(tx, auth.tenantId, input.userId);
       if (input.delta < 0 && result < 0) {
-        const pol = await this.leave.policyOf(tx, auth.tenantId, input.userId);
         if (!(t.allowNegative ?? pol.allowNegative))
           throw new AppError('INSUFFICIENT_BALANCE', 'The adjustment would make the balance negative', {
             available: availableOfRow(before),
             delta: input.delta,
             result,
             year: input.year,
+            yearStartMonth: pol.yearStartMonth,
             typeCode: input.typeCode,
           });
       }
@@ -365,7 +370,16 @@ export class LeaveAdminService implements OnModuleInit {
         metadata: { userId: input.userId, typeCode: input.typeCode, year: input.year },
       });
       const u = await tx.user.findUnique({ where: { id: input.userId }, select: { name: true } });
-      return this.balanceRow(after, input.userId, u?.name ?? null, input.typeCode, input.year, t.labels);
+      const { yearStartMonth } = pol;
+      return this.balanceRow(
+        after,
+        input.userId,
+        u?.name ?? null,
+        input.typeCode,
+        input.year,
+        yearStartMonth,
+        t.labels,
+      );
     });
   }
 

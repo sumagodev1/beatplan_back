@@ -127,6 +127,8 @@ export const LeaveBalanceRow = z
     typeCode: z.string(),
     typeLabels: Labels,
     year: z.number().int(),
+    /** Month (1–12) in which the leave year begins: 4 and year 2026 = April 2026 to March 2027 */
+    yearStartMonth: z.number().int().optional(),
     opening: z.number(),
     accrued: z.number(),
     used: z.number(),
