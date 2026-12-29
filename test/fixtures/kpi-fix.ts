@@ -105,6 +105,9 @@ export async function buildKpiFix(
   const t1 = await mk('TERRITORY', area, 'T1');
   const t2 = await mk('TERRITORY', area, 'T2');
 
+  // the API writes the structure from the real day on; the week must not depend on when the test runs
+  await o.$executeRaw`UPDATE hierarchy_closure_history SET valid_from = '2026-11-01' WHERE tenant_id = ${tenantId}::uuid`;
+
   // ── people A, B, C and their places ──
   const person = async (name: string, n: number) => {
     const u = await o.user.create({

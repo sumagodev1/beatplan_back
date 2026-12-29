@@ -23,12 +23,25 @@ export type Range = { from: IsoDay; to: IsoDay; edition: Edition };
 export const rangeKey = (r: Range): string => `${r.edition}|${r.from}|${r.to}`;
 /** A subtree scope with a depth counts only placements within it, from the caller's own nodes (§2.8). */
 export type DepthLimit = { treeKey: string; actorId: string; maxDepth: number };
-export type Scoped = {
-  subject: Subject;
-  filters: Filters;
-  limit: DepthLimit | null;
-  /** Whose location data counts: a predicate over a person's id. Null = everybody's (organization scope, §2.8b). */
-  located: ((user: Prisma.Sql) => Prisma.Sql) | null;
+export type Scoped = { subject: Subject; filters: Filters; limit: DepthLimit | null };
+/**
+ * The measures of one figure with location data (§2.8b): ALL of them count the same people, so distance ÷ visits has
+ * both sides from the same rows. `open` = whose rows count; null = everybody's (ORG scope on gps.timeline.view). It is a
+ * condition on the rows before they are added: no sum of any answer holds anybody else.
+ */
+export type Located = { id: string; measures: string[]; open: WhoCounts };
+/** Decides whose location data an answer may count, for a person's id. Null = everybody's. */
+export type WhoCounts = ((user: Prisma.Sql) => Prisma.Sql) | null;
+/** Name of a measure as such a figure counts it. */
+export const locatedKey = (g: Located, measure: string): string => `${g.id}#${measure}`;
+/** Who is behind a located figure in one cell. */
+export type People = {
+  /** Somebody who counts, the caller included, had a value other than 0 */
+  some: boolean;
+  /** Exactly one person besides the caller had one */
+  one?: string;
+  /** Mark of the people left out who had one: equal marks = the same people */
+  left?: string;
 };
 /**
  * Rows of a breakdown; the total is the sum of exactly these rows. CHILD: the node that stood directly below `under`
@@ -46,19 +59,23 @@ export type FirstDays = ReadonlyMap<string, IsoDay>;
 export const TOTAL = '';
 
 /**
- * Sum of a measure: null = one of its days lost its source (RETENTION); `missing` = newest day without the key. `who`:
- * first and last person with a value other than 0, only for location data (§2.8b): the same id twice = one person;
- * `left` = there was more, of people whose location data the caller may not see.
+ * Sum of a measure: null = one of its days lost its source (RETENTION); `missing` = newest day without the key.
+ * `people` only under the id of a `Located`.
  */
-export type MeasureSum = { v: string | null; missing?: IsoDay; who?: [string, string]; left?: true };
+export type MeasureSum = { v: string | null; missing?: IsoDay; people?: People };
 export type Sums = Map<string, Map<string, Record<string, MeasureSum>>>;
 
-export type FigureClock = { tenantId: string; today: IsoDay; timezone: string };
+export type FigureClock = { tenantId: string; today: IsoDay; timezone: string; /** the caller */ actorId: string };
 /** Measures that count the whole period, also the days after today (§2.2 "Running period"). */
 export const WHOLE_PERIOD: ReadonlySet<string> = new Set(['planned_visits', 'planned_activities']);
 /** Location data (§2.8b): the catalogue says it, never the name of a measure. */
 export const isLocation = (measure: string): boolean => measureOf(measure)?.requires === PERM.gpsTimelineView;
 const COLUMN = /^[a-z_]+$/;
+/** Column of a measure in the facts `f`; the key comes from the catalogue, never from a request. */
+const column = (m: string): Prisma.Sql => {
+  if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
+  return Prisma.sql`f.${Prisma.raw(m)}`;
+};
 const name = (s: string) => Prisma.raw(`"${s}"`);
 
 /** "`node` lies in the subtree of `ancestor` on `day`" by the structure of that day. */
@@ -158,12 +175,13 @@ export class FigureReader {
     ranges: Range[],
     measures: string[],
     rows: RowsOf | null,
+    located: readonly Located[] = [],
   ): Promise<Sums> {
     const out: Sums = new Map();
     for (const r of ranges) out.set(rangeKey(r), new Map());
     const day = measures.filter((m) => measureOf(m)?.grain === 'DAY');
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
-    if (day.length && ranges.length) await this.daily(tx, c, s, ranges, day, rows, out);
+    if ((day.length || located.length) && ranges.length) await this.daily(tx, c, s, ranges, day, rows, located, out);
     if (period.length) for (const r of ranges) await this.period(tx, c, s, r, period, rows, out);
     return out;
   }
@@ -180,30 +198,43 @@ export class FigureReader {
     ranges: Range[],
     measures: string[],
     rows: RowsOf | null,
+    located: readonly Located[],
     out: Sums,
   ): Promise<void> {
     const past = Prisma.sql`f.date <= ${c.today}::date`;
-    const cols = measures.map((m, i) => {
+    const user = Prisma.sql`f.user_id`;
+    const wants: { id: string; m: string; open: Prisma.Sql | null }[] = [
+      ...measures.map((m) => ({ id: m, m, open: null })),
+      ...located.flatMap((g) => g.measures.map((m) => ({ id: locatedKey(g, m), m, open: g.open?.(user) ?? null }))),
+    ];
+    // positions, not names: PostgreSQL cuts a name after 63 bytes and a `field:` key can be longer
+    const cols = wants.map(({ m, open }, i) => {
       const as = name(`m${i}`);
-      // positions, not names: PostgreSQL cuts a name after 63 bytes and a `field:` key can be longer
-      if (isDynMeasure(m))
-        return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric) FILTER (WHERE ${past}), 0)::text AS ${as},
-          max(f.date) FILTER (WHERE ${past} AND NOT (f.dyn ? ${m}))::text AS ${name(`x${i}`)}`;
-      if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-      const col = Prisma.sql`f.${Prisma.raw(m)}`;
       const days = WHOLE_PERIOD.has(m) ? Prisma.sql`TRUE` : past;
-      // distance and tracked time of others are not part of any sum, so no figure can show them (§2.8b)
-      const open = isLocation(m) && s.located ? s.located(Prisma.sql`f.user_id`) : null;
       const when = open ? Prisma.sql`(${days} AND ${open})` : days;
+      if (isDynMeasure(m))
+        return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric) FILTER (WHERE ${when}), 0)::text AS ${as},
+          max(f.date) FILTER (WHERE ${when} AND NOT (f.dyn ? ${m}))::text AS ${name(`x${i}`)}`;
+      const col = column(m);
       if ((B3B_COLUMNS as readonly string[]).includes(m))
         return Prisma.sql`COALESCE(sum(${col}) FILTER (WHERE ${when}), 0)::text AS ${as}`;
       // one day whose source retention deleted makes the sum null, never a partial sum (§2.6)
-      const sum = Prisma.sql`CASE WHEN count(${col}) FILTER (WHERE ${when}) < count(*) FILTER (WHERE ${when}) THEN NULL
+      return Prisma.sql`CASE WHEN count(${col}) FILTER (WHERE ${when}) < count(*) FILTER (WHERE ${when}) THEN NULL
                              ELSE COALESCE(sum(${col}) FILTER (WHERE ${when}), 0)::text END AS ${as}`;
-      if (!isLocation(m)) return sum;
-      return Prisma.sql`${sum}, min(f.user_id::text) FILTER (WHERE ${when} AND ${col} <> 0) AS ${name(`a${i}`)},
-                                max(f.user_id::text) FILTER (WHERE ${when} AND ${col} <> 0) AS ${name(`z${i}`)},
-        ${open ? Prisma.sql`COALESCE(bool_or(${days} AND ${col} <> 0 AND NOT ${open}), FALSE)` : Prisma.sql`FALSE`} AS ${name(`l${i}`)}`;
+    });
+    located.forEach((g, i) => {
+      const some = g.measures.map((m) => this.worked(m, past));
+      const worked = Prisma.sql`(${Prisma.join(some, ' OR ')})`;
+      const open = g.open?.(user);
+      const mine = open ? Prisma.sql`(${worked} AND ${open})` : worked;
+      const other = Prisma.sql`${mine} AND ${user} <> ${c.actorId}::uuid`;
+      const left = open
+        ? Prisma.sql`md5(string_agg(DISTINCT f.user_id::text, ',' ORDER BY f.user_id::text)
+                           FILTER (WHERE ${worked} AND NOT ${open}))`
+        : Prisma.sql`NULL::text`;
+      cols.push(Prisma.sql`COALESCE(bool_or(${mine}), FALSE) AS ${name(`s${i}`)},
+        min(f.user_id::text) FILTER (WHERE ${other}) AS ${name(`a${i}`)},
+        max(f.user_id::text) FILTER (WHERE ${other}) AS ${name(`z${i}`)}, ${left} AS ${name(`l${i}`)}`);
     });
     const { key, join, only } = this.rowKey(rows);
     const min = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
@@ -218,15 +249,16 @@ export class FigureReader {
        GROUP BY ${key ? Prisma.sql`GROUPING SETS ((b.i, ${key}), (b.i))` : Prisma.sql`b.i`}`;
     for (const r of list) {
       const values: Record<string, MeasureSum> = {};
-      measures.forEach((m, n) => {
+      wants.forEach(({ id }, n) => {
         const missing = r[`x${n}`] as string | null | undefined;
-        const first = r[`a${n}`] as string | null | undefined;
-        values[m] = {
-          v: r[`m${n}`] as string | null,
-          ...(missing ? { missing } : {}),
-          ...(r[`l${n}`] === true ? { left: true as const } : {}),
-          ...(first ? { who: [first, r[`z${n}`] as string] as [string, string] } : {}),
-        };
+        values[id] = { v: r[`m${n}`] as string | null, ...(missing ? { missing } : {}) };
+      });
+      located.forEach((g, n) => {
+        const [first, last, left] = [r[`a${n}`], r[`z${n}`], r[`l${n}`]] as (string | null)[];
+        const people: People = { some: r[`s${n}`] === true };
+        if (first && first === last) people.one = first;
+        if (left) people.left = left;
+        values[g.id] = { v: '0', people };
       });
       this.put(out, ranges[r.i as number]!, r.whole ? TOTAL : String(r.k), values);
     }
@@ -247,8 +279,7 @@ export class FigureReader {
     const rel = await this.periodRows(tx, c, r, last);
     if (!rel) return;
     const cols = measures.map((m, i) => {
-      if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-      return Prisma.sql`COALESCE(sum(f.${Prisma.raw(m)}), 0)::text AS ${name(`m${i}`)}`;
+      return Prisma.sql`COALESCE(sum(${column(m)}), 0)::text AS ${name(`m${i}`)}`;
     });
     const { key, join, only } = this.rowKey(rows, last);
     const list = await tx.$queryRaw<Record<string, string | number | null>[]>`
@@ -290,6 +321,12 @@ export class FigureReader {
     return r.edition === 'CLOSED' ? null : this.periods.rangeSql(tx, c.tenantId, r, last);
   }
 
+  /** A daily fact `f` has a value other than 0 of this measure, on a day that counts for it. */
+  private worked(m: string, past: Prisma.Sql): Prisma.Sql {
+    if (isDynMeasure(m)) return Prisma.sql`(${past} AND (f.dyn ->> ${m})::numeric <> 0)`;
+    return WHOLE_PERIOD.has(m) ? Prisma.sql`${column(m)} <> 0` : Prisma.sql`(${past} AND ${column(m)} <> 0)`;
+  }
+
   /** People matching `who` (over `f.user_id`) with a measure other than 0 in the range, for this subject. */
   async workers(
     tx: Tx,
@@ -305,22 +342,15 @@ export class FigureReader {
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
     const parts: Prisma.Sql[] = [];
     if (day.length) {
-      const some = day.map((m) => {
-        if (isDynMeasure(m)) return Prisma.sql`(f.date <= ${c.today}::date AND (f.dyn ->> ${m})::numeric <> 0)`;
-        if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-        const worked = Prisma.sql`f.${Prisma.raw(m)} <> 0`;
-        return WHOLE_PERIOD.has(m) ? worked : Prisma.sql`(f.date <= ${c.today}::date AND ${worked})`;
-      });
+      const past = Prisma.sql`f.date <= ${c.today}::date`;
+      const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
           AND ${this.dailyWithin(s, c.today)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, r, last) : null;
     if (rel) {
-      const some = period.map((m) => {
-        if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-        return Prisma.sql`f.${Prisma.raw(m)} <> 0`;
-      });
+      const some = period.map((m) => Prisma.sql`${column(m)} <> 0`);
       parts.push(Prisma.sql`SELECT f.user_id FROM ${rel} f
         WHERE f.user_id IS NOT NULL AND ${this.periodWithin(s, c.today, last)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }

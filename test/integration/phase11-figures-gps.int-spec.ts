@@ -1,0 +1,530 @@
+import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { addKpiFixB3c, buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+type Value = {
+  code: string;
+  value: string | null;
+  reason?: string;
+  previous?: string | null;
+  changePct?: string | null;
+  changePoints?: string | null;
+  hiddenPeople?: true;
+  closedValueAvailable?: false;
+  numerator?: string;
+  denominator?: string;
+  trend?: { from: string; value: string | null; reason?: string }[];
+  [k: string]: unknown;
+};
+type Row = { key: { kind: string; id?: string; date?: string; name?: string }; values: Value[] };
+type Answer = { items: Value[]; hiddenPeople?: true; omitted: { code: string; reason: string }[] };
+type Parts = { rows: Row[]; totals: Value[]; hiddenPeople?: true; omitted: { code: string; reason: string }[] };
+
+const D = (day: string) => new Date(`${day}T00:00:00.000Z`);
+const [MON, TUE, WED, THU, FRI] = FIX.days as unknown as [string, string, string, string, string];
+const KM = 'distance_travelled';
+const TRACK = 'tracking_compliance_pct';
+const VISITS = 'x_visits';
+const PER_VISIT = 'x_km_per_visit';
+
+/**
+ * Distance and tracked time of teams (PHASE11_CONTRACT §2.8b): without the whole organization in scope for
+ * gps.timeline.view only the caller and people open to the caller today count, in every value of every answer.
+ *
+ * Team X with X1 (A, C) and X2 (B, D). B left on Wednesday evening, D on Friday evening; both have no place today:
+ *           Mon    Tue    Wed    Thu    Fri   | tracked/expected        | visits
+ *   A km    10     0      12     8            | Mon 60/120              | Mon 2, Wed 1, Thu 1
+ *   B km    5      7      4                   | Mon 30/60               | Mon 1, Tue 2, Wed 1
+ *   C km    –                                 | Thu 45/60               | Thu 2
+ *   D km    –                                 | Fri 20/40               | –
+ * The expected numbers are typed by hand from this table.
+ */
+describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () => {
+  let h: Harness;
+  let f: KpiFix;
+  let admin: WebSession;
+  let lead: WebSession;
+  let leadId = '';
+  let roleId = '';
+  let x = '';
+  let x1 = '';
+  let x2 = '';
+  const p: Record<string, string> = {};
+
+  const send = (m: 'post' | 'patch', path: string, body: object, s: WebSession = admin) =>
+    h
+      .http()
+      [m](`/api/v1${path}`)
+      .set({ ...s.headers, 'Idempotency-Key': randomUUID() })
+      .send(body);
+  const place = (userId: string, nodeId: string, to: string | null = null) =>
+    h.owner.nodeUserAssignment.create({
+      data: {
+        tenantId: f.tenantId,
+        treeKey: 'ORG_REPORTING',
+        nodeId,
+        userId,
+        isPrimary: true,
+        effectiveFrom: D('2026-11-01'),
+        effectiveTo: to ? D(to) : null,
+      },
+    });
+  const person = async (name: string, mobile: string, passwordHash?: string | null) =>
+    (
+      await h.owner.user.create({
+        data: {
+          tenantId: f.tenantId,
+          employeeCode: `GPS-${name}`,
+          name: `Gps ${name}`,
+          mobile,
+          status: 'ACTIVE',
+          createdAt: new Date('2026-01-01T06:00:00Z'),
+          ...(passwordHash ? { passwordHash } : {}),
+        },
+      })
+    ).id;
+  const fact = (userId: string, nodeId: string, day: string, v: [km: number, t: number, e: number, visits: number]) => {
+    const [distanceKm, trackedMinutes, expectedMinutes, completedVisits] = v;
+    const set = { distanceKm, trackedMinutes, expectedMinutes, completedVisits };
+    const key = { tenantId: f.tenantId, userId, date: D(day), edition: 'LIVE' };
+    return h.owner.kpiDailyFact.upsert({
+      where: { date_tenantId_userId_edition: key },
+      create: { ...key, orgNodeId: nodeId, ...set },
+      update: { orgNodeId: nodeId, ...set },
+    });
+  };
+  const scope = async (dataScope: 'REPORTING_SUBTREE' | 'ORG', keys?: string[]) => {
+    await h.owner.role.update({
+      where: { id: roleId },
+      data: { dataScope, ...(keys ? { permissionKeys: keys } : {}) },
+    });
+    await h.owner.tenant.update({ where: { id: f.tenantId }, data: { authzVersion: { increment: 1 } } });
+  };
+  const KEYS = [
+    'portal.org.access',
+    'dashboard.team.view',
+    'gps.timeline.view',
+    'visit.record.view',
+    'target.record.view',
+    'kpi.definition.manage',
+  ];
+
+  beforeAll(async () => {
+    h = await createHarness();
+    f = await buildKpiFix(
+      h,
+      'KFG',
+      (T) => webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD),
+      async (s, m, path, body) => send(m, path, body, s),
+    );
+    await addKpiFixB3c(h, f);
+    const node = async (parentId: string, code: string) => {
+      const body = { treeKey: 'ORG_REPORTING', parentId, code, name: code, reason: 'test' };
+      const r = await send('post', '/admin/hierarchy/nodes', body, f.session);
+      expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
+      return r.body.data.id as string;
+    };
+    x = await node(f.nodes.root, 'GX');
+    x1 = await node(x, 'GX1');
+    x2 = await node(x, 'GX2');
+    await h.owner.$executeRaw`
+      UPDATE hierarchy_closure_history SET valid_from = '2026-11-01' WHERE tenant_id = ${f.tenantId}::uuid`;
+    for (const [n, name] of ['A', 'B', 'C', 'D'].entries()) p[name] = await person(name, `900000099${n}`);
+    await place(p.A!, x1);
+    await place(p.C!, x1);
+    await place(p.B!, x2, '2027-01-06');
+    await place(p.D!, x2, '2027-01-08');
+    leadId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: f.tenantId, mobile: '9876543211' } })).id;
+    await h.owner.nodeUserAssignment.deleteMany({ where: { userId: leadId } });
+    await place(leadId, x);
+    roleId = (
+      await h.owner.role.create({
+        data: {
+          tenantId: f.tenantId,
+          key: 'GPS_LEAD',
+          name: 'GPS lead',
+          status: 'ACTIVE',
+          dataScope: 'REPORTING_SUBTREE',
+          permissionKeys: KEYS,
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+        },
+      })
+    ).id;
+    await h.owner.userRole.deleteMany({ where: { userId: leadId } });
+    await h.owner.userRole.create({ data: { tenantId: f.tenantId, userId: leadId, roleId } });
+    await scope('REPORTING_SUBTREE');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(FIX.now));
+    admin = await webLogin(h, f.T.code, f.T.adminEmail, DEMO_PASSWORD);
+    lead = await webLogin(h, f.T.code, '9876543211', DEMO_PASSWORD);
+    const own = async (code: string, unit: string, formula: object) => {
+      const labels = { en: code, hi: code, mr: code };
+      const r = await send('post', '/admin/kpi-definitions', { code, labels, unit, formula });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    };
+    await own(VISITS, 'COUNT', { kind: 'SUM', numerator: { completed_visits: 1 } });
+    await own(PER_VISIT, 'DISTANCE', {
+      kind: 'RATIO',
+      numerator: { distance_km: 1 },
+      denominator: { completed_visits: 1 },
+      scale: 1,
+    });
+    await h.app
+      .get(InsightsFactsJob)
+      .runTenant(f.tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['marks', 'period'] });
+
+    await fact(p.A!, x1, '2026-12-30', [20, 0, 0, 0]);
+    await fact(p.A!, x1, MON, [10, 60, 120, 2]);
+    await fact(p.A!, x1, WED, [12, 0, 0, 1]);
+    await fact(p.A!, x1, THU, [8, 0, 0, 1]);
+    await fact(p.B!, x2, MON, [5, 30, 60, 1]);
+    await fact(p.B!, x2, TUE, [7, 0, 0, 2]);
+    await fact(p.B!, x2, WED, [4, 0, 0, 1]);
+    await fact(p.C!, x1, THU, [0, 45, 60, 2]);
+    await fact(p.D!, x2, FRI, [0, 20, 40, 0]);
+  }, 240_000);
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
+
+  const week = { from: FIX.from, to: FIX.to };
+  const team = () => ({ kind: 'NODE', id: x });
+  const values = async (s: WebSession, body: object): Promise<Answer> => {
+    const r = await h
+      .http()
+      .post('/api/v1/kpis/values')
+      .set(s.headers)
+      .send({ subject: team(), period: week, ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r.body.data as Answer;
+  };
+  const parts = async (s: WebSession, body: object): Promise<Parts> => {
+    const r = await h
+      .http()
+      .post('/api/v1/kpis/breakdown')
+      .set(s.headers)
+      .send({ subject: team(), period: week, ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r.body.data as Parts;
+  };
+  /** "30.00", with a star when people are left out, or the reason. */
+  const show = (v: Value | undefined) => (v ? `${v.value ?? v.reason}${v.hiddenPeople ? '*' : ''}` : 'none');
+  const cells = (v: Value[]): Record<string, string> => Object.fromEntries(v.map((i) => [i.code, show(i)]));
+  const column = (r: Parts, n = 0): Record<string, string> =>
+    Object.fromEntries(r.rows.map((o) => [o.key.date ?? o.key.name ?? '', show(o.values[n])]));
+  const codes = [KM, TRACK, PER_VISIT, VISITS];
+
+  it('the week: every measure of a figure counts the same people; other figures stay complete', async () => {
+    expect(cells((await values(admin, { codes })).items)).toEqual({
+      [KM]: '46.00',
+      [TRACK]: '55.36', // 155 / 280
+      [PER_VISIT]: '4.60', // 46 / 10
+      [VISITS]: '10.00',
+    });
+    const mine = await values(lead, { codes });
+    expect(cells(mine.items)).toEqual({
+      [KM]: '30.00*',
+      [TRACK]: '58.33*', // 105 / 180
+      [PER_VISIT]: '5.00*', // 30 / 6, not 30 / 10
+      [VISITS]: '10.00',
+    });
+    expect(mine.hiddenPeople).toBe(true);
+    expect(mine.items.find((i) => i.code === PER_VISIT)).toMatchObject({ numerator: '30.00', denominator: '6.00' });
+  });
+
+  it('by day: the days add up to the week, a day of only hidden people is SCOPE, minutes are not distance', async () => {
+    const day = { by: 'DAY', codes: [KM, TRACK, PER_VISIT, VISITS] };
+    const all = await parts(admin, day);
+    const mine = await parts(lead, day);
+    const rest = { '2027-01-09': '0.00', '2027-01-10': '0.00' };
+    expect(column(all)).toEqual({
+      [MON]: '15.00',
+      [TUE]: '7.00',
+      [WED]: '16.00',
+      [THU]: '8.00',
+      [FRI]: '0.00',
+      ...rest,
+    });
+    // on Friday D has minutes but no distance: nobody is left out of the distance
+    expect(column(mine)).toEqual({
+      [MON]: '10.00*',
+      [TUE]: 'SCOPE*',
+      [WED]: '12.00*',
+      [THU]: '8.00',
+      [FRI]: '0.00',
+      ...rest,
+    });
+    expect(column(mine, 1)).toMatchObject({ [MON]: '50.00*', [THU]: '75.00', [FRI]: 'SCOPE*' });
+    expect(column(mine, 2)).toMatchObject({ [MON]: '5.00*', [TUE]: 'SCOPE*', [WED]: '12.00*', [THU]: '2.67' });
+    expect(column(mine, 3)).toMatchObject({ [MON]: '3.00', [TUE]: '2.00', [WED]: '2.00', [THU]: '3.00' });
+    const tuesday = mine.rows.find((r) => r.key.date === TUE)!.values[2]!;
+    expect(tuesday).not.toHaveProperty('numerator');
+    expect(cells(mine.totals)).toEqual({ [KM]: '30.00*', [TRACK]: '58.33*', [PER_VISIT]: '5.00*', [VISITS]: '10.00' });
+    expect(mine.hiddenPeople).toBe(true);
+  });
+
+  it('by person and by child node: both add up to the team', async () => {
+    const people = await parts(lead, { by: 'PEOPLE', codes: [KM, PER_VISIT] });
+    expect(column(people)).toMatchObject({ 'Gps A': '30.00', 'Gps C': '0.00' });
+    expect(Object.keys(column(people))).not.toContain('Gps B');
+    // the total is that of the list, so nobody is left out of it; the answer says that people are not in the list
+    expect(cells(people.totals)).toEqual({ [KM]: '30.00', [PER_VISIT]: '5.00' });
+    expect(people.hiddenPeople).toBe(true);
+    const nodes = await parts(lead, { by: 'CHILD_NODES', codes: [KM, TRACK] });
+    expect(column(nodes)).toEqual({ GX1: '30.00', GX2: 'SCOPE*' });
+    expect(cells(nodes.totals)[KM]).toBe('30.00*');
+    const all = await parts(admin, { by: 'CHILD_NODES', codes: [KM, TRACK] });
+    expect(column(all)).toEqual({ GX1: '30.00', GX2: '16.00' });
+    expect(column(all, 1)).toEqual({ GX1: '58.33', GX2: '50.00' });
+  });
+
+  it('a row without a value is last in both directions', async () => {
+    for (const dir of ['ASC', 'DESC']) {
+      const r = await parts(lead, { by: 'DAY', codes: [KM], sort: { by: 'VALUE', code: KM, dir } });
+      expect(r.rows.at(-1)!.key.date, dir).toBe(TUE);
+    }
+  });
+
+  it('trend and the period before: no change when other people are left out', async () => {
+    const ask = { codes: [KM], compare: 'PREVIOUS', bucket: 'DAY' };
+    const [mine] = (await values(lead, ask)).items;
+    expect(mine).toMatchObject({ value: '30.00', previous: '20.00', changePct: null, hiddenPeople: true });
+    expect(mine!.trend!.map((t) => t.value ?? t.reason)).toEqual([
+      '10.00',
+      'SCOPE',
+      '12.00',
+      '8.00',
+      '0.00',
+      '0.00',
+      '0.00',
+    ]);
+    const [all] = (await values(admin, ask)).items;
+    expect(all).toMatchObject({ value: '46.00', previous: '20.00', changePct: '130.00' });
+    expect(all).not.toHaveProperty('hiddenPeople');
+    const [one] = (await values(lead, { ...ask, subject: { kind: 'USER', id: p.A } })).items;
+    expect(one).toMatchObject({ value: '30.00', previous: '20.00', changePct: '50.00' });
+  });
+
+  it('manager and organization directly after each other, in both orders', async () => {
+    const one = async (s: WebSession) => show((await values(s, { codes: [KM] })).items[0]);
+    expect([await one(lead), await one(admin), await one(lead)]).toEqual(['30.00*', '46.00', '30.00*']);
+    expect(await Promise.all([one(admin), one(lead), one(admin), one(lead)])).toEqual([
+      '46.00',
+      '30.00*',
+      '46.00',
+      '30.00*',
+    ]);
+  });
+
+  it('a person who left cannot be asked for, as subject or as filter', async () => {
+    for (const body of [{ subject: { kind: 'USER', id: p.B } }, { subject: team(), filters: { userId: p.B } }]) {
+      const r = await h
+        .http()
+        .post('/api/v1/kpis/values')
+        .set(lead.headers)
+        .send({ codes: [KM], period: week, ...body });
+      expect(r.status, JSON.stringify(r.body)).toBe(404);
+    }
+  });
+
+  it('the preview of a definition counts the same people', async () => {
+    const ask = {
+      unit: 'DISTANCE',
+      formula: { kind: 'RATIO', numerator: { distance_km: 1 }, denominator: { completed_visits: 1 }, scale: 1 },
+      subject: team(),
+      period: week,
+    };
+    const r = await send('post', '/admin/kpi-definitions/preview', ask, lead);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(show((r.body.data as Answer).items[0])).toBe('5.00*');
+    const all = await send('post', '/admin/kpi-definitions/preview', ask);
+    expect(show((all.body.data as Answer).items[0])).toBe('4.60');
+  });
+
+  it('with the whole organization in scope for gps.timeline.view everybody counts, whatever the surface key', async () => {
+    const other = await h.owner.role.create({
+      data: {
+        tenantId: f.tenantId,
+        key: 'GPS_ALL',
+        name: 'GPS all',
+        status: 'ACTIVE',
+        dataScope: 'ORG',
+        permissionKeys: ['gps.timeline.view'],
+        calculatedChannel: 'WEB',
+        confirmedChannel: 'WEB',
+      },
+    });
+    await h.owner.userRole.create({ data: { tenantId: f.tenantId, userId: leadId, roleId: other.id } });
+    await scope('REPORTING_SUBTREE');
+    expect(cells((await values(lead, { codes: [KM] })).items)).toEqual({ [KM]: '46.00' });
+    await h.owner.userRole.deleteMany({ where: { userId: leadId, roleId: other.id } });
+    await scope('REPORTING_SUBTREE');
+    expect(cells((await values(lead, { codes: [KM] })).items)).toEqual({ [KM]: '30.00*' });
+  });
+
+  describe('a target for distance', () => {
+    const T = { codes: ['target_achievement_pct', 'gap'], targetType: 'KM' };
+    const ask = () => ({ ...T, period: { periodId: f.periods.week } });
+
+    beforeAll(async () => {
+      const { tenantId } = f;
+      const list = await h.owner.masterList.findFirstOrThrow({ where: { tenantId, key: 'target_type' } });
+      await h.owner.masterValue.create({
+        data: {
+          tenantId,
+          listId: list.id,
+          code: 'KM',
+          labels: { en: 'Distance' },
+          metadata: { kpiKey: KM, unit: 'KM' }, // not a unit we know: the KPI's is used
+        },
+      });
+      const live = await h.owner.target.findFirst({ where: { tenantId, status: 'PUBLISHED' } });
+      const w = await h.owner.workflowDefinition.findFirstOrThrow({
+        where: { tenantId, key: 'target', isPublished: true },
+      });
+      for (const [nodeId, value] of [
+        [x, 100],
+        [x1, 60],
+        [x2, 40],
+      ] as const)
+        await h.owner.target.create({
+          data: {
+            tenantId,
+            periodId: f.periods.week,
+            nodeId,
+            typeCode: 'KM',
+            value,
+            status: live?.status ?? 'PUBLISHED',
+            workflowVersion: w.version,
+          },
+        });
+    });
+
+    it('no percentage and no gap when people are left out of the actual', async () => {
+      const all = await values(admin, ask());
+      expect(all.items.map(show)).toEqual(['46.00', '54.00']);
+      expect(all.items.map((i) => i.unit)).toEqual(['PERCENT', 'DISTANCE']);
+      const mine = await values(lead, ask());
+      expect(mine.items.map(show)).toEqual(['PARTIAL*', 'PARTIAL*']);
+      expect(mine.items[0]).toMatchObject({ numerator: '30.00', denominator: '100.00', hiddenPeople: true });
+      expect(mine.items[0]).not.toHaveProperty('level');
+      expect(mine.hiddenPeople).toBe(true);
+    });
+
+    it('child rows: a number where nobody is left out, and no total from a part', async () => {
+      const mine = await parts(lead, { ...ask(), by: 'CHILD_NODES' });
+      expect(column(mine)).toEqual({ GX1: '50.00', GX2: 'SCOPE*' });
+      expect(mine.totals.map((v) => v.reason)).toEqual(['SCOPE', 'SCOPE']);
+      const all = await parts(admin, { ...ask(), by: 'CHILD_NODES' });
+      expect(column(all)).toEqual({ GX1: '50.00', GX2: '40.00' });
+      expect(show(all.totals[0])).toBe('46.00');
+    });
+
+    it('a frozen actual of a node only for the whole organization; the others get theirs against the frozen target', async () => {
+      const snapshot = {
+        tenantId: f.tenantId,
+        periodId: f.periods.week,
+        kpiCode: KM,
+        subjectKind: 'NODE',
+        frozen: true,
+      };
+      await h.owner.kpiSnapshot.createMany({
+        data: [
+          { ...snapshot, subjectId: x, targetValue: 120, actualValue: 48 },
+          { ...snapshot, subjectId: x1, targetValue: 60, actualValue: 33 },
+        ],
+      });
+      expect((await values(admin, ask())).items.map(show)).toEqual(['40.00', '72.00']);
+      const mine = (await values(lead, ask())).items[0]!;
+      expect(mine).toMatchObject({
+        value: null,
+        reason: 'PARTIAL',
+        numerator: '30.00',
+        denominator: '120.00',
+        closedValueAvailable: false,
+      });
+      const one = await values(lead, { ...ask(), subject: { kind: 'NODE', id: x1 } });
+      expect(one.items[0]).toMatchObject({ value: '50.00', closedValueAvailable: false });
+      // retention deleted the location part of the closed row and of the facts
+      await h.owner.kpiSnapshot.updateMany({ where: { subjectId: x1, kpiCode: KM }, data: { actualValue: null } });
+      const kept = await h.owner.kpiDailyFact.findMany({ where: { orgNodeId: x1, date: { gte: D(MON) } } });
+      await h.owner.kpiDailyFact.updateMany({
+        where: { orgNodeId: x1, date: { gte: D(MON) } },
+        data: { distanceKm: null },
+      });
+      for (const s of [admin, lead]) {
+        const r = await values(s, { ...ask(), subject: { kind: 'NODE', id: x1 } });
+        expect(r.items.map(show)).toEqual(['RETENTION', 'RETENTION']);
+      }
+      for (const k of kept)
+        await h.owner.kpiDailyFact.updateMany({
+          where: { tenantId: f.tenantId, userId: k.userId, date: k.date, edition: k.edition },
+          data: { distanceKm: k.distanceKm },
+        });
+    });
+  });
+
+  describe('the access log', () => {
+    const rows = () =>
+      h.owner.locationAccessAudit.findMany({
+        where: { tenantId: f.tenantId, kind: 'DISTANCE_VIEW' },
+        orderBy: { at: 'asc' },
+      });
+    const during = async (run: () => Promise<unknown>) => {
+      const before = new Set((await rows()).map((r) => r.id));
+      await run();
+      return (await rows()).filter((r) => !before.has(r.id));
+    };
+
+    it('one person: a row with the person', async () => {
+      const [row, ...more] = await during(() => values(lead, { codes, subject: { kind: 'USER', id: p.A } }));
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({ actorUserId: leadId, subjectUserId: p.A, subjectUserIds: [], subjects: 1 });
+      const [filter] = await during(() => values(lead, { codes, filters: { userId: p.A } }));
+      expect(filter).toMatchObject({ subjectUserId: p.A, subjects: 1 });
+    });
+
+    it('a list: the people with a value, without the caller; a figure of one person: that person', async () => {
+      const [list, ...more] = await during(() => parts(lead, { by: 'PEOPLE', codes: [KM] }));
+      expect(more).toEqual([]);
+      expect(list).toMatchObject({ subjectUserId: null, subjects: 2 });
+      expect([...list!.subjectUserIds].sort()).toEqual([p.A, p.C].sort());
+      const [node] = await during(() => values(lead, { codes: [KM] }));
+      expect(node).toMatchObject({ subjectUserId: null, subjectUserIds: [p.A], subjects: 1 });
+    });
+
+    it('no row for a team, for my own figures, for other figures and for an answer without a value', async () => {
+      expect(await during(() => values(admin, { codes: [KM] }))).toEqual([]);
+      expect(await during(() => values(lead, { codes, subject: { kind: 'ME' } }))).toEqual([]);
+      expect(await during(() => values(lead, { codes: [VISITS], subject: { kind: 'USER', id: p.A } }))).toEqual([]);
+      expect(await during(() => values(lead, { codes: [KM], subject: { kind: 'NODE', id: x2 } }))).toEqual([]);
+    });
+
+    it('who looked at one person finds the lists too, says only how many, and refuses a person outside the scope', async () => {
+      const ask = (s: WebSession, id: string) =>
+        h.http().get(`/api/v1/admin/tracking/access-audit?subjectUserId=${id}&pageSize=100`).set(s.headers);
+      const r = await ask(admin, p.C!);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const list = r.body.data as Record<string, unknown>[];
+      expect(list.some((o) => o.subjects === 2 && o.subjectUserId === null)).toBe(true);
+      expect(JSON.stringify(list)).not.toContain(p.C);
+      expect((await ask(admin, randomUUID())).status).toBe(404);
+      await scope('REPORTING_SUBTREE', [...KEYS, 'audit.log.view']);
+      expect((await ask(lead, f.users.A)).status).toBe(404);
+      expect((await ask(lead, p.C!)).status).toBe(200);
+      await scope('REPORTING_SUBTREE', KEYS);
+    });
+  });
+});

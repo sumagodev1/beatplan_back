@@ -11,7 +11,7 @@ import { type MasterEntry, masterValues } from '../../planning/planning-masters.
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
-import { seesAll } from '../../rbac/scope.service.js';
+import type { Visible } from '../../rbac/scope.service.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import { FactsService } from '../facts/facts.service.js';
 import { derive, type KpiFormula, kpiAccess, type KpiUnit, measureOf, type Viewer } from './catalogue.js';
@@ -31,15 +31,14 @@ import { type Days, type FigureDays, figureDays, previousDays } from './figure-p
 import {
   type FigureClock,
   type Filters,
-  isLocation,
   type Range,
   rangeKey,
   type RowsOf,
   type Scoped,
   TOTAL,
   WHOLE_PERIOD,
+  type WhoCounts,
 } from './figure-reader.js';
-import { LocationLog } from './location-log.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 import { versionAtClosure } from './closed-weeks.js';
 import { FigureTargets, type TargetRows, type TargetType, targetTypeOf } from './figure-targets.js';
@@ -135,7 +134,12 @@ export class FiguresService {
     const s = await this.org.settingsOf(tx, auth.tenantId);
     const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
     const now = new Date();
-    const clock: FigureClock = { tenantId: auth.tenantId, today: todayIn(s.timezone, now), timezone: s.timezone };
+    const clock: FigureClock = {
+      tenantId: auth.tenantId,
+      actorId: auth.userId,
+      today: todayIn(s.timezone, now),
+      timezone: s.timezone,
+    };
     const kpis = await this.definitions.load(tx);
     return {
       ...clock,
@@ -270,7 +274,7 @@ export class FiguresService {
         if (!input.targetType)
           throw invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
         const found = types.get(input.targetType);
-        if (found) type = targetTypeOf(found);
+        if (found) type = targetTypeOf(found, (code) => byCode.get(code)?.unit);
         else
           throw invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
@@ -352,29 +356,24 @@ export class FiguresService {
   // ───────────────────────────── fresh facts (§2.6 "On demand") ─────────────────────────────
 
   scopedOf(p: FigurePlan, item: Planned): Scoped {
-    return {
-      subject: p.subject.subject,
-      filters: p.filters,
-      limit: item.opening.limit,
-      located: this.locatedOf(p, item),
-    };
+    return { subject: p.subject.subject, filters: p.filters, limit: item.opening.limit };
   }
 
   /**
-   * Whose distance and tracked time a figure of this KPI counts (§2.8b): the caller's own, and those of people who are
-   * open to the caller today with every key of the KPI. The one rule for every answer that holds such a figure.
+   * Whose rows a figure with location data counts (§2.8b): the caller's own, and those of people who are open to the
+   * caller TODAY with every key of the KPI, on whatever day the work was. With ORG scope on gps.timeline.view everybody
+   * counts, also when a dashboard key has a smaller scope. This is the only place that decides it; every answer that
+   * adds up location data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
-  locatedOf(p: FigurePlan, item: Planned): Scoped['located'] {
-    const { visible } = item.opening;
-    if (seesAll(visible)) return null;
-    const { userId } = p.c.auth;
+  whoCounts(c: Pick<FigureContext, 'auth' | 'today'>, visible: Visible, own = false): WhoCounts {
+    if (own || this.access.scope.grantOf(PERM.gpsTimelineView).scope === 'ORG') return null;
     return (user) =>
-      Prisma.sql`(${user} = ${userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, p.c.today)})`;
+      Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }
 
   /** Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. */
   private marksSql(p: FigurePlan, days: Days): Prisma.Sql {
-    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit: null, located: null };
+    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit: null };
     const placed = (tree: string) => Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
        WHERE a.user_id = m.user_id AND a.tree_key = ${tree} AND a.is_primary AND a.effective_from <= m.date
          AND (a.effective_to IS NULL OR a.effective_to >= m.date) ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1)`;
@@ -461,6 +460,7 @@ export class FiguresService {
         formula,
         formulas,
         leftOut: a.allowed ? a.leftOut : [],
+        counts: this.whoCounts(p.c, item.opening.visible, p.subject.own),
       },
     ];
   }
@@ -489,8 +489,7 @@ export class FiguresService {
     const groups = new Map<string, { items: Planned[]; asks: Ask[] }>();
     for (const item of p.items) {
       item.asks = this.asksOf(p, item);
-      const located = item.asks.some((a) => measuresOf(a).some(isLocation)) ? item.opening.visible.grants : null;
-      const key = JSON.stringify([item.opening.limit, located]);
+      const key = JSON.stringify(item.opening.limit);
       const g = groups.get(key) ?? { items: [], asks: [] };
       g.items.push(item);
       g.asks.push(...item.asks);
@@ -500,7 +499,7 @@ export class FiguresService {
       groups: [],
       loaded: [],
       building: null,
-      location: new LocationLog(this.engine, p),
+      seen: new Set(),
     };
     const start = first ? null : await this.engine.reader.subjectStart(tx, p.subject.subject);
     // before the first day of the person or node nothing happened (§2.8a)
@@ -536,11 +535,10 @@ export class FiguresService {
       const mine = g.items.filter((i) => items.includes(i));
       // the rows of a target are its own work: whole people and nodes, not their days in this subject
       const asks = mine.flatMap((i) => (i.type && targets ? [] : i.asks!));
-      for (const i of mine) if (!(i.type && targets)) e.location.check(g.loaded, i, i.asks!, keys);
       for (const [id, m] of await this.engine.cells(tx, g.loaded, asks, keys)) cells.set(id, m);
       for (const i of mine) loadedOf.set(i.kpi.code, g.loaded);
     }
-    await this.targets.apply(tx, p, items, keys, cells, targets ?? null, (i) => this.locatedOf(p, i), e.location);
+    await this.targets.apply(tx, p, items, keys, cells, targets ?? null);
     const old = opts.list ? new Map<string, string | null>() : await this.summaries(tx, p, items);
     const pending: { v: KpiValueView; percent: boolean }[] = [];
     const out = new Map<string, KpiValueView[]>();
@@ -551,6 +549,7 @@ export class FiguresService {
           this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old);
         const m = pick('main', item.main);
         const cell = m.cell;
+        const shown = [cell];
         const unit = (
           item.type && item.version.formula!.denominator === undefined ? item.type.unit : item.kpi.unit
         ) as KpiUnit;
@@ -574,17 +573,22 @@ export class FiguresService {
           ...m.extra,
         };
         if (item.previous && !(opts.plain && key !== TOTAL)) {
-          const prev = pick('previous', item.previous.spot).cell.value;
+          const before = pick('previous', item.previous.spot).cell;
+          const prev = before.value;
+          shown.push(before);
           v.previous = prev;
           v.previousPeriod = { from: item.previous.spot.days.from, to: item.previous.spot.days.to };
           const percent = unit === 'PERCENT';
           if (percent) v.changePoints = null;
           else v.changePct = null;
-          if (v.value !== null && prev !== null && this.comparable(p, item)) pending.push({ v, percent });
+          // other people left out on the two sides: the difference would be theirs (§2.8b)
+          const same = cell.people?.left === before.people?.left;
+          if (v.value !== null && prev !== null && same && this.comparable(p, item)) pending.push({ v, percent });
         }
         if (item.trend.length)
           v.trend = item.trend.map((s, i) => {
             const t = pick(`t${i}`, s).cell;
+            shown.push(t);
             return {
               from: s.days.from,
               to: s.days.to,
@@ -592,10 +596,11 @@ export class FiguresService {
               ...(t.value === null ? { reason: t.reason ?? 'NO_BASE' } : {}),
             };
           });
+        if (shown.some((x) => x.people?.left)) v.hiddenPeople = true;
+        this.noteShown(p, e, shown, opts.person?.(key) ?? null);
         list.push(v);
       }
       out.set(key, list);
-      e.location.note(key, list, opts.person);
     }
     const diff = await changes(
       tx,
@@ -626,7 +631,8 @@ export class FiguresService {
   ): { cell: Cell; extra: Partial<KpiValueView> } {
     const at = (edition: Range['edition']) => cells.get(`${item.kpi.code}|${name}|${edition}`)?.get(key);
     const live: Cell = at('LIVE') ?? { value: null, reason: 'NO_BASE' };
-    if (!s.closed || !this.frozen(p, item, s)) return { cell: live, extra: {} };
+    if (!s.closed || !this.frozen(p, item, s))
+      return { cell: live, extra: live.closedMissing ? { closedValueAvailable: false } : {} };
     let closed = at('CLOSED');
     if (closed && (closed.reason === 'BUILDING' || closed.reason === 'RETENTION')) closed = undefined; // a key it lacks
     if (closed && item.period && !loaded.stored.has(rangeKey({ ...s.days, edition: 'CLOSED' }))) closed = undefined;
@@ -733,18 +739,25 @@ export class FiguresService {
     return codes.length ? { on, codes } : undefined;
   }
 
+  /** Whose location data these cells show: the person asked for, the person of the row, or the only one behind it. */
+  private noteShown(p: FigurePlan, e: Evaluated, cells: readonly Cell[], row: string | null): void {
+    const { subject } = p.subject;
+    const named = subject.kind === 'USER' ? subject.id : (p.filters.userId ?? row);
+    for (const x of cells) {
+      if (!x.people || (x.value === null && x.numerator === undefined)) continue;
+      const who = named ?? x.people.one;
+      if (who && who !== p.c.auth.userId) e.seen.add(who);
+    }
+  }
+
   /** One row per answer (never one per figure), in the transaction of the answer: no row, no answer. */
-  async logLocation(tx: Tx, p: FigurePlan, e: Evaluated, list: boolean): Promise<void> {
-    const people = [...e.location.seen];
+  async logLocation(tx: Tx, p: FigurePlan, e: Evaluated): Promise<void> {
+    const people = [...e.seen].sort();
     if (!people.length) return;
-    await this.tracking.access(
-      tx,
-      p.c.auth,
-      'DISTANCE_VIEW',
-      !list && people.length === 1 ? people[0]! : null,
-      { from: p.days.from, to: p.days.to },
-      people.length,
-    );
+    const { subject } = p.subject;
+    const named = subject.kind === 'USER' ? subject.id : (p.filters.userId ?? null);
+    const days = { from: p.days.from, to: p.days.to };
+    await this.tracking.access(tx, p.c.auth, 'DISTANCE_VIEW', named, days, people.length, named ? [] : people);
   }
 }
 
@@ -764,7 +777,8 @@ export type Evaluated = {
   groups: { items: Planned[]; asks: Ask[]; loaded: Loaded }[];
   loaded: Loaded[];
   building: IsoDay | null;
-  location: LocationLog;
+  /** People, without the caller, whose location data the answer shows (access log, §2.8b) */
+  seen: Set<string>;
 };
 
 /** Measures of today that only the 15-minute step of the job brings up to date (§2.6). */

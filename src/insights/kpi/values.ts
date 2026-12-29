@@ -68,8 +68,13 @@ export class KpiValuesService {
     return f.prisma.withTenant(auth.tenantId, async (tx) => {
       const e = await f.evaluate(tx, plan, null);
       const items = (await f.values(tx, plan, e, [TOTAL])).get(TOTAL)!;
-      await f.logLocation(tx, plan, e, false);
-      return { ...(await f.head(tx, plan, e, items)), items, omitted: plan.omitted };
+      await f.logLocation(tx, plan, e);
+      return {
+        ...(await f.head(tx, plan, e, items)),
+        items,
+        omitted: plan.omitted,
+        ...(items.some((v) => v.hiddenPeople) ? { hiddenPeople: true as const } : {}),
+      };
     });
   }
 

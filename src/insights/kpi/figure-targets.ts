@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { KpiUnit } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { MasterEntry } from '../../planning/planning-masters.js';
@@ -10,18 +12,18 @@ import { calculate, type Leaf } from './figure-math.js';
 import type { Days } from './figure-period.js';
 import { type RowsOf, type Scoped, TOTAL } from './figure-reader.js';
 import type { FigurePlan, Planned } from './figures.service.js';
-import type { LocationLog } from './location-log.js';
 
 /** Whose target: a person or a node of the reporting tree. */
 export type TargetOwner = { kind: 'NODE' | 'USER'; id: string };
 /** Rows of a breakdown that can have a target: every row that matches, the page and the total are parts of it. */
 export type TargetRows = { kind: 'NODE' | 'USER'; treeKey: string | null; ids: string[] };
 /** A value of the master list `target_type`: the KPI it is measured with, and its unit. */
-export type TargetType = { code: string; kpiKey: string; unit: string };
-export const targetTypeOf = (m: MasterEntry): TargetType => ({
+export type TargetType = { code: string; kpiKey: string; unit: z.output<typeof KpiUnit> };
+/** The list is typed by the organization: a unit it does not know is read as the unit of the KPI. */
+export const targetTypeOf = (m: MasterEntry, unitOf: (kpi: string) => string | undefined): TargetType => ({
   code: m.code,
   kpiKey: typeof m.metadata.kpiKey === 'string' ? m.metadata.kpiKey : '',
-  unit: typeof m.metadata.unit === 'string' ? m.metadata.unit : 'COUNT',
+  unit: KpiUnit.safeParse(m.metadata.unit).data ?? KpiUnit.catch('COUNT').parse(unitOf(String(m.metadata.kpiKey))),
 });
 type Side = { target: string; actual: string | null; frozen: boolean };
 
@@ -45,11 +47,17 @@ export class FigureTargets {
     keys: readonly string[],
     cells: Map<string, Map<string, Cell>>,
     rows: TargetRows | null,
-    located: (item: Planned) => Scoped['located'],
-    location: LocationLog,
   ): Promise<void> {
     const leaves: Leaf[] = [];
-    const parts: { key: string; next: Map<string, Cell>; value: number; at: number }[] = [];
+    const parts: {
+      key: string;
+      next: Map<string, Cell>;
+      /** null = PARTIAL */
+      value: number | null;
+      at: number;
+      people: Cell['people'];
+      closedMissing: Cell['closedMissing'];
+    }[] = [];
     for (const item of items) {
       if (!item.type) continue;
       const { type } = item;
@@ -60,6 +68,7 @@ export class FigureTargets {
       ];
       for (const { name, s } of spots) {
         const id = `${item.kpi.code}|${name}|LIVE`;
+        const counts = item.asks!.find((a) => a.id === id)?.counts ?? null;
         const next = new Map<string, Cell>(keys.map((k) => [k, { value: null, reason: 'NO_BASE' as const }]));
         const subject = cells.get(id);
         cells.set(id, next);
@@ -73,50 +82,74 @@ export class FigureTargets {
         const sides = await this.sides(tx, period, type.code, type.kpiKey, kind, ids);
         if (!sides.size) continue;
         const actuals = rows
-          ? await this.actuals(tx, p, item, id, rows, [...sides.keys()], located(item), location)
+          ? await this.actuals(tx, p, item, id, rows, [...sides.keys()])
           : new Map([[ids[0]!, subject?.get(TOTAL)]]);
         const f = item.version.formula!;
-        const add = (key: string, target: string[], actual: string[]) => {
-          leaves.push(leafOf(f, { target, actual }));
-          const at = leaves.push({ scale: 1, n: actual.map((x) => [1, x]), d: target.map((x) => [1, x]) }) - 1;
-          parts.push({ key, next, at, value: at - 1 });
+        const add = (key: string, target: string[], actual: string[], cell: Cell | undefined, partial: boolean) => {
+          const value = partial ? null : leaves.push(leafOf(f, { target, actual })) - 1;
+          const terms = (list: string[]) => list.map((x) => [1, x] as const);
+          const at = leaves.push({ scale: 1, n: terms(actual), d: terms(target) }) - 1;
+          parts.push({ key, next, at, value, people: cell?.people, closedMissing: cell?.closedMissing });
         };
-        const known: { target: string; actual: string }[] = [];
-        let missing: Cell['reason'];
+        const known: { target: string; actual: string; cell: Cell | undefined }[] = [];
+        const reasons = new Set<Cell['reason']>();
         for (const [owner, side] of sides) {
-          const cell = actuals.get(owner);
-          // the location rule goes before a frozen value too: it is the same figure of the same person
-          const actual = cell?.reason === 'SCOPE' ? null : side.frozen ? side.actual : (cell?.value ?? null);
+          const live = actuals.get(owner);
+          // the frozen actual of a node holds the location data of its whole team (§2.8b): everybody else gets the live
+          // one, of the people they may see. The frozen actual of a person is that person's
+          const denied = side.frozen && kind === 'NODE' && !!live?.people && !!counts;
+          const actual = side.frozen && !denied ? side.actual : (live?.value ?? null);
+          const cell: Cell | undefined = live && {
+            ...live,
+            ...(side.frozen && !denied && live.people ? { people: { one: live.people.one } } : {}),
+            ...(denied ? { closedMissing: true } : {}),
+          };
           const key = rows ? owner : TOTAL;
           if (actual === null) {
-            const reason = cell?.reason ?? 'NO_BASE';
-            if (reason !== 'NO_BASE' && missing !== 'RETENTION') missing = reason;
-            if (next.has(key)) next.set(key, { value: null, reason });
+            const reason = live?.reason ?? 'NO_BASE';
+            if (reason !== 'NO_BASE') reasons.add(reason);
+            if (next.has(key))
+              next.set(key, {
+                value: null,
+                reason,
+                ...(cell?.people ? { people: cell.people } : {}),
+                ...(denied ? { closedMissing: true } : {}),
+              });
             continue;
           }
-          known.push({ target: side.target, actual });
-          if (next.has(key)) add(key, [side.target], [actual]);
+          // the target is for the whole node, this actual only for a part of it: no percentage, no gap
+          const partial = kind === 'NODE' && !!cell?.people?.left;
+          if (partial) reasons.add('PARTIAL');
+          known.push({ target: side.target, actual, cell });
+          if (next.has(key)) add(key, [side.target], [actual], cell, partial);
         }
         if (!rows || !next.has(TOTAL)) continue;
         // the parts of the rows that have a target; percentages cannot be added, an unknown part makes the sum unknown
-        if (missing) next.set(TOTAL, { value: null, reason: missing });
+        const reason = (['RETENTION', 'BUILDING', 'SCOPE'] as const).find((x) => reasons.has(x));
+        if (reason) next.set(TOTAL, { value: null, reason });
         else if (known.length && type.unit !== PERCENT)
           add(
             TOTAL,
             known.map((x) => x.target),
             known.map((x) => x.actual),
+            sumOf(known.map((x) => x.cell)),
+            reasons.has('PARTIAL'),
           );
       }
     }
     if (!leaves.length) return;
     const v = (await calculate(tx, leaves, [])).leaves;
-    for (const { key, next, value, at } of parts)
+    for (const { key, next, value, at, people, closedMissing } of parts) {
+      const x = value === null ? null : v[value]!.value;
       next.set(key, {
-        value: v[value]!.value,
-        ...(v[value]!.value === null ? { reason: 'NO_BASE' as const } : {}),
+        value: x,
+        ...(x === null ? { reason: value === null ? ('PARTIAL' as const) : ('NO_BASE' as const) } : {}),
         numerator: v[at]!.n,
         denominator: v[at]!.d!,
+        ...(people ? { people } : {}),
+        ...(closedMissing ? { closedMissing } : {}),
       });
+    }
   }
 
   /** The figure of the type for whole people or nodes. */
@@ -127,8 +160,6 @@ export class FigureTargets {
     askId: string,
     rows: TargetRows,
     ids: string[],
-    located: Scoped['located'],
-    location: LocationLog,
   ): Promise<Map<string, Cell>> {
     const ask = item.asks!.find((a) => a.id === askId);
     if (!ask) return new Map();
@@ -138,10 +169,8 @@ export class FigureTargets {
       subject: { kind: 'ORG' },
       filters: {},
       limit: rows.kind === 'NODE' ? item.opening.limit : null,
-      located,
     };
     const loaded = await this.engine.load(tx, p.c, p.c.since, scoped, [ask], of);
-    location.check(loaded, item, [ask], ids);
     return (await this.engine.cells(tx, loaded, [ask], ids)).get(askId) ?? new Map<string, Cell>();
   }
 
@@ -183,6 +212,23 @@ export class FigureTargets {
     for (const r of kept) out.set(r.id, { target: r.target, actual: r.actual, frozen: true });
     return out;
   }
+}
+
+/** Who is behind the total of several rows: one person only when all of them have the same one. */
+function sumOf(cells: readonly (Cell | undefined)[]): Cell {
+  const all = cells.flatMap((c) => (c?.people ? [c.people] : []));
+  const ones = new Set(all.map((x) => x.one));
+  const [one] = ones;
+  const left = all.map((x) => x.left ?? '');
+  const people = {
+    ...(ones.size === 1 && one ? { one } : {}),
+    ...(left.some(Boolean) ? { left: left.join(' ') } : {}),
+  };
+  return {
+    value: null,
+    ...(all.length ? { people } : {}),
+    ...(cells.some((c) => c?.closedMissing) ? { closedMissing: true } : {}),
+  };
 }
 
 function leafOf(f: KpiFormula, v: { target: string[]; actual: string[] }): Leaf {

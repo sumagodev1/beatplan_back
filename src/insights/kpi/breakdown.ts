@@ -84,8 +84,10 @@ export class KpiBreakdownService {
       const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
       const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
       const totals = values.get(TOTAL)!;
-      await f.logLocation(tx, plan, e, input.by === 'PEOPLE');
-      const hidden = input.by === 'PEOPLE' && (e.location.leftOut || (await this.hiddenPeople(tx, plan)));
+      await f.logLocation(tx, plan, e);
+      const hidden =
+        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
+        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
       return {
         ...(await f.head(tx, plan, e, totals)),
         omitted: plan.omitted,
@@ -145,7 +147,7 @@ export class KpiBreakdownService {
     const limit = p.items
       .flatMap((i) => (i.opening.limit ? [i.opening.limit] : []))
       .reduce<Scoped['limit']>((a, b) => (a && a.maxDepth <= b.maxDepth ? a : b), null);
-    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit, located: null };
+    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit };
     const like = input.q ? `%${input.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
     const s = p.subject.subject;
     const treeKey = s.kind === 'NODE' ? s.treeKey : (input.tree ?? REPORTING_TREE);

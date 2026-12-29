@@ -4230,6 +4230,8 @@ model LocationAccessAudit {
   tenantId      String    @map("tenant_id") @db.Uuid
   actorUserId   String    @map("actor_user_id") @db.Uuid
   subjectUserId String?   @map("subject_user_id") @db.Uuid
+  /// Phase 11 (§2.8b): the people shown by a list, or the one person a node figure comes from
+  subjectUserIds String[] @default([]) @map("subject_user_ids") @db.Uuid
   kind          String
   rangeFrom     DateTime? @map("range_from") @db.Date
   rangeTo       DateTime? @map("range_to") @db.Date
@@ -4240,6 +4242,7 @@ model LocationAccessAudit {
 
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
+  @@index([subjectUserIds], type: Gin)
   @@map("location_access_audit")
 }
 

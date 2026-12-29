@@ -174,6 +174,8 @@ export class TrackingAdminService implements OnModuleInit {
     subject: string | null,
     range: { from?: IsoDay; to?: IsoDay } = {},
     subjects = 1,
+    /** The people shown by an answer about several (§2.8b); only their number is ever answered */
+    people: readonly string[] = [],
   ) {
     const c = RequestContext.get();
     await tx.locationAccessAudit.create({
@@ -181,6 +183,7 @@ export class TrackingAdminService implements OnModuleInit {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
         subjectUserId: subject,
+        subjectUserIds: [...people],
         kind,
         rangeFrom: range.from ? dayToDate(range.from) : null,
         rangeTo: range.to ? dayToDate(range.to) : null,
@@ -769,9 +772,25 @@ export class TrackingAdminService implements OnModuleInit {
             await tx.$queryRaw<{ id: string }[]>`
                 SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
           ).map((r) => r.id);
+      // the filter names one person: only one in my scope, or a row of a list would tell that this person is in it
+      if (q.subjectUserId) await this.assertSubject(tx, v, q.subjectUserId);
       const where: Prisma.LocationAccessAuditWhereInput = {
-        ...(inScope ? { AND: [{ OR: [{ actorUserId: { in: inScope } }, { subjectUserId: { in: inScope } }] }] } : {}),
-        ...(q.subjectUserId ? { subjectUserId: q.subjectUserId } : {}),
+        AND: [
+          ...(inScope
+            ? [
+                {
+                  OR: [
+                    { actorUserId: { in: inScope } },
+                    { subjectUserId: { in: inScope } },
+                    { subjectUserIds: { hasSome: inScope } },
+                  ],
+                },
+              ]
+            : []),
+          ...(q.subjectUserId
+            ? [{ OR: [{ subjectUserId: q.subjectUserId }, { subjectUserIds: { has: q.subjectUserId } }] }]
+            : []),
+        ],
         ...(q.actorUserId ? { actorUserId: q.actorUserId } : {}),
         ...(q.kind ? { kind: q.kind } : {}),
         ...(q.from || q.to

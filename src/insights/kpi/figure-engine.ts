@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { addDays, type IsoDay, todayIn } from '../../common/dates.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { type KpiFormula, measureOf, ownMeasures } from './catalogue.js';
 import { type LoadedKpi, UPGRADE_RELEASE } from './definitions.js';
@@ -8,13 +9,17 @@ import {
   type FigureClock,
   FigureReader,
   isLocation,
+  type Located,
+  locatedKey,
   type MeasureSum,
+  type People,
   type Range,
   rangeKey,
   type RowsOf,
   type Scoped,
   type Sums,
   TOTAL,
+  type WhoCounts,
 } from './figure-reader.js';
 
 /**
@@ -22,8 +27,11 @@ import {
  * calculates every cell in one statement. A cell is a formula over one range for one row (or the total).
  */
 export type Missing = 'BUILDING' | 'RETENTION';
-/** SCOPE: only people whose location data the caller may not see had a value (§2.8b) */
-export type NoValue = 'NO_BASE' | 'SCOPE' | Missing;
+/**
+ * SCOPE: only people whose location data the caller may not see had a value; PARTIAL: a node target whose actual is
+ * without such people (§2.8b)
+ */
+export type NoValue = 'NO_BASE' | 'SCOPE' | 'PARTIAL' | Missing;
 export type Ask = {
   id: string;
   range: Range;
@@ -32,6 +40,8 @@ export type Ask = {
   formulas: ReadonlyMap<string, KpiFormula | null>;
   /** Components whose module is off: they leave with their weight */
   leftOut: readonly string[];
+  /** Whose rows count for a formula (a score: for each component) with location data */
+  counts: WhoCounts;
 };
 export type Cell = {
   value: string | null;
@@ -39,6 +49,10 @@ export type Cell = {
   numerator?: string;
   denominator?: string;
   missing?: { code: string; reason: Missing }[];
+  /** Location data in this cell: the one person it comes from, a mark of the people left out (§2.8b) */
+  people?: { one?: string; left?: string };
+  /** A closed value exists, but not for this caller (a node target on location data) */
+  closedMissing?: true;
 };
 export type Loaded = {
   sums: Sums;
@@ -122,10 +136,14 @@ export class FigureEngine {
     if (!asks.length) return out;
     ready = await this.reader.structureReady(tx, scoped, rows);
     const ranges = new Map(asks.map((a) => [rangeKey(a.range), a.range]));
+    const located = new Map<string, Located>();
     const used = new Map<string, Set<string>>();
     for (const a of asks) {
       const set = used.get(rangeKey(a.range)) ?? new Set<string>();
-      for (const m of measuresOf(a)) set.add(m);
+      for (const p of partsOf(a)) {
+        if (p.located) located.set(p.located.id, p.located);
+        else for (const m of ownMeasures(p.f)) set.add(m);
+      }
       used.set(rangeKey(a.range), set);
     }
     const day = new Set<string>();
@@ -137,7 +155,7 @@ export class FigureEngine {
       const mine = keys.filter((m) => measureOf(m)?.grain === 'DAY');
       if (gap) out.gaps.set(k, gap);
       // with a gap too: a row that began after it, or a day outside it, has its figures
-      if (mine.length && ready) {
+      if ((mine.length || located.size) && ready) {
         daily.push(r);
         for (const m of mine) day.add(m);
       }
@@ -148,7 +166,8 @@ export class FigureEngine {
         if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
       }
     }
-    if (daily.length) merge(out.sums, await this.reader.sums(tx, c, scoped, daily, [...day], rows));
+    if (daily.length)
+      merge(out.sums, await this.reader.sums(tx, c, scoped, daily, [...day], rows, [...located.values()]));
     return out;
   }
 
@@ -165,53 +184,44 @@ export class FigureEngine {
     const finish: ((v: { leaves: LeafValue[]; scores: (string | null)[] }) => void)[] = [];
     for (const a of asks)
       for (const key of keys) {
-        const put = (cell: Cell) => out.get(a.id)!.set(key, cell);
-        if (this.leftOut(loaded, a, key) && !this.located(loaded, a, key).length) {
+        const parts = partsOf(a);
+        const people = this.peopleOf(loaded, a, key);
+        const put = (cell: Cell) => out.get(a.id)!.set(key, people ? { ...cell, people } : cell);
+        const missing = parts.flatMap((p) => {
+          const reason = this.missing(loaded, a.range, p, key);
+          return reason ? [{ code: p.code, reason }] : [];
+        });
+        const score = a.formula.kind === 'COMPOSITE';
+        const reason = worst(missing.map((x) => x.reason));
+        if (reason) {
+          put({ value: null, reason, ...(score ? { missing } : {}) });
+          continue;
+        }
+        // 0 would look like a bad day, and a score without one of its parts would be another score
+        if (parts.some((p) => this.onlyLeftOut(loaded, a.range, p, key))) {
           put({ value: null, reason: 'SCOPE' });
           continue;
         }
-        if (a.formula.kind === 'COMPOSITE') {
-          const parts = Object.entries(a.formula.components ?? {}).flatMap(([code, weight]) => {
-            const f = a.formulas.get(code);
-            return f && !a.leftOut.includes(code) ? [{ code, weight, f }] : [];
-          });
-          const missing = parts.flatMap((p) => {
-            const reason = this.missing(loaded, a.range, p.f, key);
-            return reason ? [{ code: p.code, reason }] : [];
-          });
-          const reason = worst(missing.map((x) => x.reason));
-          if (reason) {
-            put({ value: null, reason, missing });
-            continue;
-          }
-          const at = scores.length;
-          scores.push({
+        const first = leaves.length;
+        for (const p of parts) leaves.push(this.leaf(loaded, a.range, p, key));
+        if (score) {
+          const at = scores.push({
             scale: a.formula.scale,
-            parts: parts.map((p) => ({
-              weight: p.weight,
-              leaf: leaves.push(this.leaf(loaded, a.range, p.f, key)) - 1,
-            })),
+            parts: parts.map((p, i) => ({ weight: p.weight, leaf: first + i })),
           });
           finish.push((v) => {
-            const value = v.scores[at]!;
+            const value = v.scores[at - 1]!;
             put(value === null ? { value, reason: 'NO_BASE' } : { value });
           });
-          continue;
-        }
-        const reason = this.missing(loaded, a.range, a.formula, key);
-        if (reason) {
-          put({ value: null, reason });
-          continue;
-        }
-        const at = leaves.push(this.leaf(loaded, a.range, a.formula, key)) - 1;
-        finish.push((v) => {
-          const x = v.leaves[at]!;
-          put({
-            value: x.value,
-            ...(x.value === null ? { reason: 'NO_BASE' as const } : {}),
-            ...(x.d !== null ? { numerator: x.n, denominator: x.d } : {}),
+        } else
+          finish.push((v) => {
+            const x = v.leaves[first]!;
+            put({
+              value: x.value,
+              ...(x.value === null ? { reason: 'NO_BASE' as const } : {}),
+              ...(x.d !== null ? { numerator: x.n, denominator: x.d } : {}),
+            });
           });
-        });
       }
     const v = await calculate(tx, leaves, scores);
     for (const f of finish) f(v);
@@ -222,36 +232,48 @@ export class FigureEngine {
     return loaded.sums.get(rangeKey(r))?.get(key)?.[measure] ?? ZERO;
   }
 
-  /** People the counted location data of a cell comes from: none, the only one, or two of several. */
-  located(loaded: Loaded, a: Ask, key: string): string[] {
-    const who = measuresOf(a)
-      .filter(isLocation)
-      .flatMap((m) => this.sum(loaded, a.range, m, key).who ?? []);
-    return [...new Set(who)];
+  private people(loaded: Loaded, r: Range, p: Part, key: string): People | undefined {
+    return p.located && this.sum(loaded, r, p.located.id, key).people;
   }
 
-  /** Did people whose location data is not counted have some in this cell? */
-  leftOut(loaded: Loaded, a: Ask, key: string): boolean {
-    return measuresOf(a).some((m) => isLocation(m) && this.sum(loaded, a.range, m, key).left);
+  /** Nobody who counts had a value, but somebody left out had one. */
+  private onlyLeftOut(loaded: Loaded, r: Range, p: Part, key: string): boolean {
+    const x = this.people(loaded, r, p, key);
+    return !!x?.left && !x.some;
   }
 
-  private missing(loaded: Loaded, r: Range, f: KpiFormula, key: string): Missing | null {
+  /** Who is behind the location data of a cell; undefined = the figure has none. */
+  private peopleOf(loaded: Loaded, a: Ask, key: string): Cell['people'] {
+    const mine = partsOf(a).filter((p) => p.located);
+    if (!mine.length) return undefined;
+    const all = mine.map((p) => this.people(loaded, a.range, p, key));
+    const ones = new Set(all.flatMap((x) => (x?.one ? [x.one] : [])));
+    const left = all.map((x) => x?.left ?? '');
+    return {
+      ...(ones.size === 1 ? { one: [...ones][0]! } : {}),
+      ...(left.some(Boolean) ? { left: left.join(' ') } : {}),
+    };
+  }
+
+  private missing(loaded: Loaded, r: Range, p: Part, key: string): Missing | null {
     const gap = loaded.gaps.get(rangeKey(r)) ?? null;
     const mine = gap && loaded.rowGap(key, r);
     return worst(
-      ownMeasures(f).map((m) => {
+      ownMeasures(p.f).map((m) => {
         // coverage looks at the visits before the period, so its gap is that of the range
         if (measureOf(m)?.grain === 'PERIOD') return loaded.stored.has(rangeKey(r)) ? null : gap;
         if (mine) return mine;
-        const x = this.sum(loaded, r, m, key);
+        const x = this.sum(loaded, r, p.located ? locatedKey(p.located, m) : m, key);
         return x.missing ? 'BUILDING' : x.v === null ? 'RETENTION' : null;
       }),
     );
   }
 
-  private leaf(loaded: Loaded, r: Range, f: KpiFormula, key: string): Leaf {
+  private leaf(loaded: Loaded, r: Range, { f, located }: Part, key: string): Leaf {
     const terms = (w: Record<string, number> | undefined): Term[] =>
-      Object.entries(w ?? {}).map(([m, weight]) => [weight, this.sum(loaded, r, m, key).v ?? '0'] as const);
+      Object.entries(w ?? {}).map(
+        ([m, weight]) => [weight, this.sum(loaded, r, located ? locatedKey(located, m) : m, key).v ?? '0'] as const,
+      );
     return { scale: f.scale, n: terms(f.numerator), ...(f.denominator ? { d: terms(f.denominator) } : {}) };
   }
 
@@ -271,14 +293,25 @@ export class FigureEngine {
   }
 }
 
-/** Measures an ask reads: its own, or those of the components that count. */
-export function measuresOf(a: Pick<Ask, 'formula' | 'formulas' | 'leftOut'>): string[] {
-  if (a.formula.kind !== 'COMPOSITE') return ownMeasures(a.formula);
-  return Object.keys(a.formula.components ?? {}).flatMap((code) => {
+type Part = { code: string; weight: number; f: KpiFormula; located?: Located };
+/** What is calculated for an ask: its own formula, or the components that count. */
+export function partsOf(a: Pick<Ask, 'formula' | 'formulas' | 'leftOut' | 'counts'>): Part[] {
+  const part = (code: string, weight: number, f: KpiFormula): Part => {
+    const measures = [...new Set(ownMeasures(f))].sort();
+    if (!measures.some(isLocation)) return { code, weight, f };
+    // one load has one opening for each set of keys, so the text of the condition tells two of them apart
+    const who = a.counts?.(Prisma.sql`u`);
+    const id = who ? `${who.sql}|${JSON.stringify(who.values)}` : '';
+    return { code, weight, f, located: { id: `@${measures.join('+')}|${id}`, measures, open: a.counts } };
+  };
+  if (a.formula.kind !== 'COMPOSITE') return [part('', 1, a.formula)];
+  return Object.entries(a.formula.components ?? {}).flatMap(([code, weight]) => {
     const f = a.formulas.get(code);
-    return f && !a.leftOut.includes(code) ? ownMeasures(f) : [];
+    return f && !a.leftOut.includes(code) ? [part(code, weight, f)] : [];
   });
 }
+/** Measures an ask reads: its own, or those of the components that count. */
+export const measuresOf = (a: Ask): string[] => partsOf(a).flatMap((p) => ownMeasures(p.f));
 
 function merge(into: Sums, from: Sums): void {
   for (const [range, rows] of from) {
