@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
+import { dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
@@ -31,7 +31,7 @@ import {
   type VisitHookCtx,
 } from '../sync/visit-hooks.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
-import { trackPolicyOf } from '../tracking/tracking-policy.js';
+import { retentionCuts, trackPolicyOf } from '../tracking/tracking-policy.js';
 import { fileIds, formVersionOf, type KeptField, type KeptPayload, keptPayload, storable } from './refused-work.js';
 import { VisitsAdminService } from './visits-admin.service.js';
 
@@ -579,7 +579,8 @@ export class VisitHandoverService implements OnModuleInit {
       where: { id: tenantId },
       select: { policyDefaults: true, timezone: true },
     });
-    const cut = startOfDayIn(addDays(day, -trackPolicyOf(obj(t.policyDefaults)).rawRetentionDays), t.timezone);
+    // the same raw cut as the positions and the KPI facts (tracking-policy retentionCuts)
+    const cut = startOfDayIn(retentionCuts(day, trackPolicyOf(obj(t.policyDefaults))).rawFrom, t.timezone);
     const old = await tx.$queryRaw<{ id: string; payload: unknown }[]>`
       SELECT k.id::text, k.payload FROM visit_handover_conflicts k
        WHERE LEAST(k.worked_at, k.created_at) < ${cut}
