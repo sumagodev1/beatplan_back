@@ -991,6 +991,7 @@ model IdempotencyRecord {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, key])
+  @@index([tenantId, expiresAt])
   @@map("idempotency_records")
 }
 

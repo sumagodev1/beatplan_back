@@ -9,6 +9,7 @@ import {
 } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { JobContext } from '../../src/jobs/scheduled-job.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
 
 const TZ = 'Asia/Kolkata';
@@ -238,6 +239,75 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     expect(await clean()).toEqual({ filesOrphaned: 1 });
   });
 
+  it('stored answers of idempotency keys go when they are no longer valid', async () => {
+    const add = async (o: Org, hours: number) => {
+      const key = randomUUID();
+      await h.owner.idempotencyRecord.create({
+        data: {
+          tenantId: o.tenantId,
+          userId: o.userId,
+          key,
+          method: 'POST',
+          path: '/x',
+          requestHash: 'x',
+          status: 'COMPLETED',
+          responseBody: { mobile: '9800000000' },
+          expiresAt: new Date(Date.now() + hours * 3_600_000),
+        },
+      });
+      return key;
+    };
+    const kept: Record<string, string> = {};
+    for (const [name, o] of Object.entries(orgs)) {
+      await h.owner.idempotencyRecord.deleteMany({ where: { tenantId: o.tenantId } });
+      await add(o, -1);
+      await add(o, -5000);
+      kept[name] = await add(o, 1);
+    }
+    expect(await h.app.get(FilesMaintenanceJob).run(ctx())).toMatchObject({ failed: 0 });
+    for (const [name, o] of Object.entries(orgs)) {
+      const left = await h.owner.idempotencyRecord.findMany({ where: { tenantId: o.tenantId } });
+      expect(
+        left.map((r) => r.key),
+        name,
+      ).toEqual([kept[name]]);
+    }
+  });
+
+  it('the last position of a person: gone with the positions, or when the person has left', async () => {
+    const latest = (o: Org, userId: string, recordedAt: Date) =>
+      h.owner.locationLatest.create({ data: { tenantId: o.tenantId, userId, recordedAt, lat: LAT, lng: LNG } });
+    const people: Record<string, Record<string, string>> = {};
+    for (const [name, o] of Object.entries(orgs)) {
+      await h.owner.locationLatest.deleteMany({ where: { tenantId: o.tenantId } });
+      const person = async (status: 'ACTIVE' | 'INACTIVE' | 'EXITED', recordedAt: Date) => {
+        const mobile = `97${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+        const u = await h.owner.user.create({
+          data: { tenantId: o.tenantId, name: status, employeeCode: `L-${mobile}`, mobile, status },
+        });
+        await latest(o, u.id, recordedAt);
+        return u.id;
+      };
+      people[name] = {
+        old: await person('ACTIVE', at(addDays(today, -91))),
+        recent: await person('ACTIVE', at(addDays(today, -90))),
+        paused: await person('INACTIVE', at(addDays(today, -2))),
+        left: await person('EXITED', at(addDays(today, -2))),
+      };
+    }
+    expect(await h.app.get(TrackingMaintenanceJob).run(ctx())).toMatchObject({ failed: 0 });
+    for (const [name, o] of Object.entries(orgs)) {
+      const rows = await h.owner.locationLatest.findMany({ where: { tenantId: o.tenantId } });
+      expect(rows.map((r) => r.userId).sort(), name).toEqual([people[name]!.recent, people[name]!.paused].sort());
+    }
+    // whatever the code asks for, the last position of somebody who works here cannot be deleted before
+    const o = orgs.active!;
+    const n = await h.app
+      .get(PrismaService)
+      .withTenant(o.tenantId, (tx) => tx.locationLatest.deleteMany({ where: { userId: people.active!.paused } }));
+    expect(n.count).toBe(0);
+  });
+
   it('work for people: no step for an organization that does not operate', async () => {
     for (const name of NOT_OPERATING) {
       const c = ctx(orgs[name]!.tenantId);
@@ -260,7 +330,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       work: ['partitions', 'summaries'],
     });
     expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({
-      retention: ['clientRequests', 'exports', 'parts', 'purge'],
+      retention: ['clientRequests', 'exports', 'idempotencyKeys', 'parts', 'purge'],
       work: ['orphans'],
     });
     expect(() =>

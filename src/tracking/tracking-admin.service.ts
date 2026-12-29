@@ -1046,6 +1046,10 @@ export class TrackingAdminService implements OnModuleInit {
     return inTx(async (tx) => {
       await tx.locationSummaryDirty.deleteMany({ where: { date: { lt: dayToDate(cutDay) } } });
       const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });
+      // the last position is one of the raw positions too; of a person who has left nobody needs it
+      const latest = await tx.$executeRaw`
+        DELETE FROM location_latest l WHERE l.recorded_at < ${cut}
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id = l.user_id AND u.status = 'EXITED')`;
       // Phase 10: batch receipts follow the raw samples
       const batches = await tx.trackingBatchReceipt.deleteMany({ where: { receivedAt: { lt: cut } } });
       const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
@@ -1053,6 +1057,7 @@ export class TrackingAdminService implements OnModuleInit {
         purgedSamples,
         purgedEvents: events.count,
         purgedBatches: batches.count,
+        purgedLatest: latest,
         purgedSummaries: summaries.count,
       };
     });
