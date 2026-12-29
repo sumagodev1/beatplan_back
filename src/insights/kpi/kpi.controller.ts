@@ -1,10 +1,17 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
-import { Idempotent, SkipDevice } from '../../common/decorators/route-flags.js';
+import { Idempotent, RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
 import { parseOrThrow } from '../../common/validation/parse.js';
-import { KpiDefinitionCreateRequest, KpiDefinitionUpdateRequest, KpiListQuery } from '../../contracts/insights.js';
+import {
+  KpiBreakdownRequest,
+  KpiDefinitionCreateRequest,
+  KpiDefinitionUpdateRequest,
+  KpiListQuery,
+  KpiPreviewRequest,
+  KpiValuesRequest,
+} from '../../contracts/insights.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../../openapi/api-docs.js';
 import { authzOf } from '../../rbac/assert-permission.js';
 import { AuthenticatedOnly, RequireAnyPermission, RequirePermissions } from '../../rbac/decorators.js';
@@ -13,6 +20,8 @@ import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { ACTIVE_SUBSCRIPTION } from '../../saas/module-keys.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
+import { KpiBreakdownService } from './breakdown.js';
+import { KpiValuesService } from './values.js';
 
 export const REPORTS_MODULE = 'reports';
 
@@ -25,6 +34,7 @@ export class KpiDefinitionsController {
   constructor(
     private readonly kpis: KpiDefinitionsService,
     private readonly entitlements: EntitlementService,
+    private readonly figures: KpiValuesService,
   ) {}
 
   /**
@@ -60,6 +70,22 @@ export class KpiDefinitionsController {
   @ApiEnvelope('KpiDefinitionRow')
   create(@Auth() auth: AuthContext, @Body() body: unknown) {
     return this.kpis.create(auth, parseOrThrow(KpiDefinitionCreateRequest, body));
+  }
+
+  @Post('preview')
+  @HttpCode(200)
+  @RequirePermissions(PERM.kpiDefinitionManage)
+  @RequiresModule(REPORTS_MODULE)
+  @ApiOperation({
+    summary:
+      'Value of a definition that is not saved, for one subject and period; also needs a dashboard or report key and ' +
+      'the keys of the measures, as /kpis/values. Nothing is stored',
+  })
+  @ApiZodBody('KpiPreviewRequest')
+  @ApiEnvelope('KpiValues')
+  async preview(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
+    const input = parseOrThrow(KpiPreviewRequest, body);
+    return this.figures.preview(auth, authzOf(req), await this.modules(req), input);
   }
 
   @Patch(':code')
@@ -99,6 +125,8 @@ export class KpisController {
   constructor(
     private readonly kpis: KpiDefinitionsService,
     private readonly entitlements: EntitlementService,
+    private readonly figures: KpiValuesService,
+    private readonly parts: KpiBreakdownService,
   ) {}
 
   @Get()
@@ -109,7 +137,80 @@ export class KpisController {
   @ApiEnvelope('KpiList')
   async list(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(KpiListQuery, query);
-    const modules = new Set(await this.entitlements.enabledModules(req.beatplan!.tenant!));
+    const modules = await modulesOf(this.entitlements, req);
     return this.kpis.visible(auth, authzOf(req), modules, q.own);
+  }
+
+  /** Which keys are needed depends on the subject and the figures; the service checks them (§8.2). */
+  @Post('values')
+  @HttpCode(200)
+  @RequireChannel('WEB')
+  @AuthenticatedOnly()
+  @RequiresModule(ACTIVE_SUBSCRIPTION)
+  @ApiOperation({
+    summary:
+      'Figures of the organization, a node or a person for a period, with the period before and a trend. One of ' +
+      'dashboard.org.view, dashboard.team.view, report.standard.view and the keys of each figure; my own need none',
+  })
+  @ApiZodBody('KpiValuesRequest')
+  @ApiEnvelope('KpiValues')
+  async values(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
+    const input = parseOrThrow(KpiValuesRequest, body);
+    return this.figures.values(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+  }
+
+  @Post('breakdown')
+  @HttpCode(200)
+  @RequireChannel('WEB')
+  @AuthenticatedOnly()
+  @RequiresModule(ACTIVE_SUBSCRIPTION)
+  @ApiOperation({
+    summary: 'The same figures by the nodes below, by people or by day, with a total; access as for /kpis/values',
+  })
+  @ApiZodBody('KpiBreakdownRequest')
+  @ApiEnvelope('KpiBreakdown')
+  async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
+    const input = parseOrThrow(KpiBreakdownRequest, body);
+    return this.parts.breakdown(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+  }
+}
+
+const modulesOf = async (e: EntitlementService, req: GuardedRequest) =>
+  new Set(await e.enabledModules(req.beatplan!.tenant!));
+
+/** The same figures on the phone (§8.2): the rules of the web, unchanged. */
+@ApiTags('mobile')
+@ApiBearerAuth()
+@Controller('mobile/kpis')
+@RequireChannel('MOBILE')
+@RequireAnyPermission(PERM.mobileAccess)
+@RequiresModule(ACTIVE_SUBSCRIPTION)
+export class MobileKpisController {
+  constructor(
+    private readonly entitlements: EntitlementService,
+    private readonly figures: KpiValuesService,
+    private readonly parts: KpiBreakdownService,
+  ) {}
+
+  @Post('values')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'As /kpis/values, for the phone' })
+  @ApiZodBody('KpiValuesRequest')
+  @ApiEnvelope('KpiValues')
+  async values(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
+    const input = parseOrThrow(KpiValuesRequest, body);
+    return this.figures.values(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+  }
+
+  @Post('breakdown')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'As /kpis/breakdown, for the phone',
+  })
+  @ApiZodBody('KpiBreakdownRequest')
+  @ApiEnvelope('KpiBreakdown')
+  async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
+    const input = parseOrThrow(KpiBreakdownRequest, body);
+    return this.parts.breakdown(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
   }
 }

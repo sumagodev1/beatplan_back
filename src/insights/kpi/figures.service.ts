@@ -1,0 +1,805 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { dateToDay, type IsoDay, todayIn } from '../../common/dates.js';
+import type { AuthContext } from '../../common/decorators/auth-context.js';
+import { AppError, invalid } from '../../common/errors/app-error.js';
+import type { KpiBreakdownRequest, KpiValues, KpiValuesRequest } from '../../contracts/insights.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
+import { OrgSetupService } from '../../org-setup/org-setup.service.js';
+import { type MasterEntry, masterValues } from '../../planning/planning-masters.js';
+import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
+import { seesAll } from '../../rbac/scope.service.js';
+import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
+import { FactsService } from '../facts/facts.service.js';
+import { derive, type KpiFormula, kpiAccess, type KpiUnit, measureOf, type Viewer } from './catalogue.js';
+import { type KpiVersionView, type LoadedKpi, textIn, versionOn } from './definitions.js';
+import { FigureAccess, type NamedSubject, type Opening, SURFACE_KEYS } from './figure-access.js';
+import {
+  type Ask,
+  type Cell,
+  type FactsSince,
+  FigureEngine,
+  type FirstDay,
+  type Loaded,
+  measuresOf,
+} from './figure-engine.js';
+import { changes, compareDec, levelOf } from './figure-math.js';
+import { type Days, type FigureDays, figureDays, previousDays } from './figure-period.js';
+import {
+  type FigureClock,
+  type Filters,
+  isLocation,
+  type Range,
+  rangeKey,
+  type RowsOf,
+  type Scoped,
+  TOTAL,
+  WHOLE_PERIOD,
+} from './figure-reader.js';
+import { LocationLog } from './location-log.js';
+import { KpiDefinitionsService } from './kpi-definitions.service.js';
+import { versionAtClosure } from './closed-weeks.js';
+import { FigureTargets, type TargetRows, type TargetType, targetTypeOf } from './figure-targets.js';
+
+type Values = z.output<typeof KpiValues>;
+export type KpiValueView = Values['items'][number];
+export type Omitted = Values['omitted'][number];
+export type AskInput = Pick<
+  z.output<typeof KpiValuesRequest>,
+  'codes' | 'subject' | 'filters' | 'period' | 'compare' | 'targetType'
+>;
+export type BreakdownInput = z.output<typeof KpiBreakdownRequest>;
+
+/** People whose open marks a request calculates itself (§2.6 "On demand"). */
+const REFRESH_PEOPLE = 200;
+/** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
+const SETTLED_BY_CLOSURE = 'pending_visits';
+
+export type FigureContext = FigureClock & {
+  auth: AuthContext;
+  now: Date;
+  weekStart: number;
+  currency: string;
+  language: string;
+  kpis: LoadedKpi[];
+  since: FactsSince;
+  viewer: Viewer;
+  surfaces: string[];
+};
+export type ClosedWeek = { periodId: string; closedAt: Date | null; copied: boolean };
+/** One range of a request with the week it is, when that week is closed. */
+type Spot = { days: Days; closed: ClosedWeek | null; formulas?: ReadonlyMap<string, KpiFormula | null> };
+/** One KPI of an answer: what to ask, and how its ranges are called. */
+export type Planned = {
+  kpi: LoadedKpi;
+  version: KpiVersionView;
+  main: Spot;
+  previous: { spot: Spot; formula: KpiFormula } | null;
+  trend: Spot[];
+  opening: Opening;
+  /** A KPI of kind TARGET: the KPI of the target type */
+  type: TargetType | null;
+  period: boolean;
+  /** Set by `evaluate` */
+  asks?: Ask[];
+};
+export type FigurePlan = {
+  c: FigureContext;
+  days: FigureDays & { periodId?: string };
+  closed: Map<string, ClosedWeek>;
+  subject: NamedSubject;
+  filters: Filters;
+  items: Planned[];
+  omitted: Omitted[];
+};
+
+type Spots = { main: Spot; part: Spot | null; whole: Spot | null; trend: Spot[] };
+export type PlanOptions = {
+  trend?: (d: FigureDays) => Days[];
+  /** Path of the field that splits by day: coverage (and a score with it) has no days … */
+  noPeriods?: string;
+  /** … and in a breakdown a target has none either */
+  byDay?: string;
+};
+
+const spotKey = (d: Days) => `${d.from}|${d.to}`;
+
+/**
+ * Figures of the organization (PHASE11_CONTRACT §2, §8.2a): what both routes share — the period, the subject, who may see
+ * it, the version of each definition, closed weeks, the period before, and the finished value.
+ */
+@Injectable()
+export class FiguresService {
+  constructor(
+    readonly prisma: PrismaService,
+    private readonly definitions: KpiDefinitionsService,
+    private readonly org: OrgSetupService,
+    readonly access: FigureAccess,
+    readonly engine: FigureEngine,
+    private readonly facts: FactsService,
+    private readonly targets: FigureTargets,
+    private readonly tracking: TrackingAdminService,
+  ) {}
+
+  // ───────────────────────────── the request ─────────────────────────────
+
+  async context(
+    tx: Tx,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+  ): Promise<FigureContext> {
+    const s = await this.org.settingsOf(tx, auth.tenantId);
+    const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
+    const now = new Date();
+    const clock: FigureClock = { tenantId: auth.tenantId, today: todayIn(s.timezone, now), timezone: s.timezone };
+    const kpis = await this.definitions.load(tx);
+    return {
+      ...clock,
+      auth,
+      now,
+      weekStart: s.weekStart,
+      currency: s.currency,
+      language: u?.language ?? s.defaultLanguage,
+      kpis,
+      since: await this.engine.since(tx, clock, kpis),
+      viewer: { permissions: authz.permissions, modules },
+      surfaces: this.access.surfaces(authz.permissions),
+    };
+  }
+
+  /** Period of the request; a `periodId` must be a week or month of this organization. */
+  async days(tx: Tx, c: FigureContext, input: AskInput['period']): Promise<FigureDays & { periodId?: string }> {
+    if (!('periodId' in input)) return figureDays(input, c.today, c.weekStart);
+    const p = await tx.planningPeriod.findUnique({ where: { id: input.periodId } });
+    if (!p) throw new AppError('NOT_FOUND', 'Period not found');
+    if (p.kind === 'DAY') throw invalid('Choose a week or a month', [{ path: 'period.periodId', code: 'NOT_ALLOWED' }]);
+    const stored = { from: dateToDay(p.startDate), to: dateToDay(p.endDate) };
+    return { ...figureDays(input, c.today, c.weekStart, stored), kind: p.kind as 'WEEK' | 'MONTH', periodId: p.id };
+  }
+
+  /** Closed weeks among these ranges, and whether the closure kept a copy of their facts. */
+  private async closedWeeks(tx: Tx, ranges: readonly Days[]): Promise<Map<string, ClosedWeek>> {
+    const out = new Map<string, ClosedWeek>();
+    if (!ranges.length) return out;
+    const rows = await tx.$queryRaw<
+      { id: string; from: string; to: string; closed_at: Date | null; copied: boolean }[]
+    >`
+      SELECT p.id::text, p.start_date::text AS "from", p.end_date::text AS "to", p.closed_at,
+             EXISTS (SELECT 1 FROM kpi_daily_facts f WHERE f.edition = 'CLOSED'
+                        AND f.date BETWEEN p.start_date AND p.end_date) AS copied
+        FROM planning_periods p
+        JOIN unnest(${ranges.map((r) => r.from)}::date[], ${ranges.map((r) => r.to)}::date[]) AS r(d0, d1)
+          ON r.d0 = p.start_date AND r.d1 = p.end_date
+       WHERE p.kind = 'WEEK' AND p.status = 'CLOSED'`;
+    for (const r of rows) out.set(spotKey(r), { periodId: r.id, closedAt: r.closed_at, copied: r.copied });
+    return out;
+  }
+
+  /**
+   * The definition in force on the last day of a range, or today when that day is still to come (§2.3 v2.5: a version
+   * saved for Thursday changes nothing before Thursday); of a closed week the one it was closed with (§2.7).
+   */
+  private versionFor(c: FigureContext, k: LoadedKpi, s: Spot): KpiVersionView | null {
+    const last = s.days.to < c.today ? s.days.to : c.today;
+    return s.closed ? versionAtClosure(k.versions, last, s.closed.closedAt) : versionOn(k.versions, last);
+  }
+
+  formulasFor(c: FigureContext, s: Spot): ReadonlyMap<string, KpiFormula | null> {
+    s.formulas ??= new Map(c.kpis.map((k) => [k.code, this.versionFor(c, k, s)?.formula ?? null]));
+    return s.formulas;
+  }
+
+  /**
+   * Everything that is decided before a figure is calculated (§8.3): codes, period, subject, permissions, scope. Unknown
+   * or not allowed ids answer 404 here.
+   */
+  async plan(tx: Tx, c: FigureContext, input: AskInput, o: PlanOptions): Promise<FigurePlan> {
+    const byCode = new Map(c.kpis.map((k) => [k.code, k]));
+    const unknown = input.codes.flatMap((code, i) =>
+      byCode.has(code) ? [] : [{ path: `codes.${i}`, code: 'UNKNOWN_KPI', params: { code } }],
+    );
+    if (unknown.length) throw invalid('Unknown figure', unknown);
+    const days = await this.days(tx, c, input.period);
+    const before = input.compare ? previousDays(days, c.today) : null;
+    const points = o.trend?.(days) ?? [];
+    const closed = await this.closedWeeks(tx, [days, ...(before ? [before.part, before.whole] : []), ...points]);
+    const spot = (d: Days): Spot => ({ days: { from: d.from, to: d.to }, closed: closed.get(spotKey(d)) ?? null });
+    const spots: Spots = {
+      main: spot(days),
+      part: before && spot(before.part),
+      whole: before && spot(before.whole),
+      trend: points.map(spot),
+    };
+    const types = await masterValues(tx, 'target_type');
+    const filtered = Object.values(input.filters ?? {}).some((x) => x !== undefined);
+    const wanted = input.subject
+      ? [input.subject]
+      : (await this.access.candidates(tx, c.auth, c.surfaces, c.today)).filter(
+          // a person's figures take no filter: with one, myself is only tried when nothing else can be
+          (s, _i, all) => !(filtered && s.kind === 'ME' && all.length > 1),
+        );
+    for (const s of wanted) {
+      const subject = await this.access.subject(tx, c.auth, s);
+      if (!subject.own && !c.surfaces.length)
+        throw new AppError('FORBIDDEN', 'You do not have access to this function', {
+          permission: PERM.reportStandardView,
+          anyOf: SURFACE_KEYS,
+        });
+      const filters = this.access.filters(input.filters, subject);
+      const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
+      if (r) return { c, days, closed, subject, filters, ...r };
+    }
+    throw new AppError('NOT_FOUND', 'Not found');
+  }
+
+  /** The figures of one subject that the caller may see; null = the subject or a filter is not in their scope. */
+  private async itemsFor(
+    tx: Tx,
+    c: FigureContext,
+    input: AskInput,
+    o: PlanOptions,
+    {
+      subject,
+      filters,
+      spots,
+      types,
+    }: { subject: NamedSubject; filters: Filters; spots: Spots; types: ReadonlyMap<string, MasterEntry> },
+  ): Promise<{ items: Planned[]; omitted: Omitted[] } | null> {
+    const byCode = new Map(c.kpis.map((k) => [k.code, k]));
+    const { main, trend } = spots;
+    const omitted: Omitted[] = [];
+    const items: Planned[] = [];
+    const openings = new Map<string, Opening | null>();
+    let asked = 0;
+    for (const code of input.codes) {
+      const kpi = byCode.get(code)!;
+      const version = this.versionFor(c, kpi, main);
+      if (!kpi.active) omitted.push({ code, reason: 'INACTIVE' });
+      else if (!version?.formula) omitted.push({ code, reason: 'NOT_DEFINED' });
+      if (!kpi.active || !version?.formula) continue;
+      let type: TargetType | null = null;
+      if (version.formula.kind === 'TARGET') {
+        if (o.byDay)
+          throw invalid('A target belongs to a whole week or month', [
+            { path: o.byDay, code: 'NOT_ALLOWED', params: { code } },
+          ]);
+        if (!input.targetType)
+          throw invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
+        const found = types.get(input.targetType);
+        if (found) type = targetTypeOf(found);
+        else
+          throw invalid('Unknown type of target', [
+            { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
+          ]);
+      }
+      const formulas = this.formulasFor(c, main);
+      const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
+      const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
+      if (o.noPeriods && derived.period)
+        throw invalid('This figure exists only for whole weeks and months', [
+          { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },
+        ]);
+      const usesWhole = derived.period || derived.measures.some((m) => WHOLE_PERIOD.has(m));
+      const prev = usesWhole ? spots.whole : spots.part;
+      // every version of the answer must be allowed: an older one can need other keys (§13.B3a)
+      const used: { formula: KpiFormula; formulas: ReadonlyMap<string, KpiFormula | null> }[] = [];
+      for (const s of [main, ...(prev ? [prev] : []), ...trend]) {
+        const f = this.versionFor(c, kpi, s)?.formula;
+        const on = this.formulasFor(c, s);
+        if (f) used.push({ formula: f, formulas: on });
+        const of = typeKpi && on.get(typeKpi.code);
+        if (of) used.push({ formula: of, formulas: on });
+      }
+      const refused = used
+        .map((u) => kpiAccess(u.formula, u.formulas, { ...c.viewer, own: subject.own }))
+        .flatMap((a) => (a.allowed ? [] : [a.reason]));
+      if (refused.length) {
+        omitted.push({ code, reason: refused.includes('MODULE') ? 'MODULE' : 'PERMISSION' });
+        continue;
+      }
+      const requires = [
+        ...new Set(
+          used.flatMap((u) =>
+            u.formula.kind === 'COMPOSITE'
+              ? this.scoreKeys(c, u.formula, u.formulas)
+              : derive(u.formula, u.formulas).requires,
+          ),
+        ),
+      ].sort();
+      asked++;
+      const key = requires.join(' ');
+      let opening = openings.get(key);
+      if (opening === undefined) {
+        opening = await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today);
+        openings.set(key, opening);
+      }
+      if (!opening) {
+        omitted.push({ code, reason: 'SCOPE' });
+        continue;
+      }
+      const earlier = prev && this.versionFor(c, kpi, prev)?.formula;
+      items.push({
+        kpi,
+        version,
+        main,
+        previous: prev && earlier ? { spot: prev, formula: earlier } : null,
+        trend,
+        opening,
+        type,
+        period: derived.period,
+      });
+    }
+    // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
+    const seen = asked
+      ? items.length > 0
+      : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+    return seen ? { items, omitted } : null;
+  }
+
+  /** Keys of the components that count: one whose module is off for the organization needs none. */
+  private scoreKeys(c: FigureContext, f: KpiFormula, formulas: ReadonlyMap<string, KpiFormula | null>): string[] {
+    const a = kpiAccess(f, formulas, { ...c.viewer, own: true });
+    const out = a.allowed ? a.leftOut : [];
+    return Object.keys(f.components ?? {})
+      .filter((x) => !out.includes(x))
+      .flatMap((x) => derive(formulas.get(x) ?? null, formulas).requires);
+  }
+
+  // ───────────────────────────── fresh facts (§2.6 "On demand") ─────────────────────────────
+
+  scopedOf(p: FigurePlan, item: Planned): Scoped {
+    return {
+      subject: p.subject.subject,
+      filters: p.filters,
+      limit: item.opening.limit,
+      located: this.locatedOf(p, item),
+    };
+  }
+
+  /**
+   * Whose distance and tracked time a figure of this KPI counts (§2.8b): the caller's own, and those of people who are
+   * open to the caller today with every key of the KPI. The one rule for every answer that holds such a figure.
+   */
+  locatedOf(p: FigurePlan, item: Planned): Scoped['located'] {
+    const { visible } = item.opening;
+    if (seesAll(visible)) return null;
+    const { userId } = p.c.auth;
+    return (user) =>
+      Prisma.sql`(${user} = ${userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, p.c.today)})`;
+  }
+
+  /** Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. */
+  private marksSql(p: FigurePlan, days: Days): Prisma.Sql {
+    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit: null, located: null };
+    const placed = (tree: string) => Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
+       WHERE a.user_id = m.user_id AND a.tree_key = ${tree} AND a.is_primary AND a.effective_from <= m.date
+         AND (a.effective_to IS NULL OR a.effective_to >= m.date) ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1)`;
+    const within = (org: Prisma.Sql, territory: Prisma.Sql) =>
+      this.engine.reader.within(scoped, p.c.today, {
+        user: Prisma.sql`m.user_id`,
+        org,
+        territory,
+        day: Prisma.sql`m.date`,
+      });
+    const stored = within(Prisma.sql`f.org_node_id`, Prisma.sql`f.territory_node_id`);
+    const now = within(placed(REPORTING_TREE), placed(TERRITORY_TREE));
+    return Prisma.sql`kpi_dirty_marks m
+        LEFT JOIN kpi_daily_facts f ON f.user_id = m.user_id AND f.date = m.date AND f.edition = 'LIVE'
+       WHERE m.date BETWEEN ${days.from}::date AND ${days.to}::date AND (${stored} OR ${now})`;
+  }
+
+  /** People with open marks are calculated first when they are few; the job does the rest. */
+  async refresh(p: FigurePlan): Promise<void> {
+    const all = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    const days = {
+      from: all.map((d) => d.from).reduce((a, b) => (a < b ? a : b)),
+      to: all.map((d) => d.to).reduce((a, b) => (a > b ? a : b)),
+    };
+    const { tenantId, today } = p.c;
+    const ids = await this.prisma.withTenant(
+      tenantId,
+      (tx) => tx.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT m.user_id::text AS id FROM ${this.marksSql(p, days)} AND m.reason NOT LIKE 'failed:%'
+         LIMIT ${REFRESH_PEOPLE + 1}`,
+    );
+    if (ids.length && ids.length <= REFRESH_PEOPLE)
+      await this.facts.refresh(
+        tenantId,
+        ids.map((x) => x.id),
+        today,
+      );
+  }
+
+  /**
+   * Until when the figures are complete (§8.2a v2.5): the oldest of the times that concern this answer — open marks of the
+   * subject's days, the last run of the job for stored coverage and for today's positions and tasks, missed nights.
+   */
+  private async asOf(tx: Tx, p: FigurePlan, loaded: readonly Loaded[]): Promise<Date> {
+    const { c, days } = p;
+    const user = p.subject.subject.kind === 'USER' ? p.subject.subject.id : null;
+    const stored =
+      p.items.some((i) => i.period) && loaded.some((l) => l.stored.has(rangeKey({ ...days, edition: 'LIVE' })));
+    const today = days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
+    const [r] = await tx.$queryRaw<{ at: Date | null }[]>`
+      SELECT LEAST(
+        (SELECT min(m.marked_at) FROM ${this.marksSql(p, days)}),
+        (SELECT min(g.created_at) FROM kpi_range_marks g
+          WHERE g.from_day <= ${days.to}::date AND g.to_day >= ${days.from}::date
+            AND (g.user_id IS NULL OR ${user}::uuid IS NULL OR g.user_id = ${user}::uuid)),
+        (SELECT min(pm.marked_at) FROM kpi_period_marks pm JOIN planning_periods pp ON pp.id = pm.period_id
+          WHERE ${stored} AND pp.start_date = ${days.from}::date AND pp.end_date = ${days.to}::date),
+        (SELECT LEAST(
+                  CASE WHEN ${stored && days.running} THEN s.period_at END,
+                  CASE WHEN ${today} THEN s.today_at END,
+                  CASE WHEN s.rollover_day + 1 BETWEEN ${days.from}::date AND ${days.to}::date
+                             AND s.rollover_day + 1 < ${c.today}::date
+                       THEN (s.rollover_day + 1)::timestamp AT TIME ZONE ${c.timezone} END)
+           FROM kpi_fact_state s WHERE s.tenant_id = ${c.tenantId}::uuid)) AS at`;
+    return r?.at && r.at < c.now ? r.at : c.now;
+  }
+
+  private requiresOf(p: FigurePlan, i: Planned): string[] {
+    return [...new Set((i.asks ?? []).flatMap(measuresOf).map((m) => measureOf(m)?.requires ?? ''))];
+  }
+
+  // ───────────────────────────── asks and values ─────────────────────────────
+
+  private ask(p: FigurePlan, item: Planned, name: string, s: Spot, edition: Range['edition']): Ask[] {
+    const formulas = this.formulasFor(p.c, s);
+    const own = this.versionFor(p.c, item.kpi, s)?.formula;
+    const formula = item.type ? (formulas.get(item.type.kpiKey) ?? null) : own;
+    if (!formula) return [];
+    const a = kpiAccess(formula, formulas, { ...p.c.viewer, own: true });
+    return [
+      {
+        id: `${item.kpi.code}|${name}|${edition}`,
+        range: { ...s.days, edition },
+        formula,
+        formulas,
+        leftOut: a.allowed ? a.leftOut : [],
+      },
+    ];
+  }
+
+  /** The asks of one KPI: each closed week also in its closed edition when the KPI has one. */
+  asksOf(p: FigurePlan, item: Planned): Ask[] {
+    const both = (name: string, s: Spot): Ask[] => [
+      ...this.ask(p, item, name, s, 'LIVE'),
+      ...(s.closed?.copied && this.frozen(p, item, s) ? this.ask(p, item, name, s, 'CLOSED') : []),
+    ];
+    return [
+      ...both('main', item.main),
+      ...(item.previous ? both('previous', item.previous.spot) : []),
+      ...item.trend.flatMap((s, i) => both(`t${i}`, s)),
+    ];
+  }
+
+  private frozen(p: FigurePlan, item: Planned, s: Spot): boolean {
+    if (item.type) return false; // a target keeps its own closed values (kpi_snapshots)
+    const f = this.versionFor(p.c, item.kpi, s)?.formula ?? null;
+    return derive(f, this.formulasFor(p.c, s)).frozenAtClosure;
+  }
+
+  /** Reads and calculates all items for the total and, with `rows`, for the given row keys. */
+  async evaluate(tx: Tx, p: FigurePlan, rows: RowsOf | null, first?: FirstDay): Promise<Evaluated> {
+    const groups = new Map<string, { items: Planned[]; asks: Ask[] }>();
+    for (const item of p.items) {
+      item.asks = this.asksOf(p, item);
+      const located = item.asks.some((a) => measuresOf(a).some(isLocation)) ? item.opening.visible.grants : null;
+      const key = JSON.stringify([item.opening.limit, located]);
+      const g = groups.get(key) ?? { items: [], asks: [] };
+      g.items.push(item);
+      g.asks.push(...item.asks);
+      groups.set(key, g);
+    }
+    const out: Evaluated = {
+      groups: [],
+      loaded: [],
+      building: null,
+      location: new LocationLog(this.engine, p),
+    };
+    const start = first ? null : await this.engine.reader.subjectStart(tx, p.subject.subject);
+    // before the first day of the person or node nothing happened (§2.8a)
+    const own: FirstDay = (_key, r) => (start && start > r.from ? (start > r.to ? null : start) : r.from);
+    for (const g of groups.values()) {
+      const scoped = this.scopedOf(p, g.items[0]!);
+      const loaded = await this.engine.load(tx, p.c, p.c.since, scoped, g.asks, rows, first ?? own);
+      out.groups.push({ ...g, loaded });
+      out.loaded.push(loaded);
+      const from = this.engine.buildingFrom(
+        loaded,
+        p.c.since,
+        g.asks.filter((a) => a.id.includes('|main|')).map((a) => a.range),
+      );
+      if (from && (!out.building || from > out.building)) out.building = from;
+    }
+    return out;
+  }
+
+  /** The finished values of one KPI list for these row keys (key → values in the order of `items`). */
+  async values(
+    tx: Tx,
+    p: FigurePlan,
+    e: Evaluated,
+    keys: readonly string[],
+    opts: ValueOptions = {},
+  ): Promise<Map<string, KpiValueView[]>> {
+    const cells = new Map<string, Map<string, Cell>>();
+    const loadedOf = new Map<string, Loaded>();
+    const items = p.items.filter((i) => !opts.only || i.kpi.code === opts.only);
+    const { targets } = opts;
+    for (const g of e.groups) {
+      const mine = g.items.filter((i) => items.includes(i));
+      // the rows of a target are its own work: whole people and nodes, not their days in this subject
+      const asks = mine.flatMap((i) => (i.type && targets ? [] : i.asks!));
+      for (const i of mine) if (!(i.type && targets)) e.location.check(g.loaded, i, i.asks!, keys);
+      for (const [id, m] of await this.engine.cells(tx, g.loaded, asks, keys)) cells.set(id, m);
+      for (const i of mine) loadedOf.set(i.kpi.code, g.loaded);
+    }
+    await this.targets.apply(tx, p, items, keys, cells, targets ?? null, (i) => this.locatedOf(p, i), e.location);
+    const old = opts.list ? new Map<string, string | null>() : await this.summaries(tx, p, items);
+    const pending: { v: KpiValueView; percent: boolean }[] = [];
+    const out = new Map<string, KpiValueView[]>();
+    for (const key of keys) {
+      const list: KpiValueView[] = [];
+      for (const item of items) {
+        const pick = (name: string, s: Spot) =>
+          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old);
+        const m = pick('main', item.main);
+        const cell = m.cell;
+        const unit = (
+          item.type && item.version.formula!.denominator === undefined ? item.type.unit : item.kpi.unit
+        ) as KpiUnit;
+        const level =
+          cell.value !== null && item.version.thresholds
+            ? levelOf(cell.value, item.version.thresholds, item.version.direction)
+            : undefined;
+        const v: KpiValueView = {
+          code: item.kpi.code,
+          label: textIn(item.kpi.labels, p.c.language, item.kpi.code),
+          unit,
+          direction: item.version.direction,
+          value: cell.value,
+          ...(cell.value === null ? { reason: cell.reason ?? 'NO_BASE' } : {}),
+          ...(cell.missing ? { missingComponents: cell.missing.map((x) => this.named(p, x)) } : {}),
+          ...(cell.numerator !== undefined ? { numerator: cell.numerator } : {}),
+          ...(cell.denominator !== undefined ? { denominator: cell.denominator } : {}),
+          ...(level ? { level } : {}),
+          definitionVersion: item.version.version,
+          ...this.definitionChanged(p, item, p.days),
+          ...m.extra,
+        };
+        if (item.previous && !(opts.plain && key !== TOTAL)) {
+          const prev = pick('previous', item.previous.spot).cell.value;
+          v.previous = prev;
+          v.previousPeriod = { from: item.previous.spot.days.from, to: item.previous.spot.days.to };
+          const percent = unit === 'PERCENT';
+          if (percent) v.changePoints = null;
+          else v.changePct = null;
+          if (v.value !== null && prev !== null && this.comparable(p, item)) pending.push({ v, percent });
+        }
+        if (item.trend.length)
+          v.trend = item.trend.map((s, i) => {
+            const t = pick(`t${i}`, s).cell;
+            return {
+              from: s.days.from,
+              to: s.days.to,
+              value: t.value,
+              ...(t.value === null ? { reason: t.reason ?? 'NO_BASE' } : {}),
+            };
+          });
+        list.push(v);
+      }
+      out.set(key, list);
+      e.location.note(key, list, opts.person);
+    }
+    const diff = await changes(
+      tx,
+      pending.map((x) => ({ value: x.v.value!, previous: x.v.previous!, percent: x.percent })),
+    );
+    pending.forEach((x, i) => {
+      if (x.percent) x.v.changePoints = diff[i]!;
+      else x.v.changePct = diff[i]!;
+    });
+    return out;
+  }
+
+  private named(p: FigurePlan, x: { code: string; reason: 'BUILDING' | 'RETENTION' }) {
+    const k = p.c.kpis.find((y) => y.code === x.code);
+    return { code: x.code, label: textIn(k?.labels ?? {}, p.c.language, x.code), reason: x.reason };
+  }
+
+  /** The closed value of a closed week with today's value beside it, else the live value (§2.7). */
+  private pick(
+    p: FigurePlan,
+    item: Planned,
+    name: string,
+    s: Spot,
+    key: string,
+    cells: ReadonlyMap<string, ReadonlyMap<string, Cell>>,
+    loaded: Loaded,
+    old: ReadonlyMap<string, string | null>,
+  ): { cell: Cell; extra: Partial<KpiValueView> } {
+    const at = (edition: Range['edition']) => cells.get(`${item.kpi.code}|${name}|${edition}`)?.get(key);
+    const live: Cell = at('LIVE') ?? { value: null, reason: 'NO_BASE' };
+    if (!s.closed || !this.frozen(p, item, s)) return { cell: live, extra: {} };
+    let closed = at('CLOSED');
+    if (closed && (closed.reason === 'BUILDING' || closed.reason === 'RETENTION')) closed = undefined; // a key it lacks
+    if (closed && item.period && !loaded.stored.has(rangeKey({ ...s.days, edition: 'CLOSED' }))) closed = undefined;
+    if (!closed) {
+      const kept = s.closed.copied || key !== TOTAL ? undefined : old.get(`${s.closed.periodId}|${item.kpi.code}`);
+      if (kept === undefined) return { cell: live, extra: { closedValueAvailable: false } };
+      closed = kept === null ? { value: null, reason: 'NO_BASE' } : { value: kept };
+    }
+    const differs =
+      live.value !== null && (closed.value === null || compareDec(live.value, closed.value) !== 0) ? live.value : null;
+    const settled = derive(this.versionFor(p.c, item.kpi, s)?.formula ?? null, this.formulasFor(p.c, s)).measures.every(
+      (m) => m === SETTLED_BY_CLOSURE,
+    );
+    return {
+      cell: closed,
+      extra: differs === null ? {} : { current: differs, ...(settled ? {} : { changedSinceClosure: true as const }) },
+    };
+  }
+
+  /**
+   * Weeks closed before Phase 11 have no copy of their facts: a person's figures come from the summary of that week.
+   * `periodId|code` → value.
+   */
+  private async summaries(tx: Tx, p: FigurePlan, items: readonly Planned[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    if (p.subject.subject.kind !== 'USER') return out;
+    const weeks = new Set(
+      items
+        .flatMap((i) => [i.main, ...(i.previous ? [i.previous.spot] : []), ...i.trend])
+        .flatMap((s) => (s.closed && !s.closed.copied ? [s.closed.periodId] : [])),
+    );
+    if (!weeks.size) return out;
+    const rows = await tx.$queryRaw<Record<string, string | null>[]>`
+      SELECT period_id::text AS period, ${Prisma.join(
+        Object.entries(SUMMARY_COLUMNS).map(
+          ([code, col]) => Prisma.sql`round(${Prisma.raw(col)}::numeric, 2)::text AS ${Prisma.raw(`"${code}"`)}`,
+        ),
+        ', ',
+      )}
+        FROM week_summaries WHERE period_id = ANY(${[...weeks]}::uuid[]) AND user_id = ${p.subject.subject.id}::uuid`;
+    for (const { period, ...r } of rows) for (const [code, v] of Object.entries(r)) out.set(`${period}|${code}`, v);
+    return out;
+  }
+
+  private definitionChanged(p: FigurePlan, item: Planned, d: Days): Pick<KpiValueView, 'definitionChanged'> {
+    const used = item.version;
+    // a period that has not begun uses the version of today, on its first day as on its last
+    const first = item.main.closed || d.from > p.c.today ? used : versionOn(item.kpi.versions, d.from);
+    if (!first || first === used) return {};
+    if (JSON.stringify(sorted(first.formula)) === JSON.stringify(sorted(used.formula))) return {};
+    return { definitionChanged: { from: used.effectiveFrom!, version: used.version } };
+  }
+
+  /** Two periods can be compared unless their formulas differ, only today is asked, or coverage is still running. */
+  private comparable(p: FigurePlan, item: Planned): boolean {
+    const d = p.days;
+    if ((d.from === d.to && d.running) || (item.period && d.running)) return false;
+    const on = (s: Spot, f: KpiFormula) => {
+      const formulas = this.formulasFor(p.c, s);
+      return JSON.stringify([sorted(f), Object.keys(f.components ?? {}).map((x) => sorted(formulas.get(x) ?? null))]);
+    };
+    return on(item.main, item.version.formula!) === on(item.previous!.spot, item.previous!.formula);
+  }
+
+  // ───────────────────────────── the head of an answer ─────────────────────────────
+
+  async head(tx: Tx, p: FigurePlan, e: Evaluated, values: readonly KpiValueView[]) {
+    const { c, days } = p;
+    const asOf = await this.asOf(tx, p, e.loaded);
+    const restated = this.restated(p, values);
+    return {
+      subject: p.subject.view,
+      period: {
+        from: days.from,
+        to: days.to,
+        kind: days.kind,
+        ...(days.preset ? { preset: days.preset } : {}),
+        ...(days.periodId ? { periodId: days.periodId } : {}),
+        running: days.running,
+        closed: p.closed.has(spotKey(days)),
+      },
+      currency: c.currency,
+      generatedAt: c.now.toISOString(),
+      asOf: asOf.toISOString(),
+      ...(e.building ? { building: { from: e.building } } : {}),
+      ...(restated ? { restated } : {}),
+    };
+  }
+
+  /** Days before the upgrade were calculated again with the new rules: which figures of this answer that concerns. */
+  private restated(p: FigurePlan, values: readonly KpiValueView[]): Values['restated'] {
+    const on = p.c.since.upgraded;
+    if (!on || p.days.from >= on) return undefined;
+    const node = p.subject.subject.kind === 'NODE';
+    const codes = p.items
+      .filter((i) => {
+        const v = values.find((x) => x.code === i.kpi.code);
+        // a closed week shows the value it was closed with
+        if (!v || (i.main.closed && this.frozen(p, i, i.main) && v.closedValueAvailable !== false)) return false;
+        const d = derive(i.version.formula, this.formulasFor(p.c, i.main));
+        return d.measures.some((m) => RESTATED.has(m) || m.startsWith('outcome:')) || (node && usesTeamOfTheDay(d));
+      })
+      .map((i) => i.kpi.code);
+    return codes.length ? { on, codes } : undefined;
+  }
+
+  /** One row per answer (never one per figure), in the transaction of the answer: no row, no answer. */
+  async logLocation(tx: Tx, p: FigurePlan, e: Evaluated, list: boolean): Promise<void> {
+    const people = [...e.location.seen];
+    if (!people.length) return;
+    await this.tracking.access(
+      tx,
+      p.c.auth,
+      'DISTANCE_VIEW',
+      !list && people.length === 1 ? people[0]! : null,
+      { from: p.days.from, to: p.days.to },
+      people.length,
+    );
+  }
+}
+
+export type ValueOptions = {
+  /** Only this figure */
+  only?: string;
+  /** Owners of targets: the rows are people or nodes */
+  targets?: TargetRows;
+  /** Rows by people: whose row it is; the total is nobody's */
+  person?: (key: string) => string | null;
+  /** Rows of people or nodes: the summary of an old week covers a whole person, never a row or the total of a list */
+  list?: boolean;
+  /** Rows are days: nothing to compare them with */
+  plain?: boolean;
+};
+export type Evaluated = {
+  groups: { items: Planned[]; asks: Ask[]; loaded: Loaded }[];
+  loaded: Loaded[];
+  building: IsoDay | null;
+  location: LocationLog;
+};
+
+/** Measures of today that only the 15-minute step of the job brings up to date (§2.6). */
+const TODAY_BY_JOB: ReadonlySet<string> = new Set([PERM.gpsTimelineView, PERM.taskView]);
+/** Columns of `week_summaries` behind a KPI; the others have no closed value for such a week. */
+const SUMMARY_COLUMNS: Readonly<Record<string, string>> = {
+  planned_visits: 'planned',
+  completed_visits: 'completed',
+  missed_visits: 'missed',
+  pending_visits: 'pending',
+  carry_forward_count: 'carried_forward',
+  unplanned_visits: 'unplanned',
+  visit_adherence_pct: 'adherence_pct',
+  productive_visit_pct: 'productive_pct',
+  coverage_pct: 'coverage_pct',
+  sales_value: 'sales',
+  collection_value: 'collection',
+};
+/** Measures whose rule changed with Phase 11 (§2.7 "The upgrade is the one exception"). */
+const RESTATED: ReadonlySet<string> = new Set([
+  'coverage_due',
+  'coverage_visited',
+  'coverage_planned',
+  'productive_visits',
+  'new_customers',
+  'missed_visits',
+  'pending_visits',
+  'carry_forward_count',
+]);
+/** For a node also the other figures of plans and visits: work now counts in the team of the day. */
+const usesTeamOfTheDay = (d: { requires: string[] }) =>
+  d.requires.some((k) => k === PERM.planView || k === PERM.visitView);
+
+function sorted(f: KpiFormula | null): unknown {
+  if (!f) return null;
+  const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
+  return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
+}

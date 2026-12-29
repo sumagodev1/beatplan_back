@@ -4733,6 +4733,16 @@ model KpiPeriodKept {
   @@map("kpi_period_kept")
 }
 
+/// Phase 11 B4a (§2.6 v2.5): the LIVE coverage rows of this period were written completely; only then are they read
+model KpiPeriodCalculated {
+  tenantId     String   @map("tenant_id") @db.Uuid
+  periodId     String   @map("period_id") @db.Uuid
+  calculatedAt DateTime @default(now()) @map("calculated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, periodId])
+  @@map("kpi_period_calculated")
+}
+
 /// Own map keys (sealed) and the Roads switch of an organization; no row = platform default keys, Roads off
 model TenantMapSettings {
   tenantId             String    @id @map("tenant_id") @db.Uuid

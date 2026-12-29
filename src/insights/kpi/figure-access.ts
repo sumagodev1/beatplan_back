@@ -1,0 +1,183 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import type { IsoDay } from '../../common/dates.js';
+import type { AuthContext } from '../../common/decorators/auth-context.js';
+import { AppError, invalid } from '../../common/errors/app-error.js';
+import type { FigureFilters, FigureSubject } from '../../contracts/insights.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
+import { ScopeService, seesAll, type Visible } from '../../rbac/scope.service.js';
+import { compareGrants, isSubtree } from '../../rbac/scope.js';
+import { andAll } from './figure-math.js';
+import type { DepthLimit, Filters, Subject } from './figure-reader.js';
+
+/** Screens that show figures: at least one of these keys is needed, except for one's own figures (§8.2). */
+export const SURFACE_KEYS: readonly string[] = [PERM.dashboardOrgView, PERM.dashboardTeamView, PERM.reportStandardView];
+/** Trees whose places the facts hold. */
+const TREES: readonly string[] = [REPORTING_TREE, TERRITORY_TREE];
+
+export type SubjectInput = z.output<typeof FigureSubject>;
+export type FilterInput = z.output<typeof FigureFilters>;
+export type NamedSubject = {
+  subject: Subject;
+  view: { kind: 'ORG' | 'NODE' | 'USER' | 'ME'; id?: string; code?: string; name?: string };
+  /** The caller's own figures: no key and no scope is needed (§2.8) */
+  own: boolean;
+};
+/** How one set of keys opens the subject: the grants, and the depth that a node figure is limited to. */
+export type Opening = { visible: Visible; limit: DepthLimit | null };
+
+const notFound = () => new AppError('NOT_FOUND', 'Not found');
+
+/** Who may ask for which figure (PHASE11_CONTRACT §2.8, §8.2a "Scope with several keys", §8.3). */
+@Injectable()
+export class FigureAccess {
+  constructor(readonly scope: ScopeService) {}
+
+  /** The surface keys the caller holds, the widest scope first. */
+  surfaces(permissions: { has(key: string): boolean }): string[] {
+    return SURFACE_KEYS.filter((k) => permissions.has(k)).sort((a, b) =>
+      compareGrants(this.scope.grantOf(b), this.scope.grantOf(a)),
+    );
+  }
+
+  /** The subject with its names; an id that does not exist, or a removed node, is 404 for everybody. */
+  async subject(tx: Tx, auth: AuthContext, s: SubjectInput): Promise<NamedSubject> {
+    if (s.kind === 'ORG') return { subject: { kind: 'ORG' }, view: { kind: 'ORG' }, own: false };
+    if (s.kind === 'NODE') {
+      const n = await this.node(tx, s.id);
+      if (!n) throw notFound();
+      return {
+        subject: { kind: 'NODE', id: s.id, treeKey: n.treeKey },
+        view: { kind: 'NODE', id: s.id, code: n.code, name: n.name },
+        own: false,
+      };
+    }
+    const id = s.kind === 'ME' ? auth.userId : s.id;
+    const u = await tx.user.findUnique({ where: { id }, select: { employeeCode: true, name: true } });
+    if (!u) throw notFound();
+    return {
+      subject: { kind: 'USER', id },
+      view: { kind: s.kind, id, ...(u.employeeCode ? { code: u.employeeCode } : {}), name: u.name },
+      own: id === auth.userId,
+    };
+  }
+
+  /**
+   * Without a subject in the request, in this order (§8.2a v2.5): the organization, my node of the reporting tree, my node
+   * of the territory tree, myself. The first one that is open for a held surface key and an asked figure is used.
+   */
+  async candidates(tx: Tx, auth: AuthContext, surfaces: readonly string[], today: IsoDay): Promise<SubjectInput[]> {
+    const scopes = new Set(surfaces.map((k) => this.scope.grantOf(k).scope));
+    const out: SubjectInput[] = scopes.has('ORG') ? [{ kind: 'ORG' }] : [];
+    for (const scope of ['REPORTING_SUBTREE', 'TERRITORY_SUBTREE'] as const) {
+      if (!scopes.has(scope)) continue;
+      const [a] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT a.node_id::text AS id FROM node_user_assignments a
+         WHERE a.user_id = ${auth.userId}::uuid AND a.tree_key = ${this.scope.treeOf(scope)} AND a.is_primary
+           AND ${validOn('a', today)}
+         ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1`;
+      if (a) out.push({ kind: 'NODE', id: a.id });
+    }
+    return [...out, { kind: 'ME' }];
+  }
+
+  async node(tx: Tx, id: string) {
+    const n = await tx.hierarchyNode.findUnique({
+      where: { id },
+      select: { treeKey: true, code: true, name: true, deletedAt: true },
+    });
+    return n && !n.deletedAt && TREES.includes(n.treeKey) ? n : null;
+  }
+
+  /** Filters narrow a node or the organization; a person's figures are complete (§8.2a). */
+  filters(input: FilterInput | undefined, s: NamedSubject): Filters {
+    const f = Object.fromEntries(Object.entries(input ?? {}).filter(([, v]) => v !== undefined)) as Filters;
+    const given = Object.keys(f);
+    if (given.length && s.subject.kind === 'USER')
+      throw invalid(
+        'A person’s figures cannot be filtered',
+        given.map((k) => ({ path: `filters.${k}`, code: 'NOT_ALLOWED' })),
+      );
+    return f;
+  }
+
+  /**
+   * The opening of the subject and every filter for a figure that needs `requires`, through any held surface key: one of
+   * them AND every key of the figure must cover all ids. Null = not in the caller's scope.
+   */
+  async open(
+    tx: Tx,
+    auth: AuthContext,
+    surfaces: readonly string[],
+    requires: readonly string[],
+    s: NamedSubject,
+    filters: Filters,
+    today: IsoDay,
+  ): Promise<Opening | null> {
+    if (s.own) return { visible: { actorId: auth.userId, grants: [{ scope: 'OWN', maxDepth: null }] }, limit: null };
+    let best: Opening | null = null;
+    for (const surface of surfaces) {
+      const visible = this.scope.visible(auth, [surface, ...requires], 'all');
+      if (!(await this.covers(tx, visible, s.subject, filters, today))) continue;
+      const limit = this.limitOf(visible, s.subject);
+      if (!limit) return { visible, limit };
+      if (!best?.limit || limit.maxDepth > best.limit.maxDepth) best = { visible, limit };
+    }
+    return best;
+  }
+
+  private limitOf(v: Visible, s: Subject): DepthLimit | null {
+    if (s.kind !== 'NODE') return null;
+    const depths = v.grants.flatMap((g) => (isSubtree(g.scope) && g.maxDepth != null ? [g.maxDepth] : []));
+    return depths.length ? { treeKey: s.treeKey, actorId: v.actorId, maxDepth: Math.min(...depths) } : null;
+  }
+
+  private async covers(tx: Tx, v: Visible, s: Subject, f: Filters, today: IsoDay): Promise<boolean> {
+    const parts: Prisma.Sql[] = [];
+    if (s.kind === 'ORG') {
+      if (!seesAll(v)) return false;
+    } else if (s.kind === 'NODE') parts.push(this.scope.figureNodeSql(v, s.treeKey, Prisma.sql`${s.id}::uuid`, today));
+    else parts.push(this.scope.figureUserSql(v, Prisma.sql`${s.id}::uuid`, today));
+    if (f.nodeId) parts.push(this.nodeOffered(v, REPORTING_TREE, f.nodeId, today));
+    if (f.territoryNodeId) parts.push(this.nodeOffered(v, TERRITORY_TREE, f.territoryNodeId, today));
+    if (f.teamId)
+      parts.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM teams t WHERE t.id = ${f.teamId}::uuid AND ${this.teamSql(v, today)})`,
+      );
+    if (f.userId)
+      parts.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM users u WHERE u.id = ${f.userId}::uuid AND ${this.personSql(v, today)})`,
+      );
+    if (!parts.length) return true;
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`SELECT (${andAll(parts)}) AS ok`;
+    return r?.ok === true;
+  }
+
+  private nodeOffered(v: Visible, treeKey: string, id: string, today: IsoDay): Prisma.Sql {
+    return Prisma.sql`EXISTS (SELECT 1 FROM hierarchy_nodes n WHERE n.id = ${id}::uuid AND ${this.nodeSql(v, treeKey, today)})`;
+  }
+
+  // what a picker offers is what a filter accepts (§8.2b): the same three predicates
+
+  /** Node `n` can be chosen. */
+  nodeSql(v: Visible, treeKey: string, today: IsoDay): Prisma.Sql {
+    return Prisma.sql`(n.tree_key = ${treeKey} AND n.deleted_at IS NULL
+      AND ${this.scope.figureNodeSql(v, treeKey, Prisma.sql`n.id`, today)})`;
+  }
+
+  /** Person `u` can be chosen: active and in scope; people who left only by a caller who sees the organization. */
+  personSql(v: Visible, today: IsoDay): Prisma.Sql {
+    const open = this.scope.figureUserSql(v, Prisma.sql`u.id`, today);
+    return seesAll(v) ? open : Prisma.sql`(u.status = 'ACTIVE' AND ${open})`;
+  }
+
+  /** Team `t` can be chosen: it has an active member today who can be chosen. */
+  teamSql(v: Visible, today: IsoDay): Prisma.Sql {
+    return Prisma.sql`(t.deleted_at IS NULL AND EXISTS (
+      SELECT 1 FROM team_memberships tm JOIN users u ON u.id = tm.user_id
+       WHERE tm.team_id = t.id AND ${validOn('tm', today)} AND u.status = 'ACTIVE' AND ${this.personSql(v, today)}))`;
+  }
+}
