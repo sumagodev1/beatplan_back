@@ -28,7 +28,7 @@ import {
 import { ExportRunner } from './export-runner.js';
 import { type ExportSource, ExportSources } from './source.js';
 import { exportFileName } from './table.js';
-import { type ExportFormat, writerOf } from './writers.js';
+import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
 
 /** Longest time a request waits for the exact number of rows. */
 const COUNT_TIMEOUT_MS = 5_000;
@@ -83,19 +83,18 @@ export class ExportQueue {
       const prepared = await this.access.as(viewer, () => source.prepare(tx, viewer, input.source, input.locale));
       const c = await this.access.check(tx, auth.userId, auth.tenantId, source, prepared.definition);
       if (!c.allowed) return no(c);
-      return { prepared, grant: c.grant, formats: await this.formats(tx, auth.tenantId) };
+      return { prepared, grant: c.grant, formats: await this.formats(tx, auth) };
     });
     if (p instanceof AppError) throw p;
     const { rows, estimated } = await this.count(auth.tenantId, source.countQuery(p.grant, p.prepared.definition));
-    assertExportSize(rows, Math.min(this.config.EXPORT_JOB_MAX_ROWS, writer.maxRows ?? Infinity));
+    assertExportSize(rows, maxRowsOf(writer, this.config));
 
     const stored: StoredDefinition = {
       definition: p.prepared.definition,
       title: p.prepared.title,
       columns: p.prepared.columns,
       info: p.prepared.info ?? [],
-      timeZone: p.formats.timeZone,
-      dateFormat: p.formats.dateFormat,
+      ...p.formats,
       orderApplied: rows > DEFAULT_ORDER_ROWS ? 'DEFAULT' : 'REQUESTED',
     };
     const job = await this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -137,10 +136,18 @@ export class ExportQueue {
     return this.view(job);
   }
 
-  private async formats(tx: Tx, tenantId: string): Promise<{ timeZone: string; dateFormat: string }> {
-    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
-    const s = await tx.orgSettings.findUnique({ where: { tenantId }, select: { dateFormat: true } });
-    return { timeZone: t.timezone, dateFormat: s?.dateFormat ?? ORG_SETTINGS_DEFAULTS.dateFormat };
+  /** How the file shows days and times, and whose it is. */
+  private async formats(tx: Tx, { tenantId, userId }: AuthContext) {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true, name: true } });
+    const s = await tx.orgSettings.findUnique({ where: { tenantId }, select: { dateFormat: true, timeFormat: true } });
+    const u = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } });
+    return {
+      timeZone: t.timezone,
+      dateFormat: s?.dateFormat ?? ORG_SETTINGS_DEFAULTS.dateFormat,
+      timeFormat: s?.timeFormat ?? ORG_SETTINGS_DEFAULTS.timeFormat,
+      organization: t.name,
+      person: u.name,
+    };
   }
 
   /** Exact number of rows, or the planner's estimate when counting takes too long. */

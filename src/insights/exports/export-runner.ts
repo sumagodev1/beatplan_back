@@ -11,6 +11,7 @@ import { type AppConfig, jobsEnabled } from '../../config/config.schema.js';
 import { FilesService } from '../../files/files.service.js';
 import { FileStorageAdapter } from '../../files/storage.adapter.js';
 import type { ExportJob, Prisma } from '../../generated/prisma/client.js';
+import { ORG_SETTINGS_DEFAULTS } from '../../org-setup/org-defaults.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { ExportAccessService } from './export-access.js';
@@ -27,7 +28,7 @@ import {
 } from './export-job.js';
 import { type ExportBatch, ExportSources, type ExportViewer, SubjectSet } from './source.js';
 import { SinkFull, SpoolFile } from './spool.js';
-import { type ExportFormat, writerOf } from './writers.js';
+import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
 
 /** Rows per batch; each batch is one short transaction. */
 export const EXPORT_BATCH = 2_000;
@@ -397,13 +398,16 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     const stored = storedOf(j);
     const job = refOf(j);
     const format = writerOf(j.format as ExportFormat);
-    const maxRows = Math.min(this.config.EXPORT_JOB_MAX_ROWS, format.maxRows ?? Infinity);
+    const maxRows = maxRowsOf(format, this.config);
     const deadline = run.startedAt.getTime() + this.config.EXPORT_JOB_MAX_MINUTES * 60_000;
     const writer = format.create(spool, {
       title: stored.title,
       columns: stored.columns,
       timeZone: stored.timeZone,
       dateFormat: stored.dateFormat,
+      timeFormat: stored.timeFormat ?? ORG_SETTINGS_DEFAULTS.timeFormat,
+      organization: stored.organization ?? '',
+      person: stored.person ?? '',
       locale: job.locale,
       info: stored.info,
       startedAt: run.startedAt,

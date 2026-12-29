@@ -336,7 +336,7 @@ describeDb('Phase 11 B7b — export routes and customer export', () => {
     const before = await count();
     const bad = async (body: object) =>
       ((await post('', body).expect(400)).body as Body).error.details as { path: string; code?: string }[];
-    expect((await bad(customers({}, { format: 'PDF' })))[0]).toMatchObject({ path: 'format', code: 'NOT_AVAILABLE' });
+    expect((await bad(customers({}, { format: 'ODS' })))[0]).toMatchObject({ path: 'format' });
     expect((await bad(customers({ page: 2 })))[0]!.path).toContain('filters');
     expect((await bad(customers({ assignedUserId: 'x' })))[0]!.path).toBe('filters.assignedUserId');
     expect((await bad({ source: { list: 'SALARIES' }, format: 'CSV' }))[0]!.path).toBe('source.list');
@@ -388,6 +388,7 @@ describeDb('Phase 11 B7b — export routes and customer export', () => {
       formats: [
         { format: 'CSV', maxRows: 2_000_000 },
         { format: 'XLSX', maxRows: 2_000_000 },
+        { format: 'PDF', maxRows: 10_000 },
       ],
       syncMaxRows: 10_000,
       maxWaiting: 10,

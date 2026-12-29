@@ -74,6 +74,8 @@ export const ConfigSchema = z
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */
     EXPORT_JOB_MAX_ROWS: z.coerce.number().int().min(1).max(20_000_000).default(2_000_000),
+    /** Rows of a PDF: made to be read and printed. */
+    EXPORT_PDF_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     EXPORT_JOB_MAX_BYTES: z.coerce
       .number()
       .int()

@@ -22,6 +22,7 @@ import { ScopeService } from '../../src/rbac/scope.service.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { storedBytes } from '../../src/saas/usage.js';
 import { customersSource, type Hooks, numbersSource } from '../support/export-sources.js';
+import { readPdf } from '../support/pdf.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -154,13 +155,43 @@ describeDb('Phase 11 B7a — exports as background jobs', () => {
     expect(rows.slice(1).map((r) => Number(r[0]))).toEqual(Array.from({ length: 2_100 }, (_, i) => i + 1));
   });
 
-  it('PDF → 400 with the formats that can be made; nothing is stored', async () => {
+  it('PDF: every row once, organization and person on the first page; more rows than a PDF may have → 400', async () => {
+    const j = await ask(2_100, 'PDF');
+    await runner.drain();
+    expect(await queue.get(admin, j.id)).toMatchObject({ status: 'READY', rows: 2_100 });
+    const res = await fetchFile(j.id);
+    expect(res.headers['content-type']).toContain('application/pdf');
+    const { pages, total } = readPdf(res.body as Buffer);
+    expect(total).toBe(String(pages.length));
+    const who = await h.owner.user.findUniqueOrThrow({ where: { id: admin.userId } });
+    expect(pages[0]!.text).toContain(`Tenant ${A.code}`);
+    expect(pages[0]!.text).toContain(`Made by: ${who.name}`);
+    expect(pages.flatMap((p) => p.text.match(/Remark of visit \d+/g) ?? [])).toEqual(
+      Array.from({ length: 2_100 }, (_, i) => `Remark of visit ${i + 1}`),
+    );
     const before = await h.owner.exportJob.count({ where: { tenantId: A.tenantId } });
-    await expect(ask(1, 'PDF')).rejects.toMatchObject({
+    await expect(ask(10_001, 'PDF')).rejects.toMatchObject({
       code: 'VALIDATION_FAILED',
-      details: [{ path: 'format', code: 'NOT_AVAILABLE', params: { format: 'PDF', available: ['CSV', 'XLSX'] } }],
+      details: { reason: 'TOO_MANY_ROWS', total: 10_001, max: 10_000 },
     });
     expect(await h.owner.exportJob.count({ where: { tenantId: A.tenantId } })).toBe(before);
+  });
+
+  it('PDF: cancelled between two batches, no file; asked for before the upgrade, it is made all the same', async () => {
+    const j = await ask(6_000, 'PDF');
+    hooks.beforeBatch = async (after) => {
+      if (after === 2_000) await queue.cancel(admin, j.id);
+    };
+    await runner.drain();
+    delete hooks.beforeBatch;
+    expect(await job(j.id)).toMatchObject({ status: 'CANCELLED', reason: 'BY_USER', fileId: null });
+    expect(spoolFiles()).toEqual([]);
+    const old = await ask(3, 'PDF');
+    const d = (await job(old.id)).definition as Record<string, unknown>;
+    for (const k of ['timeFormat', 'organization', 'person']) delete d[k];
+    await h.owner.exportJob.update({ where: { id: old.id }, data: { definition: d as never } });
+    await runner.drain();
+    expect((await job(old.id)).status).toBe('READY');
   });
 
   it('cancel: waiting, running (stops at the next batch, no file), finished → 409, twice is the same as once', async () => {

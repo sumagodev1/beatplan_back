@@ -135,6 +135,26 @@ describeDb('Phase 11 stress — exports of 1 000 000 rows', () => {
     expect(readdirSync(spool)).toEqual([`export-${j.id}-1.part`]);
   }, 900_000);
 
+  it('PDF: 10 000 rows in at most 60 seconds, other requests meanwhile', async () => {
+    const rows = 10_000;
+    const j = await queue.request(who, { kind: 'test.numbers', source: { rows }, format: 'PDF', locale: 'mr' });
+    const calm = await ping(30);
+    const t0 = performance.now();
+    const w = worker();
+    let over = false;
+    void w.ended.then(() => (over = true));
+    const busy = await ping(0, () => over);
+    expect(await w.ended).toEqual({ code: 0, signal: null });
+    const seconds = Math.round((performance.now() - t0) / 100) / 10;
+    const m = JSON.parse(w.out()) as { peakRssMb: number; startRssMb: number };
+    const done = await job(j.id);
+    expect(done).toMatchObject({ status: 'READY', rowCount: rows, attempt: 1 });
+    const otherRequestsP95Ms = { calm: p95(calm), during: p95(busy) };
+    const fileKb = Math.round(Number(done.sizeBytes) / 1024);
+    process.stderr.write(`[perf] PDF: ${JSON.stringify({ rows, seconds, ...m, fileKb, otherRequestsP95Ms })}\n`);
+    expect(seconds).toBeLessThanOrEqual(60);
+  }, 120_000);
+
   // M5: the ids of the people in the file stay in memory until its end
   it.each([
     { label: 'as many people as allowed', rows: 100_000, listed: 100_000 },

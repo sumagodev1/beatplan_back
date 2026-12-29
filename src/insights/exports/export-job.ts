@@ -23,6 +23,10 @@ export type StoredDefinition = {
   info: { label: string; value: string }[];
   timeZone: string;
   dateFormat: string;
+  /** Missing in jobs from before the PDF format */
+  timeFormat?: string;
+  organization?: string;
+  person?: string;
   orderApplied: ExportOrder;
 };
 

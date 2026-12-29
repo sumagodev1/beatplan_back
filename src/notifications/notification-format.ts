@@ -95,6 +95,14 @@ export function formatDay(day: string, ctx: Pick<FormatContext, 'dateFormat' | '
   });
 }
 
+/** HH:MM (24 hours) → the organization time format. */
+export function formatClock(time: string, ctx: Pick<FormatContext, 'timeFormat'>): string {
+  const [hour, minute] = time.split(':');
+  if (ctx.timeFormat !== 'hh:mm A' || !hour || !minute) return time;
+  const h = Number(hour);
+  return `${pad(h % 12 || 12)}:${minute} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
 /** ISO instant → "date time" in the organization time zone and formats. */
 export function formatInstant(iso: string | Date, ctx: FormatContext): string {
   const at = iso instanceof Date ? iso : new Date(iso);
@@ -110,10 +118,7 @@ export function formatInstant(iso: string | Date, ctx: FormatContext): string {
   })
     .formatToParts(at)
     .reduce<Record<string, string>>((a, x) => ({ ...a, [x.type]: x.value }), {});
-  const h = Number(p.hour);
-  const time =
-    ctx.timeFormat === 'hh:mm A' ? `${pad(h % 12 || 12)}:${p.minute} ${h < 12 ? 'AM' : 'PM'}` : `${p.hour}:${p.minute}`;
-  return `${formatDay(`${p.year}-${p.month}-${p.day}`, ctx)} ${time}`;
+  return `${formatDay(`${p.year}-${p.month}-${p.day}`, ctx)} ${formatClock(`${p.hour}:${p.minute}`, ctx)}`;
 }
 
 /** Variables in the recipient's language and the organization's formats (run per recipient language). */

@@ -19,7 +19,7 @@ import { DATA_EXPORT, ExportAccessService } from './export-access.js';
 import { EXPORT_PURPOSE, exportQuota, WAITING_PER_PERSON } from './export-job.js';
 import { type ExportJobView, ExportQueue } from './export-queue.service.js';
 import { ExportSources } from './source.js';
-import { EXPORT_FORMATS, EXPORT_WRITERS } from './writers.js';
+import { EXPORT_FORMATS, EXPORT_WRITERS, maxRowsOf } from './writers.js';
 
 type List = (typeof EXPORT_LISTS)[number];
 /** Lists a screen can export → their registered source. */
@@ -89,7 +89,7 @@ export class ExportsService {
         lists,
         formats: EXPORT_FORMATS.flatMap((format) => {
           const w = EXPORT_WRITERS[format];
-          return w ? [{ format, maxRows: Math.min(this.config.EXPORT_JOB_MAX_ROWS, w.maxRows ?? Infinity) }] : [];
+          return w ? [{ format, maxRows: maxRowsOf(w, this.config) }] : [];
         }),
         syncMaxRows: this.config.EXPORT_MAX_ROWS,
         maxWaiting: WAITING_PER_PERSON,

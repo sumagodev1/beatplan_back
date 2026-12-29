@@ -220,7 +220,7 @@ export const ExportCreateRequest = z
   .object({
     source: ExportSourceRef,
     filters: CustomerExportFilters.default({}),
-    /** PDF is known but not available: 400 NOT_AVAILABLE with the formats that are */
+    /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
     format: ExportFormat,
     /** Language of the headings; left out: the language of the person */
     locale: z.enum(['en', 'hi', 'mr']).optional(),
