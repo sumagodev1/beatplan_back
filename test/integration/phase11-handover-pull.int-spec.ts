@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { AppConfig } from '../../src/config/config.schema.js';
+import { PULL_DATASETS } from '../../src/contracts/sync.js';
 import { encodeCursor } from '../../src/sync/cursor.js';
-import { handoverFixture, type HandoverFixture } from '../support/handover.js';
+import { day, handoverFixture, type HandoverFixture, shift } from '../support/handover.js';
 import { createHarness, describeDb, type Harness, login, type Session } from '../support/harness.js';
 
 type Change = { entity: string; id: string; version: number; deleted: boolean; record?: Record<string, unknown> };
@@ -156,6 +158,122 @@ describeDb('Phase 11 — pull after a hand-over', () => {
     expect((await pull(first, full.cursor)).reset).toBe(false);
   });
 
+  it('what hangs on the visit: form, files, notes, tasks — nothing of the new person reaches the first one', async () => {
+    const [v] = await planned(1);
+    const file = async (owner: string) => {
+      const id = randomUUID();
+      await h.owner.fileMetadata.create({
+        data: {
+          id,
+          tenantId: F.tenantId,
+          purpose: 'VISIT_PHOTO',
+          ownerUserId: owner,
+          parentType: 'visit',
+          parentId: v!,
+          storageKey: `t/${F.tenantId}/${id}`,
+          mime: 'image/jpeg',
+          sizeBytes: 10n,
+          fileName: 'a.jpg',
+          status: 'READY',
+          scanStatus: 'CLEAN',
+        },
+      });
+      return id;
+    };
+    const form = async (by: string, text: string) =>
+      (
+        await h.owner.formSubmission.create({
+          data: {
+            tenantId: F.tenantId,
+            formKey: 'visit_capture',
+            formVersion: 1,
+            entityKey: 'visit',
+            recordId: v!,
+            data: { text },
+            submittedBy: by,
+            operationId: randomUUID(),
+          },
+        })
+      ).id;
+    const task = async (assignee: string, title: string) =>
+      (
+        await h.owner.task.create({
+          data: {
+            tenantId: F.tenantId,
+            batchId: randomUUID(),
+            title,
+            categoryCode: 'SURVEY',
+            dueAt: new Date(Date.now() + 86_400_000),
+            assigneeUserId: assignee,
+            status: (await F.wf('task', 'OPEN')).status,
+            visitId: v!,
+          },
+        })
+      ).id;
+    const { id: itemId } = await h.owner.planItem.findFirstOrThrow({ where: { visitId: v!, userId: F.first } });
+    const mine = {
+      photo: await file(F.first),
+      form: await form(F.first, 'form of A'),
+      task: await task(F.first, 'Task of A'),
+    };
+    await h.owner.visit.update({ where: { id: v! }, data: { notes: 'note of A', formSubmissionId: mine.form } });
+    const a = await pull(first);
+    expect(a.changes.find((x) => x.id === v)?.record).toMatchObject({ notes: 'note of A', photoFileIds: [mine.photo] });
+    const tasks = await pull(first, undefined, 'tasks');
+    await handOver(F.first, F.taker);
+    // the new person works on it
+    const theirs = {
+      photo: await file(F.taker),
+      form: await form(F.taker, 'form of B'),
+      task: await task(F.taker, 'Task of B'),
+    };
+    const done = (await F.wf('visit', 'DONE')).status;
+    await h.owner.visit.update({
+      where: { id: v! },
+      data: { notes: 'note of B', formSubmissionId: theirs.form, status: done, checkInAt: new Date() },
+    });
+
+    // the visit: id and version, nothing else — its notes, form and files go with it
+    const [gone] = (await pull(first, a.cursor)).changes.filter((x) => x.id === v);
+    expect(Object.keys(gone!).sort()).toEqual(['deleted', 'entity', 'id', 'version']);
+    // the own task was not handed over: it stays, with the id of the visit only; the other one never shows
+    expect((await pull(first, tasks.cursor, 'tasks')).changes).toEqual([]);
+    const own = (await pull(first, undefined, 'tasks')).changes;
+    expect(own.map((t) => t.id)).toEqual([mine.task]);
+    expect(own[0]!.record).toMatchObject({ visitId: v });
+    // no dataset at all carries work of the new person; the planned item says that it went away, not how it went on
+    const open: string[] = [];
+    for (const dataset of PULL_DATASETS) {
+      const r = await h.http().get('/api/v1/mobile/sync/pull').query({ dataset }).set(first.headers);
+      // a dataset this person may not pull at all says nothing either
+      if (r.status === 403) continue;
+      open.push(dataset);
+      const text = JSON.stringify((await pull(first, undefined, dataset)).changes);
+      for (const secret of ['note of B', 'form of B', 'Task of B', theirs.photo, theirs.form, theirs.task])
+        expect(text, `${dataset}: ${secret}`).not.toContain(secret);
+    }
+    expect(open).toEqual(expect.arrayContaining(['visits', 'plans', 'tasks', 'customers', 'attendance', 'expenses']));
+    const item = async () =>
+      (await pull(first, undefined, 'plans')).changes
+        .flatMap(
+          (p) =>
+            (p.record?.items as { id: string; state: string; visitId: string | null; visitStatus: string | null }[]) ??
+            [],
+        )
+        .filter((i) => i.id === itemId)
+        .map((i) => [i.state, i.visitId, i.visitStatus]);
+    expect(await item()).toEqual([['REASSIGNED', null, null]]);
+    // a hand-over by an older version left the visit on the item: still not how the visit went on
+    await h.owner.planItem.update({ where: { id: itemId }, data: { visitId: v! } });
+    expect(await item()).toEqual([['REASSIGNED', v, null]]);
+    // read on request: the own photo stays readable for whoever took it, the other one is not there
+    const read = async (id: string) => (await h.http().get(`/api/v1/files/${id}`).set(first.headers)).status;
+    expect(await read(mine.photo)).toBe(200);
+    expect(await read(theirs.photo)).toBe(404);
+    const formRead = await h.http().get(`/api/v1/forms/submissions/${theirs.form}`).set(first.headers);
+    expect([403, 404]).toContain(formRead.status);
+  });
+
   it('ordinary transfer to another place: visits that stay stay, visits given away leave, also for the manager', async () => {
     const root = F.A.nodeIds.ORG_REPORTING!.root!;
     const outside = (
@@ -194,5 +312,81 @@ describeDb('Phase 11 — pull after a hand-over', () => {
     expect(about((await pull(manager)).changes, [w!])).toEqual([]);
     await move(F.A.nodeIds.ORG_REPORTING!.team!, [{ group: 'visits', mode: 'REASSIGN', toUserId: outside }]);
     expect(about((await pull(first, a3.cursor)).changes, [w!])).toEqual(['gone']);
+  });
+
+  it('the one full load after the release: pages of 200, interrupted and changed on the way, ends at the truth', async () => {
+    const config = h.app.get<AppConfig>(APP_CONFIG) as { SYNC_PULL_PAGE_SIZE: number };
+    const before = config.SYNC_PULL_PAGE_SIZE;
+    config.SYNC_PULL_PAGE_SIZE = 200;
+    try {
+      const many = Array.from({ length: 1050 }, () => randomUUID());
+      const row = (id: string, i: number) => ({
+        id,
+        tenantId: F.tenantId,
+        customerId: F.customers[i % F.customers.length]!,
+        userId: F.first,
+        plannedDate: day(shift(F.A.today, i % 30)),
+        ...F.visitOpen,
+      });
+      // most of them from one transaction (the same place in the order: pages split by the id), the rest one by one
+      await h.owner.visit.createMany({ data: many.slice(0, 1000).map(row) });
+      for (const [i, id] of many.slice(1000).entries()) await h.owner.visit.create({ data: row(id, i) });
+      const page = async (cursor?: string) => {
+        const r = await h
+          .http()
+          .get('/api/v1/mobile/sync/pull')
+          .query({ dataset: 'visits', ...(cursor ? { cursor } : {}) })
+          .set(first.headers)
+          .expect(200);
+        return r.body.data as { changes: Change[]; nextCursor: string; hasMore: boolean };
+      };
+      const held = new Set<string>();
+      const p1 = await page();
+      expect(p1.changes).toHaveLength(200);
+      expect(p1.hasMore).toBe(true);
+      apply(held, p1.changes);
+      const p2 = await page(p1.nextCursor);
+      // the answer of page 2 got lost: asked again, the same rows
+      expect((await page(p1.nextCursor)).changes).toEqual(p2.changes);
+      apply(held, p2.changes);
+      // on the way one visit that is loaded and one that is not yet go to somebody else, one comes in
+      const loaded = p1.changes.find((c) => (many as string[]).includes(c.id) && !c.deleted)!.id;
+      const seen = new Set([...p1.changes, ...p2.changes].map((c) => c.id));
+      const waiting = many.find((id) => !seen.has(id))!;
+      for (const id of [loaded, waiting]) {
+        await h.owner.visit.update({ where: { id }, data: { userId: F.taker, version: { increment: 1 } } });
+        await h.owner.visitEvent.create({
+          data: {
+            tenantId: F.tenantId,
+            visitId: id,
+            kind: 'HANDED_OVER',
+            source: 'WEB',
+            data: { fromUserId: F.first, toUserId: F.taker },
+          },
+        });
+      }
+      const added = randomUUID();
+      await h.owner.visit.create({ data: row(added, 1) });
+      // goes on from the cursor it kept
+      const rest = await pull(first, p2.nextCursor);
+      expect(rest.reset).toBe(false);
+      expect(new Set(rest.changes.map((c) => c.id)).size).toBe(rest.changes.length);
+      apply(held, rest.changes);
+      const truth = await h.owner.visit.findMany({
+        where: { tenantId: F.tenantId, userId: F.first, deletedAt: null },
+        select: { id: true },
+      });
+      expect(truth.length).toBeGreaterThan(1040);
+      expect([...held].sort()).toEqual(truth.map((t) => t.id).sort());
+      expect(held.has(added)).toBe(true);
+      // started again from nothing: the same end
+      expect([...apply(new Set(), (await pull(first)).changes)].sort()).toEqual([...held].sort());
+    } finally {
+      config.SYNC_PULL_PAGE_SIZE = before;
+      await h.owner.visit.updateMany({
+        where: { tenantId: F.tenantId, userId: F.first, planItemId: null },
+        data: { deletedAt: new Date() },
+      });
+    }
   });
 });

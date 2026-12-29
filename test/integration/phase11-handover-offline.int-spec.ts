@@ -193,6 +193,59 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     expect(new Set(marks.map((m) => m.userId))).toEqual(new Set([F.first, F.taker]));
   });
 
+  it('an app below the minimum version: update first, nothing of the push is processed or kept (P11-C59)', async () => {
+    const w = await planned();
+    const lost = await planned();
+    await handOver(F.first, F.taker);
+    // the new person has begun the second one: this work ends as a conflict record
+    const [begun] = await push(taker, [act(lost.visitId, 'check_in', await version(lost.visitId), 1, POS)]);
+    expect(begun!.status).toBe('ACCEPTED');
+    const ops = [
+      act(w.visitId, 'check_in', w.v, 40, POS),
+      act(lost.visitId, 'check_in', lost.v, 40, { ...POS, photoFileIds: [randomUUID()] }),
+    ];
+    const opIds = ops.map((o) => (o as { operationId: string }).operationId);
+    const key = randomUUID();
+    const send = () =>
+      h
+        .http()
+        .post(`${api}/mobile/sync/push`)
+        .set({ ...first.headers, 'Idempotency-Key': key })
+        .send({ deviceTime: new Date().toISOString(), operations: ops });
+    const platform = first.headers['X-App-Platform'] as 'android' | 'ios';
+    const before = await h.owner.appVersion.findUniqueOrThrow({ where: { platform } });
+    const state = async () => ({
+      visits: await Promise.all([visit(w.visitId), visit(lost.visitId)]),
+      processed: await h.owner.processedSyncOperation.count({ where: { operationId: { in: opIds } } }),
+      kept: await h.owner.visitHandoverConflict.count({ where: { operationId: { in: opIds } } }),
+      files: await h.owner.fileMetadata.count({ where: { parentId: lost.visitId } }),
+      told: (await requests('visit.handover_conflict', lost.visitId)).length,
+    });
+    const was = await state();
+    await h.owner.appVersion.update({
+      where: { platform },
+      data: { latestBuild: 9999, minimumSupportedBuild: 9999 },
+    });
+    try {
+      const r = await send();
+      expect(r.status).toBe(426);
+      expect(r.body.error).toMatchObject({ code: 'FORCE_UPDATE_REQUIRED', retryable: false });
+      expect(await state()).toEqual(was);
+      expect(was).toMatchObject({ processed: 0, kept: 0, files: 0, told: 0 });
+    } finally {
+      await h.owner.appVersion.update({
+        where: { platform },
+        data: { latestBuild: before.latestBuild, minimumSupportedBuild: before.minimumSupportedBuild },
+      });
+    }
+    // after the update the same push, with the same ids, is handled as if it came for the first time
+    const results = (await send().expect(200)).body.data.results as Res[];
+    expect(results.map((r) => r.status)).toEqual(['ACCEPTED', 'CONFLICT']);
+    expect(results[1]!.error?.details?.reason).toBe('HANDED_OVER');
+    expect(await conflicts(lost.visitId)).toHaveLength(1);
+    expect((await visit(w.visitId)).userId).toBe(F.first);
+  });
+
   it('completed directly, a visit without planned work, and one planned for another day than the taker moved it to', async () => {
     const w = await planned({ item: false });
     await handOver(F.first, F.taker);
