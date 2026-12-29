@@ -367,6 +367,7 @@ const ConfigField = z.object({
   max: N.optional(),
   default: z.unknown(),
 });
+const OptionKey = z.object({ key: z.string(), requires: z.string(), module: z.string().nullable() });
 export const DashboardTemplate = z
   .object({
     ...TemplateHead,
@@ -391,14 +392,22 @@ export const DashboardTemplate = z
         labels: LanguageLabels,
         /** Always needed, not changeable */
         requires: z.array(z.string()),
+        /** One of them is needed too */
+        anyOf: z.array(z.string()).optional(),
         module: z.string().nullable(),
         fields: z.array(ConfigField),
+        /** Can be set up already, but is shown on no dashboard yet */
+        available: z.literal(false).optional(),
       }),
     ),
+    /** The key and module of each alert and each figure of the organization: without them the line is left out */
+    optionKeys: z.object({ alerts: z.array(OptionKey), counts: z.array(OptionKey) }),
     maxWidgets: N,
   })
   .meta({ id: 'DashboardTemplate' });
 
+/** Cards of one dashboard */
+export const MAX_WIDGETS = 20;
 const OwnLabels = z
   .object({
     en: z.string().trim().min(1).max(80),
@@ -427,7 +436,7 @@ export const DashboardTemplateUpdateRequest = z
           })
           .strict(),
       )
-      .max(20)
+      .max(MAX_WIDGETS)
       .optional(),
     reason: z.string().trim().min(1).max(500),
   })

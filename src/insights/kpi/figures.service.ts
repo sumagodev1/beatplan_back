@@ -105,6 +105,13 @@ export type PlanOptions = {
   noPeriods?: string;
   /** … and in a breakdown a target has none either */
   byDay?: string;
+  /**
+   * A card of a dashboard (§3.3): when only my own figures are open it shows them without the filters, which it names as
+   * not used. PARTS needs somebody or something below the subject, so myself is never tried.
+   */
+  card?: 'VALUES' | 'PARTS';
+  /** Keys that the subject and the rows need on top of the keys of each figure (a card that names people) */
+  also?: readonly string[];
 };
 
 const spotKey = (d: Days) => `${d.from}|${d.to}`;
@@ -187,7 +194,11 @@ export class FiguresService {
   }
 
   /** Period of the request; a `periodId` must be a week or month of this organization. */
-  async days(tx: Tx, c: FigureContext, input: AskInput['period']): Promise<FigureDays & { periodId?: string }> {
+  async days(
+    tx: Tx,
+    c: Pick<FigureContext, 'today' | 'weekStart'>,
+    input: AskInput['period'],
+  ): Promise<FigureDays & { periodId?: string }> {
     if (!('periodId' in input)) return figureDays(input, c.today, c.weekStart);
     const p = await tx.planningPeriod.findUnique({ where: { id: input.periodId } });
     if (!p) throw new AppError('NOT_FOUND', 'Period not found');
@@ -261,7 +272,7 @@ export class FiguresService {
       ? [input.subject]
       : (await this.access.candidates(tx, c.auth, c.surfaces, c.today)).filter(
           // a person's figures take no filter: with one, myself is only tried when nothing else can be
-          (s, _i, all) => !(filtered && s.kind === 'ME' && all.length > 1),
+          (s, _i, all) => s.kind !== 'ME' || (o.card !== 'PARTS' && !(filtered && all.length > 1)),
         );
     for (const s of wanted) {
       // before the id is looked up: without a key nobody learns whether it exists
@@ -272,7 +283,8 @@ export class FiguresService {
           anyOf: SURFACE_KEYS,
         });
       const subject = await this.access.subject(tx, c.auth, s);
-      const { filters, error } = this.access.filters(input.filters, subject);
+      const chosen = o.card && subject.own ? undefined : input.filters;
+      const { filters, error } = this.access.filters(chosen, subject);
       const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
       if (r && error) throw error;
       if (r) return { c, days, asked, closed, subject, filters, ...r };
@@ -326,7 +338,9 @@ export class FiguresService {
       const formulas = this.formulasFor(c, main);
       const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
       const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
-      if (o.noPeriods && derived.period)
+      // a card shows several figures side by side: one without days has no small trend, the others keep theirs
+      const flat = !!o.card && !!o.noPeriods && (derived.period || !!type);
+      if (o.noPeriods && derived.period && !flat)
         broken ??= invalid('This figure exists only for whole weeks and months', [
           { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },
         ]);
@@ -334,7 +348,7 @@ export class FiguresService {
       const prev = usesWhole ? spots.whole : spots.part;
       // every version of the answer must be allowed: an older one can need other keys (§13.B3a)
       const used: { formula: KpiFormula; formulas: ReadonlyMap<string, KpiFormula | null> }[] = [];
-      for (const s of [main, ...(prev ? [prev] : []), ...trend]) {
+      for (const s of [main, ...(prev ? [prev] : []), ...(flat ? [] : trend)]) {
         const f = this.versionFor(c, kpi, s)?.formula;
         const on = this.formulasFor(c, s);
         if (f) used.push({ formula: f, formulas: on });
@@ -349,13 +363,14 @@ export class FiguresService {
         continue;
       }
       const requires = [
-        ...new Set(
-          used.flatMap((u) =>
+        ...new Set([
+          ...(o.also ?? []),
+          ...used.flatMap((u) =>
             u.formula.kind === 'COMPOSITE'
               ? this.scoreKeys(c, u.formula, u.formulas)
               : derive(u.formula, u.formulas).requires,
           ),
-        ),
+        ]),
       ].sort();
       asked++;
       const key = requires.join(' ');
@@ -374,7 +389,7 @@ export class FiguresService {
         version,
         main,
         previous: prev && earlier ? { spot: prev, formula: earlier } : null,
-        trend,
+        trend: flat ? [] : trend,
         opening,
         type,
         period: derived.period,
@@ -383,7 +398,7 @@ export class FiguresService {
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
     const seen = asked
       ? items.length > 0
-      : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+      : (await this.access.open(tx, c.auth, c.surfaces, o.also ?? [], subject, filters, c.today)) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }

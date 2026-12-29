@@ -177,10 +177,10 @@ export const widgetRows = (t: TemplateSeed) =>
   t.widgets.map((x, i) => ({
     widgetKey: x.widget,
     labels: x.labels ?? null,
-    config: configOf(x.widget, x.config ?? {}) as Prisma.InputJsonObject,
+    config: configOf(x.widget, x.config ?? {}),
     enabled: true,
     sortOrder: (i + 1) * 10,
-    size: x.size as string,
+    size: x.size,
     surface: 'BOTH',
     extraPermissions: [] as string[],
   }));

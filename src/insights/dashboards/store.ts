@@ -55,7 +55,7 @@ export const widgetRow = (w: WidgetDb): WidgetRow[] =>
           id: w.id,
           widget: w.widgetKey,
           labels: w.labels as Record<string, string> | null,
-          config: configOf(w.widgetKey, w.config) as Record<string, unknown>,
+          config: configOf(w.widgetKey, w.config),
           enabled: w.enabled,
           sortOrder: w.sortOrder,
           size: w.size as WidgetRow['size'],

@@ -7,7 +7,7 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { type BucketKind, daysIn, type FigureDays, MAX_TREND_DAYS, trendDays } from './figure-period.js';
 import { TOTAL } from './figure-reader.js';
-import { type FigureContext, FiguresService } from './figures.service.js';
+import { type FigureContext, FiguresService, type PlanOptions } from './figures.service.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 
 type Input = z.output<typeof KpiValuesRequest>;
@@ -24,7 +24,7 @@ export class KpiValuesService {
     private readonly definitions: KpiDefinitionsService,
   ) {}
 
-  /** `surfaces`: the keys of the screen, when it is one of its own (a dashboard); left out: every surface key held. */
+  /** `surfaces`: a card of a dashboard, with the keys of that dashboard; left out: every surface key held. */
   values(
     auth: AuthContext,
     authz: EffectiveAuthz,
@@ -32,10 +32,11 @@ export class KpiValuesService {
     input: Input,
     surfaces?: readonly string[],
   ): Promise<Answer> {
-    return this.answer(auth, authz, modules, (_tx, c) => {
+    const ask = (_tx: Tx, c: FigureContext) => {
       if (surfaces) c.surfaces = [...surfaces];
       return Promise.resolve(input);
-    });
+    };
+    return this.answer(auth, authz, modules, ask, surfaces ? { card: 'VALUES' } : {});
   }
 
   /** A definition that is not saved: the same calculation with it in the place of the saved one (§2.3). */
@@ -58,6 +59,7 @@ export class KpiValuesService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     ask: (tx: Tx, c: FigureContext) => Promise<Input>,
+    o: PlanOptions = {},
   ): Promise<Answer> {
     const f = this.figures;
     const make = async (tx: Tx, c: FigureContext) => {
@@ -68,6 +70,7 @@ export class KpiValuesService {
           { path: 'codes', code: 'OUT_OF_RANGE', params: { max: MAX_TREND_CODES } },
         ]);
       return f.plan(tx, c, input, {
+        ...o,
         ...(bucket ? { trend: (d: FigureDays) => this.trend(d, bucket, c.today, c.weekStart) } : {}),
         ...(bucket === 'DAY' ? { noPeriods: 'bucket' } : {}),
       });

@@ -378,14 +378,14 @@ export class PeriodFactsService {
     d: { from: IsoDay; to: IsoDay },
     last: IsoDay,
     customerId: string,
-  ): Promise<{ due: boolean; visited: boolean }> {
+  ): Promise<{ due: boolean; visited: boolean; userId: string | null }> {
     const p = { id: '', kind: 'RANGE', start: d.from, end: d.to };
     const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', last < d.to ? false : 'HISTORY', {
       only: customerId,
     });
-    const [r] = await tx.$queryRaw<{ due: boolean; visited: boolean }[]>`${cte}
-      SELECT d.due, d.visited FROM d`;
-    return r ?? { due: false, visited: false };
+    const [r] = await tx.$queryRaw<{ due: boolean; visited: boolean; userId: string | null }[]>`${cte}
+      SELECT d.due, d.visited, d.user_id::text AS "userId" FROM d`;
+    return r ?? { due: false, visited: false, userId: null };
   }
 
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */

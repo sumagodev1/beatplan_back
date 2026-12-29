@@ -1,6 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AttendanceModule } from '../attendance/attendance.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { DashboardAdminService } from './dashboards/dashboard-admin.service.js';
+import {
+  DashboardAdminController,
+  DashboardsController,
+  MobileDashboardController,
+} from './dashboards/dashboards.controller.js';
+import { DashboardsService } from './dashboards/dashboards.service.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
@@ -18,8 +25,10 @@ import { FiguresService } from './kpi/figures.service.js';
 import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
+import { FigureCards } from './widgets/figure-cards.js';
+import { WorkCards } from './widgets/work-cards.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B5: dashboards; B7a: export frame. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule],
   controllers: [
@@ -28,6 +37,9 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
     MobileKpisController,
     FilterOptionsController,
     MobileFilterOptionsController,
+    DashboardsController,
+    MobileDashboardController,
+    DashboardAdminController,
   ],
   providers: [
     KpiDefinitionsService,
@@ -44,6 +56,10 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
     KpiValuesService,
     KpiBreakdownService,
     FilterOptionsService,
+    WorkCards,
+    FigureCards,
+    DashboardsService,
+    DashboardAdminService,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

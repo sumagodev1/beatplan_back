@@ -52,8 +52,10 @@ const refuse = (path: string, code = 'NOT_ALLOWED', params?: Record<string, unkn
 
 /** What a card of a dashboard needs on top of the request of the API. */
 export type BreakdownOptions = {
-  /** The keys of the screen; left out: every surface key held */
+  /** The keys of the dashboard; left out: every surface key held */
   surfaces?: readonly string[];
+  /** View keys on top of those of the figures */
+  also?: readonly string[];
   /** The tree of the first nodes when the answer is about the organization; ignored for any other subject */
   topTree?: 'ORG_REPORTING' | 'TERRITORY';
   /** Rows with a smaller base (denominator of the sorted percentage) are left out; their number is `belowBase` */
@@ -79,7 +81,10 @@ export class KpiBreakdownService {
     this.combination(input);
     const make = async (tx: Tx, c: FigureContext) => {
       if (o.surfaces) c.surfaces = [...o.surfaces];
-      const p = await f.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
+      const p = await f.plan(tx, c, input, {
+        ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
+        ...(o.surfaces ? { card: 'PARTS' as const, also: o.also } : {}),
+      });
       const { kind } = p.subject.subject;
       if (kind === 'USER' && input.by !== 'DAY') refuse('by');
       if (kind !== 'ORG' && input.tree) refuse('tree');
