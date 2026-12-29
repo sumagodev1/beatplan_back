@@ -261,13 +261,18 @@ export async function withTenantTx<T>(
   opts?: TenantTxOptions,
 ): Promise<T> {
   if (!UUID.test(tenantId)) throw new Error('withTenant: tenantId must be a UUID');
+  const timeout = opts?.timeoutMs ?? 15_000;
   return runTx(
     client,
     'TENANT',
     tenantId,
-    (tx) => tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`,
+    // Prisma's time limit only acts between two statements: PostgreSQL ends a statement that runs longer than the limit
+    // of the transaction. A caller may set a shorter one for its own statements.
+    (tx) =>
+      tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true),
+                            set_config('statement_timeout', ${String(timeout)}, true)`,
     fn,
-    { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: MAX_WAIT_MS },
+    { isolationLevel: opts?.isolationLevel, timeout, maxWait: MAX_WAIT_MS },
   );
 }
 
