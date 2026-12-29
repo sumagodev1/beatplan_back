@@ -50,8 +50,11 @@ export function attendanceFact(
   m: Pick<AttMasters, 'kindOfCode'>,
   off: Off,
   leave: Leave,
-  isToday: boolean,
+  when: 'PAST' | 'TODAY' | 'FUTURE',
 ): AttendanceFact {
+  const zero = Object.fromEntries(ATTENDANCE_COLUMNS.map((k) => [k, 0])) as AttendanceFact;
+  // days after today: 0, also when the register already has a row (approved leave) (v2.3)
+  if (when === 'FUTURE') return zero;
   const primary = r.status_code ? m.kindOfCode.get(r.status_code) : undefined;
   const kinds = new Set(
     [r.status_code, ...(r.status_codes ?? [])]
@@ -59,34 +62,38 @@ export function attendanceFact(
       .filter((k): k is StatusKind => !!k),
   );
   const worked = r.check_in || r.source === 'CORRECTION' || (!!primary && !OFF_KINDS.has(primary));
+  // expected: active on the day, joined, may mark attendance, not a full weekly off or a holiday; leave changes nothing
   const expected = r.employee && r.active && !off;
-  const wouldAttend = worked && primary !== 'ABSENT';
-  // today: expected only once the person is attended or the day has a final status
-  const working = expected && (!isToday || wouldAttend || !!primary) ? 1 : 0;
-  const attended = working && wouldAttend ? 1 : 0;
+  // today: a working day only once the row of the day has a status (v2.3)
+  const working = expected && (when === 'PAST' || !!r.status_code) ? 1 : 0;
+  const attended = working && worked && primary !== 'ABSENT' ? 1 : 0;
   const halfLeave = !!leave && leave.part !== 'FULL';
   const half = attended && (kinds.has('HALF_DAY') || halfLeave) ? 1 : 0;
   let absent = 0;
   let leaveDays = 0;
-  if (!worked && primary === 'ABSENT') absent = 1;
-  else if (worked && primary === 'ABSENT') absent = 1;
-  else if (!worked && primary === 'LEAVE') {
-    // an approved half-day leave without a check-in: half leave, half absent (GAPS point 8)
-    const amount = (leave ? leave.part !== 'FULL' : r.note === 'HALF_DAY') ? 0.5 : 1;
-    leaveDays = amount;
-    if (amount < 1) absent = 0.5;
+  if (working) {
+    if (primary === 'ABSENT') absent = 1;
+    else if (!worked && leave) {
+      // approved leave not worked: a full day is leave; a half day without check-in is half leave, half absent (GAPS 8)
+      leaveDays = leave.part === 'FULL' ? 1 : 0.5;
+      absent = leave.part === 'FULL' ? 0 : 0.5;
+    } else if (!worked && primary === 'LEAVE') {
+      leaveDays = r.note === 'HALF_DAY' ? 0.5 : 1;
+      absent = r.note === 'HALF_DAY' ? 0.5 : 0;
+    }
   }
-  const workedOff = worked && (!!off || leave?.part === 'FULL') ? 1 : 0;
+  // worked on a weekly off or holiday (neither part of Attendance %), or on a day of full leave (both parts, v2.3)
+  const workedOff = worked && primary !== 'ABSENT' && (!!off || leave?.part === 'FULL') ? 1 : 0;
   return {
     working_day: working,
     attended_days: attended,
     half_days: half,
     absent_days: absent,
     leave_days: leaveDays,
-    late_days: worked && kinds.has('LATE') ? 1 : 0,
-    early_exit_days: worked && kinds.has('EARLY_EXIT') ? 1 : 0,
-    late_minutes: r.late_minutes ?? 0,
-    worked_minutes: r.worked_minutes ?? 0,
+    late_days: attended && kinds.has('LATE') ? 1 : 0,
+    early_exit_days: attended && kinds.has('EARLY_EXIT') ? 1 : 0,
+    late_minutes: attended ? (r.late_minutes ?? 0) : 0,
+    worked_minutes: worked ? (r.worked_minutes ?? 0) : 0,
     worked_off_days: workedOff,
   };
 }
@@ -105,20 +112,21 @@ export class AttendanceFacts {
       WITH p AS (
         SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date))
       SELECT p.user_id::text, p.date::text, ${attendanceEmployeeSql(Prisma.sql`p.user_id`)} AS employee,
-             (COALESCE(pr.joining_date, p.date) <= p.date AND (
-                CASE COALESCE(sh.to_status, nx.from_status, u.status::text)
-                  WHEN 'ACTIVE' THEN true
-                  WHEN 'EXITED' THEN sh.effective_on = p.date
-                  ELSE false END)) AS active,
+             -- status on D (v2.3): the latest history row on or before D; an EXITED row counts from the day after
+             -- (it is dated on the last working day); before the first row its from_status; without rows today's
+             (COALESCE(pr.joining_date, p.date) <= p.date
+              AND COALESCE(sh.to_status, nx.from_status, u.status::text) = 'ACTIVE') AS active,
              (a.check_in_at IS NOT NULL) AS check_in, a.source, a.status_code, a.status_codes, a.note,
              a.late_minutes, a.worked_minutes
         FROM p JOIN users u ON u.id = p.user_id
         LEFT JOIN employee_profiles pr ON pr.user_id = p.user_id
-        LEFT JOIN LATERAL (SELECT h.to_status, h.effective_on FROM employee_status_history h
-                            WHERE h.user_id = p.user_id AND h.effective_on <= p.date
+        LEFT JOIN LATERAL (SELECT h.to_status FROM employee_status_history h
+                            WHERE h.user_id = p.user_id
+                              AND (h.effective_on < p.date OR (h.effective_on = p.date AND h.to_status <> 'EXITED'))
                             ORDER BY h.effective_on DESC, h.created_at DESC LIMIT 1) sh ON true
         LEFT JOIN LATERAL (SELECT h.from_status FROM employee_status_history h
-                            WHERE h.user_id = p.user_id AND h.effective_on > p.date
+                            WHERE h.user_id = p.user_id
+                              AND (h.effective_on > p.date OR (h.effective_on = p.date AND h.to_status = 'EXITED'))
                             ORDER BY h.effective_on, h.created_at LIMIT 1) nx ON true
         LEFT JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.date AND a.deleted_at IS NULL`;
     const masters = await this.ctx.masters(tx);
@@ -133,7 +141,8 @@ export class AttendanceFacts {
     for (const k of ATTENDANCE_COLUMNS) out[k] = [];
     for (const r of rows) {
       const x = cls.get(`${r.user_id}|${r.date}`);
-      const f = attendanceFact(r, masters, x?.off, x?.leave, r.date === c.today);
+      const when = r.date < c.today ? 'PAST' : r.date === c.today ? 'TODAY' : 'FUTURE';
+      const f = attendanceFact(r, masters, x?.off, x?.leave, when);
       out.user!.push(r.user_id);
       out.date!.push(r.date);
       for (const k of ATTENDANCE_COLUMNS) out[k]!.push(f[k]);
