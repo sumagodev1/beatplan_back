@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { todayIn } from '../common/dates.js';
+import { attendanceEmployeeSql } from '../attendance/attendance-context.js';
 import type {
   BootstrapTeam,
   TeamLiveQuery,
@@ -210,6 +211,8 @@ export class TeamLiveService {
     auth: AuthContext,
     authz: EffectiveAuthz,
     q: In<typeof TeamLiveSummaryQuery>,
+    /** A card of a dashboard: only people `id` in here, and `everybody` in the field instead of the people below me */
+    card?: { only: (id: Prisma.Sql) => Prisma.Sql; everybody: boolean },
   ): Promise<z.infer<typeof TeamLiveSummary>> {
     const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
     const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
@@ -225,8 +228,13 @@ export class TeamLiveService {
           UNION
           SELECT u.id, t.depth + 1 FROM users u JOIN team t ON u.reports_to_user_id = t.id
            WHERE u.status = 'ACTIVE' AND t.depth < ${q.depth} AND u.id <> ${auth.userId}::uuid
-        ), people AS MATERIALIZED (SELECT DISTINCT id FROM team)
-        SELECT p.id::text FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}`;
+        ), people AS MATERIALIZED (${
+          card?.everybody
+            ? Prisma.sql`SELECT u.id FROM users u WHERE u.status = 'ACTIVE' AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}`
+            : Prisma.sql`SELECT DISTINCT id FROM team`
+        })
+        SELECT p.id::text FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}
+           ${card ? Prisma.sql`AND ${card.only(Prisma.sql`p.id`)}` : Prisma.empty}`;
       const ids = rows.map((r) => r.id);
       const within = async (perm: string): Promise<string[]> => {
         if (!ids.length) return [];

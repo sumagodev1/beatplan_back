@@ -136,11 +136,26 @@ export class FigureAccess {
   }
 
   private async covers(tx: Tx, v: Visible, s: Subject, f: Filters, today: IsoDay): Promise<boolean> {
-    const parts: Prisma.Sql[] = [];
+    const parts = this.filterParts(v, f, today);
     if (s.kind === 'ORG') {
       if (!seesAll(v)) return false;
     } else if (s.kind === 'NODE') parts.push(this.scope.figureNodeSql(v, s.treeKey, Prisma.sql`${s.id}::uuid`, today));
     else parts.push(this.scope.figureUserSql(v, Prisma.sql`${s.id}::uuid`, today));
+    return this.all(tx, parts);
+  }
+
+  /** Every filter is inside the scope: also for cards and lists that are no figure of a subject (§3.3). */
+  filtersOpen(tx: Tx, v: Visible, f: Filters & { customerId?: string }, today: IsoDay): Promise<boolean> {
+    const parts = this.filterParts(v, f, today);
+    if (f.customerId)
+      parts.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM customers c WHERE c.id = ${f.customerId}::uuid AND ${this.customerSql(v)})`,
+      );
+    return this.all(tx, parts);
+  }
+
+  private filterParts(v: Visible, f: Filters, today: IsoDay): Prisma.Sql[] {
+    const parts: Prisma.Sql[] = [];
     if (f.nodeId) parts.push(this.nodeOffered(v, REPORTING_TREE, f.nodeId, today));
     if (f.territoryNodeId) parts.push(this.nodeOffered(v, TERRITORY_TREE, f.territoryNodeId, today));
     if (f.teamId)
@@ -151,6 +166,10 @@ export class FigureAccess {
       parts.push(
         Prisma.sql`EXISTS (SELECT 1 FROM users u WHERE u.id = ${f.userId}::uuid AND ${this.personSql(v, today)})`,
       );
+    return parts;
+  }
+
+  private async all(tx: Tx, parts: Prisma.Sql[]): Promise<boolean> {
     if (!parts.length) return true;
     const [r] = await tx.$queryRaw<{ ok: boolean }[]>`SELECT (${andAll(parts)}) AS ok`;
     return r?.ok === true;
@@ -160,7 +179,7 @@ export class FigureAccess {
     return Prisma.sql`EXISTS (SELECT 1 FROM hierarchy_nodes n WHERE n.id = ${id}::uuid AND ${this.nodeSql(v, treeKey, today)})`;
   }
 
-  // what a picker offers is what a filter accepts (§8.2b): the same three predicates
+  // what a picker offers is what a filter accepts (§8.2b): the same predicates
 
   /** Node `n` can be chosen. */
   nodeSql(v: Visible, treeKey: string, today: IsoDay): Prisma.Sql {
@@ -172,6 +191,11 @@ export class FigureAccess {
   personSql(v: Visible, today: IsoDay): Prisma.Sql {
     const open = this.scope.figureUserSql(v, Prisma.sql`u.id`, today);
     return seesAll(v) ? open : Prisma.sql`(u.status = 'ACTIVE' AND ${open})`;
+  }
+
+  /** Customer `c` can be chosen. */
+  customerSql(v: Visible): Prisma.Sql {
+    return Prisma.sql`(c.deleted_at IS NULL AND ${this.scope.customerSql(v, 'c')})`;
   }
 
   /** Team `t` can be chosen: it has an active member today who can be chosen. */

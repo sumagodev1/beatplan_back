@@ -51,7 +51,14 @@ const some = <T extends string>(values: readonly [T, ...T[]]) =>
     .default([...values]);
 
 export const CONFIG = {
-  kpi_row: z.object({ codes: Codes(8, ['planned_visits', 'completed_visits']), period: Period }).strict(),
+  kpi_row: z
+    .object({
+      codes: Codes(8, ['planned_visits', 'completed_visits']),
+      period: Period,
+      /** For figures about targets; null = the first type of the master list */
+      targetType: z.string().min(1).max(64).nullable().default(null),
+    })
+    .strict(),
   org_counts: z.object({ counts: some(ORG_COUNT_KEYS) }).strict(),
   attendance_today: z.object({ length: Length }).strict(),
   absent_today: z.object({ length: Length }).strict(),
@@ -138,6 +145,8 @@ const F = {
     options: PERIOD_PRESETS,
   },
   length: { key: 'length', type: 'INT', labels: L('Rows', 'पंक्तियाँ', 'ओळी'), min: 5, max: 20 },
+  /** Its options are the codes of the master list `target_type` */
+  targetType: { key: 'targetType', type: 'CHOICE', labels: L('Type of target', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार') },
   window: { key: 'windowDays', type: 'INT', labels: L('Days back', 'पिछले दिन', 'मागील दिवस'), min: 1, max: 7 },
 } satisfies Record<string, FieldView | ((max: number) => FieldView)>;
 
@@ -174,7 +183,7 @@ export const WIDGET_CATALOGUE: Record<WidgetKey, WidgetEntry> = {
     requires: [],
     module: null,
     filters: PEOPLE,
-    fields: [F.codes(8), F.period],
+    fields: [F.codes(8), F.targetType, F.period],
     codes: codesOf,
     period: true,
   },

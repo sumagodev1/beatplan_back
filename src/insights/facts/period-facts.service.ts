@@ -19,6 +19,8 @@ export type PeriodRow = { id: string; kind: string; start: IsoDay; end: IsoDay }
 
 /** Block limits when no configuration is given (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX otherwise). */
 export type Slice = { after: string; upto: string };
+/** A slice of customer ids, or one customer */
+type Customers = Slice | { only: string };
 /** Lock key of the block of customers without a person (no user has this id). */
 const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The five counts of a group of customers (`d` of blockCte), in the order of the columns. */
@@ -225,7 +227,7 @@ export class PeriodFactsService {
     tenantId: string,
     at: Prisma.Sql,
     people: string[] | null = null,
-    slice: Slice | null = null,
+    slice: Customers | null = null,
   ): Prisma.Sql {
     // a block of people reads only their customers, found through the two indexes the person can come from
     // (customers.assigned_user_id, customer_assignments.user_id) — the cost of a block follows its size (review W1)
@@ -237,8 +239,11 @@ export class PeriodFactsService {
                                     SELECT z.customer_id FROM customer_assignments z
                                      WHERE z.tenant_id = ${tenantId}::uuid AND z.user_id = ANY(${people}::uuid[]))) c`
       : slice
-        ? Prisma.sql`(SELECT c.* FROM customers c WHERE c.tenant_id = ${tenantId}::uuid
-                        AND c.id > ${slice.after}::uuid AND c.id <= ${slice.upto}::uuid) c`
+        ? Prisma.sql`(SELECT c.* FROM customers c WHERE c.tenant_id = ${tenantId}::uuid AND ${
+            'only' in slice
+              ? Prisma.sql`c.id = ${slice.only}::uuid`
+              : Prisma.sql`c.id > ${slice.after}::uuid AND c.id <= ${slice.upto}::uuid`
+          }) c`
         : Prisma.sql`customers c`;
     return Prisma.sql`
       SELECT c.id AS customer_id,
@@ -268,7 +273,7 @@ export class PeriodFactsService {
     last: IsoDay,
     people: string[] | null | 'ALL',
     kept: boolean | 'HISTORY',
-    slice: Slice | null = null,
+    slice: Customers | null = null,
   ): Promise<Prisma.Sql> {
     const tz = await this.timezone(tx, tenantId);
     const live = await livePlanKeys(tx);
@@ -364,6 +369,23 @@ export class PeriodFactsService {
              ${COVERAGE_COUNTS}
         FROM d LEFT JOIN po ON po.user_id = d.user_id
        GROUP BY d.user_id, d.territory_node_id, po.node_id)`;
+  }
+
+  /** Coverage of ONE customer in a range of days: due and visited by the rules of `rangeSql` (the card with this filter). */
+  async customerCoverage(
+    tx: Tx,
+    tenantId: string,
+    d: { from: IsoDay; to: IsoDay },
+    last: IsoDay,
+    customerId: string,
+  ): Promise<{ due: boolean; visited: boolean }> {
+    const p = { id: '', kind: 'RANGE', start: d.from, end: d.to };
+    const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', last < d.to ? false : 'HISTORY', {
+      only: customerId,
+    });
+    const [r] = await tx.$queryRaw<{ due: boolean; visited: boolean }[]>`${cte}
+      SELECT d.due, d.visited FROM d`;
+    return r ?? { due: false, visited: false };
   }
 
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */

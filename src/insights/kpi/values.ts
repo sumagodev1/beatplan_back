@@ -24,8 +24,18 @@ export class KpiValuesService {
     private readonly definitions: KpiDefinitionsService,
   ) {}
 
-  values(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, input: Input): Promise<Answer> {
-    return this.answer(auth, authz, modules, () => Promise.resolve(input));
+  /** `surfaces`: the keys of the screen, when it is one of its own (a dashboard); left out: every surface key held. */
+  values(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+    surfaces?: readonly string[],
+  ): Promise<Answer> {
+    return this.answer(auth, authz, modules, (_tx, c) => {
+      if (surfaces) c.surfaces = [...surfaces];
+      return Promise.resolve(input);
+    });
   }
 
   /** A definition that is not saved: the same calculation with it in the place of the saved one (§2.3). */
