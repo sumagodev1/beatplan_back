@@ -10,6 +10,7 @@ import {
 } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { JobContext } from '../../src/jobs/scheduled-job.js';
+import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
 import { MapSettingsService } from '../../src/maps/map-settings.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
@@ -120,7 +121,11 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       await sample(o, older);
       await summary(o, older);
       await sample(o, dirty);
-      await summary(o, dirty, { samples: 1 });
+      // computed when that position had been received, on the database's clock (both columns keep milliseconds, and
+      // Prisma's default of computed_at is the client's clock: within the same millisecond it could come out earlier)
+      const [last1] = await h.owner.$queryRaw<{ rx: Date }[]>`
+        SELECT max(received_at) AS rx FROM location_samples WHERE tenant_id = ${o.tenantId}::uuid AND recorded_on = ${dirty}::date`;
+      await summary(o, dirty, { samples: 1, computedAt: last1!.rx });
       await sample(o, dirty, 1);
       // 110: marked, but its positions have gone already
       await summary(o, gone);
@@ -313,10 +318,33 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
   });
 
   it('work for people: no step for an organization that does not operate', async () => {
-    for (const name of NOT_OPERATING) {
-      const c = ctx(orgs[name]!.tenantId);
-      for (const job of [FieldMaintenanceJob, LeaveAccrualJob, InsightsFactsJob])
-        expect(await h.app.get(job).run(c), `${name} ${job.name}`).toMatchObject({ organizations: 0, attempted: 0 });
+    // B3d: the KPI facts job has a retention step, so it visits every organization; none of its work steps may run
+    const steps = Reflect.get(h.app.get(InsightsFactsJob), 'steps') as TenantStep[];
+    const ran: string[] = [];
+    const record = (key: string) => () => (ran.push(key), Promise.resolve({}));
+    const spies = steps.map((s) =>
+      s.runChunked
+        ? vi.spyOn(s, 'runChunked').mockImplementation(record(s.key))
+        : vi.spyOn(s, 'run').mockImplementation(record(s.key)),
+    );
+    try {
+      for (const name of NOT_OPERATING) {
+        const c = ctx(orgs[name]!.tenantId);
+        for (const job of [FieldMaintenanceJob, LeaveAccrualJob])
+          expect(await h.app.get(job).run(c), `${name} ${job.name}`).toMatchObject({ organizations: 0, attempted: 0 });
+        ran.length = 0;
+        expect(await h.app.get(InsightsFactsJob).run(c), `${name} InsightsFactsJob`).toMatchObject({
+          attempted: 1,
+          failed: 0,
+        });
+        expect(ran, `${name} InsightsFactsJob steps`).toEqual(['retention']);
+      }
+      // and an organization that operates gets every step
+      ran.length = 0;
+      await h.app.get(InsightsFactsJob).run({ ...ctx(orgs.active!.tenantId), trigger: 'MANUAL' });
+      expect(ran.sort()).toEqual(['backfill', 'marks', 'partitions', 'period', 'retention', 'rollover', 'today']);
+    } finally {
+      for (const s of spies) s.mockRestore();
     }
     expect(await h.app.get(LeaveAccrualJob).run(ctx(orgs.active!.tenantId))).toMatchObject({ organizations: 1 });
   });
