@@ -4571,7 +4571,6 @@ model KpiDirtyMark {
   reason   String
   markedAt DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
 
-  @@index([tenantId, id], map: "kpi_dirty_marks_tenant_id_idx")
   @@index([tenantId, userId, date], map: "kpi_dirty_marks_tenant_user_date_idx")
   @@map("kpi_dirty_marks")
 }
