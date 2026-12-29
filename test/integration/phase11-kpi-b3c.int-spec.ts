@@ -87,4 +87,40 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(Number(fact.distanceKm)).toBe(Number((await summary()).distanceKm.toFixed(3)));
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
   });
+
+  it('positions that arrive 6 days late change distance and minutes; the summary is made by the job; the marks rest', async () => {
+    const day = addDays(A.today, -6);
+    const u = A.userId;
+    await h.owner.attendanceDay.create({
+      data: {
+        id: randomUUID(),
+        tenantId: T,
+        userId: u,
+        date: D(day),
+        checkInAt: new Date(`${day}T09:00:00+05:30`),
+        checkOutAt: new Date(`${day}T17:00:00+05:30`),
+        source: 'SYNC',
+      },
+    });
+    await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+    const fact = () =>
+      h.owner.kpiDailyFact.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(day), edition: 'LIVE' } });
+    const before = await fact();
+    expect([Number(before.distanceKm), before.expectedMinutes, before.trackedMinutes]).toEqual([0, 480, 0]);
+    // six days later the phone sends the day's positions: no summary yet, a mark for the day
+    await batch(c, u, day, '09:00', 12);
+    expect(await h.owner.locationDailySummary.count({ where: { tenantId: T, userId: u, date: D(day) } })).toBe(0);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, userId: u, date: D(day) } })).toBeGreaterThan(0);
+    await job.runTenant(T, { day: A.today, hhmm: '10:15', only: ['marks'] });
+    const s = await h.owner.locationDailySummary.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(day) } });
+    expect(s.samples).toBe(12);
+    const after = await fact();
+    expect(Number(after.distanceKm)).toBe(Number(s.distanceKm.toFixed(3)));
+    expect(Number(after.distanceKm)).toBeGreaterThan(0);
+    expect(after.trackedMinutes).toBeGreaterThan(0);
+    // the marks come to rest: nothing left, and another run writes nothing
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+    expect(await h.owner.$queryRaw`SELECT 1 FROM location_summary_dirty WHERE user_id = ${u}::uuid`).toEqual([]);
+    expect((await job.runTenant(T, { day: A.today, hhmm: '10:30', only: ['marks'] })).factDays ?? 0).toBe(0);
+  });
 });
