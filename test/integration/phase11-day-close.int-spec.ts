@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { DayCloseService } from '../../src/attendance/day-close.service.js';
 import { addDays, dateToDay } from '../../src/common/dates.js';
-import type { Prisma } from '../../src/generated/prisma/client.js';
+
 import { FieldMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
@@ -74,7 +74,7 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
         policyDefaults: {
           ...pd,
           attendance: { ...pd.attendance, autoCheckoutTime: '22:00', correctionWindowDays: 7 },
-        } as Prisma.InputJsonObject,
+        },
       },
     });
     const cal = await h.owner.calendar.findFirstOrThrow({ where: { tenantId, isDefault: true } });
@@ -375,7 +375,7 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
           .post('/api/v1/mobile/attendance/corrections')
           .set({ ...phone.headers, 'Idempotency-Key': randomUUID() })
           .send({ date: day, kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' });
-        return r.status === 200 ? 200 : (r.body.error.details?.[0]?.code ?? r.body.error.code);
+        return r.status === 200 ? 200 : (r.body.error as { details?: { code: string }[] }).details?.[0]?.code;
       };
       // written on 17 November, window 7 days: until 24 November; the day itself is 22 days back
       expect(await ask('2026-11-08', '2026-11-24')).toBe(200);
@@ -642,7 +642,7 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
         code: 'MON',
         name: 'Monday off',
         isDefault: false,
-      } as Prisma.CalendarUncheckedCreateInput,
+      },
     });
     await h.owner.weeklyOff.create({
       data: {
@@ -663,7 +663,7 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
         name: 'Later',
         typeCode: 'NATIONAL',
         optional: false,
-      } as Prisma.HolidayUncheckedCreateInput,
+      },
     });
     expect((await o.state()).refreshFrom).toBeNull();
     await h.owner.employeeCalendar.create({
