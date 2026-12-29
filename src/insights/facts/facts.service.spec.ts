@@ -47,7 +47,8 @@ describe('KPI facts job: chunk size and lock timeout (PHASE11 §2.6)', () => {
 
   it('the job measures every chunk: on a server that becomes slow the next chunk is smaller and back under the goal', async () => {
     let clock = 0;
-    const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    // the job measures with the monotonic clock
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => clock);
     try {
       const svc = new FactsService(
         { FACTS_TX_GOAL_MS: 500, FACTS_CHUNK_MIN: 20, FACTS_CHUNK_MAX: 2_000 } as AppConfig,

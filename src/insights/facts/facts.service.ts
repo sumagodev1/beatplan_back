@@ -263,7 +263,7 @@ export class FactsService implements OnModuleInit {
     today: IsoDay,
     now: Date = new Date(),
   ): Promise<Record<string, number>> {
-    const started = Date.now();
+    const started = performance.now(); // monotonic: a clock set back or forward does not stretch the budget
     const ranges = await this.runRanges(inTx, tenantId, started);
     let rangeMarks = ranges.rangeMarks ?? 0;
     let days = 0;
@@ -294,7 +294,7 @@ export class FactsService implements OnModuleInit {
       const ms = performance.now() - t0;
       if (!n) {
         // review W2: the marks are done but range work and budget are left — expand the next slices and go on
-        if (Date.now() - started > FACTS.runBudgetMs) break;
+        if (performance.now() - started > FACTS.runBudgetMs) break;
         const more = (await this.runRanges(inTx, tenantId, started, false)).rangeMarks ?? 0;
         if (!more) break;
         rangeMarks += more;
@@ -304,7 +304,7 @@ export class FactsService implements OnModuleInit {
       if (probe == null) this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
       days += n;
       chunks++;
-      if (Date.now() - started > FACTS.runBudgetMs) break;
+      if (performance.now() - started > FACTS.runBudgetMs) break;
     }
     return {
       factDays: days,
@@ -316,7 +316,12 @@ export class FactsService implements OnModuleInit {
   }
 
   /** New own measures, then range marks → marks, newest day first, about {@link FACTS.rangeChunk} person-days a transaction. */
-  async runRanges(inTx: StepTx, tenantId: string, started = Date.now(), keys = true): Promise<Record<string, number>> {
+  async runRanges(
+    inTx: StepTx,
+    tenantId: string,
+    started = performance.now(),
+    keys = true,
+  ): Promise<Record<string, number>> {
     const newKeys = keys
       ? await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))))
       : 0;
@@ -338,7 +343,7 @@ export class FactsService implements OnModuleInit {
       if (n < 0) break;
       this.took('ranges', performance.now() - t0);
       marked += n;
-      if (Date.now() - started > FACTS.runBudgetMs) break;
+      if (performance.now() - started > FACTS.runBudgetMs) break;
     }
     return newKeys || marked ? { newMeasures: newKeys, rangeMarks: marked } : {};
   }
