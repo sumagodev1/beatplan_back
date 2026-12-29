@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { inject } from 'vitest';
+import { inject, vi } from 'vitest';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { FACTS, FactsService } from '../../src/insights/facts/facts.service.js';
+import { TrackingMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
@@ -71,9 +72,14 @@ describeDb('Phase 11 B3c review round', () => {
   }
   const today = () => A.today;
   const at = (d: IsoDay, hhmm: string) => new Date(`${d}T${hhmm}:00+05:30`);
+  /** the marks step until no mark and no range mark of the organization is left (at least once) */
   const marks = async () => {
-    for (let i = 0; i < 10 && (await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })) > 0; i++)
+    const left = async () =>
+      (await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })) +
+      (await h.owner.kpiRangeMark.count({ where: { tenantId: T } }));
+    for (let i = 0; i < 10 && (i === 0 || (await left()) > 0); i++)
       await job.runTenant(T, { day: today(), hhmm: '10:00', only: ['marks'] });
+    expect(await left()).toBe(0);
   };
   const summary = (d: IsoDay, u = A.userId) =>
     h.owner.locationDailySummary.findFirst({ where: { tenantId: T, userId: u, date: D(d) } });
@@ -306,6 +312,196 @@ describeDb('Phase 11 B3c review round', () => {
     expect([after?.expectedMinutes, after?.trackedMinutes]).toEqual([before?.expectedMinutes, before?.trackedMinutes]);
     const now = await summary(d, u);
     expect([now?.samples, Number(now?.distanceKm)]).toEqual([sum!.samples, Number(sum!.distanceKm)]);
+  });
+
+  // ───────────────────────── code review of eafaae1 (rev-s): M1, M2, C1, C5 ─────────────────────────
+
+  const night = (only: string[]) => h.app.get(TrackingMaintenanceJob).runTenant(T, { day: today(), only });
+
+  it('review S1b: an upload refused as too old, then the night job alone: the stored summary stays', async () => {
+    await gps({ rawRetentionDays: 30 });
+    try {
+      const d = addDays(today(), -45);
+      await seedSummary(d, 33.3);
+      const r = await upload([sample(at(d, '10:00'))]);
+      expect(r.body).toMatchObject({ stored: 0, dropped: { tooOld: 1 } });
+      await night(['summaries']);
+      await marks();
+      expect(await km(d)).toEqual([33.3, 33.3]);
+    } finally {
+      await gps({ rawRetentionDays: 90 });
+    }
+  });
+
+  it.each([
+    ['with a daily summary', true],
+    ['without a daily summary', false],
+  ])(
+    'review M2/S2 (%s): retention 30 deletes, 90 again, then a holiday on the day: minutes stay 480 of 480',
+    async (_n, withSummary) => {
+      const u = await person();
+      const d = addDays(today(), -50);
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: T,
+          userId: u,
+          date: D(d),
+          checkInAt: at(d, '09:00'),
+          checkOutAt: at(d, '17:00'),
+          source: 'SYNC',
+        },
+      });
+      await c.query(
+        `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m)
+         SELECT gen_random_uuid(), $1, $2, t, $3::date, 18.52 + k * 0.001, 73.85, 10
+           FROM generate_series($4::timestamptz, $5::timestamptz, INTERVAL '5 min') WITH ORDINALITY x(t, k)`,
+        [T, u, d, at(d, '09:00'), at(d, '17:00')],
+      );
+      if (withSummary)
+        await h.app.get(PrismaService).withTenant(T, async (tx) => {
+          await tx.$executeRaw`INSERT INTO location_summary_dirty (tenant_id, user_id, date) VALUES (${T}::uuid, ${u}::uuid, ${d}::date)`;
+          await h.app.get(TrackingAdminService).summarize(tx, T, addDays(today(), -1));
+        });
+      await h.owner.kpiDirtyMark.create({ data: { tenantId: T, userId: u, date: D(d), reason: 'test' } });
+      await marks();
+      const before = await fact(d, u);
+      expect([before?.expectedMinutes, before?.trackedMinutes]).toEqual([480, 480]);
+      const sum = await summary(d, u);
+      expect(!!sum).toBe(withSummary);
+      await gps({ rawRetentionDays: 30 });
+      await night(['retention']);
+      await gps({ rawRetentionDays: 90 });
+      expect(await h.owner.locationSample.count({ where: { tenantId: T, userId: u } })).toBe(0);
+      const hol = await h.owner.holiday.create({ data: { tenantId: T, name: 'H', typeCode: 'NATIONAL', date: D(d) } });
+      try {
+        await marks();
+        const after = await fact(d, u);
+        expect([after?.expectedMinutes, after?.trackedMinutes]).toEqual([480, 480]);
+        if (withSummary) expect(Number((await summary(d, u))?.distanceKm)).toBe(Number(sum!.distanceKm));
+        else expect(await summary(d, u)).toBeNull();
+      } finally {
+        await h.owner.holiday.delete({ where: { id: hol.id } });
+        await marks();
+      }
+    },
+  );
+
+  it('review C1/S9: the night job reads, a late batch commits, the facts job runs meanwhile: the right figure stays', async () => {
+    const u = await person();
+    const d = addDays(today(), -1);
+    const put = async (db: pg.Client, from: string, n: number, k0: number) => {
+      const id = randomUUID();
+      await db.query(
+        `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m, batch_id)
+         SELECT gen_random_uuid(), $1, $2, $3::timestamptz + g * INTERVAL '5 min', $4::date, 18.52 + ($6::int + g) * 0.01,
+                73.85, 10, $7
+           FROM generate_series(0, $5::int - 1) g`,
+        [T, u, at(d, from), d, n, k0, id],
+      );
+      await db.query(
+        `INSERT INTO tracking_batches (tenant_id, user_id, batch_id, received, stored, first_sample_at, last_sample_at)
+         VALUES ($1, $2, $3, $4, $4, $5, $5::timestamptz + ($4::int - 1) * INTERVAL '5 min')`,
+        [T, u, id, n, at(d, from)],
+      );
+    };
+    await put(c, '09:00', 6, 0);
+    await marks();
+    const admin = h.app.get(TrackingAdminService);
+    const real = admin.tracksOf.bind(admin);
+    let once = true;
+    let read!: () => void;
+    let go!: () => void;
+    const hasRead = new Promise<void>((r) => (read = r));
+    const mayWrite = new Promise<void>((r) => (go = r));
+    const spy = vi.spyOn(admin, 'tracksOf').mockImplementation(async (...a) => {
+      const first = once && a[4].includes(u);
+      if (first) once = false;
+      const r = await real(...a);
+      if (first) {
+        read();
+        await mayWrite;
+      }
+      return r;
+    });
+    try {
+      const nightRun = night(['summaries']);
+      await hasRead;
+      const other = new pg.Client({ connectionString: inject('ownerUrl') });
+      await other.connect();
+      await put(other, '12:00', 6, 6);
+      await other.end();
+      // the facts job starts while the night job holds this person: it waits for it (before C1 it wrote first)
+      const facts = job.runTenant(T, { day: today(), hhmm: '10:01', only: ['marks'] });
+      await new Promise((r) => setTimeout(r, 1_000));
+      go();
+      await nightRun;
+      await facts;
+    } finally {
+      spy.mockRestore();
+    }
+    await marks();
+    const right = await h.app.get(PrismaService).withTenant(T, (tx) => admin.tracksOf(tx, T, 'Asia/Kolkata', d, [u]));
+    const want = Math.round(right.get(u)!.f.distanceKm * 1000) / 1000;
+    expect((await summary(d, u))?.samples).toBe(12);
+    expect(Number((await summary(d, u))?.distanceKm.toFixed(3))).toBe(want);
+    expect(Number((await fact(d, u))?.distanceKm)).toBe(want);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+  });
+
+  it('review C5: roles given or taken away, a status master and a policy change mark today and yesterday', async () => {
+    await clear();
+    const ranges = async () =>
+      (
+        await h.owner.kpiRangeMark.findMany({
+          where: { tenantId: T },
+          select: { userId: true, fromDay: true, toDay: true, reason: true },
+          orderBy: { id: 'asc' },
+        })
+      ).map(
+        (r) =>
+          `${r.reason}:${r.userId ?? 'ALL'}:${r.fromDay.toISOString().slice(0, 10)}..${r.toDay.toISOString().slice(0, 10)}`,
+      );
+    const y = addDays(today(), -1);
+    const u = await person();
+    const role = await h.owner.role.findFirstOrThrow({ where: { tenantId: T, deletedAt: null } });
+    const db = h.app.get(PrismaService);
+    await db.withTenant(T, (tx) => tx.userRole.create({ data: { tenantId: T, userId: u, roleId: role.id } }));
+    await db.withTenant(T, (tx) => tx.userRole.deleteMany({ where: { userId: u } }));
+    expect(await ranges()).toEqual([`roles:${u}:${y}..${today()}`, `roles:${u}:${y}..${today()}`]);
+    await clear();
+    // the kind of an attendance status (a master value's metadata)
+    const v = await h.owner.$queryRaw<{ id: string }[]>`
+      SELECT v.id::text FROM master_values v JOIN master_lists l ON l.id = v.list_id
+       WHERE l.tenant_id = ${T}::uuid AND l.key = 'attendance_status' AND v.deleted_at IS NULL LIMIT 1`;
+    await db.withTenant(
+      T,
+      (tx) =>
+        tx.$executeRaw`UPDATE master_values SET metadata = metadata || '{"b3cRound": true}'::jsonb WHERE id = ${v[0]!.id}::uuid`,
+    );
+    // a role's permissions
+    await db.withTenant(T, (tx) =>
+      tx.role.update({ where: { id: role.id }, data: { permissionKeys: [...role.permissionKeys, 'kpi.b3c.round'] } }),
+    );
+    await gps({ periodicMinutes: 7 });
+    expect(await ranges()).toEqual([
+      `masters:ALL:${y}..${today()}`,
+      `roles:ALL:${y}..${today()}`,
+      `policy:ALL:${y}..${today()}`,
+    ]);
+    // a change that counts for nothing marks nothing
+    await db.withTenant(T, (tx) => tx.role.update({ where: { id: role.id }, data: { updatedAt: new Date() } }));
+    expect(await ranges()).toHaveLength(3);
+    await db.withTenant(T, (tx) =>
+      tx.role.update({ where: { id: role.id }, data: { permissionKeys: role.permissionKeys } }),
+    );
+    await db.withTenant(
+      T,
+      (tx) => tx.$executeRaw`UPDATE master_values SET metadata = metadata - 'b3cRound' WHERE id = ${v[0]!.id}::uuid`,
+    );
+    await gps({ periodicMinutes: 5 });
+    await marks();
+    await clear();
   });
 
   // ───────────────────────── S2 / S3 / timeout: the request ─────────────────────────
