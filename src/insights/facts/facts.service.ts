@@ -1,5 +1,7 @@
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { addDays, type IsoDay } from '../../common/dates.js';
+import { APP_CONFIG } from '../../config/config.module.js';
+import type { AppConfig } from '../../config/config.schema.js';
 import { logger } from '../../common/logging/logger.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
@@ -8,6 +10,7 @@ import { livePlanKeys } from '../../planning/kpi-engine.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { dynMeasuresOf } from '../kpi/definitions.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { type ChunkLimits, chunkLimitsOf, nextChunk } from './chunk-size.js';
 import { queueNewDynKeys } from './dyn-keys.js';
 import { lockFactPeople, orgFactsKey, sortIds } from './facts-locks.js';
 import { type FactContext, writeFactsSql } from './facts-sql.js';
@@ -18,15 +21,9 @@ import { PeriodFactsService } from './period-facts.service.js';
  * week closure — and each takes its locks BEFORE it deletes marks and reads sources (READ COMMITTED, so the statements
  * after the lock see everything committed before it): job and request the organization lock SHARED, then one lock per
  * person in id order; the closure the organization lock EXCLUSIVE. Every transaction is short (§2.6 "short write
- * transactions"): the job works in chunks whose size follows the measured time (goal ≤ 1 s).
+ * transactions"): the job works in chunks whose size follows the measured time (chunk-size.ts, FACTS_TX_GOAL_MS).
  */
 export const FACTS = {
-  /** person-days of the first chunk; afterwards the chunk follows the measured time */
-  firstChunk: 500,
-  minChunk: 20,
-  maxChunk: 5_000,
-  /** goal of one chunk's transaction */
-  chunkGoalMs: 1_000,
   /** one run of the `marks` step stops after this (the next run continues; marks keep the work) */
   runBudgetMs: 60_000,
   /** a request waits this long for its locks, then answers the stored value (`asOf`) */
@@ -53,26 +50,25 @@ export function isLockTimeout(e: unknown): boolean {
   return x?.code === '55P03' || x?.meta?.code === '55P03' || /55P03|lock timeout/i.test(String(x?.message ?? e));
 }
 
-/** Next chunk size from the last one and its duration (goal: FACTS.chunkGoalMs). */
-export function nextChunk(size: number, ms: number): number {
-  const goal = FACTS.chunkGoalMs;
-  const next = ms > goal ? Math.floor((size * goal) / ms / 1.2) : ms < goal / 2 ? Math.ceil(size * 1.5) : size;
-  return Math.min(FACTS.maxChunk, Math.max(FACTS.minChunk, next));
-}
-
 @Injectable()
 export class FactsService implements OnModuleInit {
-  /** chunk size per organization (in memory: a restart begins with FACTS.firstChunk again) */
+  /** chunk size per organization (in memory: a restart begins with the first size again) */
   private readonly chunk = new Map<string, number>();
-  /** longest transaction of each step since start (perf test, §13.B3b) */
+  /** longest transaction of each step since start, and the chunk size it had (perf test, §13.B3b) */
   readonly longestTxMs = new Map<string, number>();
+  readonly longestTxSize = new Map<string, number>();
+  /** from the configuration (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX); a test may narrow them */
+  readonly limits: ChunkLimits;
 
   constructor(
+    @Inject(APP_CONFIG) config: AppConfig,
     private readonly prisma: PrismaService,
     private readonly job: InsightsFactsJob,
     private readonly kpis: KpiDefinitionsService,
     private readonly periods: PeriodFactsService,
-  ) {}
+  ) {
+    this.limits = chunkLimitsOf(config);
+  }
 
   onModuleInit(): void {
     this.job.addStep({ key: 'partitions', order: 5, runChunked: (inTx, _t, day) => this.partitions(inTx, day) });
@@ -91,12 +87,20 @@ export class FactsService implements OnModuleInit {
       order: 30,
       everyMinutes: 30,
       runChunked: (inTx, tenantId, day, _h, now) =>
-        this.periods.run(inTx, tenantId, day, now, (ms) => this.took('period', ms)),
+        this.periods.run(inTx, tenantId, day, now, (ms, n) => this.took('period', ms, n), this.limits),
     });
   }
 
-  private took(step: string, ms: number): void {
-    if (ms > (this.longestTxMs.get(step) ?? 0)) this.longestTxMs.set(step, ms);
+  private took(step: string, ms: number, size?: number): void {
+    if (ms <= (this.longestTxMs.get(step) ?? 0)) return;
+    this.longestTxMs.set(step, ms);
+    if (size !== undefined) this.longestTxSize.set(step, size);
+  }
+
+  /** The chunk size the job starts with for this organization now (tests). */
+  chunkSizeOf(tenantId: string): number {
+    const l = this.limits;
+    return Math.min(l.max, Math.max(l.min, this.chunk.get(tenantId) ?? l.first));
   }
 
   // ───────────────────────────── context ─────────────────────────────
@@ -176,13 +180,13 @@ export class FactsService implements OnModuleInit {
     let days = 0;
     let chunks = 0;
     for (;;) {
-      const size = this.chunk.get(tenantId) ?? FACTS.firstChunk;
+      const size = this.chunkSizeOf(tenantId);
       const t0 = Date.now();
       const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size));
       const ms = Date.now() - t0;
       if (!n) break;
-      this.took('marks', ms);
-      this.chunk.set(tenantId, nextChunk(size, ms));
+      this.took('marks', ms, n);
+      this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
       days += n;
       chunks++;
       if (Date.now() - started > FACTS.runBudgetMs) break;
