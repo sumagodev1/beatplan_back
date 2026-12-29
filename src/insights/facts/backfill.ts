@@ -7,7 +7,7 @@ import { PolicyService } from '../../policy/policy.service.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { recheckProductive } from '../../visits/visit-productive.js';
 import { nextChunk } from './chunk-size.js';
-import { FactsService, SET_ASIDE } from './facts.service.js';
+import { FactsService, SET_ASIDE, setAsideSql } from './facts.service.js';
 
 /** Technical limits of the backfill (§2.6), not organization policy. */
 export const BACKFILL = {
@@ -61,6 +61,9 @@ export class FactsBackfill implements OnModuleInit {
       order: 25,
       // B3d review: after the work of every organization, one budget for all of them (today's figures go first)
       late: true,
+      // B3d security review S2: also for an organization that does not operate (any more), so its retention can make
+      // the node sums of the months it deletes; done once, it does nothing
+      retention: true,
       runChunked: (inTx, tenantId, day, _h, now, round) => this.run(inTx, tenantId, day, now, round),
     });
   }
@@ -84,13 +87,14 @@ export class FactsBackfill implements OnModuleInit {
     const spent = () => performance.now() - round.startedMs > this.limits.budgetMs;
     // an organization after the budget is spent waits for the next round (which begins with it)
     if (round.worked && spent()) {
-      round.stoppedAt ??= tenantId;
+      if (!round.stoppedAt) Object.assign(round, { stoppedAt: tenantId, stoppedWorked: false });
       return {};
     }
     round.worked = true;
     const over = () => {
       if (!spent()) return false;
-      round.stoppedAt ??= tenantId;
+      // it worked in this round: the next round begins with the organization after it
+      if (!round.stoppedAt) Object.assign(round, { stoppedAt: tenantId, stoppedWorked: true });
       return true;
     };
     const p = await this.productive(inTx, tenantId, over);
@@ -240,12 +244,14 @@ export class FactsBackfill implements OnModuleInit {
     }
     const done = day < floor;
     if (users.length && o.setAside) {
-      // the person-day that failed alone: a failed mark instead of its facts; the backfill goes on after it
+      // the person-day that failed alone: a failed mark instead of its facts; the backfill goes on after it. B3d code
+      // review M1: a range mark once given back (after the fresh marks), its try noted (given back after 1, 2, 4 … days)
       await tx.$executeRaw`
         INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
-        SELECT ${tenantId}::uuid, x.u, x.d, ${SET_ASIDE + 'backfill'}
+        SELECT ${tenantId}::uuid, x.u, x.d, ${SET_ASIDE + 'range:backfill'}
           FROM unnest(${users}::uuid[], ${days}::date[]) AS x(u, d)
         ON CONFLICT DO NOTHING`;
+      await tx.$executeRaw(setAsideSql(tenantId, users, days, today));
       await tx.$executeRaw`
         UPDATE kpi_fact_state SET backfill_set_aside = backfill_set_aside + ${users.length}::int
          WHERE tenant_id = ${tenantId}::uuid`;

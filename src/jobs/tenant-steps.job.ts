@@ -44,10 +44,11 @@ export type TenantStep = {
 
 /**
  * Shared by the late steps of all organizations in one run of the job: when they began (performance.now()), whether one
- * of them has worked yet (the first always may, even on a spent budget), and the organization where the budget ran out
- * (the next round begins there, so every organization gets its turn).
+ * of them has worked yet (the first always may, even on a spent budget), and the organization where the budget ran out:
+ * the next round begins with it when it got no work done (`stoppedWorked` false), else with the one after it, so the
+ * organizations really take turns (B3d code review).
  */
-export type StepRound = { startedMs: number; worked?: boolean; stoppedAt?: string };
+export type StepRound = { startedMs: number; worked?: boolean; stoppedAt?: string; stoppedWorked?: boolean };
 
 /** Runs `fn` in a new transaction of the step's organization (RLS tenant set). */
 export type StepTx = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -66,8 +67,9 @@ export abstract class TenantStepsJob implements ScheduledJob {
   readonly repeatEveryMinutes?: number;
   protected readonly steps: TenantStep[] = [];
   private readonly lastRun = new Map<string, number>();
-  /** the organization where the late steps of the last round ran out of budget */
+  /** the organization where the late steps of the last round ran out of budget, and whether it worked in that round */
   private lateFrom: string | undefined;
+  private lateWorked = false;
 
   constructor(
     protected readonly prisma: PrismaService,
@@ -166,7 +168,8 @@ export abstract class TenantStepsJob implements ScheduledJob {
       let list = tenants;
       if (pass === 'late') {
         round.startedMs = performance.now();
-        const k = this.lateFrom ? tenants.findIndex((t) => t.id === this.lateFrom) : -1;
+        const at = this.lateFrom ? tenants.findIndex((t) => t.id === this.lateFrom) : -1;
+        const k = at < 0 ? 0 : (at + (this.lateWorked ? 1 : 0)) % tenants.length;
         if (k > 0) list = [...tenants.slice(k), ...tenants.slice(0, k)];
       }
       for (const t of list) {
@@ -192,7 +195,10 @@ export abstract class TenantStepsJob implements ScheduledJob {
         }
       }
     }
-    if (late) this.lateFrom = round.stoppedAt;
+    if (late) {
+      this.lateFrom = round.stoppedAt;
+      this.lateWorked = !!round.stoppedWorked;
+    }
     return { organizations: tenants.length, attempted, failed, skipped, ...totals };
   }
 }

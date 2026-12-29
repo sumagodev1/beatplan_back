@@ -334,7 +334,8 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
           attempted: 1,
           failed: 0,
         });
-        expect(ran, `${name} InsightsFactsJob steps`).toEqual(['retention']);
+        // B3d security review S2: the backfill too, so the node sums of the months retention deletes can be made
+        expect(ran.sort(), `${name} InsightsFactsJob steps`).toEqual(['backfill', 'retention']);
       }
       // and an organization that operates gets every step
       ran.length = 0;
@@ -399,10 +400,10 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       work: ['orphans'],
     });
     expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
-    // B3d: the KPI facts' retention runs for every organization; the backfill is work
+    // B3d: the KPI facts' retention runs for every organization, and (security review S2) the backfill it waits for
     expect(groups(h.app.get(InsightsFactsJob))).toEqual({
-      retention: ['retention'],
-      work: ['backfill', 'marks', 'partitions', 'period', 'rollover', 'today'],
+      retention: ['backfill', 'retention'],
+      work: ['marks', 'partitions', 'period', 'rollover', 'today'],
     });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),

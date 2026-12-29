@@ -235,13 +235,14 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     const [st] = await h.owner.$queryRaw<{ n: number }[]>`
       SELECT backfill_set_aside AS n FROM kpi_fact_state WHERE tenant_id = ${T}::uuid`;
     expect(st!.n).toBe(1);
-    // set aside as a failed mark (given back to the marks step by the next rollover); every other person-day written
+    // set aside as a failed mark (given back to the marks step by the next rollover, after the fresh marks: a range mark
+    // — B3d code review M1); every other person-day written
     const marks = await h.owner.kpiDirtyMark.findMany({
       where: { tenantId: T },
       select: { userId: true, date: true, reason: true },
     });
     expect(marks.map((m) => [m.userId, m.date.toISOString().slice(0, 10), m.reason])).toEqual([
-      [bad.user, bad.day, 'failed:backfill'],
+      [bad.user, bad.day, 'failed:range:backfill'],
     ]);
     const want = await h.owner.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM users u CROSS JOIN generate_series(${first}::date, ${addDays(today, -2)}::date, INTERVAL '1 day') d
@@ -879,7 +880,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       await app(A.tenantId, `SELECT kpi_purge_daily_facts($1::date, 100)`, [monthsBefore(today, 12)]),
     ).toMatchObject({
       ok: false,
-      error: expect.stringMatching(/kept at least 13 months/),
+      // B3d security review L3: the organization's own period (here the field's default), never below the minimum
+      error: expect.stringMatching(/kept at least 25 months/),
     });
     expect(await app(null, `SELECT kpi_purge_daily_facts($1::date, 100)`, [old])).toMatchObject({
       ok: false,
