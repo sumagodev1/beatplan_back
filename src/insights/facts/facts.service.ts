@@ -74,6 +74,8 @@ export class FactsService implements OnModuleInit {
   readonly longestTxSize = new Map<string, number>();
   /** from the configuration (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX); a test may narrow them */
   readonly limits: ChunkLimits;
+  /** slice and backlog of the range expansion ({@link FACTS}); a test may narrow them */
+  readonly ranges: { chunk: number; backlog: number } = { chunk: FACTS.rangeChunk, backlog: FACTS.rangeBacklog };
 
   constructor(
     @Inject(APP_CONFIG) config: AppConfig,
@@ -261,6 +263,7 @@ export class FactsService implements OnModuleInit {
   ): Promise<Record<string, number>> {
     const started = Date.now();
     const ranges = await this.runRanges(inTx, tenantId, started);
+    let rangeMarks = ranges.rangeMarks ?? 0;
     let days = 0;
     let chunks = 0;
     let setAside = 0;
@@ -269,7 +272,7 @@ export class FactsService implements OnModuleInit {
     let probe: number | null = null;
     for (;;) {
       const size = probe ?? this.chunkSizeOf(tenantId);
-      const t0 = Date.now();
+      const t0 = performance.now();
       let n: number;
       try {
         n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size, now));
@@ -286,35 +289,52 @@ export class FactsService implements OnModuleInit {
         logger.error({ tenantId, ...pair, err: e }, 'insights.facts a person-day could not be written: set aside');
         continue;
       }
-      const ms = Date.now() - t0;
-      if (!n) break;
+      const ms = performance.now() - t0;
+      if (!n) {
+        // review W2: the marks are done but range work and budget are left — expand the next slices and go on
+        if (Date.now() - started > FACTS.runBudgetMs) break;
+        const more = (await this.runRanges(inTx, tenantId, started, false)).rangeMarks ?? 0;
+        if (!more) break;
+        rangeMarks += more;
+        continue;
+      }
       this.took('marks', ms, n);
       if (probe == null) this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
       days += n;
       chunks++;
       if (Date.now() - started > FACTS.runBudgetMs) break;
     }
-    return { factDays: days, factChunks: chunks, ...(setAside ? { setAside } : {}), ...ranges };
+    return {
+      factDays: days,
+      factChunks: chunks,
+      ...(setAside ? { setAside } : {}),
+      ...ranges,
+      ...(rangeMarks ? { rangeMarks } : {}),
+    };
   }
 
   /** New own measures, then range marks → marks, newest day first, about {@link FACTS.rangeChunk} person-days a transaction. */
-  async runRanges(inTx: StepTx, tenantId: string, started = Date.now()): Promise<Record<string, number>> {
-    const newKeys = await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))));
+  async runRanges(inTx: StepTx, tenantId: string, started = Date.now(), keys = true): Promise<Record<string, number>> {
+    const newKeys = keys
+      ? await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))))
+      : 0;
     let marked = 0;
     for (;;) {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const open = await inTx(
         async (tx) =>
           (
             await tx.$queryRaw<{ n: bigint }[]>`
               SELECT count(*) AS n FROM (SELECT 1 FROM kpi_dirty_marks
-                WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' LIMIT ${FACTS.rangeBacklog}) x`
+                WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' LIMIT ${this.ranges.backlog}) x`
           )[0]!.n,
       );
-      if (open >= BigInt(FACTS.rangeBacklog)) break;
+      // checked BEFORE a slice of about FACTS.rangeChunk (20 000) person-days: the open range marks can reach the
+      // backlog plus one slice (45 027 seen in the review, W2), never more
+      if (open >= BigInt(this.ranges.backlog)) break;
       const n = await inTx((tx) => this.expandOnce(tx, tenantId));
       if (n < 0) break;
-      this.took('ranges', Date.now() - t0);
+      this.took('ranges', performance.now() - t0);
       marked += n;
       if (Date.now() - started > FACTS.runBudgetMs) break;
     }
@@ -332,7 +352,7 @@ export class FactsService implements OnModuleInit {
     const [c] = r.user_id
       ? [{ n: 1n }]
       : await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM users WHERE tenant_id = ${tenantId}::uuid`;
-    const k = Math.max(1, Math.floor(FACTS.rangeChunk / Math.max(1, Number(c?.n ?? 1))));
+    const k = Math.max(1, Math.floor(this.ranges.chunk / Math.max(1, Number(c?.n ?? 1))));
     const to = r.to_day;
     const lo = addDays(to, 1 - k) > r.from_day ? addDays(to, 1 - k) : r.from_day;
     const who = r.user_id

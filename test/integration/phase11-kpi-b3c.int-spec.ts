@@ -3,6 +3,7 @@ import pg from 'pg';
 import { inject } from 'vitest';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { FactsReader } from '../../src/insights/facts/facts-reader.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
@@ -451,5 +452,33 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
       await app.end();
     }
     expect(await h.owner.kpiRangeMark.count({ where: { tenantId: B.tenantId } })).toBe(before);
+  });
+
+  it('review W2: one run goes on expanding ranges while the marks are done and budget is left', async () => {
+    const svc = h.app.get(FactsService);
+    const keep = { ...svc.ranges };
+    const u = A.userId;
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
+    await h.owner.kpiRangeMark.deleteMany({ where: { tenantId: T } });
+    // 120 days of one person; slices of 10 person-days, no new slice while 20 are open
+    await h.owner.kpiRangeMark.create({
+      data: {
+        tenantId: T,
+        userId: u,
+        fromDay: D(addDays(A.today, -130)),
+        toDay: D(addDays(A.today, -11)),
+        onlyStored: false,
+        reason: 'test',
+      },
+    });
+    Object.assign(svc.ranges, { chunk: 10, backlog: 20 });
+    try {
+      const r = await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+      expect(r.factDays).toBe(120);
+    } finally {
+      Object.assign(svc.ranges, keep);
+    }
+    expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(0);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
   });
 });
