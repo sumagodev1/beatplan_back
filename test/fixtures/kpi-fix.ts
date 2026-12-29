@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IsoDay } from '../../src/common/dates.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { complianceRuleOf } from '../../src/tracking/compliance.js';
+import { TrackingService } from '../../src/tracking/tracking.service.js';
 import { decideProductive } from '../../src/visits/visit-execution.service.js';
 import type { Harness, WebSession } from '../support/harness.js';
 import { seedTestTenant } from '../support/harness.js';
@@ -794,4 +796,314 @@ export async function buildKpiFixP(
     periods: { week },
     planLive,
   };
+}
+
+/** IST wall-clock time of an organization day (KPI-FIX is in Asia/Kolkata). */
+const ist = (day: string, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
+
+/**
+ * KPI-FIX, the B3c sources (§2.10 v2.3): attendance (days, approved leave, the Friday holiday, the Sunday off),
+ * tasks, approval requests, expense claims, daily summaries (distance) and raw positions (tracking minutes) of A, B
+ * and C in the week. States by workflow category or transition (data); attendance codes by their kind.
+ *
+ * Day split (§2.10 gives the week totals; the days are this fixture's choice):
+ * - tracking expected / tracked minutes: A Mon 540/500, Tue 500/450, Wed 240/200, Fri 120/90, Sat 600/560;
+ *   B Mon 480/480, Wed 240/120, Thu 480/300; C Mon–Wed 500/400 each, Thu 300/75, Sat 300/75.
+ * - distance: A Mon 12.345, Tue 8.100, Wed 15.250, Sat 4.305; B Mon 10.500, Wed 6.250, Thu 9.750;
+ *   C Mon 8.000, Tue 7.000, Wed 5.000, Thu 5.125.
+ * - tasks (due day): A Mon closed on time, Tue closed on time, Wed closed on 11 Jan (late), Thu open, Sat open,
+ *   Thu cancelled; B Mon and Thu closed on time; C Tue open, Thu closed on time, Sat open.
+ * - approvals (decided day): A Mon 90 min approved, Tue 30 approved, Thu 240 rejected, one cancelled, one open;
+ *   B Wed 60 approved; C Fri 600 approved.
+ * - claims (item day): A Mon 350 claimed / 300 approved, Tue 250.50 without approved amount, 3 Jan 400 (outside),
+ *   a claim of 500 on Wed not decided; B Thu 120; C Tue 210, Thu 90.
+ */
+export async function addKpiFixB3c(h: Harness, f: KpiFix) {
+  const o = h.owner;
+  const tenantId = f.tenantId;
+  const { A, B, C } = f.users;
+  const id = (name: string) => fixId(f.T.code, name);
+
+  // ── people may mark attendance (the role of the field employees) ──
+  const role = await o.role.findFirstOrThrow({
+    where: { tenantId, deletedAt: null, permissionKeys: { has: 'att.record.mark' } },
+    orderBy: { createdAt: 'asc' },
+  });
+  for (const u of [A, B, C]) await o.userRole.create({ data: { tenantId, userId: u, roleId: role.id } });
+
+  // ── calendar: Sunday off, Friday 8 January a holiday (default calendar of the organization) ──
+  const cal = await o.calendar.findFirstOrThrow({ where: { tenantId, isDefault: true, deletedAt: null } });
+  await o.weeklyOff.deleteMany({ where: { calendarId: cal.id } });
+  await o.weeklyOff.create({
+    data: { tenantId, calendarId: cal.id, weekday: 7, weeks: [], halfDay: false, effectiveFrom: D('2026-01-01') },
+  });
+  await o.holiday.create({
+    data: {
+      tenantId,
+      calendarId: cal.id,
+      date: D('2027-01-08'),
+      name: 'KPI-FIX holiday',
+      labels: {},
+      typeCode: 'NATIONAL',
+      optional: false,
+    },
+  });
+
+  // ── attendance codes by kind (masters, never typed) ──
+  const kinds = await o.$queryRaw<{ code: string; kind: string }[]>`
+    SELECT mv.code, mv.metadata ->> 'kind' AS kind FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+     WHERE ml.tenant_id = ${tenantId}::uuid AND ml.key = 'attendance_status' AND mv.deleted_at IS NULL
+     ORDER BY mv.sort_order NULLS LAST, mv.code`;
+  const code = (kind: string) => {
+    const k = kinds.find((x) => x.kind === kind);
+    if (!k) throw new Error(`no attendance status of kind ${kind}`);
+    return k.code;
+  };
+  const att = (
+    userId: string,
+    day: string,
+    kind: string,
+    inOut: [string, string] | null,
+    x: { late?: number; checkOut?: boolean } = {},
+  ) =>
+    o.attendanceDay.create({
+      data: {
+        id: id(`attendance.${userId}.${day}`),
+        tenantId,
+        userId,
+        date: D(day),
+        statusCode: code(kind),
+        statusCodes: [code(kind)],
+        checkInAt: inOut ? ist(day, inOut[0]) : null,
+        checkOutAt: inOut && x.checkOut !== false ? ist(day, inOut[1]) : null,
+        lateMinutes: x.late ?? null,
+        workedMinutes: inOut
+          ? Math.round((ist(day, inOut[1]).getTime() - ist(day, inOut[0]).getTime()) / 60_000)
+          : null,
+        source: 'SYNC',
+      },
+    });
+  // A: present, late, half day, absent, worked the holiday, present
+  await att(A, '2027-01-04', 'PRESENT', ['09:00', '18:00']);
+  await att(A, '2027-01-05', 'LATE', ['09:40', '18:00'], { late: 40 });
+  await att(A, '2027-01-06', 'HALF_DAY', ['09:00', '13:00']);
+  await att(A, '2027-01-07', 'ABSENT', null);
+  await att(A, '2027-01-08', 'PRESENT', ['10:00', '12:00']);
+  await att(A, '2027-01-09', 'PRESENT', ['08:30', '18:30']);
+  // B: present, full leave, half-day leave worked (afternoon), present, half-day leave without check-in
+  await att(B, '2027-01-04', 'PRESENT', ['09:00', '17:00']);
+  await att(B, '2027-01-06', 'PRESENT', ['13:30', '17:30']);
+  await att(B, '2027-01-07', 'PRESENT', ['09:00', '17:00']);
+  // C: present Mon–Thu, Saturday checked in and closed ABSENT
+  await att(C, '2027-01-04', 'PRESENT', ['09:00', '17:20']);
+  await att(C, '2027-01-05', 'PRESENT', ['09:00', '17:20']);
+  await att(C, '2027-01-06', 'PRESENT', ['09:00', '17:20']);
+  await att(C, '2027-01-07', 'PRESENT', ['09:00', '14:00']);
+  await att(C, '2027-01-09', 'ABSENT', ['09:00', '14:00']);
+  const leaveType = (
+    await o.$queryRaw<{ code: string }[]>`
+      SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.tenant_id = ${tenantId}::uuid AND ml.key = 'leave_type' AND mv.deleted_at IS NULL
+       ORDER BY mv.sort_order NULLS LAST, mv.code LIMIT 1`
+  )[0]!.code;
+  const leave = (day: string, x: { fromHalf?: string; toHalf?: string; days: number }) =>
+    o.leaveRequest.create({
+      data: {
+        id: id(`leave.${day}`),
+        tenantId,
+        userId: B,
+        typeCode: leaveType,
+        fromDate: D(day),
+        toDate: D(day),
+        fromHalf: x.fromHalf ?? null,
+        toHalf: x.toHalf ?? null,
+        days: x.days,
+        dayList: [],
+        status: 'APPROVED',
+        reason: 'KPI-FIX',
+        decidedAt: ist('2027-01-01', '10:00'),
+      },
+    });
+  await leave('2027-01-05', { days: 1 });
+  await leave('2027-01-06', { toHalf: 'FIRST', days: 0.5 });
+  await leave('2027-01-09', { fromHalf: 'SECOND', days: 0.5 });
+
+  // ── tracking: raw positions that give the tracked minutes of §2.10 (the interval of the policy) ──
+  const policies = await h.app
+    .get(PrismaService)
+    .withTenant(tenantId, (tx) => h.app.get(TrackingService).policiesOf(tx, tenantId, [A, B, C]));
+  const track = async (userId: string, day: string, from: string, expected: number, tracked: number) => {
+    const s = complianceRuleOf(policies.get(userId)!).intervalSec / 60; // minutes
+    if (tracked < 2 * s || tracked > expected) throw new Error(`tracked ${tracked} needs at least ${2 * s} minutes`);
+    // samples every s minutes from the opening, the last at tracked − 2 s; the time after it counts 2 s (the cap)
+    const span = tracked - 2 * s;
+    const at: number[] = [];
+    for (let m = 0; m < span; m += s) at.push(m);
+    at.push(span);
+    const start = ist(day, from).getTime();
+    await o.locationSample.createMany({
+      data: [...new Set(at)].map((m) => ({
+        tenantId,
+        userId,
+        recordedAt: new Date(start + m * 60_000),
+        recordedOn: D(day),
+        lat: 18.52 + m / 100_000,
+        lng: 73.85,
+        accuracyM: 10,
+      })),
+    });
+  };
+  await track(A, '2027-01-04', '09:00', 540, 500);
+  await track(A, '2027-01-05', '09:40', 500, 450);
+  await track(A, '2027-01-06', '09:00', 240, 200);
+  await track(A, '2027-01-08', '10:00', 120, 90);
+  await track(A, '2027-01-09', '08:30', 600, 560);
+  await track(B, '2027-01-04', '09:00', 480, 480);
+  await track(B, '2027-01-06', '13:30', 240, 120);
+  await track(B, '2027-01-07', '09:00', 480, 300);
+  for (const d of ['2027-01-04', '2027-01-05', '2027-01-06']) await track(C, d, '09:00', 500, 400);
+  await track(C, '2027-01-07', '09:00', 300, 75);
+  await track(C, '2027-01-09', '09:00', 300, 75);
+  const summary = (userId: string, day: string, km: number) =>
+    o.locationDailySummary.create({
+      data: { tenantId, userId, date: D(day), distanceKm: km, samples: 1, computedAt: ist(day, '23:30') },
+    });
+  for (const [u, d, km] of [
+    [A, '2027-01-04', 12.345],
+    [A, '2027-01-05', 8.1],
+    [A, '2027-01-06', 15.25],
+    [A, '2027-01-09', 4.305],
+    [B, '2027-01-04', 10.5],
+    [B, '2027-01-06', 6.25],
+    [B, '2027-01-07', 9.75],
+    [C, '2027-01-04', 8],
+    [C, '2027-01-05', 7],
+    [C, '2027-01-06', 5],
+    [C, '2027-01-07', 5.125],
+  ] as const)
+    await summary(u, d, km);
+
+  // ── tasks (states by category of the published task workflow) ──
+  const wfDef = async (key: string) => {
+    const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key, isPublished: true } });
+    return {
+      version: w.version,
+      def: w.definition as {
+        states: { code: string; category: string; initial?: boolean }[];
+        transitions: { from: string; action: string; to: string }[];
+      },
+    };
+  };
+  const tw = await wfDef('task');
+  const tState = (cat: string) => tw.def.states.find((s) => s.category === cat)!.code;
+  const batchId = id('task.batch');
+  let tn = 0;
+  const task = (userId: string, day: string, cat: string, closedAt: Date | null = null) =>
+    o.task.create({
+      data: {
+        id: id(`task.${++tn}`),
+        tenantId,
+        batchId,
+        title: `KPI-FIX task ${tn}`,
+        categoryCode: 'GENERAL',
+        dueAt: ist(day, '17:00'),
+        assigneeUserId: userId,
+        status: tState(cat),
+        workflowVersion: tw.version,
+        closedAt,
+        createdAt: ist('2027-01-01', '09:00'),
+      },
+    });
+  await task(A, '2027-01-04', 'DONE', ist('2027-01-04', '16:00'));
+  await task(A, '2027-01-05', 'DONE', ist('2027-01-05', '12:00'));
+  await task(A, '2027-01-06', 'DONE', new Date('2027-01-11T03:00:00Z'));
+  await task(A, '2027-01-07', 'OPEN');
+  await task(A, '2027-01-09', 'OPEN');
+  await task(A, '2027-01-07', 'CANCELLED');
+  await task(B, '2027-01-04', 'DONE', ist('2027-01-04', '15:00'));
+  await task(B, '2027-01-07', 'DONE', ist('2027-01-07', '15:00'));
+  await task(C, '2027-01-05', 'OPEN');
+  await task(C, '2027-01-07', 'DONE', ist('2027-01-07', '11:00'));
+  await task(C, '2027-01-09', 'OPEN');
+
+  // ── approval requests of the requester (decided day, minutes from creation) ──
+  let an = 0;
+  const approval = (userId: string, status: string, created: Date, decided: Date | null) =>
+    o.approvalRequest.create({
+      data: {
+        id: id(`approval.${++an}`),
+        tenantId,
+        ruleKey: 'kpi_fix',
+        ruleVersion: 1,
+        entityKey: 'leave_request',
+        recordId: id(`approval.record.${an}`),
+        recordVersion: 1,
+        action: 'submit',
+        requesterUserId: userId,
+        status: status as never,
+        stepCount: 1,
+        createdAt: created,
+        decidedAt: decided,
+      },
+    });
+  await approval(A, 'APPROVED', ist('2027-01-04', '09:00'), ist('2027-01-04', '10:30'));
+  await approval(A, 'APPROVED', ist('2027-01-05', '11:00'), ist('2027-01-05', '11:30'));
+  await approval(A, 'REJECTED', ist('2027-01-07', '10:00'), ist('2027-01-07', '14:00'));
+  await approval(A, 'CANCELLED', ist('2027-01-06', '10:00'), ist('2027-01-06', '11:00'));
+  await approval(A, 'PENDING', ist('2027-01-06', '10:00'), null);
+  await approval(B, 'APPROVED', ist('2027-01-06', '09:00'), ist('2027-01-06', '10:00'));
+  await approval(C, 'APPROVED', ist('2027-01-08', '08:00'), ist('2027-01-08', '18:00'));
+
+  // ── expense claims: the state an approval reaches (transition data) ──
+  const ew = await wfDef('expense_claim');
+  const after = (action: string) => ew.def.transitions.find((t) => t.action === action)!.to;
+  let cn = 0;
+  const claim = async (
+    userId: string,
+    status: string,
+    approved: number | null,
+    items: [string, number, number | null][],
+  ) => {
+    const cid = id(`claim.${++cn}`);
+    await o.expenseClaim.create({
+      data: {
+        id: cid,
+        tenantId,
+        number: `KFX-${cn}`,
+        userId,
+        periodFrom: D('2027-01-01'),
+        periodTo: D('2027-01-10'),
+        status,
+        workflowVersion: ew.version,
+        currency: 'INR',
+        totalAmount: items.reduce((a, i) => a + i[1], 0),
+        approvedAmount: approved,
+        submittedAt: ist('2027-01-10', '09:00'),
+        decidedAt: approved == null ? null : ist('2027-01-10', '12:00'),
+      },
+    });
+    for (const [k, [day, amount, ok]] of items.entries())
+      await o.expenseItem.create({
+        data: {
+          tenantId,
+          claimId: cid,
+          typeCode: 'TRAVEL',
+          date: D(day),
+          amount,
+          approvedAmount: ok,
+          sortOrder: k,
+        },
+      });
+  };
+  await claim(A, after('approve'), 950.5, [
+    ['2027-01-04', 350, 300],
+    ['2027-01-05', 250.5, null],
+    ['2027-01-03', 400, 400],
+  ]);
+  await claim(A, after('submit'), null, [['2027-01-06', 500, null]]);
+  await claim(B, after('approve'), 120, [['2027-01-07', 120, 120]]);
+  await claim(C, after('approve'), 300, [
+    ['2027-01-05', 210, 210],
+    ['2027-01-07', 90, 90],
+  ]);
 }

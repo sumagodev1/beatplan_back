@@ -4,7 +4,16 @@ import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
-import { buildKpiFix, buildKpiFixP, FIX, type KpiFix, type KpiFixP, lateVisitOfB } from '../fixtures/kpi-fix.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  addKpiFixB3c,
+  buildKpiFix,
+  buildKpiFixP,
+  FIX,
+  type KpiFix,
+  type KpiFixP,
+  lateVisitOfB,
+} from '../fixtures/kpi-fix.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -212,6 +221,7 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     h = await createHarness();
     app = createPrismaClient(h.appUrl);
     f = await buildKpiFix(h, 'KFX', (T) => webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD), http);
+    await addKpiFixB3c(h, f);
   }, 120_000);
   afterAll(async () => {
     await app.$disconnect();
@@ -332,6 +342,82 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     });
     expect(rowsA.reduce((n, r) => n + r.visitedNotDue, 0)).toBe(1);
     expect(rowsA.reduce((n, r) => n + r.noFrequency, 0)).toBe(1);
+  });
+
+  /** §2.10 v2.3, the B3c measures of the week by person, team of the day and Root (typed, never calculated). */
+  const B3C = [
+    'working_day',
+    'attended_days',
+    'half_days',
+    'absent_days',
+    'leave_days',
+    'late_days',
+    'worked_off_days',
+    'tasks_due',
+    'tasks_closed',
+    'tasks_on_time',
+    'approvals_decided',
+    'approval_minutes',
+    'distance_km',
+    'expected_minutes',
+    'tracked_minutes',
+    'expense_approved',
+  ] as const;
+  const b3c = async (s: FactSubject) => {
+    const r = await withTenantTx(app, f.tenantId, (tx) =>
+      h.app.get(FactsReader).daily(tx, s, FIX.from, FIX.to, [...B3C]),
+    );
+    const x = [...r.rows.values()][0]!;
+    return Object.fromEntries(B3C.map((k) => [k, Number(x[k])]));
+  };
+  it('attendance, tasks, approvals, distance, tracking and claims by person, team of the day and Root (§2.10 v2.3)', async () => {
+    const { A, B, C } = f.users;
+    // working, attended, half, absent, leave, late, worked off | tasks due, closed, on time | approvals, minutes |
+    // km | expected, tracked | expense
+    const row = (...v: number[]) => Object.fromEntries(B3C.map((k, i) => [k, v[i]]));
+    expect(await b3c(USER(A))).toEqual(row(5, 4, 1, 1, 0, 1, 1, 5, 3, 2, 3, 360, 40, 2000, 1800, 550.5));
+    expect(await b3c(USER(B))).toEqual(row(5, 3, 1, 0.5, 1.5, 0, 0, 2, 2, 2, 1, 60, 26.5, 1200, 900, 120));
+    expect(await b3c(USER(C))).toEqual(row(5, 4, 0, 1, 0, 0, 0, 3, 1, 1, 1, 600, 25.125, 2100, 1350, 300));
+    expect(await b3c(NODE('ORG_REPORTING', f.nodes.north))).toEqual(
+      row(13, 10, 2, 1.5, 1.5, 1, 1, 8, 5, 4, 4, 420, 86.5, 4700, 3900, 880.5),
+    );
+    expect(await b3c(NODE('ORG_REPORTING', f.nodes.south))).toEqual(
+      row(2, 1, 0, 1, 0, 0, 0, 2, 1, 1, 1, 600, 5.125, 600, 150, 90),
+    );
+    expect(await b3c(NODE('ORG_REPORTING', f.nodes.root))).toEqual(
+      row(15, 11, 2, 2.5, 1.5, 1, 1, 10, 6, 5, 5, 1020, 91.625, 5300, 4050, 970.5),
+    );
+    // §2.10 percentages from these sums: Attendance A 80.00, B 60.00, C 80.00, North 76.92, South 50.00, Root 73.33;
+    // Task completion A 60.00, B 100.00, C 33.33, North 62.50, South 50.00, Root 60.00; Approval turnaround A 120.00,
+    // North 105.00, Root 204.00; Tracking compliance A 90.00, B 75.00, C 64.29, North 82.98, South 25.00, Root 76.42
+
+    // every person-day of A, B and C in the week with a B3c value ≠ 0, for the independent comparison
+    // (.local/kpi-fix-b3c.json)
+    const who = Object.fromEntries(Object.entries(f.users).map(([k, v]) => [v, k]));
+    const camel = (x: string) => x.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+    const rows = await h.owner.kpiDailyFact.findMany({
+      where: {
+        tenantId: f.tenantId,
+        edition: 'LIVE',
+        userId: { in: Object.values(f.users) },
+        date: { gte: new Date(`${FIX.from}T00:00:00Z`), lte: new Date(`${FIX.to}T00:00:00Z`) },
+      },
+      orderBy: [{ userId: 'asc' }, { date: 'asc' }],
+    });
+    const got: Record<string, Record<string, number>> = {};
+    for (const r of rows) {
+      const o: Record<string, number> = {};
+      for (const k of B3C) {
+        const v = Number((r as unknown as Record<string, unknown>)[camel(k)]);
+        if (v) o[k] = v;
+      }
+      if (Object.keys(o).length) got[`${who[r.userId]}|${r.date.toISOString().slice(0, 10)}`] = o;
+    }
+    mkdirSync('.local', { recursive: true });
+    writeFileSync(
+      '.local/kpi-fix-b3c.json',
+      `${JSON.stringify(Object.fromEntries(Object.entries(got).sort()), null, 1)}\n`,
+    );
   });
 
   const everyDay = async () => {
