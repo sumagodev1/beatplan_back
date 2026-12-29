@@ -4,6 +4,7 @@ import { inject } from 'vitest';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
+import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
@@ -480,5 +481,31 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     }
     expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(0);
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+  });
+
+  it('parallel period calculations without the job lock: the block of customers without a person never ends in 23505', async () => {
+    const end = addDays(A.today, -200);
+    const pp = await h.owner.planningPeriod.create({
+      data: { tenantId: T, kind: 'WEEK', startDate: D(addDays(end, -6)), endDate: D(end) },
+    });
+    await h.owner.customer.create({
+      data: {
+        id: randomUUID(),
+        tenantId: T,
+        name: 'Nobody shop',
+        status: 'ACTIVE',
+        visitEveryDays: 7,
+        createdAt: D('2026-01-01'),
+      },
+    });
+    const svc = h.app.get(PeriodFactsService);
+    const period = { id: pp.id, kind: 'WEEK', start: addDays(end, -6), end };
+    const r = await Promise.allSettled(
+      Array.from({ length: 30 }, () =>
+        h.app.get(PrismaService).withTenant(T, (tx) => svc.writeBlock(tx, T, period as never, end, null, false)),
+      ),
+    );
+    expect(r.filter((x) => x.status === 'rejected').map((x) => String(x.reason))).toEqual([]);
+    expect(await h.owner.kpiPeriodFact.count({ where: { periodId: pp.id, userId: null, edition: 'LIVE' } })).toBe(1);
   });
 });

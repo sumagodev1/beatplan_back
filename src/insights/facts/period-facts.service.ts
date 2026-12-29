@@ -18,7 +18,9 @@ import type { Tx } from '../../prisma/prisma.service.js';
 export type PeriodRow = { id: string; kind: string; start: IsoDay; end: IsoDay };
 
 /** Block limits when no configuration is given (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX otherwise). */
-export const PERIOD_FACTS: ChunkLimits = { first: 200, min: 20, max: 2_000, goalMs: 500 };
+export /** Lock key of the block of customers without a person (no user has this id). */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+const PERIOD_FACTS: ChunkLimits = { first: 200, min: 20, max: 2_000, goalMs: 500 };
 
 @Injectable()
 export class PeriodFactsService {
@@ -228,8 +230,10 @@ export class PeriodFactsService {
     people: string[] | null,
     kept = false,
   ): Promise<number> {
-    // the same lock as every other writer of facts (§2.6): the organization shared, then the block's people
-    await lockFactPeople(tx, tenantId, people ?? []);
+    // the same lock as every other writer of facts (§2.6): the organization shared, then the block's people; the block
+    // of customers without a person has a key of its own (two calculations of it at once ended in 23505 on
+    // kpi_period_facts_key without the job's session lock — review of 6bb6db4)
+    await lockFactPeople(tx, tenantId, people ?? [NOBODY]);
     const tz = await this.timezone(tx, tenantId);
     const live = await livePlanKeys(tx);
     const who = people ? Prisma.sql`a.user_id = ANY(${people}::uuid[])` : Prisma.sql`a.user_id IS NULL`;
