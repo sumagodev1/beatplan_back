@@ -73,6 +73,12 @@ const lab = (j: unknown): Record<string, string> =>
 const day = (d: Date | null) => (d ? dateToDay(d) : null);
 const itemHasVisit = (itemIds: string[], message = 'These items have a visit; act on the visit instead') =>
   new AppError('CONFLICT', message, { reason: 'ITEM_HAS_VISIT', itemIds });
+/** Work handed over to somebody else stays in the first person's plan as history: nobody changes or removes it. */
+export const workHandedOver = (itemIds: string[]) =>
+  new AppError('CONFLICT', 'This work was handed over to someone else and can no longer be changed here', {
+    reason: 'WORK_NOT_CURRENT',
+    itemIds,
+  });
 const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
   MONTH: ['COMMITMENT', 'ACTIVITY'],
   WEEK: ['VISIT', 'ACTIVITY'],
@@ -1028,17 +1034,32 @@ export class PlansService implements OnModuleInit {
   }
 
   /**
-   * The plan's live VISIT items as day load (what the capacity and duplicate rules look at). `own` leaves out the work
-   * others put into the plan (P11-C50): items handed over or reassigned by somebody other than the plan's owner. Who
-   * did it stands in the carry-forward record (work that waited may have been taken in by the owner's own planning).
+   * Work somebody else put into the plan (P11-C50), for item `i` of plan `p`: decided by who placed it. Work that was
+   * moved there (handed over, carried forward, rescheduled) says so in its latest carry-forward record: not the owner's
+   * own move. Everything else by who added the item: neither the owner nor one of `people` (who submits a plan they made
+   * for somebody can change it themselves). A daily copy is what its weekly item is. Unknown = nobody else's: the
+   * system's own carry-forward or generation (no actor) stays the owner's work.
    */
-  async loadOf(tx: Tx, plan: Pick<Plan, 'id'>, opts: { own?: boolean } = {}): Promise<DayLoad[]> {
-    const own = opts.own
-      ? Prisma.sql`AND NOT (i.source = 'REASSIGNED' AND p.owner_user_id IS DISTINCT FROM COALESCE(
-            (SELECT r.actor_user_id FROM carry_forward_records r
-              WHERE r.new_user_id = p.owner_user_id AND r.to_item_id = COALESCE(i.source_item_id, i.id)
-                AND r.decision = 'REASSIGN' ORDER BY r.created_at DESC LIMIT 1), i.created_by))`
-      : Prisma.empty;
+  private othersWorkSql(people: readonly (string | null)[]): Prisma.Sql {
+    const own = people.filter((x): x is string => !!x);
+    return Prisma.sql`COALESCE((
+      SELECT CASE WHEN r.decision = 'REASSIGN' THEN r.actor_user_id IS DISTINCT FROM p.owner_user_id
+                  WHEN r.decision IS NOT NULL THEN r.actor_user_id <> p.owner_user_id
+                  WHEN root.source = 'REASSIGNED' THEN root.created_by IS DISTINCT FROM p.owner_user_id
+                  ELSE root.created_by <> p.owner_user_id AND root.created_by <> ALL(${own}::uuid[]) END
+        FROM plan_items root
+        LEFT JOIN LATERAL (SELECT x.decision, x.actor_user_id FROM carry_forward_records x
+                            WHERE x.new_user_id = p.owner_user_id AND x.to_item_id = root.id
+                            ORDER BY x.created_at DESC, x.chain_count DESC LIMIT 1) r ON TRUE
+       WHERE root.id = COALESCE(i.source_item_id, i.id)), FALSE)`;
+  }
+
+  /**
+   * The plan's live VISIT items as day load (what the capacity and duplicate rules look at). `own` leaves out the work
+   * others put into the plan (P11-C50, `othersWorkSql`).
+   */
+  async loadOf(tx: Tx, plan: Pick<Plan, 'id'>, opts: { own?: readonly (string | null)[] } = {}): Promise<DayLoad[]> {
+    const own = opts.own ? Prisma.sql`AND NOT ${this.othersWorkSql(opts.own)}` : Prisma.empty;
     const visits = await tx.$queryRaw<{ date: Date; customer_id: string; user_id: string | null }[]>`
       SELECT i.date, i.customer_id::text, i.user_id::text FROM plan_items i JOIN plans p ON p.id = i.plan_id
        WHERE i.plan_id = ${plan.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
@@ -1061,7 +1082,7 @@ export class PlansService implements OnModuleInit {
    */
   private async checkLoadAtSubmit(tx: Tx, c: PlanCtx, plan: Plan): Promise<PlanLoadWarning[]> {
     const rules = await this.loadRules(tx, c, plan);
-    const own = await this.loadOf(tx, plan, { own: true });
+    const own = await this.loadOf(tx, plan, { own: [actorOrNull(c.actorId)] });
     await this.refuseLoad(tx, loadIssues(own, rules));
     const all = await this.loadOf(tx, plan);
     const load = loadIssues(all, rules, own);
@@ -1146,7 +1167,7 @@ export class PlansService implements OnModuleInit {
     plan: PlanWithPeriod,
     items: (ItemIn & { originItemId?: string | null; sourceItemId?: string | null; userId?: string | null })[],
     source: string,
-    opts: { skipCheck?: boolean; before?: readonly DayLoad[] } = {},
+    opts: { skipCheck?: boolean; before?: readonly DayLoad[]; createdBy?: string } = {},
   ): Promise<PlanItem[]> {
     const before = opts.skipCheck ? [] : (opts.before ?? (await this.loadOf(tx, plan)));
     // sequences appended per day in memory (one query for the current maxima), one insert
@@ -1190,7 +1211,7 @@ export class PlansService implements OnModuleInit {
         source,
         originItemId: it.originItemId ?? null,
         sourceItemId: it.sourceItemId ?? null,
-        createdBy: c.actorId,
+        createdBy: opts.createdBy ?? c.actorId,
       };
     });
     // P10-BF31 / SEC10-2 L1: an id this organization does not have is a field issue, not a foreign-key failure (500)
@@ -1282,6 +1303,8 @@ export class PlansService implements OnModuleInit {
         'Unknown plan items',
         missing.map(({ i }) => ({ path: `items.${i}.id`, code: 'NOT_FOUND' })),
       );
+    const gone = rows.filter((r) => r.state === 'REASSIGNED');
+    if (gone.length) throw workHandedOver(gone.map((r) => r.id));
     const merged = updates.map((u, i) => ({
       input: this.mergeItem(byId.get(u.id)!, u.patch),
       path: `items.${i}.patch`,
@@ -1347,6 +1370,8 @@ export class PlansService implements OnModuleInit {
     const rows = await tx.planItem.findMany({ where: { id: { in: itemIds }, planId: plan.id, deletedAt: null } });
     if (rows.length !== new Set(itemIds).size)
       throw invalid('Unknown plan items', [{ path: 'itemIds', code: 'NOT_FOUND' }]);
+    const gone = rows.filter((r) => r.state === 'REASSIGNED');
+    if (gone.length) throw workHandedOver(gone.map((r) => r.id));
     const executed = rows.filter((r) => r.visitId);
     if (executed.length)
       throw itemHasVisit(
@@ -1362,9 +1387,12 @@ export class PlansService implements OnModuleInit {
   async sequenceIn(tx: Tx, plan: PlanWithPeriod, date: IsoDay, itemIds: string[]) {
     const rows = await tx.planItem.findMany({
       where: { planId: plan.id, deletedAt: null, itemType: 'VISIT', date: dayToDate(date) },
-      select: { id: true },
+      select: { id: true, state: true },
     });
-    const have = new Set(rows.map((r) => r.id));
+    // handed-over work keeps its old stop number; a list may name it (the day still shows it) or leave it out
+    const gone = new Set(rows.filter((r) => r.state === 'REASSIGNED').map((r) => r.id));
+    const have = new Set(rows.filter((r) => !gone.has(r.id)).map((r) => r.id));
+    itemIds = itemIds.filter((id) => !gone.has(id));
     if (have.size !== itemIds.length || new Set(itemIds).size !== itemIds.length || itemIds.some((i) => !have.has(i)))
       throw invalid('Send every visit of the day exactly once', [
         { path: 'itemIds', code: 'INCOMPLETE', params: { expected: have.size } },
@@ -1509,13 +1537,13 @@ export class PlansService implements OnModuleInit {
     const actorId = actorOrNull(c.actorId);
     const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: actorId };
     if ((action === 'submit' || action === 'approve') && plan.kind === 'MONTH') await this.checkWithinTarget(tx, plan);
-    let warnings: PlanLoadWarning[] = [];
+    const warnings: PlanLoadWarning[] = [];
     if (action === 'submit') {
       if (plan.kind === 'WEEK') {
         await this.assertHasWork(tx, plan);
-        await this.checkWithinCommitments(tx, plan);
+        warnings.push(...(await this.checkWithinCommitments(tx, plan, [actorId])));
       }
-      if (plan.kind !== 'MONTH') warnings = await this.checkLoadAtSubmit(tx, c, plan);
+      if (plan.kind !== 'MONTH') warnings.push(...(await this.checkLoadAtSubmit(tx, c, plan)));
       Object.assign(data, { submittedBy: actorId, submittedAt: now });
     }
     if (action === 'approve') Object.assign(data, { approvedBy: actorId, approvedAt: now, approvalRequestId: null });
@@ -1932,9 +1960,16 @@ export class PlansService implements OnModuleInit {
    * Weekly plans stay within approved monthly commitments (PHASE8 §2): for every COMMITMENT of a VISIT-counting target
    * type (master target_type metadata kpiKey `completed_visits`) on an approved / running monthly plan of a node above
    * the owner, the visits planned in that month by everyone under the node must not exceed it → 409 EXCEEDS_PARENT.
+   * P11-C50: refused is only the plan's own work; what others put into this plan (`othersWorkSql`) comes back as a
+   * warning.
    */
-  async checkWithinCommitments(tx: Tx, plan: PlanWithPeriod): Promise<void> {
-    if (!plan.ownerUserId) return;
+  async checkWithinCommitments(
+    tx: Tx,
+    plan: PlanWithPeriod,
+    people: readonly (string | null)[],
+  ): Promise<PlanLoadWarning[]> {
+    const warnings: PlanLoadWarning[] = [];
+    if (!plan.ownerUserId) return warnings;
     const weekStart = dateToDay(plan.period.startDate);
     // (b) commitments summed per monthly plan + metric (a split by campaign is one commitment)
     const commitments = await tx.$queryRaw<
@@ -1957,15 +1992,22 @@ export class PlansService implements OnModuleInit {
                                AND a.is_primary AND ${validOn('a', weekStart)})
        GROUP BY mp.id, mp.node_id, i.metric_code, pp.start_date, pp.end_date
        ORDER BY mp.id, i.metric_code`;
-    if (!commitments.length) return;
+    if (!commitments.length) return warnings;
     // (a) serialise weekly submits under the same commitment: lock the monthly plans (id order: no deadlock)
     const monthIds = [...new Set(commitments.map((c) => c.plan_id))].sort();
     await tx.$queryRaw`SELECT id FROM plans WHERE id = ANY(${monthIds}::uuid[]) ORDER BY id FOR UPDATE`;
     for (const cm of commitments) {
       // (c) weekly plans that still count: this plan, live plans waiting for a decision (a state with an `approve`
       // action) or approved / running / done — never rejected, cancelled or drafts
-      const [row] = await tx.$queryRaw<{ n: number }[]>`
-        SELECT count(*)::int AS n FROM plan_items i JOIN plans p ON p.id = i.plan_id
+      const [row] = await tx.$queryRaw<{ n: number; own: number; others: number; customers: string[] | null }[]>`
+        SELECT count(*)::int AS n,
+               count(*) FILTER (WHERE x.this AND NOT x.other)::int AS own,
+               count(*) FILTER (WHERE x.other)::int AS others,
+               array_agg(DISTINCT x.customer_id) FILTER (WHERE x.other AND x.customer_id IS NOT NULL) AS customers
+          FROM (
+        SELECT i.customer_id::text, p.id = ${plan.id}::uuid AS this,
+               CASE WHEN p.id = ${plan.id}::uuid THEN ${this.othersWorkSql(people)} ELSE FALSE END AS other
+          FROM plan_items i JOIN plans p ON p.id = i.plan_id
          WHERE p.kind = 'WEEK' AND p.deleted_at IS NULL AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
            AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
            AND i.date BETWEEN ${cm.start_date}::date AND ${cm.end_date}::date
@@ -1978,9 +2020,20 @@ export class PlansService implements OnModuleInit {
            AND p.owner_user_id IN (SELECT a.user_id FROM node_user_assignments a JOIN hierarchy_closure hc
                                      ON hc.descendant_id = a.node_id
                                    WHERE hc.ancestor_id = ${cm.node_id}::uuid AND a.tree_key = ${REPORTING_TREE}
-                                     AND a.is_primary AND ${validOn('a', weekStart)})`;
-      const planned = row?.n ?? 0;
-      if (planned > cm.value)
+                                     AND a.is_primary AND ${validOn('a', weekStart)})) x`;
+      const all = row?.n ?? 0;
+      const planned = all - (row?.others ?? 0);
+      if (all <= cm.value) continue;
+      if (!row?.own || planned <= cm.value) {
+        const names = await this.customerNames(tx, row?.customers ?? []);
+        warnings.push({
+          code: 'EXCEEDS_PARENT',
+          date: dateToDay(cm.start_date),
+          planned: all,
+          max: cm.value,
+          customers: (row?.customers ?? []).map((id) => ({ id, name: names.get(id) ?? null })),
+        });
+      } else
         throw new AppError('EXCEEDS_PARENT', 'The plan goes beyond the approved monthly commitment', {
           metricCode: cm.metric_code,
           nodeId: cm.node_id,
@@ -1990,6 +2043,7 @@ export class PlansService implements OnModuleInit {
           remaining: cm.value - planned,
         });
     }
+    return warnings;
   }
 
   // ───────────────────────────── helpers for other planning services ─────────────────────────────

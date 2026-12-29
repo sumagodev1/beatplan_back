@@ -231,13 +231,15 @@ export const PlanAction = z
   .meta({ id: 'PlanAction' });
 
 /**
- * P11-C50: a day of a submitted plan that is over the limit, or holds a customer twice, only because of work others put
- * into it (hand-over, reassignment). Never a refusal; the approver sees it. `customers`: the visits others put in
- * (CAPACITY_EXCEEDED) or the customers planned more than once (DUPLICATE_VISIT, planned / max null).
+ * P11-C50: a day of a submitted plan that is over the limit, or holds a customer twice, or a month beyond its approved
+ * commitment, only because of work others put into it (handed over, carried forward, rescheduled or added by somebody
+ * else). Never a refusal; the approver sees it. `customers`: the visits others put in (CAPACITY_EXCEEDED,
+ * EXCEEDS_PARENT) or the customers planned more than once (DUPLICATE_VISIT, planned / max null). EXCEEDS_PARENT: `date`
+ * = first day of the month, `planned` = visits of everyone under the commitment.
  */
 export const PlanLoadWarning = z
   .object({
-    code: z.enum(['CAPACITY_EXCEEDED', 'DUPLICATE_VISIT']),
+    code: z.enum(['CAPACITY_EXCEEDED', 'DUPLICATE_VISIT', 'EXCEEDS_PARENT']),
     date: IsoDate,
     planned: z.number().int().nullable(),
     max: z.number().int().nullable(),

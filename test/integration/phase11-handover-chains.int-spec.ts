@@ -909,4 +909,58 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await states(f, f.taker)).toEqual([]);
     });
   });
+
+  it('the visit step of an issue is done by the new person, whose week has no plan item for it', async () => {
+    const f = await handoverFixture(h, 'HCISS', { thisWeek: true });
+    const issue = await h.owner.issue.create({
+      data: {
+        tenantId: f.tenantId,
+        title: 'Check display',
+        ownerUserId: f.first,
+        customerId: f.customers[0]!,
+        ...(await f.wf('issue', 'OPEN')),
+      },
+    });
+    const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, f.A.today, f.customers[0]!, {
+      source: 'ISSUE',
+      originIssueId: issue.id,
+    });
+    await f.handOver(f.first, f.taker).expect(200);
+    const step = await phone(f);
+    await step(w.visitId, 'check_in');
+    expect((await h.owner.issue.findUniqueOrThrow({ where: { id: issue.id } })).visitId).toBeNull();
+    await step(w.visitId, 'complete');
+    expect((await h.owner.issue.findUniqueOrThrow({ where: { id: issue.id } })).visitId).toBe(w.visitId);
+    expect(await h.owner.issueComment.count({ where: { issueId: issue.id, kind: 'VISIT_COMPLETED' } })).toBe(1);
+  });
+
+  it('completed after its work was moved into a week without a plan: the waiting work ends with it', async () => {
+    const f = await handoverFixture(h, 'HCLATE', { thisWeek: true });
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    const w = await f.work(week, f.taker, f.A.today, f.customers[0]!);
+    const step = await phone(f);
+    await step(w.visitId, 'check_in');
+    const { version } = await h.owner.plan.findUniqueOrThrow({ where: { id: week } });
+    const next = shift(f.mon, 8);
+    const r = await f.post(`/plans/${week}/items/move`, {
+      version,
+      itemIds: [w.itemId],
+      action: 'RESCHEDULE',
+      date: next,
+      reason: 'Next week',
+    });
+    expect(r.status, JSON.stringify(r.body.error)).toBeLessThan(300);
+    expect(await records(f)).toEqual(['RESCHEDULE taker waits']);
+    expect(await states(f, f.taker)).toEqual(['RESCHEDULED']);
+    await step(w.visitId, 'complete');
+    expect(await records(f)).toEqual(['RESCHEDULE taker closed']);
+    expect(await states(f, f.taker)).toEqual(['EXECUTED']);
+    const [e] = await exceptions(f);
+    expect(await h.owner.exceptionAction.count({ where: { exceptionId: e!.id, action: 'LATE_COMPLETION' } })).toBe(1);
+    // the plan of that week, made later, does not bring the work back
+    await f.plan(f.taker, 'WEEK', shift(f.mon, 7));
+    await absorb(f);
+    expect(await states(f, f.taker)).toEqual(['EXECUTED']);
+    expect(await visits(f)).toEqual(['taker COMPLETED']);
+  });
 });
