@@ -91,7 +91,8 @@ export class FigureTargets {
           const at = leaves.push({ scale: 1, n: terms(actual), d: terms(target) }) - 1;
           parts.push({ key, next, at, value, people: cell?.people, closedMissing: cell?.closedMissing });
         };
-        const known: { target: string; actual: string; cell: Cell | undefined }[] = [];
+        const known: { target: string; actual: string }[] = [];
+        const behind: (Cell | undefined)[] = [];
         const reasons = new Set<Cell['reason']>();
         for (const [owner, side] of sides) {
           const live = actuals.get(owner);
@@ -104,6 +105,7 @@ export class FigureTargets {
             ...(side.frozen && !denied && live.people ? { people: { one: live.people.one } } : {}),
             ...(denied ? { closedMissing: true } : {}),
           };
+          behind.push(cell);
           const key = rows ? owner : TOTAL;
           if (actual === null) {
             const reason = live?.reason ?? 'NO_BASE';
@@ -120,19 +122,19 @@ export class FigureTargets {
           // the target is for the whole node, this actual only for a part of it: no percentage, no gap
           const partial = kind === 'NODE' && !!cell?.people?.left;
           if (partial) reasons.add('PARTIAL');
-          known.push({ target: side.target, actual, cell });
+          known.push({ target: side.target, actual });
           if (next.has(key)) add(key, [side.target], [actual], cell, partial);
         }
         if (!rows || !next.has(TOTAL)) continue;
         // the parts of the rows that have a target; percentages cannot be added, an unknown part makes the sum unknown
         const reason = (['RETENTION', 'BUILDING', 'SCOPE'] as const).find((x) => reasons.has(x));
-        if (reason) next.set(TOTAL, { value: null, reason });
+        if (reason) next.set(TOTAL, { ...sumOf(behind), reason });
         else if (known.length && type.unit !== PERCENT)
           add(
             TOTAL,
             known.map((x) => x.target),
             known.map((x) => x.actual),
-            sumOf(known.map((x) => x.cell)),
+            sumOf(behind),
             reasons.has('PARTIAL'),
           );
       }

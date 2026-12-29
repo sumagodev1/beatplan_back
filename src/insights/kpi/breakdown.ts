@@ -79,7 +79,7 @@ export class KpiBreakdownService {
       const e = await f.evaluate(tx, plan, rows.of, rows.first);
       const ids = rows.list.map((r) => r.id);
       const order = await this.order(plan, input, rows, (only) =>
-        f.values(tx, plan, e, ids, { ...rows.options, only }),
+        f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
       );
       const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
       const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);

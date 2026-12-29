@@ -442,7 +442,7 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
     it('child rows: a number where nobody is left out, and no total from a part', async () => {
       const mine = await parts(lead, { ...ask(), by: 'CHILD_NODES' });
       expect(column(mine)).toEqual({ GX1: '50.00', GX2: 'SCOPE*' });
-      expect(mine.totals.map((v) => v.reason)).toEqual(['SCOPE', 'SCOPE']);
+      expect(mine.totals.map(show)).toEqual(['SCOPE*', 'SCOPE*']); // the total says too that people are left out
       const all = await parts(admin, { ...ask(), by: 'CHILD_NODES' });
       expect(column(all)).toEqual({ GX1: '50.00', GX2: '40.00' });
       expect(show(all.totals[0])).toBe('46.00');
@@ -484,6 +484,8 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         const r = await values(s, { ...ask(), subject: { kind: 'NODE', id: x1 } });
         expect(r.items.map(show)).toEqual(['RETENTION', 'RETENTION']);
       }
+      const sum = async (s: WebSession) => show((await parts(s, { ...ask(), by: 'CHILD_NODES' })).totals[0]);
+      expect([await sum(admin), await sum(lead)]).toEqual(['RETENTION', 'RETENTION*']);
       for (const k of kept)
         await h.owner.kpiDailyFact.updateMany({
           where: { tenantId: f.tenantId, userId: k.userId, date: k.date, edition: k.edition },
@@ -669,6 +671,24 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       expect([...list!.subjectUserIds].sort()).toEqual([p.A, p.C].sort());
       const [node] = await during(() => values(lead, { codes: [KM] }));
       expect(node).toMatchObject({ subjectUserId: null, subjectUserIds: [p.A], subjects: 1 });
+    });
+
+    it('sorted by value, on several pages: only the people of the page shown (P11-C60)', async () => {
+      const sort = { by: 'VALUE', code: KM, dir: 'DESC' };
+      const seen = async (by: 'PEOPLE' | 'DAY', page: number) => {
+        let row = '';
+        const log = await during(async () => {
+          const r = await parts(admin, { by, codes: [KM], sort, page, pageSize: 1 });
+          row = Object.entries(column(r)).flat().join(' ');
+        });
+        return [row, ...log.flatMap((l) => l.subjectUserIds)];
+      };
+      expect(await seen('PEOPLE', 1)).toEqual(['Gps A 30.00', p.A]);
+      expect(await seen('PEOPLE', 2)).toEqual(['Gps B 16.00', p.B]);
+      expect(await seen('PEOPLE', 3)).toEqual(['Gps C 0.00', p.C]); // 0.00 is a value
+      expect(await seen('DAY', 1)).toEqual([`${WED} 16.00`]); // two people behind it: nobody is named
+      expect(await seen('DAY', 3)).toEqual([`${THU} 8.00`, p.A]);
+      expect(await seen('DAY', 4)).toEqual([`${TUE} 7.00`, p.B]);
     });
 
     it('no row for a team, for my own figures, for other figures and for an answer without a value', async () => {

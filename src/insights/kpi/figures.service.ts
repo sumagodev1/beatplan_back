@@ -602,7 +602,7 @@ export class FiguresService {
             };
           });
         if (shown.some((x) => x.people?.left)) v.hiddenPeople = true;
-        this.noteShown(p, e, shown, opts.person?.(key) ?? null);
+        if (!opts.sorting) this.noteShown(p, e, shown, opts.person?.(key) ?? null);
         list.push(v);
       }
       out.set(key, list);
@@ -769,6 +769,8 @@ export class FiguresService {
 export type ValueOptions = {
   /** Only this figure */
   only?: string;
+  /** Read only to put the rows in order: nobody sees these values, so the access log does not name their people */
+  sorting?: boolean;
   /** Owners of targets: the rows are people or nodes */
   targets?: TargetRows;
   /** Rows by people: whose row it is; the total is nobody's */
