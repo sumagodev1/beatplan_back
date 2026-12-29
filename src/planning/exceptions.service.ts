@@ -1576,7 +1576,7 @@ export class ExceptionsService implements OnModuleInit {
   /**
    * P11-C48: the planned work of the open visits a hand-over is about to move (read before the move), per visit: the
    * live planned item itself (weekly item, or item of an own daily plan), or the record it still waits as (handed over
-   * before to a person without a weekly plan).
+   * before to a person without a weekly plan). In the order of the stops: day, stop number, time.
    */
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
     const open = await this.openVisitStates(tx);
@@ -1614,7 +1614,16 @@ export class ExceptionsService implements OnModuleInit {
       const r = named.get(v.id) ?? unnamed.get(v.key)?.shift();
       return r ? [{ ...v, recordId: r.id, stop: r.stop ?? v.stop, time: r.time }] : [];
     });
-    return work.map((v) => ({ visitId: v.id, date: v.date, itemId: v.itemId, recordId: v.recordId }));
+    const last = Number.MAX_SAFE_INTEGER;
+    return work
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          (a.stop ?? last) - (b.stop ?? last) ||
+          (a.time ?? '~').localeCompare(b.time ?? '~') ||
+          a.id.localeCompare(b.id),
+      )
+      .map((v) => ({ visitId: v.id, date: v.date, itemId: v.itemId, recordId: v.recordId }));
   }
 
   /**

@@ -267,4 +267,34 @@ describeDb('Phase 11 — P11-C48 review: hand-over of visits', () => {
     const recs = await h.owner.carryForwardRecord.findMany({ where: { tenantId: f.tenantId } });
     expect(recs).toMatchObject([{ newUserId: f.taker, toItemId: null, closedAt: null }]);
   });
+
+  it('A5 the stops keep their order: day, old stop number, time', async () => {
+    const f = await handoverFixture(h, 'HOA5', { customers: 12 });
+    const mine = await f.plan(f.first, 'WEEK', f.mon);
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    const want: string[] = [];
+    // created in the opposite order; the last two have no stop number, only a time
+    const stops: [number | null, string | null][] = [
+      [null, '16:00'],
+      [null, '09:00'],
+      ...Array.from({ length: 8 }, (_, i): [number, null] => [8 - i, null]),
+    ];
+    const made: { itemId: string; seq: number | null; time: string | null }[] = [];
+    for (const [i, [sequence, timeFrom]] of stops.entries()) {
+      const { itemId } = await f.work(mine, f.first, shift(f.mon, 1), f.customers[i]!, { sequence, timeFrom });
+      made.push({ itemId, seq: sequence, time: timeFrom });
+    }
+    want.push(
+      ...made
+        .filter((m) => m.seq !== null)
+        .sort((a, b) => a.seq! - b.seq!)
+        .map((m) => m.itemId),
+      made[1]!.itemId,
+      made[0]!.itemId,
+    );
+    await f.handOver(f.first, f.taker).expect(200);
+    const got = await h.owner.planItem.findMany({ where: { planId: week }, orderBy: { sequence: 'asc' } });
+    expect(got.map((i) => i.originItemId)).toEqual(want);
+    expect(got.map((i) => i.sequence)).toEqual(want.map((_, i) => i + 1));
+  });
 });
