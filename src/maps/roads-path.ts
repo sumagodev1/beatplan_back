@@ -3,7 +3,8 @@ import { distanceM } from '../geo/geo.js';
 
 /** Pure rules of the Google Roads line: which points may go out, in which pieces, and which answers are believed. */
 export type P = { lat: number; lng: number };
-export type TP = P & { t: number };
+/** `rx` = when the server received the point (default: long enough ago to be judged by `t` alone) */
+export type TP = P & { t: number; rx?: number };
 export type Snapped = P & { originalIndex?: number | undefined };
 export type RoadSegment = { kind: 'ROAD' | 'RECORDED'; points: P[] };
 
@@ -25,9 +26,9 @@ export function currentAnswer(rows: readonly ConsentRow[], version: string): Con
 
 /**
  * Points recorded while the person had agreed to the current text; none when the last answer is no. `rows` in the order
- * of receipt: a yes opens a time that a later received no closes from ITS moment on, also when that lies further back.
+ * of receipt (a point the server already had before the yes stays here, whatever the phone's clock said): a yes opens a time that a later received no closes from ITS moment on, also when that lies further back.
  */
-export function shareable<T extends { t: number }>(
+export function shareable<T extends { t: number; rx?: number }>(
   points: readonly T[],
   rows: readonly ConsentRow[],
   version: string,
@@ -39,7 +40,7 @@ export function shareable<T extends { t: number }>(
     if (r.accepted && r.textVersion === version) open.push({ from: at, to: Infinity });
     else if (!r.accepted) open = open.map((w) => ({ from: w.from, to: Math.min(w.to, at) }));
   }
-  return points.filter((p) => open.some((w) => p.t >= w.from && p.t < w.to));
+  return points.filter((p) => open.some((w) => p.t >= w.from && p.t < w.to && (p.rx ?? p.t) >= w.from));
 }
 
 const hop = (a: P, b: P) => distanceM(a.lat, a.lng, b.lat, b.lng);

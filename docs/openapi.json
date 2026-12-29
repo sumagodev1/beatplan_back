@@ -36069,7 +36069,7 @@
             "bearer": []
           }
         ],
-        "summary": "Agree or decline; declining deletes the stored road lines (400 issue STALE_VERSION)",
+        "summary": "Agree or decline; declining deletes the stored road lines and is always taken; agreeing: 400 issue STALE_VERSION, 409 NOT_AVAILABLE",
         "tags": [
           "mobile"
         ]
@@ -49241,6 +49241,20 @@
               }
             },
             "additionalProperties": false
+          },
+          "routeSharingNo": {
+            "type": "object",
+            "properties": {
+              "textVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "answeredAt": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
           }
         },
         "required": [

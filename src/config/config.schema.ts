@@ -212,7 +212,7 @@ export const ConfigSchema = z
     OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
     /** Google Roads: mock (recorded line, contacts nobody) or google (key set by the Super Admin). */
     ROADS_PROVIDER: z.enum(['mock', 'google']).default('mock'),
-    /** Seals the map keys in the database; unset = derived from JWT_ACCESS_SECRET. Changing it: enter the keys again. */
+    /** Seals the map keys in the database; required in production, else derived from JWT_ACCESS_SECRET. Changing it: enter the keys again. */
     MAP_KEYS_SECRET: secret.optional(),
     /**
      * Phase 10 (PHASE10_CONTRACT §7.5, D-2): push transport. mock (default; recording adapter), expo (Expo push API —
@@ -259,6 +259,12 @@ export const ConfigSchema = z
       for (const key of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC'] as const)
         if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required with APNS_KEY_FILE' });
     if (c.NODE_ENV === 'production') {
+      if (!c.MAP_KEYS_SECRET)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MAP_KEYS_SECRET'],
+          message: 'required in production (else a new JWT secret makes every stored map key unreadable)',
+        });
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {
         ctx.addIssue({ code: 'custom', path: ['JOBS_ALLOW_FUTURE_AS_OF'], message: 'forbidden in production' });
       }

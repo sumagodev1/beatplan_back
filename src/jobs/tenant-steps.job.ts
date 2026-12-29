@@ -1,5 +1,6 @@
 import { todayIn, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
+import type { TenantStatus } from '../generated/prisma/enums.js';
 import type { PrismaService, Tx } from '../prisma/prisma.service.js';
 import type { EntitlementService } from '../saas/entitlement.service.js';
 import type { JobContext, ScheduledJob } from './scheduled-job.js';
@@ -15,6 +16,8 @@ export type TenantStep = {
   order: number;
   modules?: string[];
   everyMinutes?: number;
+  /** Also for suspended, expired and closed organizations (scheduled runs): deleting data at its end of life. */
+  anyStatus?: boolean;
   /** the whole step in one transaction */
   run?: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
   /**
@@ -32,6 +35,8 @@ export type TenantStep = {
 
 /** Runs `fn` in a new transaction of the step's organization (RLS tenant set). */
 export type StepTx = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
+
+const WORKING: ReadonlySet<TenantStatus> = new Set<TenantStatus>(['ACTIVE', 'TRIAL']);
 
 /** Size of one chunk of a chunked step (employees / rows per transaction). */
 export const STEP_CHUNK = 500;
@@ -103,9 +108,13 @@ export abstract class TenantStepsJob implements ScheduledJob {
   }
 
   async run(ctx: JobContext): Promise<Record<string, unknown>> {
+    const always = this.steps.filter((s) => s.anyStatus).map((s) => s.key);
     const tenants = await this.prisma.client.tenant.findMany({
-      where: { status: { in: ['ACTIVE', 'TRIAL'] }, ...(ctx.tenantId ? { id: ctx.tenantId } : {}) },
-      select: { id: true },
+      where: {
+        ...(always.length ? {} : { status: { in: [...WORKING] } }),
+        ...(ctx.tenantId ? { id: ctx.tenantId } : {}),
+      },
+      select: { id: true, status: true },
     });
     const totals: Record<string, number> = {};
     let attempted = 0;
@@ -118,6 +127,7 @@ export abstract class TenantStepsJob implements ScheduledJob {
           this.runTenant(t.id, {
             day: ctx.asOfFixed ? ctx.asOf : undefined,
             scheduled: ctx.trigger === 'SCHEDULE',
+            only: WORKING.has(t.status) ? undefined : always,
           }),
         );
         if (!r.locked) {

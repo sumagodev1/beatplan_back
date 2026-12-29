@@ -116,6 +116,7 @@ export class MapSettingsService {
   }
 
   async updatePlatform(input: z.infer<typeof MapSettingsUpdate>, actorId: string) {
+    await this.assertNotOwnedElsewhere(input);
     await this.prisma.client.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${LOCK}, 0))`;
       const { row, value: before } = await this.defaults(tx);
@@ -153,7 +154,7 @@ export class MapSettingsService {
   }
 
   // ── one organization ──
-  private effective(d: z.infer<typeof Stored>, t: TenantRow | null): EffectiveMaps {
+  private resolved(d: z.infer<typeof Stored>, t: TenantRow | null): EffectiveMaps {
     // an own key that is set but unreadable never falls back silently to the default one
     const pick = (own: string | null | undefined, def: string | null) => (own ? this.open(own) : this.open(def));
     const roadsKey = pick(t?.roadsKeySealed, d.roadsKeySealed);
@@ -166,6 +167,23 @@ export class MapSettingsService {
       roadsEnabled: t?.roadsEnabled ?? false,
       dailyLimit: t?.roadsDailyLimit ?? d.roadsDailyLimit,
     };
+  }
+
+  /** Equal keys (a default key changed meanwhile): neither is used, so the server's key never reaches a browser. */
+  private effective(d: z.infer<typeof Stored>, t: TenantRow | null): EffectiveMaps {
+    const e = this.resolved(d, t);
+    return e.webKey && e.webKey === e.roadsKey ? { ...e, webKey: null, roadsKey: null } : e;
+  }
+
+  /** A new default key may not be the other key of an organization (each row under its own RLS). */
+  private async assertNotOwnedElsewhere(input: KeyInput) {
+    if (!input.webKey && !input.roadsKey) return;
+    for (const { id } of await this.prisma.client.tenant.findMany({ select: { id: true } })) {
+      const t = await this.prisma.withTenant(id, (tx) => tx.tenantMapSettings.findUnique({ where: { tenantId: id } }));
+      if (!t) continue;
+      if (input.roadsKey) this.assertDifferent(this.open(t.webKeySealed), input.roadsKey);
+      if (input.webKey) this.assertDifferent(input.webKey, this.open(t.roadsKeySealed));
+    }
   }
 
   /** Inside a transaction of the organization. */
@@ -241,7 +259,7 @@ export class MapSettingsService {
       const after = before
         ? await tx.tenantMapSettings.update({ where: { tenantId }, data: { ...data, version: { increment: 1 } } })
         : await tx.tenantMapSettings.create({ data: { tenantId, ...data } });
-      const e = this.effective((await this.defaults(tx)).value, after);
+      const e = this.resolved((await this.defaults(tx)).value, after);
       this.assertDifferent(e.webKey, e.roadsKey);
       if (input.roadsEnabled && !(e.roadsKey && e.webKey))
         throw invalid('Google Roads needs a Roads key and a browser map key', [

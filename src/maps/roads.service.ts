@@ -1,18 +1,18 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
-import { AuditService } from '../common/audit/audit.service.js';
 import { addDays, dateToDay, dayToDate, type IsoDay, startOfDayIn, todayIn } from '../common/dates.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import type { RoadPathQuery, RouteSharingRequest } from '../contracts/maps.js';
-import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../jobs/field-jobs.js';
+import { RoadsMaintenanceJob } from '../jobs/field-jobs.js';
 import type { StepTx } from '../jobs/tenant-steps.job.js';
 import { logger } from '../common/logging/logger.js';
 import { lockUser } from '../people/employee-profile.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { filterTrack } from '../tracking/track-filter.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { TRACKING_MODULE, TrackingService } from '../tracking/tracking.service.js';
@@ -28,20 +28,21 @@ import {
   stitch,
   type TP,
 } from './roads-path.js';
+import { ROUTE_SHARING_TEXT_VERSION, routeAnswers, saveRouteAnswer, takeRouteNo } from './route-no.js';
 
-/** The text the phone shows; a changed text asks everybody again (nothing goes out until they agree to the new one). */
-export const ROUTE_SHARING_TEXT_VERSION = '2026-12-roads-v1';
-/** Google service terms 18.3: 30 consecutive days at most; the purge runs once a day. */
-const KEEP_DAYS = 29;
+/** Google service terms 18.3: 30 consecutive days at most; the purge runs every five minutes. */
+const KEEP_DAYS = 28;
 const MAX_ATTEMPTS = 5;
 const RETRY_MS = 60 * 60_000;
 const PER_RUN = 50;
 /** A run that died leaves its day to the next one after this time. */
 const CLAIM_MS = 15 * 60_000;
+/** One organization's share of a run; the other days wait for the next one. */
+const RUN_MS = 60_000;
 
 /**
  * Google Roads line of a day (picture only: distances, claims, KPIs and geofences keep the recorded points). A manager
- * opening a closed day queues it; the field job sends the coordinates the employee agreed to share, nothing else.
+ * opening a closed day queues it; the job sends the coordinates the employee agreed to share, nothing else.
  */
 @Injectable()
 export class RoadsService implements OnModuleInit {
@@ -53,36 +54,32 @@ export class RoadsService implements OnModuleInit {
     private readonly admin: TrackingAdminService,
     private readonly att: AttendanceContext,
     private readonly scope: ScopeService,
-    private readonly audit: AuditService,
-    private readonly field: FieldMaintenanceJob,
-    private readonly maintenance: TrackingMaintenanceJob,
+    private readonly entitlements: EntitlementService,
+    private readonly job: RoadsMaintenanceJob,
   ) {}
 
   onModuleInit(): void {
-    this.field.addStep({
+    this.job.addStep({
       key: 'roadPaths',
-      order: 90,
+      order: 20,
       modules: [TRACKING_MODULE],
       runChunked: (inTx, tenantId, day) => this.process(inTx, tenantId, day),
     });
-    // no module condition: Google's 30 days also end for an organization that switched tracking off
-    this.maintenance.addStep({
+    // no module or status condition: Google's 30 days also end for a suspended organization or without tracking
+    this.job.addStep({
       key: 'roadPathsPurge',
-      order: 40,
+      order: 10,
+      anyStatus: true,
       run: async (tx, tenantId, day, _hhmm, now) => this.purge(tx, tenantId, day, now),
     });
   }
 
   // ── the employee's own answer ──
-  private answers(tx: Tx, userId: string) {
-    return tx.routeSharingConsent.findMany({ where: { userId }, orderBy: { receivedAt: 'asc' } });
-  }
-
   private async stateOf(tx: Tx, auth: AuthContext) {
     const s = await this.settings.effectiveFor(tx, auth.tenantId);
-    const a = currentAnswer(await this.answers(tx, auth.userId), ROUTE_SHARING_TEXT_VERSION);
+    const a = currentAnswer(await routeAnswers(tx, auth.userId), ROUTE_SHARING_TEXT_VERSION);
     return {
-      available: s.roadsEnabled,
+      available: s.roadsEnabled && (await this.entitlements.enabledModules(auth.tenantId)).includes(TRACKING_MODULE),
       textVersion: ROUTE_SHARING_TEXT_VERSION,
       accepted: a?.accepted ?? null,
       at: a?.at.toISOString() ?? null,
@@ -96,38 +93,26 @@ export class RoadsService implements OnModuleInit {
   async answer(auth: AuthContext, input: z.infer<typeof RouteSharingRequest>, appVersion: string | null) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       await lockUser(tx, auth.userId);
+      if (!input.accepted) {
+        await takeRouteNo(tx, auth, { ...input, appVersion });
+        return this.stateOf(tx, auth);
+      }
       const state = await this.stateOf(tx, auth);
       if (input.textVersion !== state.textVersion)
         throw invalid('The text changed. Reload and answer again.', [{ path: 'textVersion', code: 'STALE_VERSION' }]);
-      // a "no" is always taken, a "yes" only while there is something to agree to
-      if (input.accepted && !state.available)
+      // a yes given before the last no and delivered after it changes nothing
+      const last = (await routeAnswers(tx, auth.userId)).at(-1);
+      if (last && !last.accepted && input.answeredAt && Date.parse(input.answeredAt) < last.at.getTime()) return state;
+      if (!state.available)
         throw new AppError('CONFLICT', 'Your organization does not use Google Roads', { reason: 'NOT_AVAILABLE' });
-      if (state.accepted === input.accepted) return state;
+      if (state.accepted) return state;
       const now = new Date();
-      await tx.routeSharingConsent.create({
-        data: {
-          tenantId: auth.tenantId,
-          userId: auth.userId,
-          textVersion: input.textVersion,
-          accepted: input.accepted,
-          at: input.accepted
-            ? now
-            : new Date(Math.min(now.getTime(), Date.parse(input.answeredAt ?? now.toISOString()))),
-          receivedAt: now,
-          deviceId: auth.devicePk ?? null,
-          appVersion,
-        },
-      });
-      if (!input.accepted) await tx.roadPath.deleteMany({ where: { userId: auth.userId } });
-      await this.audit.record(tx, {
-        tenantId: auth.tenantId,
-        actorUserId: auth.userId,
-        // administrators read this log: it says that the person answered, never what (the evidence is the table above)
-        action: 'tracking.route_sharing_answered',
-        entity: 'user',
-        entityId: auth.userId,
-        after: { textVersion: input.textVersion },
-        metadata: { sensitive: true, deviceId: auth.devicePk ?? null },
+      await saveRouteAnswer(tx, auth, {
+        accepted: true,
+        textVersion: input.textVersion,
+        at: now,
+        receivedAt: now,
+        appVersion,
       });
       return this.stateOf(tx, auth);
     });
@@ -138,11 +123,12 @@ export class RoadsService implements OnModuleInit {
     const tz = await this.att.tz(tx, tenantId);
     const raw = await this.admin.samples(tx, userId, startOfDayIn(day, tz), startOfDayIn(addDays(day, 1), tz));
     const { p } = await this.tracking.policyOf(tx, tenantId, userId);
+    const received = new Map(raw.map((x) => [x.t.getTime(), x.rx.getTime()]));
     const all: TP[] = filterTrack(
       raw.map((r) => ({ t: r.t.getTime(), lat: r.lat, lng: r.lng, acc: r.acc, mock: r.mock, lowAccuracy: r.low })),
       p,
-    ).kept;
-    const allowed = new Set(shareable(all, await this.answers(tx, userId), ROUTE_SHARING_TEXT_VERSION));
+    ).kept.map((x) => ({ ...x, rx: received.get(x.t)! }));
+    const allowed = new Set(shareable(all, await routeAnswers(tx, userId), ROUTE_SHARING_TEXT_VERSION));
     return { all, allowed, hash: inputHash(all, allowed) };
   }
 
@@ -162,7 +148,6 @@ export class RoadsService implements OnModuleInit {
       if (q.date >= todayIn(tz)) return nothing('DAY_OPEN');
       const d = await this.load(tx, auth.tenantId, q.userId, q.date);
       if (d.all.length < 2) return nothing('NO_POINTS');
-      if (d.allowed.size < 2) return nothing('UNAVAILABLE');
       const where = { tenantId_userId_date: { tenantId: auth.tenantId, userId: q.userId, date: dayToDate(q.date) } };
       const row = await tx.roadPath.findUnique({ where });
       const now = Date.now();
@@ -212,29 +197,34 @@ export class RoadsService implements OnModuleInit {
         select: { userId: true, date: true },
       });
     });
+    const until = Date.now() + RUN_MS;
     for (const w of waiting) {
+      if (Date.now() > until) break;
+      let claim = new Date();
       const where = { tenantId_userId_date: { tenantId, userId: w.userId, date: w.date } };
       const start = await inTx(async (tx) => {
         // one statement: of two runs at the same moment only one gets the day
         const mine = await tx.roadPath.updateMany({
           where: { userId: w.userId, date: w.date, ...free() },
-          data: { claimedAt: new Date() },
+          data: { claimedAt: claim },
         });
         if (!mine.count) return null;
         const s = await this.settings.effectiveFor(tx, tenantId);
         const d = await this.load(tx, tenantId, w.userId, dateToDay(w.date));
-        if (!s.roadsEnabled || !s.roadsKey || !s.webKey || d.allowed.size < 2) {
+        if (!s.roadsEnabled || !s.roadsKey || !s.webKey) {
           await tx.roadPath.deleteMany({ where: { userId: w.userId, date: w.date } });
           return null;
         }
+        // Without an agreement nothing is sent and the day still takes the same way to the same answer (READY, as
+        // recorded): waiting, limit and status must not tell the organization who declined.
         const parts = pieces(d.all, d.allowed).map((x) => ({ ...x, chunks: x.share ? chunksOf(x.points) : [] }));
         const need = parts.reduce((a, x) => a + x.chunks.length, 0);
         // the limit counts what is about to be sent; one statement, so two runs can never pass it together
         const ok = await tx.$executeRaw`
           INSERT INTO road_usage_daily (tenant_id, date, requests)
-          SELECT ${tenantId}::uuid, ${today}::date, ${need}::int WHERE ${need}::int <= ${s.dailyLimit}::int
+          SELECT ${tenantId}::uuid, ${today}::date, ${need}::int WHERE greatest(${need}::int, 1) <= ${s.dailyLimit}::int
           ON CONFLICT (tenant_id, date) DO UPDATE SET requests = road_usage_daily.requests + EXCLUDED.requests
-            WHERE road_usage_daily.requests + EXCLUDED.requests <= ${s.dailyLimit}::int`;
+            WHERE road_usage_daily.requests + greatest(${need}::int, 1) <= ${s.dailyLimit}::int`;
         if (!ok) {
           await tx.roadPath.update({ where, data: { status: 'LIMIT', claimedAt: null, requestedAt: new Date() } });
           n.roadsLimited++;
@@ -256,7 +246,17 @@ export class RoadsService implements OnModuleInit {
           const got = [];
           for (const chunk of part.chunks) {
             // the answer, the switch and the key as they are now, right before each request
-            const key = await inTx((tx) => this.keyNow(tx, tenantId, w.userId));
+            const key = await inTx(async (tx) => {
+              const renewed = new Date();
+              // still this run's day? Renewed before every request, so a slow day is never paid twice
+              const { count } = await tx.roadPath.updateMany({
+                where: { userId: w.userId, date: w.date, claimedAt: claim },
+                data: { claimedAt: renewed },
+              });
+              if (!count) return null;
+              claim = renewed;
+              return this.keyNow(tx, tenantId, w.userId);
+            });
             if (!key) {
               error = 'WITHDRAWN';
               break;
@@ -287,12 +287,12 @@ export class RoadsService implements OnModuleInit {
             WHERE tenant_id = ${tenantId}::uuid AND date = ${today}::date`;
         if (used) await this.settings.setProblem(tx, tenantId, stop, used);
         // withdrawn or switched off meanwhile: nothing is kept
-        if (!(await this.keyNow(tx, tenantId, w.userId))) {
-          await tx.roadPath.deleteMany({ where: { userId: w.userId, date: w.date } });
+        if (!(await this.keyNow(tx, tenantId, w.userId, start.need > 0))) {
+          await tx.roadPath.deleteMany({ where: { userId: w.userId, date: w.date, claimedAt: claim } });
           return;
         }
         await tx.roadPath.updateMany({
-          where: { userId: w.userId, date: w.date, status: 'PENDING', inputHash: start.hash },
+          where: { userId: w.userId, date: w.date, status: 'PENDING', inputHash: start.hash, claimedAt: claim },
           data: stop
             ? { claimedAt: null, errorCode: stop } // not this day's fault: it keeps waiting
             : error
@@ -321,14 +321,15 @@ export class RoadsService implements OnModuleInit {
       }
       if (error) n.roadsFailed++;
       else n.roadsReady++;
+      if (error === 'UNAVAILABLE') break; // Google does not answer: the other days are not tried in this run
     }
     return n;
   }
 
-  private async keyNow(tx: Tx, tenantId: string, userId: string): Promise<string | null> {
+  private async keyNow(tx: Tx, tenantId: string, userId: string, needsYes = true): Promise<string | null> {
     const s = await this.settings.effectiveFor(tx, tenantId);
-    const a = currentAnswer(await this.answers(tx, userId), ROUTE_SHARING_TEXT_VERSION);
-    return s.roadsEnabled && s.webKey && a?.accepted ? s.roadsKey : null;
+    const a = currentAnswer(await routeAnswers(tx, userId), ROUTE_SHARING_TEXT_VERSION);
+    return s.roadsEnabled && s.webKey && (a?.accepted || !needsYes) ? s.roadsKey : null;
   }
 
   /** Google's 30 days, and never longer than the raw points the line was made from. */
