@@ -215,7 +215,9 @@ export class FactsService implements OnModuleInit {
    * (append-only), while its queue row (one per person and day, ON CONFLICT DO NOTHING) may be taken with the old one.
    */
   private async requeueLate(tx: Tx, tenantId: string, today: IsoDay, gone: Gone[]): Promise<void> {
-    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today);
+    // never a day whose raw positions retention deleted (B3c review M1: its stored summary stays)
+    const rawFrom = (await this.gps.cuts(tx, { tenantId, today })).rawFrom;
+    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today && g.date >= rawFrom);
     if (!late.length) return;
     await tx.$executeRaw`
       INSERT INTO location_summary_dirty (tenant_id, user_id, date)

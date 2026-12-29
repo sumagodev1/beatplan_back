@@ -37,20 +37,24 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     await h?.close();
   });
 
-  /** A batch of positions as the upload stores it: samples and the batch row (its trigger marks the days). */
+  /**
+   * A batch of positions as the upload stores it: samples carrying the batch id and the batch row (its trigger marks
+   * the days of the batch's own samples, B3c review round).
+   */
   const batch = async (db: pg.Client, userId: string, day: IsoDay, from: string, n: number) => {
     const t0 = new Date(`${day}T${from}:00+05:30`).getTime();
     const at = Array.from({ length: n }, (_x, k) => new Date(t0 + k * 5 * 60_000));
+    const id = randomUUID();
     await db.query(
-      `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m)
-       SELECT gen_random_uuid(), $1, $2, t, $3::date, 18.52 + k * 0.001, 73.85, 10
+      `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m, batch_id)
+       SELECT gen_random_uuid(), $1, $2, t, $3::date, 18.52 + k * 0.001, 73.85, 10, $5
          FROM unnest($4::timestamptz[]) WITH ORDINALITY AS x(t, k)`,
-      [T, userId, day, at],
+      [T, userId, day, at, id],
     );
     await db.query(
       `INSERT INTO tracking_batches (tenant_id, user_id, batch_id, received, stored, first_sample_at, last_sample_at)
        VALUES ($1, $2, $3, $4, $4, $5, $6)`,
-      [T, userId, randomUUID(), n, at[0], at[n - 1]],
+      [T, userId, id, n, at[0], at[n - 1]],
     );
   };
 
@@ -608,7 +612,16 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
   });
 
   it('review should: two sessions that create the same new partitions at once both succeed', async () => {
-    // a month far ahead that no step has created: 12 sessions of the API role at the same moment
+    // a month ahead that no step has created (the function accepts at most 12 months ahead, B3c audit S5): 12 sessions
+    // of the API role at the same moment
+    const first = new Date();
+    first.setUTCDate(1);
+    first.setUTCMonth(first.getUTCMonth() + 8);
+    const months = [0, 1, 2].map((k) => {
+      const m = new Date(first);
+      m.setUTCMonth(m.getUTCMonth() + k);
+      return `kpi_daily_facts_p${m.toISOString().slice(0, 7).replace('-', '')}`;
+    });
     const clients = await Promise.all(
       Array.from({ length: 12 }, async () => {
         const x = new pg.Client({ connectionString: inject('appUrl') });
@@ -619,7 +632,9 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     );
     try {
       const r = await Promise.allSettled(
-        clients.map((x) => x.query(`SELECT ensure_kpi_fact_partitions('2031-03-01'::date, 3) AS n`)),
+        clients.map((x) =>
+          x.query(`SELECT ensure_kpi_fact_partitions($1::date, 3) AS n`, [first.toISOString().slice(0, 10)]),
+        ),
       );
       expect(r.filter((x) => x.status === 'rejected').map((x) => String(x.reason))).toEqual([]);
       const made = r.map((x) => Number((x as PromiseFulfilledResult<pg.QueryResult<{ n: number }>>).value.rows[0]!.n));
@@ -628,7 +643,7 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
       await Promise.all(clients.map((x) => x.end()));
     }
     const [t] = await h.owner.$queryRaw<{ n: bigint }[]>`
-      SELECT count(*) AS n FROM pg_class WHERE relname IN ('kpi_daily_facts_p203103', 'kpi_daily_facts_p203104', 'kpi_daily_facts_p203105')`;
+      SELECT count(*) AS n FROM pg_class WHERE relname = ANY(${months})`;
     expect(Number(t!.n)).toBe(3);
   });
 });
