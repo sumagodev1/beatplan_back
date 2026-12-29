@@ -34395,7 +34395,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested, year, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested, year, yearStartMonth, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "mobile"
         ]
@@ -34755,7 +34755,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested, year, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested, year, yearStartMonth, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "leave"
         ]
@@ -86422,6 +86422,11 @@
             }
           },
           "year": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "yearStartMonth": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
