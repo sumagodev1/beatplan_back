@@ -301,7 +301,7 @@ describeDb('Phase 11 B3c review round', () => {
     const sum = await summary(d, u);
     expect(before?.trackedMinutes).toBeGreaterThan(0);
     await gps({ rawRetentionDays: 30 });
-    await h.app.get(PrismaService).withTenant(T, (tx) => h.app.get(TrackingAdminService).retention(tx, T, today()));
+    await h.app.get(TrackingAdminService).retention((fn) => h.app.get(PrismaService).withTenant(T, fn), T, today());
     await gps({ rawRetentionDays: 90 });
     expect(await h.owner.locationSample.count({ where: { tenantId: T, userId: u } })).toBe(0);
     await h.owner.attendanceDay.update({ where: { id: a.id }, data: { note: 'corrected' } });
@@ -379,7 +379,8 @@ describeDb('Phase 11 B3c review round', () => {
         const after = await fact(d, u);
         expect([after?.expectedMinutes, after?.trackedMinutes]).toEqual([480, 480]);
         if (withSummary) expect(Number((await summary(d, u))?.distanceKm)).toBe(Number(sum!.distanceKm));
-        else expect(await summary(d, u)).toBeNull();
+        // without one, retention made it from all the positions before it deleted them (B3d: summaries before deletion)
+        else expect((await summary(d, u))?.samples).toBe(97);
       } finally {
         await h.owner.holiday.delete({ where: { id: hol.id } });
         await marks();
