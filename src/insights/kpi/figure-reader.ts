@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { IsoDay } from '../../common/dates.js';
+import { addDays, daysBetween, type IsoDay } from '../../common/dates.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
@@ -118,6 +118,63 @@ export const childOn = (treeKey: string, under: string | null, node: Prisma.Sql,
     : Prisma.sql`NOT EXISTS (SELECT 1 FROM hierarchy_closure_history ch WHERE ch.tree_key = ${treeKey}
          AND ch.descendant_id = ${node} AND ch.depth > 0 AND ${onDay('ch', day)})`;
 
+/**
+ * The days of all ranges in pieces that do not overlap: every day of a piece lies in the same ranges and on the same side
+ * of today. `parts` = which pieces make up which range.
+ */
+export function piecesOf(
+  ranges: readonly Range[],
+  today: IsoDay,
+): { pieces: Range[]; parts: { range: number; piece: number }[] } {
+  const pieces: Range[] = [];
+  const parts: { range: number; piece: number }[] = [];
+  for (const edition of ['LIVE', 'CLOSED'] as const) {
+    const mine = ranges.flatMap((r, i) => (r.edition === edition ? [{ r, i }] : []));
+    const cuts = mine.flatMap(({ r }) => [r.from, addDays(r.to, 1)]);
+    if (cuts.length) cuts.push(addDays(today, 1));
+    const at = [...new Set(cuts)].sort();
+    for (let n = 0; n + 1 < at.length; n++) {
+      const [from, to] = [at[n]!, addDays(at[n + 1]!, -1)];
+      const inside = mine.filter(({ r }) => r.from <= from && to <= r.to);
+      if (!inside.length) continue;
+      const piece = pieces.push({ from, to, edition }) - 1;
+      for (const { i } of inside) parts.push({ range: i, piece });
+    }
+  }
+  return { pieces, parts };
+}
+
+/** How facts are added up, what of them, and the name of the sum. */
+type Added = [how: 'sum' | 'max' | 'bool_or', value: Prisma.Sql, as: Prisma.Sql];
+type Row = Record<string, string | number | boolean | null>;
+const valuesOf = (ids: readonly string[], r: Row): Record<string, MeasureSum> =>
+  Object.fromEntries(
+    ids.map((id, n) => {
+      const missing = r[`x${n}`] as string | null | undefined;
+      return [id, { v: r[`m${n}`] as string | null, ...(missing ? { missing } : {}) }];
+    }),
+  );
+/** More pieces than this (or fewer days in one, see `pieces`) are told apart fact by fact, fewer are read one after the other with constant days. */
+const FEW = 3;
+type Run = { n: number; starts: IsoDay[]; from: IsoDay; to: IsoDay; edition: Edition };
+/** Neighbouring pieces that are read together; `n` = number of the first one. */
+function runsOf(pieces: readonly Range[]): Run[] {
+  const out: Run[] = [];
+  pieces.forEach((p, n) => {
+    const last = out.at(-1);
+    if (last?.edition === p.edition && addDays(last.to, 1) === p.from) {
+      last.starts.push(p.from);
+      last.to = p.to;
+    } else out.push({ n, starts: [p.from], ...p });
+  });
+  // PostgreSQL knows how many facts lie between two fixed days, but not how many rows a calculated group has
+  return out.flatMap((r) =>
+    r.starts.length > FEW
+      ? [r]
+      : r.starts.map((from, i) => ({ ...r, n: r.n + i, starts: [from], from, to: pieces[r.n + i]!.to })),
+  );
+}
+
 @Injectable()
 export class FigureReader {
   constructor(
@@ -214,6 +271,12 @@ export class FigureReader {
     m.set(key, { ...m.get(key), ...values });
   }
 
+  /**
+   * Every fact is read once, however many ranges it belongs to: the days are cut into pieces that lie in the same ranges
+   * (a year, its weeks and the year before share most of them), the facts are added up by piece, and the pieces by range.
+   * Figures with location data are added up by person first (§2.8b): who counts is then asked once for a person, not once
+   * for each of the days and measures.
+   */
   private async daily(
     tx: Tx,
     c: FigureClock,
@@ -224,66 +287,92 @@ export class FigureReader {
     located: readonly Located[],
     out: Sums,
   ): Promise<void> {
+    if (measures.length) {
+      const cols = measures.map((m, i) => this.sumOf(m, i));
+      const { added, join, by, head } = this.pieces(
+        c,
+        s,
+        ranges,
+        rows,
+        cols.flatMap((x) => x.inner),
+      );
+      const list = await tx.$queryRaw<Row[]>`
+        SELECT ${head}, ${Prisma.join(
+          cols.map((x, i) => x.outer(i)),
+          ', ',
+        )} FROM (${added}) a ${join} GROUP BY ${by}`;
+      for (const r of list) this.put(out, ranges[r.i as number]!, r.whole ? TOTAL : String(r.k), valuesOf(measures, r));
+    }
+    if (!located.length) return;
+
     const past = Prisma.sql`f.date <= ${c.today}::date`;
-    const user = Prisma.sql`f.user_id`;
-    const wants: { id: string; m: string; open: Prisma.Sql | null }[] = [
-      ...measures.map((m) => ({ id: m, m, open: null })),
-      ...located.flatMap((g) => g.measures.map((m) => ({ id: locatedKey(g, m), m, open: g.open?.(user) ?? null }))),
+    const wants = located.flatMap((g, i) => g.measures.map((m) => ({ g: i, m, id: locatedKey(g, m) })));
+    const own = [...new Set(wants.map((w) => w.m))];
+    const sums = new Map(own.map((m, i) => [m, this.sumOf(m, i)]));
+    const inner: Added[] = [
+      ...[...sums.values()].flatMap((x) => x.inner),
+      ...located.map((g, i): Added => {
+        const some = g.measures.map((m) => this.worked(m, past));
+        return ['bool_or', Prisma.sql`(${Prisma.join(some, ' OR ')})`, name(`w${i}`)];
+      }),
     ];
-    // positions, not names: PostgreSQL cuts a name after 63 bytes and a `field:` key can be longer
-    const cols = wants.map(({ m, open }, i) => {
-      const as = name(`m${i}`);
-      const days = WHOLE_PERIOD.has(m) ? Prisma.sql`TRUE` : past;
-      const when = open ? Prisma.sql`(${days} AND ${open})` : days;
-      if (isDynMeasure(m))
-        return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric) FILTER (WHERE ${when}), 0)::text AS ${as},
-          max(f.date) FILTER (WHERE ${when} AND NOT (f.dyn ? ${m}))::text AS ${name(`x${i}`)}`;
-      const col = column(m);
-      if ((B3B_COLUMNS as readonly string[]).includes(m))
-        return Prisma.sql`COALESCE(sum(${col}) FILTER (WHERE ${when}), 0)::text AS ${as}`;
-      // one day whose source retention deleted makes the sum null, never a partial sum (§2.6)
-      return Prisma.sql`CASE WHEN count(${col}) FILTER (WHERE ${when}) < count(*) FILTER (WHERE ${when}) THEN NULL
-                             ELSE COALESCE(sum(${col}) FILTER (WHERE ${when}), 0)::text END AS ${as}`;
-    });
-    located.forEach((g, i) => {
-      const some = g.measures.map((m) => this.worked(m, past));
-      const worked = Prisma.sql`(${Prisma.join(some, ' OR ')})`;
-      const open = g.open?.(user);
-      const mine = open ? Prisma.sql`(${worked} AND ${open})` : worked;
-      const other = Prisma.sql`${mine} AND ${user} <> ${c.actorId}::uuid`;
-      const left = open
-        ? Prisma.sql`md5(string_agg(DISTINCT f.user_id::text, ',' ORDER BY f.user_id::text)
-                           FILTER (WHERE ${worked} AND NOT ${open}))`
-        : Prisma.sql`NULL::text`;
-      cols.push(Prisma.sql`COALESCE(bool_or(${mine}), FALSE) AS ${name(`s${i}`)},
-        min(f.user_id::text) FILTER (WHERE ${other}) AS ${name(`a${i}`)},
-        max(f.user_id::text) FILTER (WHERE ${other}) AS ${name(`z${i}`)}, ${left} AS ${name(`l${i}`)}`);
-    });
-    const { key, join, only } = this.rowKey(rows);
-    const min = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
-    const max = ranges.map((r) => r.to).reduce((a, b) => (a > b ? a : b));
-    // One range as constants: from a list PostgreSQL expects a ninth of the rows, and then looks up the structure for
-    // every single fact.
-    const facts =
-      ranges.length === 1
-        ? Prisma.sql`(SELECT 0 AS i) b JOIN kpi_daily_facts f ON f.edition = ${ranges[0]!.edition}`
-        : Prisma.sql`unnest(${ranges.map((_, i) => i)}::int[], ${ranges.map((r) => r.from)}::date[],
-              ${ranges.map((r) => r.to)}::date[], ${ranges.map((r) => r.edition)}::text[]) AS b(i, d0, d1, ed)
-            JOIN kpi_daily_facts f ON f.edition = b.ed AND f.date BETWEEN b.d0 AND b.d1`;
-    const list = await tx.$queryRaw<Record<string, string | number | boolean | null>[]>`
-      SELECT b.i::int AS i, ${key ? Prisma.sql`${key}::text` : Prisma.sql`NULL::text`} AS k,
-             ${key ? Prisma.sql`GROUPING(${key})::int` : Prisma.sql`1`} AS whole, ${Prisma.join(cols, ', ')}
-        FROM ${facts} ${join}
-       WHERE f.date BETWEEN ${min}::date AND ${max}::date AND ${this.dailyWithin(s, c.today)} AND ${only}
-       GROUP BY ${key ? Prisma.sql`GROUPING SETS ((b.i, ${key}), (b.i))` : Prisma.sql`b.i`}`;
+    const { added, join, by, head, byPerson } = this.pieces(c, s, ranges, rows, inner, true);
+    const n = (letter: string, i: number) => name(`${letter}${i}`);
+    const people = Prisma.sql`SELECT x.*, x.u::text COLLATE "C" AS t, ${Prisma.join(
+      located.map((g, i) => {
+        const who = g.open ? Prisma.sql`(${g.open(Prisma.sql`x.u`)}) IS TRUE` : Prisma.sql`TRUE`;
+        return Prisma.sql`${who} AS ${n('o', i)}`;
+      }),
+      ', ',
+    )} FROM (${added}) x`;
+    const rowsOf = Prisma.sql`SELECT p.n, p.k, ${Prisma.join(
+      [
+        ...wants.map((w, at) => sums.get(w.m)!.of(Prisma.sql`p.${n('o', w.g)}`, at)),
+        ...located.map((_, i) => {
+          const mine = Prisma.sql`p.${n('w', i)} AND p.${n('o', i)}`;
+          const other = Prisma.sql`FILTER (WHERE ${mine} AND p.u <> ${c.actorId}::uuid)`;
+          return Prisma.sql`bool_or(${mine}) AS ${n('s', i)}, min(p.t) ${other} AS ${n('a', i)},
+            max(p.t) ${other} AS ${n('z', i)}`;
+        }),
+      ],
+      ', ',
+    )} FROM p GROUP BY 1, 2`;
+    const outer = Prisma.join(
+      [
+        ...wants.map((w, at) => sums.get(w.m)!.outer(at)),
+        ...located.map(
+          (_, i) => Prisma.sql`COALESCE(bool_or(a.${n('s', i)}), FALSE) AS ${n('s', i)},
+            min(a.${n('a', i)}) AS ${n('a', i)}, max(a.${n('z', i)}) AS ${n('z', i)}`,
+        ),
+      ],
+      ', ',
+    );
+    // the mark of the people left out is made of all of them, so it is made apart: they are few or none, and a sorted
+    // list next to the sums would sort everybody
+    const closed = located.flatMap((g, i) => (g.open ? [i] : []));
+    const left = (i: number) => Prisma.sql`(a.${n('w', i)} AND NOT a.${n('o', i)})`;
+    const marks = closed.map(
+      (i) => Prisma.sql`md5(string_agg(DISTINCT a.t, ',' ORDER BY a.t) FILTER (WHERE ${left(i)})) AS ${n('l', i)}`,
+    );
+    const v = Prisma.sql`SELECT ${head}, ${outer} FROM (${rowsOf}) a ${join} GROUP BY ${by}`;
+    const list = await tx.$queryRaw<Row[]>`
+      WITH p AS ${byPerson ? Prisma.sql`MATERIALIZED` : Prisma.sql`NOT MATERIALIZED`} (${people}) ${
+        closed.length
+          ? Prisma.sql`, m AS (SELECT ${head}, ${Prisma.join(marks, ', ')} FROM p a ${join}
+              WHERE ${Prisma.join(closed.map(left), ' OR ')} GROUP BY ${by})
+            SELECT v.*, ${Prisma.join(
+              closed.map((i) => Prisma.sql`m.${n('l', i)}`),
+              ', ',
+            )} FROM (${v}) v LEFT JOIN m ON m.i = v.i AND m.whole = v.whole AND m.k IS NOT DISTINCT FROM v.k`
+          : v
+      }`;
     for (const r of list) {
-      const values: Record<string, MeasureSum> = {};
-      wants.forEach(({ id }, n) => {
-        const missing = r[`x${n}`] as string | null | undefined;
-        values[id] = { v: r[`m${n}`] as string | null, ...(missing ? { missing } : {}) };
-      });
+      const values = valuesOf(
+        wants.map((w) => w.id),
+        r,
+      );
       located.forEach((g, n) => {
-        const [first, last, left] = [r[`a${n}`], r[`z${n}`], r[`l${n}`]] as (string | null)[];
+        const [first, last, left] = [r[`a${n}`], r[`z${n}`], r[`l${n}`]] as (string | null | undefined)[];
         const people: People = { some: r[`s${n}`] === true };
         if (first && first === last) people.one = first;
         else if (first) people.several = true;
@@ -292,6 +381,90 @@ export class FigureReader {
       });
       this.put(out, ranges[r.i as number]!, r.whole ? TOTAL : String(r.k), values);
     }
+  }
+
+  /**
+   * One measure number `i`: `inner` adds up facts, `of` the sums of the people that pass `who` as number `n`, `outer` the
+   * sums of the pieces of a range.
+   */
+  private sumOf(
+    m: string,
+    i: number,
+  ): { inner: Added[]; of: (who: Prisma.Sql, n: number) => Prisma.Sql; outer: (n: number) => Prisma.Sql } {
+    // positions, not names: PostgreSQL cuts a name after 63 bytes and a `field:` key can be longer
+    const [sum, gone, day] = ['v', 'g', 'd'].map((x) => (n: number) => name(`${x}${n}`)) as ((
+      n: number,
+    ) => Prisma.Sql)[];
+    const when = WHOLE_PERIOD.has(m) ? Prisma.empty : Prisma.sql`FILTER (WHERE NOT r.ahead)`;
+    const total = (n: number) => Prisma.sql`COALESCE(sum(a.${sum!(n)}) ${when}, 0)::text`;
+    if (isDynMeasure(m))
+      return {
+        inner: [
+          ['sum', Prisma.sql`(f.dyn ->> ${m})::numeric`, sum!(i)],
+          ['max', Prisma.sql`CASE WHEN NOT (f.dyn ? ${m}) THEN f.date END`, day!(i)],
+        ],
+        of: (who, n) => Prisma.sql`sum(p.${sum!(i)}) FILTER (WHERE ${who}) AS ${sum!(n)},
+          max(p.${day!(i)}) FILTER (WHERE ${who}) AS ${day!(n)}`,
+        outer: (n) =>
+          Prisma.sql`${total(n)} AS ${name(`m${n}`)}, (max(a.${day!(n)}) ${when})::text AS ${name(`x${n}`)}`,
+      };
+    // one day whose source retention deleted makes the sum null, never a partial sum (§2.6)
+    const col = column(m);
+    const deleted = (B3B_COLUMNS as readonly string[]).includes(m) ? Prisma.sql`FALSE` : Prisma.sql`${col} IS NULL`;
+    return {
+      inner: [
+        ['sum', col, sum!(i)],
+        ['bool_or', deleted, gone!(i)],
+      ],
+      of: (who, n) => Prisma.sql`sum(p.${sum!(i)}) FILTER (WHERE ${who}) AS ${sum!(n)},
+        bool_or(p.${gone!(i)}) FILTER (WHERE ${who}) AS ${gone!(n)}`,
+      outer: (n) =>
+        Prisma.sql`CASE WHEN bool_or(a.${gone!(n)}) ${when} THEN NULL ELSE ${total(n)} END AS ${name(`m${n}`)}`,
+    };
+  }
+
+  /**
+   * `inner` over the facts of each piece and row, with `person` over each person in it (`u`). Where a person has only a
+   * few facts in a piece, adding those up first costs more than it saves: then the rows are the facts (`byPerson` false).
+   */
+  private pieces(
+    c: FigureClock,
+    s: Scoped,
+    ranges: Range[],
+    rows: RowsOf | null,
+    inner: readonly Added[],
+    person = false,
+  ): { added: Prisma.Sql; join: Prisma.Sql; by: Prisma.Sql; head: Prisma.Sql; byPerson: boolean } {
+    const { key, join, only } = this.rowKey(rows);
+    const { pieces, parts } = piecesOf(ranges, c.today);
+    const days = pieces.reduce((sum, x) => sum + daysBetween(x.from, x.to) + 1, 0);
+    const byPerson = person && rows?.by !== 'DAY' && days >= FEW * pieces.length;
+    const facts = person && !byPerson;
+    const cols = Prisma.join(
+      [
+        ...(person ? [Prisma.sql`f.user_id AS u`] : []),
+        ...inner.map(([how, value, as]) =>
+          facts ? Prisma.sql`${value} AS ${as}` : Prisma.sql`${Prisma.raw(how)}(${value}) AS ${as}`,
+        ),
+      ],
+      ', ',
+    );
+    const group = facts ? Prisma.empty : person ? Prisma.sql`GROUP BY 1, 2, 3` : Prisma.sql`GROUP BY 1, 2`;
+    const added = runsOf(pieces).map(({ n, starts, from, to, edition }) => {
+      const piece = starts.length === 1 ? Prisma.empty : Prisma.sql`+ width_bucket(f.date, ${starts}::date[]) - 1`;
+      return Prisma.sql`SELECT ${n}::int ${piece} AS n, ${key ?? Prisma.sql`NULL::text`} AS k, ${cols}
+          FROM kpi_daily_facts f ${join}
+         WHERE f.edition = ${edition} AND f.date BETWEEN ${from}::date AND ${to}::date
+           AND ${this.dailyWithin(s, c.today)} AND ${only} ${group}`;
+    });
+    return {
+      byPerson,
+      added: Prisma.join(added, ' UNION ALL '),
+      join: Prisma.sql`JOIN unnest(${parts.map((x) => x.range)}::int[], ${parts.map((x) => x.piece)}::int[],
+        ${parts.map((x) => pieces[x.piece]!.from > c.today)}::boolean[]) AS r(i, n, ahead) ON r.n = a.n`,
+      head: Prisma.sql`r.i, a.k::text AS k, ${key ? Prisma.sql`GROUPING(a.k)::int` : Prisma.sql`1`} AS whole`,
+      by: key ? Prisma.sql`GROUPING SETS ((r.i, a.k), (r.i))` : Prisma.sql`r.i, a.k`,
+    };
   }
 
   private async period(
