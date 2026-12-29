@@ -214,7 +214,7 @@ export const VisitHandoverConflictsQuery = z
     visitId: z.uuid().optional(),
     /** one of the two people */
     userId: z.uuid().optional(),
-    /** planned day of the visit */
+    /** the day it was planned for whoever sent the work */
     from: IsoDate.optional(),
     to: IsoDate.optional(),
     ...PagePart,
@@ -224,8 +224,9 @@ export const MobileVisitHandoverConflictsQuery = z.object(PagePart).meta({ id: '
 
 const Person = z.object({ id: z.uuid(), name: z.string().nullable() });
 /**
- * Work that was sent for a visit after it belonged to someone else; the visit was not changed. The other one of the two
- * people sees that the record exists, not what was sent (`payloadHidden`, no `files`).
+ * Work that was sent for a visit after it belonged to someone else; the visit was not changed. What was sent is for the
+ * sender and for whoever has the sender in scope, never for the one who had the visit; everyone else who sees the visit
+ * learns that the record exists (`payloadHidden`, no `files`).
  */
 export const VisitHandoverConflict = z
   .object({
@@ -233,6 +234,7 @@ export const VisitHandoverConflict = z
     visitId: z.uuid(),
     customerId: z.uuid(),
     customerName: z.string().nullable(),
+    /** the day it was planned for whoever sent the work, not where it was moved since */
     plannedDate: IsoDate,
     submittedBy: Person,
     /** who had the visit when the work arrived */
@@ -241,7 +243,8 @@ export const VisitHandoverConflict = z
     handedOverAt: z.string(),
     /**
      * STARTED: the other person had started or finished it; AFTER_HANDOVER: done after the hand-over; TIME_REFUSED: the
-     * phone's clock was too far off; NOT_ACCEPTED: see `refusal`
+     * phone's clock was too far off or could not be checked, or the time lies before the person had the visit;
+     * NOT_ACCEPTED: see `refusal`
      */
     cause: z.enum(['STARTED', 'AFTER_HANDOVER', 'TIME_REFUSED', 'NOT_ACCEPTED']),
     /** code / reason as the visit rules refuse work; reason NO_WORK_STARTED: notes, missed or a cancellation only */
@@ -255,9 +258,11 @@ export const VisitHandoverConflict = z
     receivedAt: z.string(),
     payload: z.record(z.string(), z.unknown()).nullable(),
     payloadHidden: z.boolean(),
-    /** the positions in `payload` were removed (gps.rawRetentionDays) */
+    /** the positions in `payload` and in the data of `files` were removed (gps.rawRetentionDays) */
     positionsRemoved: z.boolean(),
     /** photos, signature, documents and form files of the sent work */
     files: z.array(FileMeta),
+    /** files this work names that an earlier record keeps */
+    otherFiles: z.array(z.object({ fileId: z.uuid(), conflictId: z.uuid() })),
   })
   .meta({ id: 'VisitHandoverConflict' });

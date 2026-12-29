@@ -7,6 +7,7 @@ import { addDays, dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../com
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import { VISIT_ACTION_MAX_DOCUMENTS, VISIT_ACTION_MAX_PHOTOS } from '../contracts/records.js';
 import type { SyncPushResult } from '../contracts/sync.js';
 import type {
   MobileVisitHandoverConflictsQuery,
@@ -25,6 +26,7 @@ import type { VisitRow } from '../sync/sync.types.js';
 import { HandedOverOutcome, type HandOverCause, type VisitHandOver, type VisitHookCtx } from '../sync/visit-hooks.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { trackPolicyOf } from '../tracking/tracking-policy.js';
+import { fileIds, formVersionOf, type KeptField, type KeptPayload, keptPayload, storable } from './refused-work.js';
 import { VisitsAdminService } from './visits-admin.service.js';
 
 const PARENT = 'visit_handover_conflict' as const;
@@ -34,8 +36,9 @@ const MESSAGE = 'This visit was handed over to someone else. Your work was kept,
 const POSITION_KEYS = new Set(['lat', 'lng', 'checkInLat', 'checkInLng', 'accuracy', 'accuracyM']);
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const ids = (v: unknown): string[] =>
-  (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x));
+/** Times a phone sends can lie outside what the database stores. */
+const instant = (d: Date): Date => new Date(Math.min(Math.max(d.getTime() || 0, 0), Date.UTC(2200, 0, 1)));
+type OtherFile = { fileId: string; conflictId: string };
 
 export const hasPosition = (v: unknown): boolean =>
   Array.isArray(v)
@@ -77,16 +80,12 @@ export class VisitHandoverService implements OnModuleInit {
     this.files.parents.register({
       type: PARENT,
       module: 'visits',
-      // as the payload: the one who sent it, and whoever sees the visit — never the other one of the two
       visible: async (tx, auth, list) =>
         new Set(
           (
             await tx.$queryRaw<{ id: string }[]>`
-              SELECT k.id::text FROM visit_handover_conflicts k JOIN visits vi ON vi.id = k.visit_id
-               WHERE k.id = ANY(${list}::uuid[])
-                 AND (k.submitted_by = ${auth.userId}::uuid
-                   OR (k.held_by <> ${auth.userId}::uuid
-                       AND ${this.visits.visibleSql(this.scope.visible(auth, PERM.visitView))}))`
+              SELECT k.id::text FROM visit_handover_conflicts k
+               WHERE k.id = ANY(${list}::uuid[]) AND ${this.readsContent(auth)}`
           ).map((r) => r.id),
         ),
       // only the server puts files here
@@ -104,12 +103,30 @@ export class VisitHandoverService implements OnModuleInit {
     this.maintenance.addStep({
       key: 'handoverConflicts',
       order: 40,
-      modules: ['visits'],
+      // retention does not end with the module
       run: async (tx, tenantId, day) => ({ conflictPositions: await this.retention(tx, tenantId, day) }),
     });
   }
 
+  /**
+   * Who reads what was sent (payload, positions, files): the sender, and whoever has the SENDER in scope. Never the one
+   * who had the visit, and nobody only because they see the visit: it may be with another team by now.
+   */
+  private readsContent(auth: AuthContext): Prisma.Sql {
+    return Prisma.sql`(k.submitted_by = ${auth.userId}::uuid OR (k.held_by <> ${auth.userId}::uuid
+      AND ${this.scope.sql(this.scope.visible(auth, PERM.visitView), Prisma.sql`k.submitted_by`)}))`;
+  }
+
   // ───────────────────────────── deciding (inside the push) ─────────────────────────────
+
+  /**
+   * Operations of one person on one visit are decided one after the other. Taken before the savepoint, so that a second
+   * push finds the record of the first one, whose other locks end when its writes are rolled back.
+   */
+  async serialize(c: VisitHookCtx): Promise<void> {
+    const key = `handover:${c.op.entityId}:${c.actor.userId}`;
+    await c.tx.$queryRaw`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))) AS l`;
+  }
 
   /** The hand-over (or return) that took the visit from this person last; null = it never was theirs. */
   async latest(tx: Tx, visit: VisitRow, userId: string): Promise<VisitHandOver | null> {
@@ -130,12 +147,36 @@ export class VisitHandoverService implements OnModuleInit {
       : null;
   }
 
-  /** Gives the visit back to the caller, or throws HandedOverOutcome. `workedAt` null = the time was refused. */
-  async takeBack(c: VisitHookCtx, h: VisitHandOver, wf: WorkflowDefinition, workedAt: Date | null): Promise<void> {
+  /** Since when the visit was this person's before `h`: the last time it came to them, else its creation. */
+  private async heldSince(tx: Tx, visitId: string, userId: string, h: VisitHandOver): Promise<Date> {
+    const [r] = await tx.$queryRaw<{ at: Date }[]>`
+      SELECT COALESCE(
+        (SELECT max(e.at) FROM visit_events e
+          WHERE e.visit_id = v.id AND e.kind IN ('HANDED_OVER', 'HANDED_BACK') AND e.data ->> 'toUserId' = ${userId}
+            AND e.at < ${h.at}),
+        -- created on a phone without a connection: the moment it was created there
+        LEAST(v.created_at, (SELECT min(e.client_at) FROM visit_events e
+                              WHERE e.visit_id = v.id AND e.kind = 'CREATED'))) AS at
+        FROM visits v WHERE v.id = ${visitId}::uuid`;
+    return r!.at;
+  }
+
+  /**
+   * Gives the visit back to the caller, or throws HandedOverOutcome. `workedAt` null = the time cannot be trusted;
+   * `toleranceMs` = how far off a phone's clock may be (attendance.clockSkewToleranceMin).
+   */
+  async takeBack(
+    c: VisitHookCtx,
+    h: VisitHandOver,
+    wf: WorkflowDefinition,
+    workedAt: Date | null,
+    toleranceMs: number,
+  ): Promise<void> {
     const { tx, op } = c;
     const visitId = op.entityId;
-    await this.exceptions.lockHandOvers(tx, visitId);
+    // visit, then its records: the order of a hand-over
     await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${visitId}::uuid FOR UPDATE`;
+    await this.exceptions.lockHandOvers(tx, visitId);
     // as it is under the lock: whoever checked in at the same moment has won
     const v = await tx.visit.findUniqueOrThrow({ where: { id: visitId } });
     const held = { ...h, holderId: v.userId };
@@ -148,6 +189,14 @@ export class VisitHandoverService implements OnModuleInit {
     if (now !== 'OPEN') stop('NOT_ACCEPTED', { code: 'INVALID_TRANSITION', reason: 'VISIT_CLOSED' });
     if (!workedAt) stop('TIME_REFUSED');
     if (workedAt! >= h.at) stop('AFTER_HANDOVER');
+    // whoever has sent work of after this hand-over knows of it: another time does not bring the visit back
+    const after = await tx.visitHandoverConflict.findFirst({
+      where: { visitId, submittedBy: c.actor.userId, handedOverAt: h.at, cause: 'AFTER_HANDOVER' },
+      select: { id: true },
+    });
+    if (after) stop('AFTER_HANDOVER');
+    const since = await this.heldSince(tx, visitId, c.actor.userId, h);
+    if (workedAt!.getTime() < since.getTime() - toleranceMs) stop('TIME_REFUSED');
     const t = op.op === 'ACTION' ? wf.transitions.find((x) => x.from === v.status && x.action === op.action) : null;
     const to = t ? category(t.to) : null;
     // notes, or "missed" set by the first person, do not take planned work from the new one
@@ -207,7 +256,10 @@ export class VisitHandoverService implements OnModuleInit {
       },
     });
     const seen = [me, ...(h.byUserId && h.byUserId !== v.userId ? [h.byUserId] : [])];
-    await this.notify(c, 'visit.handover_returned', seen, [v.userId], h.at);
+    await this.notify(c, 'visit.handover_returned', h.at, [
+      { to: seen, date: h.plannedDate, open: true },
+      { to: [v.userId], date: dateToDay(v.plannedDate), open: false },
+    ]);
   }
 
   /** Keeps refused work: the record, its files, the trail, the notices. Returns the answer of the push. */
@@ -215,6 +267,19 @@ export class VisitHandoverService implements OnModuleInit {
     const { tx, op, tenantId } = c;
     const h = o.handOver;
     const me = c.actor.userId;
+    const { payload, notStored, form } = await this.readable(tx, op);
+    const files = this.filesOf(payload, form);
+    const named = files.flatMap((f) => f.ids);
+    const elsewhere: OtherFile[] = named.length
+      ? (
+          await tx.fileMetadata.findMany({
+            where: { id: { in: named }, ownerUserId: me, parentType: PARENT, deletedAt: null },
+            select: { id: true, parentId: true },
+            orderBy: { id: 'asc' },
+          })
+        ).map((f) => ({ fileId: f.id, conflictId: f.parentId! }))
+      : [];
+    const action = op.action ? storable(op.action) : null;
     const row = await tx.visitHandoverConflict.create({
       data: {
         id: randomUUID(),
@@ -225,13 +290,15 @@ export class VisitHandoverService implements OnModuleInit {
         heldBy: h.holderId,
         handedOverBy: h.byUserId,
         handedOverAt: h.at,
+        plannedDate: dayToDate(h.plannedDate),
         cause: o.reason,
         refusal: o.refusal ?? Prisma.DbNull,
         op: op.op,
-        action: op.action ?? null,
-        clientTime: new Date(op.clientTime),
-        workedAt: o.workedAt,
-        payload: (op.payload ?? {}) as Prisma.InputJsonObject,
+        action,
+        clientTime: instant(new Date(op.clientTime)),
+        workedAt: o.workedAt && instant(o.workedAt),
+        payload: payload as Prisma.InputJsonObject,
+        otherFiles: elsewhere,
         createdAt: c.now,
       },
     });
@@ -239,7 +306,7 @@ export class VisitHandoverService implements OnModuleInit {
       tx,
       tenantId,
       me,
-      await this.filesOf(tx, op.payload),
+      files,
       { type: PARENT, id: row.id },
       { type: 'visit', id: op.entityId },
     );
@@ -263,9 +330,13 @@ export class VisitHandoverService implements OnModuleInit {
       entity: 'visit',
       entityId: op.entityId,
       after: { conflictId: row.id, cause: row.cause, refusal: o.refusal, heldBy: row.heldBy },
-      metadata: { operationId: op.operationId, op: op.op, action: op.action ?? null },
+      metadata: { operationId: op.operationId, op: op.op, action, ...(notStored.length ? { notStored } : {}) },
     });
-    await this.notify(c, 'visit.handover_conflict', [h.holderId], [me], h.at);
+    const v = await tx.visit.findUniqueOrThrow({ where: { id: op.entityId }, select: { plannedDate: true } });
+    await this.notify(c, 'visit.handover_conflict', h.at, [
+      { to: [h.holderId], date: dateToDay(v.plannedDate), open: true },
+      { to: [me], date: h.plannedDate, open: false },
+    ]);
     return this.answer(tx, row);
   }
 
@@ -294,39 +365,60 @@ export class VisitHandoverService implements OnModuleInit {
     };
   }
 
-  /** The file ids the sent work names, by purpose (the form's answers by its published schema). */
-  private async filesOf(tx: Tx, payload: unknown): Promise<{ ids: string[]; purposeKey: string }[]> {
-    const p = obj(payload);
-    const form = obj(p.form);
-    const version =
-      typeof form.formKey === 'string' && Number.isInteger(form.formVersion)
+  /** What is stored of the sent work, by the fields of its action, of its published form and of the visit's own fields. */
+  private async readable(tx: Tx, op: VisitHookCtx['op']): Promise<KeptPayload & { form: KeptField[] | null }> {
+    const sent = obj(op.payload);
+    const f = obj(sent.form);
+    const version = formVersionOf(f.formVersion);
+    const fields = (schema: unknown): KeptField[] | null => {
+      const list = obj(schema).fields;
+      return Array.isArray(list) ? (list as KeptField[]) : null;
+    };
+    const published =
+      typeof f.formKey === 'string' && version !== null
         ? await tx.formVersion.findFirst({
-            where: { formKey: form.formKey, version: form.formVersion as number },
+            where: { formKey: storable(f.formKey), version },
             select: { schema: true },
           })
         : null;
-    const fields = obj(version?.schema).fields;
+    const custom = sent.customData
+      ? await tx.customFieldSchema.findFirst({
+          where: { target: 'visit' },
+          orderBy: { version: 'desc' },
+          select: { schema: true },
+        })
+      : null;
+    const form = fields(published?.schema);
+    return { ...keptPayload(op.op, sent, { form, custom: fields(custom?.schema) ?? [] }), form };
+  }
+
+  /** The file ids the stored work names, by purpose (the form's answers by its published schema). */
+  private filesOf(payload: Record<string, unknown>, form: KeptField[] | null): { ids: string[]; purposeKey: string }[] {
     return [
-      { ids: ids(p.photoFileIds), purposeKey: EVIDENCE.photo },
-      { ids: ids(p.signatureFileId), purposeKey: EVIDENCE.signature },
-      { ids: ids(p.documentFileIds), purposeKey: EVIDENCE.document },
-      { ids: Array.isArray(fields) ? fileIdsInValues(fields, form.values) : [], purposeKey: EVIDENCE.form },
+      { ids: fileIds(payload.photoFileIds, VISIT_ACTION_MAX_PHOTOS), purposeKey: EVIDENCE.photo },
+      { ids: fileIds(payload.signatureFileId, 1), purposeKey: EVIDENCE.signature },
+      { ids: fileIds(payload.documentFileIds, VISIT_ACTION_MAX_DOCUMENTS), purposeKey: EVIDENCE.document },
+      { ids: form ? fileIdsInValues(form, obj(payload.form).values) : [], purposeKey: EVIDENCE.form },
     ];
   }
 
-  /** `open` can open the visit; `others` cannot any more and get the day of their plan instead. Once per hand-over. */
-  private async notify(c: VisitHookCtx, templateKey: string, open: string[], others: string[], at: Date) {
+  /** `open` can open the visit; the others cannot any more and get the day of their own plan. Once per hand-over. */
+  private async notify(
+    c: VisitHookCtx,
+    templateKey: string,
+    at: Date,
+    groups: { to: string[]; date: string; open: boolean }[],
+  ): Promise<void> {
     const { tx, op } = c;
     const v = await tx.visit.findUniqueOrThrow({
       where: { id: op.entityId },
-      select: { id: true, plannedDate: true, customer: { select: { name: true } } },
+      select: { id: true, customer: { select: { name: true } } },
     });
     const me = await tx.user.findUnique({ where: { id: c.actor.userId }, select: { name: true } });
-    const date = dateToDay(v.plannedDate);
-    for (const [recipients, link] of [
-      [open, { route: 'visit', params: { id: v.id } }],
-      [others.filter((x) => !open.includes(x)), { route: 'plans', params: { date } }],
-    ] as const)
+    const told = new Set<string>();
+    for (const g of groups) {
+      const recipients = [...new Set(g.to)].filter((x) => !told.has(x));
+      for (const x of recipients) told.add(x);
       if (recipients.length)
         await this.outbox.enqueue(tx, {
           tenantId: c.tenantId,
@@ -335,27 +427,28 @@ export class VisitHandoverService implements OnModuleInit {
           eventType: 'notification.requested',
           payload: {
             templateKey,
-            recipients: [...new Set(recipients)],
-            data: { userName: me?.name ?? '', customerName: v.customer.name, date },
-            link,
+            recipients,
+            data: { userName: me?.name ?? '', customerName: v.customer.name, date: g.date },
+            link: g.open ? { route: 'visit', params: { id: v.id } } : { route: 'plans', params: { date: g.date } },
             dedupeKey: `${v.id}:${at.toISOString()}`,
           },
         });
+    }
   }
 
   // ───────────────────────────── reads ─────────────────────────────
 
-  /** GET /admin/visits/handover-conflicts: scope as for the visit. */
+  /** GET /admin/visits/handover-conflicts: the visit or the sender in scope; the content by `readsContent`. */
   async list(auth: AuthContext, q: z.output<typeof VisitHandoverConflictsQuery>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const conds = [
         Prisma.sql`vi.deleted_at IS NULL`,
-        this.visits.visibleSql(this.scope.visible(auth, PERM.visitView)),
+        Prisma.sql`(${this.visits.visibleSql(this.scope.visible(auth, PERM.visitView))} OR ${this.readsContent(auth)})`,
       ];
       if (q.visitId) conds.push(Prisma.sql`k.visit_id = ${q.visitId}::uuid`);
       if (q.userId) conds.push(Prisma.sql`(k.submitted_by = ${q.userId}::uuid OR k.held_by = ${q.userId}::uuid)`);
-      if (q.from) conds.push(Prisma.sql`vi.planned_date >= ${q.from}::date`);
-      if (q.to) conds.push(Prisma.sql`vi.planned_date <= ${q.to}::date`);
+      if (q.from) conds.push(Prisma.sql`k.planned_date >= ${q.from}::date`);
+      if (q.to) conds.push(Prisma.sql`k.planned_date <= ${q.to}::date`);
       return this.page(tx, auth, Prisma.join(conds, ' AND '), q, true);
     });
   }
@@ -382,8 +475,8 @@ export class VisitHandoverService implements OnModuleInit {
   ) {
     const [n] = await tx.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM visit_handover_conflicts k JOIN visits vi ON vi.id = k.visit_id WHERE ${where}`;
-    const page = await tx.$queryRaw<{ id: string }[]>`
-      SELECT k.id::text FROM visit_handover_conflicts k JOIN visits vi ON vi.id = k.visit_id WHERE ${where}
+    const page = await tx.$queryRaw<{ id: string; open: boolean }[]>`
+      SELECT k.id::text, ${this.readsContent(auth)} AS open FROM visit_handover_conflicts k JOIN visits vi ON vi.id = k.visit_id WHERE ${where}
        ORDER BY k.created_at DESC, k.id LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
     const found = await tx.visitHandoverConflict.findMany({ where: { id: { in: page.map((r) => r.id) } } });
     const by = new Map(found.map((k) => [k.id, k]));
@@ -392,7 +485,7 @@ export class VisitHandoverService implements OnModuleInit {
       (
         await tx.visit.findMany({
           where: { id: { in: [...new Set(list.map((k) => k.visitId))] } },
-          select: { id: true, plannedDate: true, customerId: true, customer: { select: { name: true } } },
+          select: { id: true, customerId: true, customer: { select: { name: true } } },
         })
       ).map((v) => [v.id, v]),
     );
@@ -406,8 +499,8 @@ export class VisitHandoverService implements OnModuleInit {
       ]),
     );
     const person = (id: string) => ({ id, name: names.get(id) ?? null });
-    // what was sent is for the sender and for those above both: the other one only learns that it exists
-    const hidden = (k: VisitHandoverConflict) => k.heldBy === auth.userId && k.submittedBy !== auth.userId;
+    const readable = new Set(page.filter((r) => r.open).map((r) => r.id));
+    const hidden = (k: VisitHandoverConflict) => !readable.has(k.id);
     const open = list.filter((k) => !hidden(k));
     const files = await this.files.ofParents(
       tx,
@@ -419,7 +512,7 @@ export class VisitHandoverService implements OnModuleInit {
       for (const userId of new Set(open.filter((k) => hasPosition(k.payload)).map((k) => k.submittedBy))) {
         const days = open
           .filter((k) => k.submittedBy === userId && hasPosition(k.payload))
-          .map((k) => dateToDay(visits.get(k.visitId)!.plannedDate))
+          .map((k) => dateToDay(k.plannedDate))
           .sort();
         await this.tracking.access(tx, auth, 'VISIT_DETAIL', userId, { from: days[0], to: days[days.length - 1] });
       }
@@ -430,7 +523,7 @@ export class VisitHandoverService implements OnModuleInit {
         visitId: k.visitId,
         customerId: v.customerId,
         customerName: v.customer.name,
-        plannedDate: dateToDay(v.plannedDate),
+        plannedDate: dateToDay(k.plannedDate),
         submittedBy: person(k.submittedBy),
         heldBy: person(k.heldBy),
         handedOverBy: k.handedOverBy ? person(k.handedOverBy) : null,
@@ -445,7 +538,11 @@ export class VisitHandoverService implements OnModuleInit {
         payload: hidden(k) ? null : obj(k.payload),
         payloadHidden: hidden(k),
         positionsRemoved: !!k.positionsRemovedAt,
-        files: hidden(k) ? [] : (files.get(k.id) ?? []),
+        files: (files.get(k.id) ?? []).map((f) =>
+          // a file that came after the retention: cleared by its next run, not shown until then
+          k.positionsRemovedAt && f.exif ? { ...f, exif: { ...f.exif, lat: null, lng: null } } : f,
+        ),
+        otherFiles: hidden(k) ? [] : (k.otherFiles as OtherFile[]),
       };
     });
     return paged(rows, q.page, q.pageSize, n?.n ?? 0);
@@ -453,7 +550,10 @@ export class VisitHandoverService implements OnModuleInit {
 
   // ───────────────────────────── retention ─────────────────────────────
 
-  /** Positions inside kept work go as raw positions do (policy gps.rawRetentionDays); the rest of the record stays. */
+  /**
+   * Positions of kept work go as raw positions do (policy gps.rawRetentionDays), in the payload and in the data of its
+   * files, also of a file that was uploaded later; the rest of the record stays.
+   */
   async retention(tx: Tx, tenantId: string, day: IsoDay): Promise<number> {
     const t = await tx.tenant.findUniqueOrThrow({
       where: { id: tenantId },
@@ -461,19 +561,25 @@ export class VisitHandoverService implements OnModuleInit {
     });
     const cut = startOfDayIn(addDays(day, -trackPolicyOf(obj(t.policyDefaults)).rawRetentionDays), t.timezone);
     const old = await tx.$queryRaw<{ id: string; payload: unknown }[]>`
-      SELECT id::text, payload FROM visit_handover_conflicts
-       WHERE positions_removed_at IS NULL AND COALESCE(worked_at, created_at) < ${cut}
-         AND payload::text ~ '"(lat|lng|checkInLat|checkInLng|accuracy|accuracyM)"'
-       ORDER BY created_at LIMIT 5000`;
-    let n = 0;
-    for (const k of old) {
-      if (!hasPosition(k.payload)) continue;
+      SELECT k.id::text, k.payload FROM visit_handover_conflicts k
+       WHERE LEAST(k.worked_at, k.created_at) < ${cut}
+         AND ((k.positions_removed_at IS NULL
+               AND k.payload::text ~ '"(lat|lng|checkInLat|checkInLng|accuracy|accuracyM)"')
+           OR EXISTS (SELECT 1 FROM file_metadata f
+                       WHERE f.tenant_id = k.tenant_id AND f.parent_type = ${PARENT} AND f.parent_id = k.id
+                         AND (f.capture_lat IS NOT NULL OR f.capture_lng IS NOT NULL
+                              OR f.exif ->> 'lat' IS NOT NULL OR f.exif ->> 'lng' IS NOT NULL)))
+       ORDER BY k.created_at LIMIT 5000`;
+    if (!old.length) return 0;
+    await tx.$executeRaw`
+      UPDATE file_metadata SET capture_lat = NULL, capture_lng = NULL,
+             exif = CASE WHEN jsonb_typeof(exif) = 'object' THEN exif || '{"lat": null, "lng": null}'::jsonb ELSE exif END
+       WHERE parent_type = ${PARENT} AND parent_id = ANY(${old.map((k) => k.id)}::uuid[])`;
+    for (const k of old)
       await tx.$executeRaw`
         UPDATE visit_handover_conflicts
            SET payload = ${JSON.stringify(withoutPositions(k.payload))}::jsonb, positions_removed_at = now()
          WHERE id = ${k.id}::uuid`;
-      n++;
-    }
-    return n;
+    return old.length;
   }
 }

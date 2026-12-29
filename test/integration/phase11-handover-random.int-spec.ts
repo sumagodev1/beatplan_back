@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { AppError } from '../../src/common/errors/app-error.js';
+import { isSerializationFailure } from '../../src/common/prisma-errors.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
@@ -294,7 +295,8 @@ describeDb('Phase 11 — P11-C48: random hand-over chains', () => {
         // the fixture's own race: both of two actions create the period
         const mine = x.code === 'P2002' && message.includes('planning_periods');
         return {
-          status: e instanceof AppError || mine ? 409 : 500,
+          // a deadlock is rolled back and answered as a retryable 409 (common/prisma-errors)
+          status: e instanceof AppError || mine || isSerializationFailure(e) ? 409 : 500,
           body: { error: { code: x.code ?? 'ERR', message } },
         };
       }

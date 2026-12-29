@@ -271,6 +271,9 @@ export const VisitUpdatePayload = z.object({
   sequence: z.number().int().min(0).max(10_000).optional(),
   status: z.string().optional(),
 });
+/** Most evidence files one visit action names. */
+export const VISIT_ACTION_MAX_PHOTOS = 10;
+export const VISIT_ACTION_MAX_DOCUMENTS = 5;
 export const VisitActionPayload = z.object({
   /** Optional expected target state; must match the workflow transition if given. */
   status: z.string().optional(),
@@ -311,9 +314,9 @@ export const VisitActionPayload = z.object({
     })
     .strict()
     .optional(),
-  photoFileIds: z.array(z.uuid()).max(10).optional(),
+  photoFileIds: z.array(z.uuid()).max(VISIT_ACTION_MAX_PHOTOS).optional(),
   signatureFileId: z.uuid().nullish(),
-  documentFileIds: z.array(z.uuid()).max(5).optional(),
+  documentFileIds: z.array(z.uuid()).max(VISIT_ACTION_MAX_DOCUMENTS).optional(),
   followUp: VisitFollowUp.optional(),
   customData: z.record(z.string(), z.unknown()).optional(),
 });

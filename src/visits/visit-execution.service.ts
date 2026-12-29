@@ -364,8 +364,13 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000,
     );
     // a time the server does not trust proves nothing about before or after the hand-over
-    await this.handover.takeBack(c, h, workflow, rt.flags.includes('CLOCK_SKEW') ? null : rt.at);
+    const trusted = !rt.flags.includes('CLOCK_SKEW') && !rt.flags.includes('NO_DEVICE_TIME');
+    await this.handover.takeBack(c, h, workflow, trusted ? rt.at : null, pol.clockSkewToleranceMin * 60_000);
     return { row: visitRow(await c.tx.visit.findUniqueOrThrow({ where: { id: c.op.entityId } })), workedAt: rt.at };
+  }
+
+  serialize(c: VisitHookCtx) {
+    return this.handover.serialize(c);
   }
 
   keepConflict(c: VisitHookCtx, o: HandedOverOutcome) {

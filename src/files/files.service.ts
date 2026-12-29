@@ -639,16 +639,18 @@ export class FilesService {
     parent: FileParentRef,
     from: FileParentRef,
   ): Promise<void> {
-    for (const { ids, purposeKey } of refs) {
-      for (const id of new Set(ids))
-        await tx.$executeRaw`
-          INSERT INTO file_metadata (id, tenant_id, purpose, owner_user_id, parent_type, parent_id, storage_key, status)
-          VALUES (${id}::uuid, ${tenantId}::uuid, ${purposeKey}, ${ownerId}::uuid, ${parent.type}, ${parent.id}::uuid,
-                  ${FilesService.storageKey(tenantId, id)}, 'PENDING_UPLOAD')
-          ON CONFLICT DO NOTHING`;
+    for (const { ids: named, purposeKey } of refs) {
+      const ids = [...new Set(named)];
+      if (!ids.length) continue;
+      await tx.$executeRaw`
+        INSERT INTO file_metadata (id, tenant_id, purpose, owner_user_id, parent_type, parent_id, storage_key, status)
+        SELECT x.id, ${tenantId}::uuid, ${purposeKey}, ${ownerId}::uuid, ${parent.type}, ${parent.id}::uuid, x.key,
+               'PENDING_UPLOAD'
+          FROM unnest(${ids}::uuid[], ${ids.map((id) => FilesService.storageKey(tenantId, id))}::text[]) AS x(id, key)
+        ON CONFLICT DO NOTHING`;
       await tx.fileMetadata.updateMany({
         where: {
-          id: { in: [...ids] },
+          id: { in: ids },
           ownerUserId: ownerId,
           deletedAt: null,
           OR: [{ parentId: null }, { parentType: from.type, parentId: from.id }],

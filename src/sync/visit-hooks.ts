@@ -74,6 +74,8 @@ export type VisitRules = {
     category: string | null,
     payload: Record<string, unknown>,
   ): Promise<VisitRow>;
+  /** P11-C49: one after the other for the same person and visit, also when the operation's writes roll back */
+  serialize?(c: VisitHookCtx): Promise<void>;
   /** P11-C49: the hand-over that took this visit from the caller; null = none (it never was theirs), or a joint action */
   handedOver?(c: VisitHookCtx, visit: VisitRow): Promise<VisitHandOver | null>;
   /**

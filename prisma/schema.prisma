@@ -4264,6 +4264,8 @@ model VisitHandoverConflict {
   heldBy             String    @map("held_by") @db.Uuid
   handedOverBy       String?   @map("handed_over_by") @db.Uuid
   handedOverAt       DateTime  @map("handed_over_at") @db.Timestamptz(3)
+  /// the day it was planned for whoever sent the work
+  plannedDate        DateTime  @map("planned_date") @db.Date
   /// STARTED | AFTER_HANDOVER | TIME_REFUSED | NOT_ACCEPTED
   cause              String
   /// NOT_ACCEPTED: { code, reason } of the visit rules' refusal
@@ -4274,6 +4276,8 @@ model VisitHandoverConflict {
   /// recorded time after the clock correction; null = refused
   workedAt           DateTime? @map("worked_at") @db.Timestamptz(3)
   payload            Json      @default("{}")
+  /// [{ fileId, conflictId }]: files this work names that an earlier record keeps
+  otherFiles         Json      @default("[]") @map("other_files")
   positionsRemovedAt DateTime? @map("positions_removed_at") @db.Timestamptz(3)
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 

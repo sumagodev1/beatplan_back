@@ -30,6 +30,7 @@ CREATE TABLE "visit_handover_conflicts" (
   "held_by" UUID NOT NULL,
   "handed_over_by" UUID,
   "handed_over_at" TIMESTAMPTZ(3) NOT NULL,
+  "planned_date" DATE NOT NULL,
   "cause" TEXT NOT NULL,
   "refusal" JSONB,
   "op" TEXT NOT NULL,
@@ -37,6 +38,7 @@ CREATE TABLE "visit_handover_conflicts" (
   "client_time" TIMESTAMPTZ(3) NOT NULL,
   "worked_at" TIMESTAMPTZ(3),
   "payload" JSONB NOT NULL DEFAULT '{}',
+  "other_files" JSONB NOT NULL DEFAULT '[]',
   "positions_removed_at" TIMESTAMPTZ(3),
   "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "visit_handover_conflicts_pkey" PRIMARY KEY ("id"),
@@ -64,6 +66,18 @@ CREATE POLICY tenant_isolation_policy ON "visit_handover_conflicts"
 REVOKE UPDATE, DELETE ON "visit_handover_conflicts" FROM beatplan_app;
 GRANT SELECT, INSERT ON "visit_handover_conflicts" TO beatplan_app;
 GRANT UPDATE ("payload", "positions_removed_at") ON "visit_handover_conflicts" TO beatplan_app;
+
+-- its files go with it, whoever deletes it (erasure): files.maintenance then removes the stored objects
+CREATE FUNCTION visit_handover_conflict_files() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE file_metadata
+     SET deleted_at = now(), status = 'DELETED', exif = NULL, capture_lat = NULL, capture_lng = NULL
+   WHERE tenant_id = OLD.tenant_id AND parent_type = 'visit_handover_conflict' AND parent_id = OLD.id
+     AND deleted_at IS NULL;
+  RETURN OLD;
+END $$;
+CREATE TRIGGER visit_handover_conflicts_files AFTER DELETE ON "visit_handover_conflicts"
+  FOR EACH ROW EXECUTE FUNCTION visit_handover_conflict_files();
 
 -- 3. texts of the two notices
 INSERT INTO "notification_template_catalogue" ("template_key", "event_code", "variables", "push_variables", "deep_link", "recipients_hint", "mandatory", "urgent") VALUES

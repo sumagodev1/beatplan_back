@@ -15,7 +15,7 @@ import {
 } from '../contracts/records.js';
 import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
 import { logger } from '../common/logging/logger.js';
-import { isUniqueViolation } from '../common/prisma-errors.js';
+import { isUniqueViolation, isUnstorableValue } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
@@ -340,6 +340,10 @@ export class SyncPushService {
       });
     const keptNow = await this.keptConflict(store, actor, op);
     if (keptNow) return keptNow;
+    if (op.entity === 'visit' && op.op !== 'CREATE') {
+      const hc = this.visitCtx(store, actor, op, now, skewMs);
+      if (hc) await store.visitRules?.()?.rules.serialize?.(hc);
+    }
     // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
     await store.savepoint?.();
     const first = await this.attempt(store, actor, op, now, skewMs);
@@ -710,12 +714,15 @@ export class SyncPushService {
     try {
       return await own({ ...op, baseVersion: row.version });
     } catch (e) {
-      const r =
+      const r: Pick<SyncPushResult, 'status' | 'error'> | null =
         e instanceof OpOutcome
           ? e.result
           : e instanceof AppError && e.code !== 'INTERNAL_ERROR'
             ? rejectFrom(e).result
-            : null;
+            : // it would fail the same way for ever
+              isUnstorableValue(e)
+              ? { status: 'REJECTED', error: { code: 'VALIDATION_FAILED', message: 'Unreadable value' } }
+              : null;
       if (!r?.error || (r.status !== 'REJECTED' && r.status !== 'CONFLICT')) throw e;
       const reason = r.error.details?.reason;
       throw new HandedOverOutcome(h, 'NOT_ACCEPTED', workedAt, {
