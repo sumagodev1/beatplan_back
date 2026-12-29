@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import type { Tx } from '../../prisma/prisma.service.js';
 
-export type UserLifecycleEvent = { tenantId: string; userId: string; change: 'DEACTIVATED' | 'TRANSFERRED' | 'ROLES_CHANGED' };
+export type UserLifecycleEvent = {
+  tenantId: string;
+  userId: string;
+  change: 'DEACTIVATED' | 'TRANSFERRED' | 'ROLES_CHANGED';
+};
 type Listener = (tx: Tx, e: UserLifecycleEvent) => Promise<unknown>;
 
 /**
