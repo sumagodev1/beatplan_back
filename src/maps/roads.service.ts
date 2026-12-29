@@ -8,6 +8,7 @@ import { AppError, invalid } from '../common/errors/app-error.js';
 import type { RoadPathQuery, RouteSharingRequest } from '../contracts/maps.js';
 import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../jobs/field-jobs.js';
 import type { StepTx } from '../jobs/tenant-steps.job.js';
+import { logger } from '../common/logging/logger.js';
 import { lockUser } from '../people/employee-profile.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -16,7 +17,7 @@ import { filterTrack } from '../tracking/track-filter.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { TRACKING_MODULE, TrackingService } from '../tracking/tracking.service.js';
 import { MapSettingsService } from './map-settings.service.js';
-import { RoadsAdapter, RoadsError } from './roads-adapter.js';
+import { RoadsAdapter, RoadsError, type RoadsErrorCode } from './roads-adapter.js';
 import {
   chunksOf,
   currentAnswer,
@@ -35,6 +36,8 @@ const KEEP_DAYS = 29;
 const MAX_ATTEMPTS = 5;
 const RETRY_MS = 60 * 60_000;
 const PER_RUN = 50;
+/** A run that died leaves its day to the next one after this time. */
+const CLAIM_MS = 15 * 60_000;
 
 /**
  * Google Roads line of a day (picture only: distances, claims, KPIs and geofences keep the recorded points). A manager
@@ -174,7 +177,14 @@ export class RoadsService implements OnModuleInit {
           row.status === 'PENDING' || now - row.requestedAt.getTime() < RETRY_MS || row.attempts >= MAX_ATTEMPTS;
         if (waits) return nothing(row.status as 'PENDING' | 'FAILED' | 'LIMIT');
       }
-      const fresh = { status: 'PENDING', inputHash: d.hash, segments: [], errorCode: null, requestedAt: new Date() };
+      const fresh = {
+        status: 'PENDING',
+        inputHash: d.hash,
+        segments: [],
+        errorCode: null,
+        claimedAt: null,
+        requestedAt: new Date(),
+      };
       await tx.roadPath.upsert({
         where,
         create: { tenantId: auth.tenantId, userId: q.userId, date: dayToDate(q.date), ...fresh },
@@ -186,18 +196,31 @@ export class RoadsService implements OnModuleInit {
 
   /** Waiting days of one organization. Requests go out between the transactions, never inside one. */
   async process(inTx: StepTx, tenantId: string, today: IsoDay): Promise<Record<string, number>> {
-    const waiting = await inTx((tx) =>
-      tx.roadPath.findMany({
-        where: { status: 'PENDING' },
+    const n = { roadsReady: 0, roadsFailed: 0, roadsLimited: 0, roadsRequests: 0, roadsStopped: 0 };
+    const free = () => ({
+      status: 'PENDING',
+      OR: [{ claimedAt: null }, { claimedAt: { lt: new Date(Date.now() - CLAIM_MS) } }],
+    });
+    const waiting = await inTx(async (tx) => {
+      // Google refused this key or its limit is reached: the days wait, nothing is asked for an hour
+      const { problem } = await this.settings.effectiveFor(tx, tenantId);
+      if (problem && Date.now() - problem.at.getTime() < RETRY_MS) return [];
+      return tx.roadPath.findMany({
+        where: free(),
         orderBy: { requestedAt: 'asc' },
         take: PER_RUN,
         select: { userId: true, date: true },
-      }),
-    );
-    const n = { roadsReady: 0, roadsFailed: 0, roadsLimited: 0, roadsRequests: 0 };
+      });
+    });
     for (const w of waiting) {
       const where = { tenantId_userId_date: { tenantId, userId: w.userId, date: w.date } };
       const start = await inTx(async (tx) => {
+        // one statement: of two runs at the same moment only one gets the day
+        const mine = await tx.roadPath.updateMany({
+          where: { userId: w.userId, date: w.date, ...free() },
+          data: { claimedAt: new Date() },
+        });
+        if (!mine.count) return null;
         const s = await this.settings.effectiveFor(tx, tenantId);
         const d = await this.load(tx, tenantId, w.userId, dateToDay(w.date));
         if (!s.roadsEnabled || !s.roadsKey || !s.webKey || d.allowed.size < 2) {
@@ -213,15 +236,17 @@ export class RoadsService implements OnModuleInit {
           ON CONFLICT (tenant_id, date) DO UPDATE SET requests = road_usage_daily.requests + EXCLUDED.requests
             WHERE road_usage_daily.requests + EXCLUDED.requests <= ${s.dailyLimit}::int`;
         if (!ok) {
-          await tx.roadPath.update({ where, data: { status: 'LIMIT', requestedAt: new Date() } });
+          await tx.roadPath.update({ where, data: { status: 'LIMIT', claimedAt: null, requestedAt: new Date() } });
           n.roadsLimited++;
           return null;
         }
-        return { parts, hash: d.hash };
+        return { parts, need, hash: d.hash };
       });
       if (!start) continue;
       const segments: RoadSegment[] = [];
-      let error: string | null = null;
+      let error: RoadsErrorCode | 'WITHDRAWN' | null = null;
+      let sent = 0;
+      let used = '';
       try {
         for (const part of start.parts) {
           if (!part.share) {
@@ -232,7 +257,12 @@ export class RoadsService implements OnModuleInit {
           for (const chunk of part.chunks) {
             // the answer, the switch and the key as they are now, right before each request
             const key = await inTx((tx) => this.keyNow(tx, tenantId, w.userId));
-            if (!key) throw new RoadsError('REFUSED');
+            if (!key) {
+              error = 'WITHDRAWN';
+              break;
+            }
+            used = key;
+            sent++;
             n.roadsRequests++;
             got.push(
               await this.adapter.snap(
@@ -241,13 +271,21 @@ export class RoadsService implements OnModuleInit {
               ),
             );
           }
+          if (error) break;
           segments.push(...stitch(part.chunks, got));
         }
       } catch (e) {
         error = e instanceof RoadsError ? e.code : 'UNAVAILABLE';
       }
+      const stop = error === 'KEY_REFUSED' || error === 'QUOTA' ? error : null;
       await inTx(async (tx) => {
         await lockUser(tx, w.userId);
+        if (sent < start.need)
+          // what was never sent does not count
+          await tx.$executeRaw`
+            UPDATE road_usage_daily SET requests = greatest(0, requests - ${start.need - sent}::int)
+            WHERE tenant_id = ${tenantId}::uuid AND date = ${today}::date`;
+        if (used) await this.settings.setProblem(tx, tenantId, stop, used);
         // withdrawn or switched off meanwhile: nothing is kept
         if (!(await this.keyNow(tx, tenantId, w.userId))) {
           await tx.roadPath.deleteMany({ where: { userId: w.userId, date: w.date } });
@@ -255,11 +293,32 @@ export class RoadsService implements OnModuleInit {
         }
         await tx.roadPath.updateMany({
           where: { userId: w.userId, date: w.date, status: 'PENDING', inputHash: start.hash },
-          data: error
-            ? { status: 'FAILED', errorCode: error, attempts: { increment: 1 }, requestedAt: new Date() }
-            : { status: 'READY', segments, simulated: this.adapter.simulated, errorCode: null, computedAt: new Date() },
+          data: stop
+            ? { claimedAt: null, errorCode: stop } // not this day's fault: it keeps waiting
+            : error
+              ? {
+                  status: 'FAILED',
+                  claimedAt: null,
+                  errorCode: error,
+                  requestedAt: new Date(),
+                  // the same points would be refused again
+                  attempts: error === 'BAD_POINTS' ? MAX_ATTEMPTS : { increment: 1 },
+                }
+              : {
+                  status: 'READY',
+                  claimedAt: null,
+                  segments,
+                  simulated: this.adapter.simulated,
+                  errorCode: null,
+                  computedAt: new Date(),
+                },
         });
       });
+      if (stop) {
+        n.roadsStopped++;
+        logger.warn({ tenantId, code: stop }, 'Google Roads stopped for this organization');
+        break;
+      }
       if (error) n.roadsFailed++;
       else n.roadsReady++;
     }

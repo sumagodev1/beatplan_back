@@ -84027,6 +84027,18 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "roadsProblem": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "KEY_REFUSED",
+              "QUOTA"
+            ]
+          },
+          "roadsProblemAt": {
+            "nullable": true,
+            "type": "string"
+          },
           "updatedAt": {
             "nullable": true,
             "type": "string"
@@ -84042,6 +84054,8 @@
           "roadsDailyLimit",
           "effectiveDailyLimit",
           "roadsRequestsToday",
+          "roadsProblem",
+          "roadsProblemAt",
           "updatedAt"
         ]
       },

@@ -1,7 +1,14 @@
 import type { AppConfig } from '../config/config.schema.js';
 import type { P, Snapped } from './roads-path.js';
 
-export type RoadsErrorCode = 'REFUSED' | 'QUOTA' | 'UNAVAILABLE';
+/**
+ * Google's documented answers (https://developers.google.com/maps/documentation/roads/errors, read 2026-12-29):
+ * KEY_REFUSED  400 about the key (wrong, missing, API not enabled for it) and 403 (key, billing, own usage cap)
+ * QUOTA        429: the project's request limit is reached
+ * BAD_POINTS   any other 400: this request can never succeed
+ * UNAVAILABLE  network, 5xx, and everything that is not documented
+ */
+export type RoadsErrorCode = 'KEY_REFUSED' | 'QUOTA' | 'BAD_POINTS' | 'UNAVAILABLE';
 /** Never carries the request: its address holds the key and the coordinates. */
 export class RoadsError extends Error {
   constructor(readonly code: RoadsErrorCode) {
@@ -23,6 +30,8 @@ export class MockRoadsAdapter extends RoadsAdapter {
   }
 }
 
+const aboutKey = (body: unknown): boolean =>
+  /\b(api )?key\b|API_KEY_INVALID/i.test(JSON.stringify((body as { error?: unknown } | null)?.error ?? ''));
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 export class GoogleRoadsAdapter extends RoadsAdapter {
@@ -44,12 +53,14 @@ export class GoogleRoadsAdapter extends RoadsAdapter {
         redirect: 'error',
       });
       status = res.status;
-      body = status === 200 ? await res.json() : null;
+      body = status === 200 || status === 400 ? await res.json() : null;
     } catch {
       throw new RoadsError('UNAVAILABLE');
     }
+    if (status === 403) throw new RoadsError('KEY_REFUSED');
     if (status === 429) throw new RoadsError('QUOTA');
-    if (status >= 400 && status < 500) throw new RoadsError('REFUSED');
+    // both kinds of 400 are INVALID_ARGUMENT: only the text tells the key from the points (read here, never kept)
+    if (status === 400) throw new RoadsError(aboutKey(body) ? 'KEY_REFUSED' : 'BAD_POINTS');
     if (status !== 200) throw new RoadsError('UNAVAILABLE');
     const list = (body as { snappedPoints?: unknown } | null)?.snappedPoints;
     if (!Array.isArray(list)) return []; // no road near the points

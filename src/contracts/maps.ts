@@ -56,6 +56,9 @@ export const TenantMapSettings = z
     roadsDailyLimit: z.number().int().nullable(),
     effectiveDailyLimit: z.number().int(),
     roadsRequestsToday: z.number().int(),
+    /** Google refused the key, or its limit at Google is reached: nothing is sent for an hour. null = no problem */
+    roadsProblem: z.enum(['KEY_REFUSED', 'QUOTA']).nullable(),
+    roadsProblemAt: z.string().nullable(),
     updatedAt: z.string().nullable(),
   })
   .meta({ id: 'TenantMapSettings' });

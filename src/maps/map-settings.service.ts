@@ -30,6 +30,8 @@ export type EffectiveMaps = {
   region: string;
   roadsEnabled: boolean;
   dailyLimit: number;
+  /** Google's last word about exactly this Roads key; another key starts without it */
+  problem: { code: string; at: Date } | null;
 };
 
 const conflict = (currentVersion: number) =>
@@ -154,9 +156,12 @@ export class MapSettingsService {
   private effective(d: z.infer<typeof Stored>, t: TenantRow | null): EffectiveMaps {
     // an own key that is set but unreadable never falls back silently to the default one
     const pick = (own: string | null | undefined, def: string | null) => (own ? this.open(own) : this.open(def));
+    const roadsKey = pick(t?.roadsKeySealed, d.roadsKeySealed);
+    const same = !!roadsKey && roadsKey.slice(-4) === t?.roadsProblemKeyLast4;
     return {
       webKey: pick(t?.webKeySealed, d.webKeySealed),
-      roadsKey: pick(t?.roadsKeySealed, d.roadsKeySealed),
+      roadsKey,
+      problem: same && t.roadsProblem && t.roadsProblemAt ? { code: t.roadsProblem, at: t.roadsProblemAt } : null,
       region: d.region,
       roadsEnabled: t?.roadsEnabled ?? false,
       dailyLimit: t?.roadsDailyLimit ?? d.roadsDailyLimit,
@@ -167,6 +172,14 @@ export class MapSettingsService {
   async effectiveFor(tx: Tx, tenantId: string): Promise<EffectiveMaps> {
     const row = await tx.tenantMapSettings.findUnique({ where: { tenantId } });
     return this.effective((await this.defaults(tx)).value, row);
+  }
+
+  /** Raw SQL: neither `version` nor `updated_at` (the Super Admin's own changes) moves. */
+  async setProblem(tx: Tx, tenantId: string, code: 'KEY_REFUSED' | 'QUOTA' | null, key: string): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE tenant_map_settings SET roads_problem = ${code}, roads_problem_at = ${code ? new Date() : null}::timestamptz,
+        roads_problem_key_last4 = ${code ? key.slice(-4) : null}
+      WHERE tenant_id = ${tenantId}::uuid AND (${code}::text IS NOT NULL OR roads_problem IS NOT NULL)`;
   }
 
   /** What the signed-in web client needs to draw a map; says nothing about whose key it is. */
@@ -189,6 +202,7 @@ export class MapSettingsService {
       const used = await tx.roadUsageDaily.findUnique({
         where: { tenantId_date: { tenantId, date: dayToDate(todayIn(timezone)) } },
       });
+      const { problem } = this.effective(d, row);
       const source = (own: string | null | undefined, def: string | null) =>
         own ? ('OWN' as const) : def ? ('DEFAULT' as const) : ('NONE' as const);
       return {
@@ -201,6 +215,8 @@ export class MapSettingsService {
         roadsDailyLimit: row?.roadsDailyLimit ?? null,
         effectiveDailyLimit: row?.roadsDailyLimit ?? d.roadsDailyLimit,
         roadsRequestsToday: used?.requests ?? 0,
+        roadsProblem: (problem?.code ?? null) as 'KEY_REFUSED' | 'QUOTA' | null,
+        roadsProblemAt: problem?.at.toISOString() ?? null,
         updatedAt: row?.updatedAt.toISOString() ?? null,
       };
     });
@@ -216,6 +232,10 @@ export class MapSettingsService {
         ...this.sealed(input),
         ...(input.roadsEnabled !== undefined ? { roadsEnabled: input.roadsEnabled } : {}),
         ...(input.roadsDailyLimit !== undefined ? { roadsDailyLimit: input.roadsDailyLimit } : {}),
+        // whatever was changed: the next run tries again
+        roadsProblem: null,
+        roadsProblemAt: null,
+        roadsProblemKeyLast4: null,
         updatedBy: actorId,
       };
       const after = before

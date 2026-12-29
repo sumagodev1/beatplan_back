@@ -4051,16 +4051,16 @@ model LocationDisclosure {
 
 /// Append-only consent log: disclosure text version + hash of the employee's effective tracking policy.
 model LocationDisclosureAcceptance {
-  id                String   @id @default(uuid()) @db.Uuid
-  tenantId          String   @map("tenant_id") @db.Uuid
-  userId            String   @map("user_id") @db.Uuid
-  disclosureVersion String   @map("disclosure_version")
-  policyHash        String   @map("policy_hash")
-  acceptedAt        DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  disclosureVersion String    @map("disclosure_version")
+  policyHash        String    @map("policy_hash")
+  acceptedAt        DateTime  @default(now()) @map("accepted_at") @db.Timestamptz(3)
   /// The same moment on the phone's own clock (unverified; P11-K37)
   deviceAcceptedAt  DateTime? @map("device_accepted_at") @db.Timestamptz(3)
-  deviceId          String?  @map("device_id") @db.Uuid
-  appVersion        String?  @map("app_version")
+  deviceId          String?   @map("device_id") @db.Uuid
+  appVersion        String?   @map("app_version")
   ip                String?
 
   @@index([tenantId, userId, acceptedAt])
@@ -4563,16 +4563,20 @@ model PushHintMark {
 
 /// Own map keys (sealed) and the Roads switch of an organization; no row = platform default keys, Roads off
 model TenantMapSettings {
-  tenantId        String   @id @map("tenant_id") @db.Uuid
-  webKeySealed    String?  @map("web_key_sealed")
-  webKeyLast4     String?  @map("web_key_last4")
-  roadsKeySealed  String?  @map("roads_key_sealed")
-  roadsKeyLast4   String?  @map("roads_key_last4")
-  roadsEnabled    Boolean  @default(false) @map("roads_enabled")
-  roadsDailyLimit Int?     @map("roads_daily_limit")
-  version         Int      @default(1)
-  updatedBy       String?  @map("updated_by") @db.Uuid
-  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tenantId             String    @id @map("tenant_id") @db.Uuid
+  webKeySealed         String?   @map("web_key_sealed")
+  webKeyLast4          String?   @map("web_key_last4")
+  roadsKeySealed       String?   @map("roads_key_sealed")
+  roadsKeyLast4        String?   @map("roads_key_last4")
+  roadsEnabled         Boolean   @default(false) @map("roads_enabled")
+  roadsDailyLimit      Int?      @map("roads_daily_limit")
+  /// KEY_REFUSED | QUOTA: Google's last answer about the key (whose last four characters follow), null = none
+  roadsProblem         String?   @map("roads_problem")
+  roadsProblemAt       DateTime? @map("roads_problem_at") @db.Timestamptz(3)
+  roadsProblemKeyLast4 String?   @map("roads_problem_key_last4")
+  version              Int       @default(1)
+  updatedBy            String?   @map("updated_by") @db.Uuid
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("tenant_map_settings")
 }
@@ -4607,6 +4611,8 @@ model RoadPath {
   attempts    Int       @default(0)
   requestedAt DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
   computedAt  DateTime? @map("computed_at") @db.Timestamptz(3)
+  /// The run that works on this day took it at this moment
+  claimedAt   DateTime? @map("claimed_at") @db.Timestamptz(3)
 
   @@id([tenantId, userId, date])
   @@index([tenantId, status, requestedAt])

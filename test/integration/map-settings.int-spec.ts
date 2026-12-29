@@ -245,16 +245,98 @@ describeDb('Map keys and Google Roads', () => {
     await patch('/platform/map-settings', { version: v + 1, roadsKey: key('ROAD') }).expect(200);
   });
 
-  it('keeps the daily limit, and a refusal by Google leaves the recorded line', async () => {
+  it('two runs at the same moment pay once and keep the limit; a dead run leaves its day to the next', async () => {
+    await reset();
+    await consentAt(true, 0);
+    await path();
+    const snap = vi.spyOn(h.app.get(RoadsAdapter), 'snap');
+    const both = await Promise.all([run(), run(), run()]);
+    expect(snap).toHaveBeenCalledTimes(1);
+    expect(both.reduce((a, r) => a + r.roadsReady!, 0)).toBe(1);
+    // two people wait, one request is left: only one of them is sent
+    const other = await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, id: { not: userId } } });
+    const pts = await h.owner.locationSample.findMany({ where: { tenantId: A.tenantId, userId } });
+    await h.owner.locationSample.createMany({
+      data: pts.map(({ recordedAt, recordedOn, lat, lng }) => ({
+        tenantId: A.tenantId,
+        userId: other.id,
+        recordedAt,
+        recordedOn,
+        lat,
+        lng,
+        accuracyM: 5,
+      })),
+    });
+    const c = await h.owner.routeSharingConsent.findFirstOrThrow({ where: { tenantId: A.tenantId } });
+    await h.owner.routeSharingConsent.create({
+      data: { tenantId: A.tenantId, userId: other.id, textVersion: c.textVersion, accepted: true, at: c.at },
+    });
+    await h.owner.roadPath.deleteMany({ where: { tenantId: A.tenantId } });
+    await h.owner.roadUsageDaily.deleteMany({ where: { tenantId: A.tenantId } });
+    for (const u of [userId, other.id])
+      await h.owner.roadPath.create({
+        data: { tenantId: A.tenantId, userId: u, date: dayToDate(day), inputHash: 'x' },
+      });
+    await (
+      await setTenant({ roadsDailyLimit: 1 })
+    ).body;
+    snap.mockClear();
+    await Promise.all([run(), run()]);
+    expect(snap).toHaveBeenCalledTimes(1);
+    expect((await h.owner.roadUsageDaily.findFirstOrThrow({ where: { tenantId: A.tenantId } })).requests).toBe(1);
+    expect(await h.owner.roadPath.count({ where: { tenantId: A.tenantId, status: 'LIMIT' } })).toBe(1);
+    await setTenant({ roadsDailyLimit: null });
+    // taken 16 minutes ago by a run that never came back
+    await reset();
+    await consentAt(true, 0);
+    await path();
+    const mark = (min: number) =>
+      h.owner.roadPath.updateMany({
+        where: { tenantId: A.tenantId },
+        data: { claimedAt: new Date(Date.now() - min * 60_000) },
+      });
+    await mark(5);
+    expect(await run()).toMatchObject({ roadsRequests: 0 });
+    await mark(16);
+    expect(await run()).toMatchObject({ roadsReady: 1 });
+  });
+
+  it.each(['KEY_REFUSED', 'QUOTA'] as const)(
+    '%s: everything waits, the Super Admin sees it, a change tries again',
+    async (code) => {
+      await reset();
+      await consentAt(true, 0);
+      await path();
+      const snap = vi.spyOn(h.app.get(RoadsAdapter), 'snap').mockRejectedValue(new RoadsError(code));
+      const seen = async () => (await get(`/platform/tenants/${A.tenantId}/map-settings`, sa).expect(200)).body.data;
+      const version = (await seen()).version;
+      expect(await run()).toMatchObject({ roadsStopped: 1, roadsFailed: 0 });
+      expect((await path()).status).toBe('PENDING');
+      expect(await seen()).toMatchObject({ roadsProblem: code, version });
+      await run();
+      expect(snap).toHaveBeenCalledTimes(1);
+      await setTenant({ roadsDailyLimit: null });
+      expect((await seen()).roadsProblem).toBeNull();
+      snap.mockRestore();
+      expect(await run()).toMatchObject({ roadsReady: 1 });
+    },
+  );
+
+  it('keeps the daily limit, and points Google cannot read are not sent again', async () => {
     await reset();
     await consentAt(true, 0);
     await (
       await setTenant({ roadsDailyLimit: 1 })
     ).body;
     await path();
-    vi.spyOn(h.app.get(RoadsAdapter), 'snap').mockRejectedValue(new RoadsError('REFUSED'));
+    vi.spyOn(h.app.get(RoadsAdapter), 'snap').mockRejectedValue(new RoadsError('BAD_POINTS'));
     expect(await run()).toMatchObject({ roadsFailed: 1 });
     expect(await path()).toEqual({ status: 'FAILED', segments: [], simulated: false });
+    await h.owner.roadPath.updateMany({
+      where: { tenantId: A.tenantId },
+      data: { requestedAt: new Date(Date.now() - 2 * 3_600_000) },
+    });
+    expect((await path()).status).toBe('FAILED');
     await h.owner.roadPath.deleteMany({ where: { tenantId: A.tenantId } });
     await path();
     expect(await run()).toMatchObject({ roadsLimited: 1, roadsRequests: 0 });

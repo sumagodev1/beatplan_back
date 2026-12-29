@@ -95,8 +95,9 @@ describe('Google Roads adapter (no real request)', () => {
     expect(url.searchParams.get('path')).toBe('20.000500,73.000000|20.001000,73.000000');
   });
   it.each([
-    [403, 'REFUSED'],
-    [400, 'REFUSED'],
+    [403, 'KEY_REFUSED'],
+    [400, 'BAD_POINTS'],
+    [404, 'UNAVAILABLE'],
     [429, 'QUOTA'],
     [500, 'UNAVAILABLE'],
   ])('HTTP %i is %s and the error holds neither key nor place', async (status, code) => {
@@ -106,6 +107,22 @@ describe('Google Roads adapter (no real request)', () => {
     expect(e).toBeInstanceOf(RoadsError);
     expect((e as RoadsError).code).toBe(code);
     expect(JSON.stringify(e) + String(e) + ((e as Error).stack ?? '')).not.toMatch(/SECRETKEY|73\.0/);
+  });
+  it('a 400 about the key is told from a 400 about the points', async () => {
+    const reply = (message: string) =>
+      vi
+        .fn<typeof fetch>()
+        .mockImplementation(() =>
+          Promise.resolve(
+            new Response(JSON.stringify({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }), {
+              status: 400,
+            }),
+          ),
+        );
+    const code = async (m: string) =>
+      ((await new GoogleRoadsAdapter(reply(m)).snap([pt(1)], 'K').catch((x: unknown) => x)) as RoadsError).code;
+    expect(await code('The key you provided is invalid.')).toBe('KEY_REFUSED');
+    expect(await code('path parameter contains an invalid value.')).toBe('BAD_POINTS');
   });
   it('a network failure whose message holds the address is not passed on', async () => {
     const http = vi.fn<typeof fetch>().mockRejectedValue(new Error('failed https://x?key=SECRETKEY'));
