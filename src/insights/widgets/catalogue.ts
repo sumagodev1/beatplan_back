@@ -14,6 +14,14 @@ type L3 = { en: string; hi: string; mr: string };
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
 
 export const REPLANNING_TRIGGERS = ['MANUAL', 'LEAVE', 'NO_CHECK_IN'] as const;
+/** Texts of the kinds of exceptions; the kinds are rules of the server, so their names are too. */
+export const EXCEPTION_LABELS: Record<(typeof EXCEPTION_KINDS)[number], L3> = {
+  MISSED: L('Missed visit', 'छूटी हुई विज़िट', 'चुकलेली भेट'),
+  PENDING: L('Visit still open', 'विज़िट बाकी है', 'भेट बाकी आहे'),
+  ABSENCE: L('Absence', 'अनुपस्थिति', 'अनुपस्थिती'),
+  PRESENT_NO_VISIT: L('Present without a visit', 'उपस्थित, पर कोई विज़िट नहीं', 'उपस्थित, पण एकही भेट नाही'),
+  PLANNED_MOVE: L('Planned work moved', 'नियोजित काम बदला गया', 'नियोजित काम हलवले'),
+};
 export type AlertKey = (typeof DASHBOARD_ALERTS)[number];
 /** The view key and module of each alert and of each figure of the organization (§3.3): code, not configuration. */
 export const ALERT_ACCESS: Record<AlertKey, { requires: string; module: string; days: boolean }> = {

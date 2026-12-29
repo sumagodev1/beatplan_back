@@ -172,6 +172,12 @@ export class BeatsService implements OnModuleInit {
     return this.scope.perGrant(c.visible, (v, scope) => this.beatGrantSql(c, v, scope, Prisma.raw(alias)));
   }
 
+  /** The same rule for another place that counts beats (dashboard, PHASE11_CONTRACT §3.3), for the scope of its keys. */
+  visibleSql(visible: Visible, today: string, alias = 'b'): Prisma.Sql {
+    const c = { visible, actorId: visible.actorId, today } as Ctx;
+    return this.beatSql(c, alias);
+  }
+
   private beatGrantSql(c: Ctx, v: Visible, scope: DataScope, b: Prisma.Sql): Prisma.Sql {
     const byAssignee = Prisma.sql`EXISTS (SELECT 1 FROM beat_assignments ba
         WHERE ba.beat_id = ${b}.id AND (ba.effective_to IS NULL OR ba.effective_to >= ${c.today}::date)
