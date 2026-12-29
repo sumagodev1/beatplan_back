@@ -31,6 +31,7 @@ import type { VisitPatch, VisitRow } from '../sync/sync.types.js';
 import type { VisitHookCtx, VisitRules, VisitTransitionRef } from '../sync/visit-hooks.js';
 import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
+import { doneTaskStates, productiveBy } from './visit-productive.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -55,23 +56,25 @@ export async function decideProductive(
   form: boolean,
   visitId: string,
 ): Promise<boolean> {
+  let outcome = false;
   for (const code of codes) {
     const [r] = await tx.$queryRaw<{ metadata: unknown }[]>`
       SELECT mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
        WHERE ml.key = 'visit_outcome' AND mv.code = ${code} AND mv.active LIMIT 1`;
-    if (r && obj(r.metadata).productive === true) return true;
+    if (r && obj(r.metadata).productive === true) outcome = true;
   }
-  if ((rule === 'OUTCOME_OR_FORM' || rule === 'OUTCOME_OR_FORM_OR_TASK') && form) return true;
-  if (rule === 'OUTCOME_OR_TASK' || rule === 'OUTCOME_OR_FORM_OR_TASK') {
-    // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
-    const wf = await loadPublishedWorkflow(tx, 'task');
-    const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
-    return (
+  // review M5: a task linked to the visit is in a DONE-category state of the published task workflow (read only when
+  // the rule counts tasks and nothing else made the visit productive)
+  const needTask =
+    !productiveBy(rule, { outcome, form, task: false }) && productiveBy(rule, { outcome, form, task: true });
+  let task = false;
+  if (needTask) {
+    const done = await doneTaskStates(tx);
+    task =
       done.length > 0 &&
-      !!(await tx.task.findFirst({ where: { visitId, deletedAt: null, status: { in: done } }, select: { id: true } }))
-    );
+      !!(await tx.task.findFirst({ where: { visitId, deletedAt: null, status: { in: done } }, select: { id: true } }));
   }
-  return false;
+  return productiveBy(rule, { outcome, form, task });
 }
 
 const obj = (v: unknown): Record<string, unknown> =>
