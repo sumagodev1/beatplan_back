@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { inject } from 'vitest';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
+import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
@@ -122,5 +123,43 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
     expect(await h.owner.$queryRaw`SELECT 1 FROM location_summary_dirty WHERE user_id = ${u}::uuid`).toEqual([]);
     expect((await job.runTenant(T, { day: A.today, hhmm: '10:30', only: ['marks'] })).factDays ?? 0).toBe(0);
+  });
+
+  /** Facts of these days for the person, calculated by the job (marks step only). */
+  const factsOf = async (userId: string, days: IsoDay[], hhmm = '10:00') => {
+    await h.owner.kpiDirtyMark.createMany({
+      data: days.map((d) => ({ tenantId: T, userId, date: D(d), reason: 'test' })),
+    });
+    await job.runTenant(T, { day: A.today, hhmm, only: ['marks'] });
+  };
+  const read = (userId: string, from: IsoDay, to: IsoDay, m: string[]) =>
+    h.app.get(PrismaService).withTenant(T, async (tx) => {
+      const r = await h.app.get(FactsReader).daily(tx, { kind: 'USER', ids: [userId] }, from, to, m);
+      return r.rows.get(userId)!;
+    });
+
+  it('a period with ONE day whose minutes retention deleted (NULL) reads null, not the sum of the others (§2.6)', async () => {
+    const [d1, d2] = [addDays(A.today, -30), addDays(A.today, -29)];
+    await factsOf(A.userId, [d1, d2]);
+    await h.owner.kpiDailyFact.updateMany({
+      where: { tenantId: T, userId: A.userId, date: D(d1), edition: 'LIVE' },
+      data: { expectedMinutes: null, trackedMinutes: null },
+    });
+    await h.owner.kpiDailyFact.updateMany({
+      where: { tenantId: T, userId: A.userId, date: D(d2), edition: 'LIVE' },
+      data: { expectedMinutes: 240, trackedMinutes: 80 },
+    });
+    expect(await read(A.userId, d2, d2, ['expected_minutes', 'tracked_minutes'])).toEqual({
+      expected_minutes: '240',
+      tracked_minutes: '80',
+    });
+    expect(await read(A.userId, d1, d2, ['expected_minutes', 'tracked_minutes', 'distance_km'])).toEqual({
+      expected_minutes: null,
+      tracked_minutes: null,
+      distance_km: '0.000',
+    });
+    // without any row: 0
+    const nobody = randomUUID();
+    expect(await read(nobody, d1, d2, ['expected_minutes'])).toEqual({ expected_minutes: '0' });
   });
 });
