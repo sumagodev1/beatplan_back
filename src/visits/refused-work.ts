@@ -20,6 +20,7 @@ const FILE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MAX_TEXT = 10_000;
 const MAX_SIGNATURE = 200_000;
 const MAX_ROWS = 200;
+const MAX_NAMES = 50;
 /** int4: a larger number is no form version */
 const MAX_VERSION = 2_147_483_647;
 
@@ -74,6 +75,13 @@ export function keptAnswers(fields: readonly KeptField[], raw: unknown): Record<
   return out;
 }
 
+/** Names of the answers that `keptAnswers` left out, below `path`: names only, never what was answered. */
+export function leftOut(path: string, raw: unknown, kept: Record<string, unknown>): string[] {
+  return Object.entries(obj(raw))
+    .filter(([k, v]) => v !== null && v !== undefined && v !== '' && !Object.hasOwn(kept, k))
+    .map(([k]) => `${path}.${k}`);
+}
+
 /** Strings inside a value of a known field, storable; what is nested deeper than any known field is left out. */
 function readable(v: unknown, depth = 0): unknown {
   if (typeof v === 'string') return storable(v);
@@ -105,12 +113,17 @@ export function keptPayload(
     else if (key === 'photoFileIds') kept = fileIds(value, VISIT_ACTION_MAX_PHOTOS);
     else if (key === 'documentFileIds') kept = fileIds(value, VISIT_ACTION_MAX_DOCUMENTS);
     else if (key === 'signatureFileId') kept = fileIds(value, 1)[0];
-    else if (key === 'customData') kept = keptAnswers(schemas.custom, value);
-    else if (key === 'form') {
+    else if (key === 'customData') {
+      const own = keptAnswers(schemas.custom, value);
+      notStored.push(...leftOut(key, value, own));
+      kept = own;
+    } else if (key === 'form') {
       const f = obj(value);
       const version = formVersionOf(f.formVersion);
-      if (typeof f.formKey === 'string' && version !== null && schemas.form)
-        kept = { formKey: storable(f.formKey), formVersion: version, values: keptAnswers(schemas.form, f.values) };
+      const known = typeof f.formKey === 'string' && version !== null && schemas.form;
+      const values = known ? keptAnswers(known, f.values) : {};
+      if (known) kept = { formKey: storable(f.formKey as string), formVersion: version, values };
+      notStored.push(...leftOut(key, f.values, values));
     } else {
       const v = readable(value);
       const parsed = field.safeParse(v);
@@ -120,8 +133,8 @@ export function keptPayload(
         kept = [2000, 500, 64].map((n) => v.slice(0, n)).find((x) => field.safeParse(x).success);
       else if (Array.isArray(v)) kept = v.filter((x) => field.safeParse([x]).success).slice(0, 20);
     }
-    if (kept === undefined) notStored.push(storable(key).slice(0, 64));
+    if (kept === undefined) notStored.push(key);
     else payload[key] = kept;
   }
-  return { payload, notStored: notStored.slice(0, 20) };
+  return { payload, notStored: notStored.slice(0, MAX_NAMES).map((n) => storable(n).slice(0, 128)) };
 }
