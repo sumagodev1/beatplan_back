@@ -242,7 +242,11 @@ export class PeriodFactsService {
         SELECT a.user_id, a.territory_node_id, c.id, k.every_days AS every,
                c.created_at < (SELECT end_at FROM e) AS exists_in_period
           FROM a JOIN customers c ON c.id = a.customer_id
-          JOIN kpi_period_inputs k ON k.period_id = ${p.id}::uuid AND k.customer_id = c.id
+          -- one probe per customer through the key (review P11-B43): right after a period ends the new rows have no
+          -- statistics yet, and a hash join over all kept inputs took 17–28 s in one write transaction
+          CROSS JOIN LATERAL (SELECT i.active, i.every_days FROM kpi_period_inputs i
+                               WHERE i.tenant_id = c.tenant_id AND i.period_id = ${p.id}::uuid AND i.customer_id = c.id
+                               LIMIT 1) k
          WHERE ${who} AND k.active`
           : Prisma.sql`
         SELECT a.user_id, a.territory_node_id, c.id,
