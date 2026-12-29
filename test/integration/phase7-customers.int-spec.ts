@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ImportRunner } from '../../src/imports/import-runner.js';
+import { EXPORT_MAX } from '../../src/customers/customers.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -74,6 +75,8 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
 
   it('list / detail with the Phase 7 fields; filters; other organization isolated', async () => {
     const list = (await get('/customers?pageSize=50').expect(200)).body;
+    // the limit of the direct export, also for people who may not use background exports
+    expect(list.meta.exportMaxRows).toBe(EXPORT_MAX);
     expect(list.pagination.total).toBe(A.customerIds.length);
     const first = list.data.find((c: { code: string }) => c.code === 'OUT-0001');
     expect(first).toMatchObject({
