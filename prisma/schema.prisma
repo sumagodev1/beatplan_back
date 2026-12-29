@@ -1364,6 +1364,10 @@ model Visit {
   clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
   durationMin                Int?      @map("duration_min")
   productive                 Boolean   @default(false)
+  /// B3d review: productive without any task, decided at the completion (NULL = from before: decided once later)
+  productiveBase             Boolean?  @map("productive_base")
+  /// B3d review: visit.productiveRule at the completion
+  productiveRule             String?   @map("productive_rule")
   formSubmissionId           String?   @map("form_submission_id") @db.Uuid
   customData                 Json      @default("{}") @map("custom_data")
   flags                      String[]  @default([])
@@ -4728,6 +4732,8 @@ model KpiFactState {
   /// B3d backfill: last person done of the day before backfill_from (a stop goes on after them)
   backfillUser      String?   @map("backfill_user") @db.Uuid
   backfillDoneAt    DateTime? @map("backfill_done_at") @db.Timestamptz(3)
+  /// B3d review: person-days the backfill could not write even alone (set aside as failed marks)
+  backfillSetAside  Int       @default(0) @map("backfill_set_aside")
   /// B3d: visits completed before this moment get visits.productive once (by id, after productive_after)
   productiveBefore  DateTime? @map("productive_before") @db.Timestamptz(3)
   productiveAfter   String?   @map("productive_after") @db.Uuid

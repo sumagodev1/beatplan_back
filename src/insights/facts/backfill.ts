@@ -2,12 +2,12 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { addDays, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
-import type { StepTx } from '../../jobs/tenant-steps.job.js';
+import type { StepRound, StepTx } from '../../jobs/tenant-steps.job.js';
 import { PolicyService } from '../../policy/policy.service.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { recheckProductive } from '../../visits/visit-productive.js';
 import { nextChunk } from './chunk-size.js';
-import { FactsService } from './facts.service.js';
+import { FactsService, SET_ASIDE } from './facts.service.js';
 
 /** Technical limits of the backfill (§2.6), not organization policy. */
 export const BACKFILL = {
@@ -17,6 +17,8 @@ export const BACKFILL = {
   budgetMs: 60_000,
   /** visits per transaction of the one-time productive filling */
   visitChunk: 500,
+  /** person-days one run sets aside at most before the step counts as failed */
+  setAsideMax: 10,
 } as const;
 
 type State = {
@@ -57,7 +59,9 @@ export class FactsBackfill implements OnModuleInit {
     this.job.addStep({
       key: 'backfill',
       order: 25,
-      runChunked: (inTx, tenantId, day, _h, now) => this.run(inTx, tenantId, day, now),
+      // B3d review: after the work of every organization, one budget for all of them (today's figures go first)
+      late: true,
+      runChunked: (inTx, tenantId, day, _h, now, round) => this.run(inTx, tenantId, day, now, round),
     });
   }
 
@@ -69,9 +73,26 @@ export class FactsBackfill implements OnModuleInit {
                 productive_before, productive_after::text, productive_done_at IS NOT NULL AS productive_done`;
   }
 
-  async run(inTx: StepTx, tenantId: string, today: IsoDay, now: Date = new Date()): Promise<Record<string, number>> {
-    const started = performance.now();
-    const over = () => performance.now() - started > this.limits.budgetMs;
+  async run(
+    inTx: StepTx,
+    tenantId: string,
+    today: IsoDay,
+    now: Date = new Date(),
+    round: StepRound = { startedMs: performance.now() },
+  ): Promise<Record<string, number>> {
+    // the budget of the whole round of the job, shared by every organization (B3d review)
+    const spent = () => performance.now() - round.startedMs > this.limits.budgetMs;
+    // an organization after the budget is spent waits for the next round (which begins with it)
+    if (round.worked && spent()) {
+      round.stoppedAt ??= tenantId;
+      return {};
+    }
+    round.worked = true;
+    const over = () => {
+      if (!spent()) return false;
+      round.stoppedAt ??= tenantId;
+      return true;
+    };
     const p = await this.productive(inTx, tenantId, over);
     const out: Record<string, number> = p.checked ? { productiveChecked: p.checked } : {};
     // the facts read visits.productive: they wait until the filling is complete
@@ -125,28 +146,60 @@ export class FactsBackfill implements OnModuleInit {
   ): Promise<Record<string, number>> {
     let written = 0;
     let chunks = 0;
+    let setAside = 0;
+    // B3d review: a chunk that fails is repeated at half the size; a single person-day that still fails is set aside
+    // (a failed mark, tried again once a day by the marks step; counted in kpi_fact_state and logged), like the marks
+    // step, so one bad row never stops the backfill
+    let probe: number | null = null;
     for (;;) {
-      const size = Math.min(
-        this.facts.limits.max,
-        Math.max(this.facts.limits.min, this.chunk.get(tenantId) ?? this.facts.limits.first),
-      );
+      const size =
+        probe ??
+        Math.min(
+          this.facts.limits.max,
+          Math.max(this.facts.limits.min, this.chunk.get(tenantId) ?? this.facts.limits.first),
+        );
       const t0 = performance.now();
-      const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, now, size));
+      let n: number | null;
+      try {
+        n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, now, size));
+      } catch (e) {
+        if (size > 1) {
+          probe = Math.floor(size / 2);
+          continue;
+        }
+        if (setAside >= BACKFILL.setAsideMax) throw e;
+        const pair = await inTx((tx) => this.chunkOnce(tx, tenantId, today, now, 1, { setAside: true }));
+        if (!pair) throw e;
+        setAside++;
+        probe = null;
+        logger.error({ tenantId, err: e }, 'insights.facts backfill: a person-day could not be written: set aside');
+        continue;
+      }
       if (n === null) break;
       const ms = performance.now() - t0;
-      if (n > 0) this.chunk.set(tenantId, nextChunk(n, ms, this.facts.limits));
+      if (n > 0 && probe == null) this.chunk.set(tenantId, nextChunk(n, ms, this.facts.limits));
+      probe = null;
       written += n;
       chunks++;
       if (over()) break;
     }
-    return written || chunks ? { backfillDays: written, backfillChunks: chunks } : {};
+    return written || chunks || setAside
+      ? { backfillDays: written, backfillChunks: chunks, ...(setAside ? { backfillSetAside: setAside } : {}) }
+      : {};
   }
 
   /**
    * One chunk: the next `size` person-days going back from `backfill_from` (people in id order within a day), written
    * under the same locks as every writer of facts, the progress kept in the same transaction. null = nothing left.
    */
-  async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, now: Date, size: number): Promise<number | null> {
+  async chunkOnce(
+    tx: Tx,
+    tenantId: string,
+    today: IsoDay,
+    now: Date,
+    size: number,
+    o: { setAside?: boolean } = {},
+  ): Promise<number | null> {
     const [s] = await this.state(tx, tenantId);
     if (s!.backfill_done) return null;
     let from = s!.backfill_from;
@@ -186,7 +239,17 @@ export class FactsBackfill implements OnModuleInit {
       } else after = people[people.length - 1]!.id;
     }
     const done = day < floor;
-    if (users.length) {
+    if (users.length && o.setAside) {
+      // the person-day that failed alone: a failed mark instead of its facts; the backfill goes on after it
+      await tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT ${tenantId}::uuid, x.u, x.d, ${SET_ASIDE + 'backfill'}
+          FROM unnest(${users}::uuid[], ${days}::date[]) AS x(u, d)
+        ON CONFLICT DO NOTHING`;
+      await tx.$executeRaw`
+        UPDATE kpi_fact_state SET backfill_set_aside = backfill_set_aside + ${users.length}::int
+         WHERE tenant_id = ${tenantId}::uuid`;
+    } else if (users.length) {
       await this.facts.lockPeople(tx, tenantId, [...new Set(users)]);
       await this.facts.write(tx, await this.facts.context(tx, tenantId, today, now), { userIds: users, days });
       // the weeks and months of these days are calculated by the next `period` step (periods before the upgrade)

@@ -227,7 +227,7 @@ describeDb('Phase 11 B3d — a summary is final once retention deleted positions
     expect(await figures(d)).toEqual(was);
   });
 
-  it('R4 the mark: set with the deletion only; an UPDATE through the app role leaves a final row as it was', async () => {
+  it('R4 the mark: set with the deletion only; an UPDATE of a final row fails with a clear error, but for the night job (left as it was) and a correction by the owner', async () => {
     const d = addDays(today(), -47);
     await workedDay(d);
     // a day inside the cut is not touched by retention, and its summary is not final
@@ -237,16 +237,34 @@ describeDb('Phase 11 B3d — a summary is final once retention deleted positions
     await retention();
     const s = (await summary(d))!;
     expect(s.rawDeletedAt).not.toBeNull();
-    await h.app.get(PrismaService).withTenant(
-      T,
-      (tx) => tx.$executeRaw`
-          UPDATE location_daily_summaries SET samples = 0, distance_km = 0, raw_deleted_at = NULL WHERE id = ${s.id}::uuid`,
-    );
-    // the row stays as it was, the mark included (the trigger writes the old row back)
+    const app = h.app.get(PrismaService);
+    const change = (pre: string | null) =>
+      app.withTenant(T, async (tx) => {
+        if (pre) await tx.$executeRawUnsafe(pre);
+        return tx.$executeRaw`
+          UPDATE location_daily_summaries SET samples = 0, distance_km = 0, raw_deleted_at = NULL WHERE id = ${s.id}::uuid`;
+      });
+    // B3d review: an update of a final row is an error that says why and how to correct it
+    await expect(change(null)).rejects.toThrow(/the summary is final/);
+    // the app role cannot correct, even with the owner's setting
+    await expect(change(`SET LOCAL app.summary_correction = 'on'`)).rejects.toThrow(/the summary is final/);
+    // the night job's setting: the row stays as it was, the mark included (the trigger writes the old row back)
+    await change(`SELECT set_config('app.summary_final', 'keep', true)`);
     expect(await summary(d)).toEqual(s);
     // the night job's own path: a queue row for the day changes nothing either
     await dirty(d);
     await night();
     expect(await summary(d)).toEqual(s);
+    // the documented correction by the owner of the table (migration 20270213800000): one transaction with the setting
+    const fixed = await h.owner.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.summary_correction', 'on', true)`;
+      return tx.$executeRaw`UPDATE location_daily_summaries SET samples = samples + 1 WHERE id = ${s.id}::uuid`;
+    });
+    expect(fixed).toBe(1);
+    expect(await summary(d)).toEqual({ ...s, samples: s.samples + 1 });
+    // without the setting the owner gets the error too
+    await expect(
+      h.owner.$executeRaw`UPDATE location_daily_summaries SET samples = 0 WHERE id = ${s.id}::uuid`,
+    ).rejects.toThrow(/the summary is final/);
   });
 });

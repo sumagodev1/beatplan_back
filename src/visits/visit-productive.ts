@@ -30,12 +30,31 @@ export async function doneTaskStates(tx: Tx): Promise<string[]> {
   return (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
 }
 
-type VisitInput = { id: string; user_id: string; outcome: string | null; form: boolean; productive: boolean };
+/** The rule lets a finished task make a visit productive. */
+export const taskCounts = (rule: Rule): boolean => productiveBy(rule, { outcome: false, form: false, task: true });
+
+/** A stored rule from `visits.productive_rule`, or null when it is not one of the rules. */
+const ruleOf = (v: string | null): Rule | null =>
+  v === 'OUTCOME' || v === 'OUTCOME_OR_FORM' || v === 'OUTCOME_OR_TASK' || v === 'OUTCOME_OR_FORM_OR_TASK' ? v : null;
+
+type VisitInput = {
+  id: string;
+  user_id: string;
+  outcome: string | null;
+  form: boolean;
+  productive: boolean;
+  base: boolean | null;
+  rule: string | null;
+};
 
 /**
- * `visits.productive` decided again for completed visits, set-based (one statement per source), with the policy that
- * applies to each person now. Returns the visits whose value changed. `bump`: the change is new for the phones too
- * (version + updated_at, so the next pull carries it); the one-time filling of old rows does not bump.
+ * `visits.productive` of completed visits after a linked task entered or left a DONE state, and the one-time filling
+ * (B3d), set-based (one statement per source). Only the part of the task is decided now (B3d review, P11-B76): the part
+ * of the outcome and the form, and the rule, stay as the completion decided them (`productive_base`,
+ * `productive_rule`), so master data or a policy changed later never changes an old visit. A visit from before these
+ * columns gets them once, here, from the data and the policy of this moment, and keeps them. Returns the visits whose
+ * value changed. `bump`: the change is new for the phones too (version + updated_at, so the next pull carries it); the
+ * one-time filling of old rows does not bump.
  */
 export async function recheckProductive(
   tx: Tx,
@@ -46,13 +65,34 @@ export async function recheckProductive(
 ): Promise<string[]> {
   if (!visitIds.length) return [];
   const visits = await tx.$queryRaw<VisitInput[]>`
-    SELECT v.id::text, v.user_id::text, v.outcome, v.form_submission_id IS NOT NULL AS form, v.productive
+    SELECT v.id::text, v.user_id::text, v.outcome, v.form_submission_id IS NOT NULL AS form, v.productive,
+           v.productive_base AS base, v.productive_rule AS rule
       FROM visits v WHERE v.id = ANY(${visitIds}::uuid[]) AND v.completed_at IS NOT NULL AND v.deleted_at IS NULL`;
   if (!visits.length) return [];
   const ids = visits.map((v) => v.id);
-  const outcomes = await tx.$queryRaw<{ visit_id: string; code: string }[]>`
-    SELECT o.visit_id::text, o.code FROM visit_outcomes o WHERE o.visit_id = ANY(${ids}::uuid[])`;
-  const good = await productiveOutcomeCodes(tx);
+  // visits from before the columns: their outcome-and-form part and rule, decided once now
+  const open = visits.filter((v) => v.base === null || ruleOf(v.rule) === null);
+  if (open.length) {
+    const outcomes = await tx.$queryRaw<{ visit_id: string; code: string }[]>`
+      SELECT o.visit_id::text, o.code FROM visit_outcomes o WHERE o.visit_id = ANY(${open.map((v) => v.id)}::uuid[])`;
+    const good = await productiveOutcomeCodes(tx);
+    const codes = new Map<string, string[]>();
+    for (const x of outcomes) codes.set(x.visit_id, [...(codes.get(x.visit_id) ?? []), x.code]);
+    const rules = new Map<string, Rule>();
+    for (const [userId, r] of await policy.effectiveForMany(tx, tenantId, [...new Set(open.map((v) => v.user_id))]))
+      rules.set(userId, visitPolicyOf(r.effective).productiveRule);
+    for (const v of open) {
+      const all = [...(codes.get(v.id) ?? []), ...(v.outcome ? [v.outcome] : [])];
+      const rule = rules.get(v.user_id) ?? visitPolicyOf({}).productiveRule;
+      v.rule = rule;
+      v.base = productiveBy(rule, { outcome: all.some((c) => good.has(c)), form: v.form, task: false });
+    }
+    await tx.$executeRaw`
+      UPDATE visits v SET productive_base = x.b, productive_rule = x.r
+        FROM unnest(${open.map((v) => v.id)}::uuid[], ${open.map((v) => v.base)}::boolean[], ${open.map((v) => v.rule)}::text[])
+             AS x(id, b, r)
+       WHERE v.id = x.id`;
+  }
   const done = await doneTaskStates(tx);
   const withTask = new Set(
     done.length
@@ -63,19 +103,10 @@ export async function recheckProductive(
         ).map((r) => r.visit_id)
       : [],
   );
-  const codes = new Map<string, string[]>();
-  for (const o of outcomes) codes.set(o.visit_id, [...(codes.get(o.visit_id) ?? []), o.code]);
-  const rules = new Map<string, Rule>();
-  for (const [userId, r] of await policy.effectiveForMany(tx, tenantId, [...new Set(visits.map((v) => v.user_id))]))
-    rules.set(userId, visitPolicyOf(r.effective).productiveRule);
   const changed: { id: string; p: boolean }[] = [];
   for (const v of visits) {
-    const all = [...(codes.get(v.id) ?? []), ...(v.outcome ? [v.outcome] : [])];
-    const p = productiveBy(rules.get(v.user_id) ?? visitPolicyOf({}).productiveRule, {
-      outcome: all.some((c) => good.has(c)),
-      form: v.form,
-      task: withTask.has(v.id),
-    });
+    const rule = ruleOf(v.rule) ?? visitPolicyOf({}).productiveRule;
+    const p = v.base === true || (taskCounts(rule) && withTask.has(v.id));
     if (p !== v.productive) changed.push({ id: v.id, p });
   }
   if (!changed.length) return [];

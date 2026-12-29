@@ -71,10 +71,13 @@ export async function decideProductive(
        WHERE ml.key = 'visit_outcome' AND mv.code = ${code} AND mv.active LIMIT 1`;
     if (r && obj(r.metadata).productive === true) outcome = true;
   }
+  // B3d review (P11-B76): the part of the outcome and the form, and the rule, are kept with the visit as decided now; a
+  // task that enters or leaves a DONE state later changes only its own part (recheckProductive)
+  const base = productiveBy(rule, { outcome, form, task: false });
+  await tx.$executeRaw`UPDATE visits SET productive_base = ${base}, productive_rule = ${rule} WHERE id = ${visitId}::uuid`;
   // review M5: a task linked to the visit is in a DONE-category state of the published task workflow (read only when
   // the rule counts tasks and nothing else made the visit productive)
-  const needTask =
-    !productiveBy(rule, { outcome, form, task: false }) && productiveBy(rule, { outcome, form, task: true });
+  const needTask = !base && productiveBy(rule, { outcome, form, task: true });
   let task = false;
   if (needTask) {
     const done = await doneTaskStates(tx);

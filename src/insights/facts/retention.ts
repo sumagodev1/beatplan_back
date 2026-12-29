@@ -83,6 +83,9 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  * Each part works in short transactions; when the budget runs out the next run goes on, and the night counts as done
  * only after the last part. The counts go to the job log; no audit row per value.
  */
+/** a day after every real one: the backfill has not begun, so it has filled nothing */
+const MAX_DAY = '9999-12-31';
+
 @Injectable()
 export class FactsRetention implements OnModuleInit {
   /** a test may narrow them */
@@ -113,11 +116,14 @@ export class FactsRetention implements OnModuleInit {
     const started = performance.now();
     const over = () => performance.now() - started > this.limits.budgetMs;
     const plan = await inTx(async (tx) => {
-      const [s] = await tx.$queryRaw<{ day: string | null; months: string | null; first: string | null }[]>`
+      const [s] = await tx.$queryRaw<
+        { day: string | null; months: string | null; first: string | null; filled: string | null; done: boolean }[]
+      >`
         INSERT INTO kpi_fact_state (tenant_id) VALUES (${tenantId}::uuid)
         ON CONFLICT (tenant_id) DO UPDATE SET updated_at = kpi_fact_state.updated_at
         RETURNING retention_day::text AS day, node_months_through::text AS months,
-                  (SELECT min(f.date)::text FROM kpi_daily_facts f WHERE f.edition = 'LIVE') AS first`;
+                  (SELECT min(f.date)::text FROM kpi_daily_facts f WHERE f.edition = 'LIVE') AS first,
+                  backfill_from::text AS filled, backfill_done_at IS NOT NULL AS done`;
       if (s?.day && s.day >= today) return null;
       const gpsCut = retentionCuts(today, await this.tracking.orgPolicy(tx, tenantId)).summaryFrom;
       const { effective, field } = await this.policy.orgEffectiveIn(tx, tenantId);
@@ -126,14 +132,16 @@ export class FactsRetention implements OnModuleInit {
       // the field off or no number: nothing is deleted (never below the field's own minimum)
       const factsCut = def && Number.isFinite(kept) ? monthsBefore(today, Math.max(kept, def.minValue ?? kept)) : null;
       const dropBefore = def?.maxValue ? monthOf(monthsBefore(today, def.maxValue)) : null;
-      return { gpsCut, factsCut, dropBefore, months: s?.months ?? null, first: s?.first ?? null };
+      // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
+      const filled = s?.done ? null : (s?.filled ?? MAX_DAY);
+      return { gpsCut, factsCut, dropBefore, months: s?.months ?? null, first: s?.first ?? null, filled };
     });
     if (!plan) return {};
     const out: Record<string, number> = {};
     const add = (k: string, n: number) => {
       if (n) out[k] = (out[k] ?? 0) + n;
     };
-    let complete = await this.nodeMonths(inTx, tenantId, plan.gpsCut, plan.months, plan.first, over, add);
+    let complete = await this.nodeMonths(inTx, tenantId, plan.gpsCut, plan.months, plan.first, plan.filled, over, add);
     // deletion switched off (RETENTION.deletes): the night stays open, so the first night with it on does every part
     if (!this.limits.deletes) {
       if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
@@ -163,7 +171,9 @@ export class FactsRetention implements OnModuleInit {
   /**
    * Part 1: every month from the one after `node_months_through` (or the first stored month) whose first day is before
    * the GPS cut — the night the cut enters a month, the month is still whole. One month per transaction; a month
-   * already written is kept.
+   * already written is kept. `filled`: the backfill has filled every day from here on (null = all of them); a month
+   * before it waits (B3d review: its sums would miss the days still to come), and so does the rest of the night — no GPS
+   * figure is emptied before its month's node sums exist.
    */
   private async nodeMonths(
     inTx: StepTx,
@@ -171,11 +181,17 @@ export class FactsRetention implements OnModuleInit {
     gpsCut: IsoDay,
     through: IsoDay | null,
     first: IsoDay | null,
+    filled: IsoDay | null,
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
     if (!first && !through) return true;
     for (let m = through ? nextMonth(through) : monthOf(first!); m < gpsCut; m = nextMonth(m)) {
+      if (filled && filled > m) {
+        add('nodeMonthsWaiting', 1);
+        logger.info({ tenantId, month: m, filledFrom: filled }, 'insights.facts retention waits for the backfill');
+        return false;
+      }
       const last = addDays(nextMonth(m), -1);
       add(
         'nodeMonths',

@@ -1064,6 +1064,9 @@ export class TrackingAdminService implements OnModuleInit {
         )}::jsonb, ${f.movingMinutes}::int, ${f.idleMinutes}::int, ${raw.filter((r) => r.mock).length}::int,
         clock_timestamp())`;
     });
+    // a row that retention made final after it was read above stays as it is (trigger location_summary_final); any
+    // other update of a final row is an error
+    await tx.$executeRaw`SELECT set_config('app.summary_final', 'keep', true)`;
     await tx.$executeRaw`
       INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
         moving_minutes, idle_minutes, mock_count, computed_at)
@@ -1072,6 +1075,7 @@ export class TrackingAdminService implements OnModuleInit {
         first_at = EXCLUDED.first_at, last_at = EXCLUDED.last_at, samples = EXCLUDED.samples,
         distance_km = EXCLUDED.distance_km, stops = EXCLUDED.stops, moving_minutes = EXCLUDED.moving_minutes,
         idle_minutes = EXCLUDED.idle_minutes, mock_count = EXCLUDED.mock_count, computed_at = EXCLUDED.computed_at`;
+    await tx.$executeRaw`SELECT set_config('app.summary_final', '', true)`;
     return ids.length;
   }
 

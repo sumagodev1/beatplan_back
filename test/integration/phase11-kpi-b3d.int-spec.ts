@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { inject } from 'vitest';
+import { inject, vi } from 'vitest';
 import { addDays, type IsoDay, todayIn } from '../../src/common/dates.js';
 import { FactsBackfill } from '../../src/insights/facts/backfill.js';
 import { FactsReader } from '../../src/insights/facts/facts-reader.js';
@@ -9,6 +9,7 @@ import { AttendanceFacts } from '../../src/insights/facts/sources/attendance-fac
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
 import { FactsRetention, monthsBefore } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
@@ -206,6 +207,82 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     expect(await job.runTenant(T, { day: today, hhmm: '00:30', only: ['backfill'] })).toEqual({});
   });
 
+  it('backfill (B3d review): a person-day that fails even alone is set aside, counted and given back; the rest goes on', async () => {
+    const A = await seedTestTenant(h, 'B3DF');
+    const T = A.tenantId;
+    const first = addDays(today, -6);
+    await h.owner.tenant.update({ where: { id: T }, data: { createdAt: new Date(`${first}T06:00:00+05:30`) } });
+    await h.owner.user.updateMany({ where: { tenantId: T }, data: { createdAt: new Date(`${first}T07:00:00+05:30`) } });
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
+    const bad = { user: A.managerId, day: addDays(today, -4) };
+    const f = h.app.get(FactsService);
+    const keep = { ...f.limits };
+    Object.assign(f.limits, { min: 1, max: 4, first: 4 });
+    const write = f.write.bind(f);
+    const spy = vi.spyOn(f, 'write').mockImplementation((tx, c, o) => {
+      const hit = o.userIds?.some((u, i) => u === bad.user && o.days?.[i] === bad.day);
+      return hit ? Promise.reject(new Error('B3d review: a bad person-day')) : write(tx, c, o);
+    });
+    let r: Record<string, number>;
+    try {
+      r = await job.runTenant(T, { day: today, hhmm: '00:30', only: ['backfill'] });
+    } finally {
+      spy.mockRestore();
+      Object.assign(f.limits, keep);
+    }
+    expect(r).toMatchObject({ backfillSetAside: 1 });
+    expect((await state(T))!.done).toBe(true);
+    const [st] = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT backfill_set_aside AS n FROM kpi_fact_state WHERE tenant_id = ${T}::uuid`;
+    expect(st!.n).toBe(1);
+    // set aside as a failed mark (given back to the marks step by the next rollover); every other person-day written
+    const marks = await h.owner.kpiDirtyMark.findMany({
+      where: { tenantId: T },
+      select: { userId: true, date: true, reason: true },
+    });
+    expect(marks.map((m) => [m.userId, m.date.toISOString().slice(0, 10), m.reason])).toEqual([
+      [bad.user, bad.day, 'failed:backfill'],
+    ]);
+    const want = await h.owner.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM users u CROSS JOIN generate_series(${first}::date, ${addDays(today, -2)}::date, INTERVAL '1 day') d
+       WHERE u.tenant_id = ${T}::uuid`;
+    const got = await h.owner.kpiDailyFact.count({
+      where: { tenantId: T, edition: 'LIVE', date: { lt: D(addDays(today, -1)) } },
+    });
+    expect(got).toBe(Number(want[0]!.n) - 1);
+    expect(await h.owner.kpiDailyFact.count({ where: { tenantId: T, userId: bad.user, date: D(bad.day) } })).toBe(0);
+  });
+
+  it('backfill (B3d review): in a run of the job it comes after the other steps of every organization, with one budget for all', async () => {
+    await seedTestTenant(h, 'B3DO');
+    await seedTestTenant(h, 'B3DQ');
+    const steps = Reflect.get(job, 'steps') as TenantStep[];
+    const ran: { key: string; tenant: string; round?: unknown }[] = [];
+    const spies = steps.map((s) =>
+      s.runChunked
+        ? vi
+            .spyOn(s, 'runChunked')
+            .mockImplementation(
+              (_i, tenant, _d, _h, _n, round) => (ran.push({ key: s.key, tenant, round }), Promise.resolve({})),
+            )
+        : vi
+            .spyOn(s, 'run')
+            .mockImplementation((_t, tenant) => (ran.push({ key: s.key, tenant }), Promise.resolve({}))),
+    );
+    try {
+      await job.run({ asOf: today, asOfFixed: false, trigger: 'MANUAL', tenantId: null, triggeredBy: null });
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+    }
+    const late = ran.map((x, i) => (x.key === 'backfill' ? i : -1)).filter((i) => i >= 0);
+    const work = ran.map((x, i) => (x.key !== 'backfill' ? i : -1)).filter((i) => i >= 0);
+    expect(new Set(ran.filter((x) => x.key === 'backfill').map((x) => x.tenant)).size).toBeGreaterThan(1);
+    expect(Math.min(...late)).toBeGreaterThan(Math.max(...work));
+    const rounds = new Set(ran.filter((x) => x.key === 'backfill').map((x) => x.round));
+    expect(rounds.size).toBe(1);
+    expect([...rounds][0]).toMatchObject({ startedMs: expect.any(Number) });
+  });
+
   // ───────────────────────────── code review C7: the calendar of many days at once ─────────────────────────────
 
   it('C7: the set-based classification agrees with the per-day one on every pair (calendars, weekly offs, holidays, leave)', async () => {
@@ -341,7 +418,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
 
   // ───────────────────────────── productive again when a task of the visit changes (§2.4, D15) ─────────────────────────────
 
-  it('a task of the visit closes: the visit becomes productive (rule OUTCOME_OR_TASK), its version goes up and its day is marked; reopened, it is not any more', async () => {
+  it('a task of the visit closes: the visit becomes productive (rule OUTCOME_OR_TASK), its version goes up and its day is marked; reopened, it is not any more; only DONE in or out counts, and the rest stays as first decided', async () => {
     const P = await seedTestTenant(h, 'B3DP');
     const T = P.tenantId;
     await policy(T, { visit: { productiveRule: 'OUTCOME_OR_TASK' } });
@@ -353,6 +430,13 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     )!.code;
     const vday = addDays(today, -2);
     const vid = randomUUID();
+    // an outcome of the visit that is not productive when the visit is first decided (master data change later)
+    const [oc] = await h.owner.$queryRaw<{ id: string; code: string }[]>`
+      SELECT mv.id::text, mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+       WHERE ml.key = 'visit_outcome' AND mv.tenant_id = ${T}::uuid AND mv.active ORDER BY mv.code LIMIT 1`;
+    await h.owner.$executeRaw`
+      UPDATE master_values SET metadata = metadata || '{"productive": false}'::jsonb WHERE id = ${oc!.id}::uuid`;
+    // a visit from before productive_base / productive_rule (both NULL): decided once at the first task change
     await h.owner.visit.create({
       data: {
         id: vid,
@@ -363,6 +447,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
         status: vDone,
         workflowVersion: vw.version,
         completedAt: new Date(`${vday}T11:00:00+05:30`),
+        outcome: oc!.code,
         productive: false,
       },
     });
@@ -412,10 +497,18 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     const marked = () => h.owner.kpiDirtyMark.count({ where: { tenantId: T, userId: P.userId, date: D(vday) } });
     const v0 = await visit();
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
+    // B3d review: a change of state that neither enters nor leaves DONE leaves the visit alone
+    const ret = await act('return');
+    expect(ret.status, JSON.stringify(ret.body)).toBe(200);
+    expect(await visit()).toMatchObject({ version: v0.version, productive: false, productiveBase: null });
+    expect(await marked()).toBe(0);
+    await h.owner.task.update({ where: { id: tid }, data: { status: 'SUBMITTED' } });
     expect((await act('close')).status).toBe(200);
     const v1 = await visit();
     expect(v1.productive).toBe(true);
     expect(v1.version).toBe(v0.version + 1);
+    // the visit from before the columns: its part without the task and its rule decided now, and kept
+    expect(v1).toMatchObject({ productiveBase: false, productiveRule: 'OUTCOME_OR_TASK' });
     expect(await marked()).toBeGreaterThan(0);
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
     const r = await act('reopen');
@@ -424,12 +517,43 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     expect(v2.productive).toBe(false);
     expect(v2.version).toBe(v1.version + 1);
     expect(await marked()).toBeGreaterThan(0);
-    // another rule: a task does not count, nothing changes
+    // B3d review (P11-B76): the policy and the master data of today do not decide the old visit again — the rule
+    // stays as it was decided (a task counts) and its outcome, now productive in the master data, does not count
     await policy(T, { visit: { productiveRule: 'OUTCOME' } });
+    await h.owner.$executeRaw`
+      UPDATE master_values SET metadata = metadata || '{"productive": true}'::jsonb WHERE id = ${oc!.id}::uuid`;
     await h.owner.task.update({ where: { id: tid }, data: { status: 'SUBMITTED' } });
     expect((await act('close')).status).toBe(200);
-    expect((await visit()).productive).toBe(false);
-    expect((await visit()).version).toBe(v2.version);
+    const v3 = await visit();
+    expect(v3).toMatchObject({ productive: true, version: v2.version + 1, productiveBase: false });
+    expect((await act('reopen')).status).toBe(200);
+    expect(await visit()).toMatchObject({ productive: false, version: v3.version + 1, productiveBase: false });
+
+    // a visit completed under the rule OUTCOME (stored with it): a task never makes it productive, even when the
+    // policy later counts tasks
+    const v4id = randomUUID();
+    await h.owner.visit.create({
+      data: {
+        id: v4id,
+        tenantId: T,
+        customerId: P.customerIds[0]!,
+        userId: P.userId,
+        plannedDate: D(vday),
+        status: vDone,
+        workflowVersion: vw.version,
+        completedAt: new Date(`${vday}T12:00:00+05:30`),
+        productive: false,
+        productiveBase: false,
+        productiveRule: 'OUTCOME',
+      },
+    });
+    await policy(T, { visit: { productiveRule: 'OUTCOME_OR_TASK' } });
+    await h.owner.task.update({ where: { id: tid }, data: { status: 'SUBMITTED', visitId: v4id } });
+    expect((await act('close')).status).toBe(200);
+    expect(await h.owner.visit.findUniqueOrThrow({ where: { id: v4id } })).toMatchObject({
+      productive: false,
+      version: 1,
+    });
   });
 
   // ───────────────────────────── retention (§2.6 v2.5, §2.7 v2.5) ─────────────────────────────
@@ -551,6 +675,19 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       // P11-B73: by default (no node-months reader yet) only the node months are written; nothing is emptied or
       // deleted, and the night stays open
       expect(retention.limits.deletes).toBe(false);
+      // B3d review: while the backfill has not filled a month, its node sums wait (and so does the rest of the night)
+      expect(await job.runTenant(T, { day: today, hhmm: '02:20', only: ['retention'] })).toEqual({
+        nodeMonthsWaiting: 1,
+      });
+      // the backfill is still in the oldest month (one day of it is missing)
+      await h.owner
+        .$executeRaw`UPDATE kpi_fact_state SET backfill_from = ${addDays(O, 1)}::date WHERE tenant_id = ${T}::uuid`;
+      expect(await job.runTenant(T, { day: today, hhmm: '02:25', only: ['retention'] })).toEqual({
+        nodeMonthsWaiting: 1,
+      });
+      expect(await counts()).toEqual(before);
+      expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: T } })).nodeMonthsThrough).toBeNull();
+      await h.owner.$executeRaw`UPDATE kpi_fact_state SET backfill_done_at = now() WHERE tenant_id = ${T}::uuid`;
       off = await job.runTenant(T, { day: today, hhmm: '02:30', only: ['retention'] });
       expect(await counts()).toEqual({ ...before, nodeMonths: before.nodeMonths + 2 });
       expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: T } })).retentionDay).toBeNull();
