@@ -103,7 +103,8 @@ export class VisitHandoverService implements OnModuleInit {
     this.maintenance.addStep({
       key: 'handoverConflicts',
       order: 40,
-      // retention does not end with the module
+      // retention does not end with the module, nor with the organization's subscription
+      retention: true,
       run: async (tx, tenantId, day) => ({ conflictPositions: await this.retention(tx, tenantId, day) }),
     });
   }

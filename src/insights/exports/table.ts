@@ -20,7 +20,12 @@ export type TableMeta = {
   timeZone: string;
   /** Organization format, e.g. DD/MM/YYYY (formats that show dates to people) */
   dateFormat: string;
+  /** Organization format, e.g. HH:mm */
+  timeFormat: string;
   locale: string;
+  /** Name of the organization and of the person who asked (formats that are printed) */
+  organization: string;
+  person: string;
   /** What the file was asked for (period, filters …): label and value */
   info: readonly { label: string; value: string }[];
   startedAt: Date;

@@ -5,7 +5,7 @@ import { markCommit } from './commit-mark.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { CommitOutcomeUnknownError, isDatabaseBusy, isRolledBack, markDatabaseError } from '../common/prisma-errors.js';
 import type { AppConfig } from '../config/config.schema.js';
-import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
+import { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import { assertSessionLock, confirmSessionLock, runWithSessionLock } from './session-lock.js';
 import {
   assertNoOpenTx,
@@ -52,11 +52,32 @@ function markErrorsOf<T extends object>(target: T): T {
         const r: unknown = Reflect.apply(v, t, args);
         if (!(r instanceof Promise)) return r;
         return r.then(
-          (x: unknown) => (key === 'startTransaction' ? markErrorsOf(x as object) : x),
+          (x: unknown) => (key === 'startTransaction' ? markErrorsOf(oneAfterAnother(x as object)) : x),
           (e: unknown) => {
             throw markDatabaseError(e);
           },
         );
+      };
+    },
+  });
+}
+
+/**
+ * A transaction has one connection, and a connection answers one query at a time. Prisma sends some queries of a
+ * `Promise.all` together; `pg` 8 puts them in a row itself but warns, `pg` 9 refuses them. So they wait here, and the
+ * end of the transaction (which gives the connection back) waits behind them. A query that fails lets the next one go.
+ * The time limit is Prisma's own timer: it runs on while a query waits.
+ */
+function oneAfterAnother<T extends object>(transaction: T): T {
+  let last: Promise<unknown> = Promise.resolve();
+  return new Proxy(transaction, {
+    get(t, key) {
+      const v: unknown = Reflect.get(t, key, t);
+      if (typeof v !== 'function') return v;
+      return (...args: unknown[]) => {
+        const turn = last.then(() => Reflect.apply(v, t, args) as unknown);
+        last = turn.catch(() => undefined);
+        return turn;
       };
     },
   });
@@ -98,7 +119,14 @@ export class PrismaService implements OnModuleDestroy {
     setTxGuard(config.DB_TX_GUARD ?? (config.NODE_ENV === 'test' ? 'strict' : 'warn'));
     const transaction = (arg: unknown, opts?: TxOptions) =>
       typeof arg === 'function'
-        ? runTx(this.raw, 'PLATFORM', null, () => Promise.resolve(), arg as (tx: Tx) => Promise<unknown>, opts)
+        ? runTx(
+            this.raw,
+            'PLATFORM',
+            null,
+            (tx) => tx.$executeRaw`SELECT ${statementLimit(opts?.timeout ?? PLATFORM_TX_MS)}`,
+            arg as (tx: Tx) => Promise<unknown>,
+            { ...opts, timeout: opts?.timeout ?? PLATFORM_TX_MS },
+          )
         : this.raw.$transaction(arg as never, opts);
     this.guarded = new Proxy(this.raw, {
       get: (target, key) => {
@@ -159,13 +187,14 @@ export class PrismaService implements OnModuleDestroy {
    * this from tenant request code.
    */
   async withPlatform<T>(fn: (tx: Tx) => Promise<T>, opts?: { timeoutMs?: number }): Promise<T> {
+    const timeout = opts?.timeoutMs ?? 15_000;
     return runTx(
       this.raw,
       'PLATFORM',
       null,
-      (tx) => tx.$executeRaw`SELECT set_config('app.platform_access', 'on', true)`,
+      (tx) => tx.$executeRaw`SELECT set_config('app.platform_access', 'on', true), ${statementLimit(timeout)}`,
       fn,
-      { timeout: opts?.timeoutMs ?? 15_000, maxWait: MAX_WAIT_MS },
+      { timeout, maxWait: MAX_WAIT_MS },
     );
   }
 
@@ -177,6 +206,13 @@ export class PrismaService implements OnModuleDestroy {
 type TxOptions = { isolationLevel?: Prisma.TransactionIsolationLevel; timeout?: number; maxWait?: number };
 type TenantTxOptions = { isolationLevel?: Prisma.TransactionIsolationLevel; timeoutMs?: number };
 const MAX_WAIT_MS = 5_000;
+/** Limit of `client.$transaction` when the caller names none (Prisma's own default). */
+const PLATFORM_TX_MS = 5_000;
+/**
+ * Prisma's time limit only acts between two statements: with this, PostgreSQL ends a statement that runs longer than
+ * the limit of its transaction. For this transaction only; a caller may set a shorter one for its own statements.
+ */
+const statementLimit = (ms: number) => Prisma.sql`set_config('statement_timeout', ${String(ms)}, true)`;
 const START_RETRY_MS = [100, 300];
 /** An attempt that waited longer than this for its connection is not repeated: the pool is full, not interrupted. */
 const QUICK_FAILURE_MS = 1_000;
@@ -240,13 +276,14 @@ export async function withTenantTx<T>(
   opts?: TenantTxOptions,
 ): Promise<T> {
   if (!UUID.test(tenantId)) throw new Error('withTenant: tenantId must be a UUID');
+  const timeout = opts?.timeoutMs ?? 15_000;
   return runTx(
     client,
     'TENANT',
     tenantId,
-    (tx) => tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`,
+    (tx) => tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true), ${statementLimit(timeout)}`,
     fn,
-    { isolationLevel: opts?.isolationLevel, timeout: opts?.timeoutMs ?? 15_000, maxWait: MAX_WAIT_MS },
+    { isolationLevel: opts?.isolationLevel, timeout, maxWait: MAX_WAIT_MS },
   );
 }
 

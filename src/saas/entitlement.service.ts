@@ -13,7 +13,7 @@ import { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY, parseBillingPolicy } from '
 
 export { BILLING_POLICY_KEY, DEFAULT_BILLING_POLICY };
 
-type TenantRef = Pick<Tenant, 'id' | 'entitlementVersion' | 'timezone'>;
+export type TenantRef = Pick<Tenant, 'id' | 'entitlementVersion' | 'timezone'>;
 /**
  * Runtime snapshot: `entitlements.modules` already has the organization's own module switches applied (I.2 module
  * settings, P7-B2) — a module the organization switched off answers MODULE_NOT_ENABLED like one outside the plan.

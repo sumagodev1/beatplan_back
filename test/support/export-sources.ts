@@ -2,12 +2,15 @@ import { outsideTx } from '../../src/prisma/tx-scope.js';
 import { AppError } from '../../src/common/errors/app-error.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
 import type { ExportSource } from '../../src/insights/exports/source.js';
+import { scopeHashOf } from '../../src/insights/exports/subjects.js';
 import { PERM } from '../../src/rbac/permission-keys.js';
-import type { ScopeService, Visible } from '../../src/rbac/scope.service.js';
+import { storedScope, type ScopeService, type Visible } from '../../src/rbac/scope.service.js';
 
-/** Export sources for tests only (B7a): the product registers its first source with B7b. */
+/** Export sources for tests only (B7a); the product's first one is the customer list (B7b). */
 
-export type NumbersDef = { rows: number; pauseMs: number };
+/** `people`: every row is about another person (its number as an id) */
+export type NumbersDef = { rows: number; pauseMs: number; people?: boolean };
+const personOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export type Hooks = {
   /** Called before each batch, outside its rows (barriers, failures) */
   beforeBatch?: (after: number, attempt: number) => Promise<void> | void;
@@ -16,6 +19,8 @@ export type Hooks = {
   /** SQL run inside the batch */
   sql?: Prisma.Sql;
   stillValid?: (attempt: number) => boolean;
+  /** Everything the person may see, as the frame compares it for files about very many people */
+  scopeHash?: () => string;
   mayDownload?: () => boolean;
 };
 
@@ -27,6 +32,8 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       requires: () => ['report.standard.view'],
       modules: () => ['reports'],
       grant: (_tx, viewer) => Promise.resolve({ person: viewer.auth.userId }),
+      scopeType: () => 'ORG',
+      scopeHash: () => Promise.resolve(hooks.scopeHash?.() ?? 'same'),
       stillValid: (_tx, _v, job) => Promise.resolve(hooks.stillValid?.(job.attempt) ?? true),
       mayDownload: () => Promise.resolve(hooks.mayDownload?.() ?? true),
     },
@@ -35,7 +42,7 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       if (!Number.isInteger(i.rows) || i.rows! < 0)
         throw new AppError('VALIDATION_FAILED', 'rows', [{ path: 'source.rows', code: 'INVALID' }]);
       return Promise.resolve({
-        definition: { rows: i.rows!, pauseMs: i.pauseMs ?? 0 },
+        definition: { rows: i.rows!, pauseMs: i.pauseMs ?? 0, people: i.people ?? false },
         title: 'Numbers',
         columns: [
           { key: 'n', label: 'No.', type: 'NUMBER' as const },
@@ -54,7 +61,7 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       hooks.countSleep
         ? Prisma.sql`SELECT n FROM generate_series(1, ${d.rows}::int) n WHERE pg_sleep(${hooks.countSleep}::float8) IS NOT NULL`
         : Prisma.sql`SELECT n FROM generate_series(1, ${d.rows}::int) n`,
-    batch: async (tx, { job, after, limit }) => {
+    batch: async (tx, { grant, job, after, limit }) => {
       const from = after ?? 0;
       // stands for what others do meanwhile, so it does not belong to the transaction of this batch
       await outsideTx(() => hooks.beforeBatch?.(from, job.attempt));
@@ -71,6 +78,11 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
       return {
         rows: rows.map((r) => [r.n, r.name, r.day, r.at, r.amount, r.pct, 'पुणे', `Remark of visit ${r.n}, "quoted"`]),
         next: from + limit < total ? from + limit : null,
+        subjects: {
+          userIds: job.definition.people ? rows.map((r) => personOf(r.n)) : [grant.person],
+          customerIds: [],
+          nodeIds: [],
+        },
       };
     },
   };
@@ -87,6 +99,8 @@ export function customersSource(
       requires: () => [PERM.customerView],
       modules: () => ['reports'],
       grant: (_tx, viewer) => Promise.resolve(scope.visible(viewer.auth, PERM.customerView)),
+      scopeType: (g) => storedScope(g),
+      scopeHash: (tx, _v, _d, g) => scopeHashOf(scope, tx, g),
       stillValid: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),
       mayDownload: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),
     },
@@ -111,7 +125,7 @@ export function customersSource(
       return {
         rows: rows.map((r) => [r.code, r.name]),
         next: rows.length === limit ? [last!.code, last!.id] : null,
-        subjects: { customerIds: rows.map((r) => r.id) },
+        subjects: { userIds: [], customerIds: rows.map((r) => r.id), nodeIds: [] },
       };
     },
   };

@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
@@ -1058,7 +1059,7 @@ export class PlanGenerationService implements OnModuleInit {
       for (const id of ids) await this.store.scope.assertVisible(tx, c.visible, id, 'Employee');
       return ids;
     }
-    if (c.visible.scope === 'ORG') return null;
+    if (seesAll(c.visible)) return null;
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT u.id::text FROM users u WHERE ${this.store.scope.sql(c.visible, Prisma.sql`u.id`)}`;
     return rows.map((r) => r.id);

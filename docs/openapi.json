@@ -16843,6 +16843,532 @@
         ]
       }
     },
+    "/api/v1/platform/reports/rpt-19": {
+      "get": {
+        "operationId": "PlatformQuotasController_rpt19",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TRIAL",
+                "ACTIVE",
+                "SUSPENDED",
+                "EXPIRED",
+                "ARCHIVED"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "industry",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "country",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Rpt19Report"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "RPT-19 Platform Usage: one row per organization and day (default: the last 30 days)",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/reports/rpt-19/export": {
+      "get": {
+        "operationId": "PlatformQuotasController_rpt19Export",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TRIAL",
+                "ACTIVE",
+                "SUSPENDED",
+                "EXPIRED",
+                "ARCHIVED"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "industry",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "country",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            }
+          },
+          {
+            "name": "format",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "CSV",
+                "XLSX",
+                "PDF"
+              ]
+            }
+          },
+          {
+            "name": "lang",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "en",
+              "type": "string",
+              "enum": [
+                "en",
+                "hi",
+                "mr"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "RPT-19 as CSV, XLSX or PDF (same filters; row cap; audited platform.export)",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/reports/rpt-20": {
+      "get": {
+        "operationId": "PlatformQuotasController_rpt20",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TRIAL",
+                "ACTIVE",
+                "SUSPENDED",
+                "EXPIRED",
+                "ARCHIVED"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "over80",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Rpt20Report"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "RPT-20 Subscription & Licence Utilisation: one row per organization",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
+    "/api/v1/platform/reports/rpt-20/export": {
+      "get": {
+        "operationId": "PlatformQuotasController_rpt20Export",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "planKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TRIAL",
+                "ACTIVE",
+                "SUSPENDED",
+                "EXPIRED",
+                "ARCHIVED"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "over80",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "format",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "CSV",
+                "XLSX",
+                "PDF"
+              ]
+            }
+          },
+          {
+            "name": "lang",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "en",
+              "type": "string",
+              "enum": [
+                "en",
+                "hi",
+                "mr"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "RPT-20 as CSV, XLSX or PDF (same filters; row cap; audited platform.export)",
+        "tags": [
+          "platform-quotas"
+        ]
+      }
+    },
     "/api/v1/platform/quota-alerts": {
       "get": {
         "operationId": "PlatformQuotasController_quotaAlerts",
@@ -21863,6 +22389,490 @@
         "summary": "Visits, tasks, notes, issues and verification decisions of a customer in my scope, newest first (keyset cursor; out of scope → 404)",
         "tags": [
           "mobile"
+        ]
+      }
+    },
+    "/api/v1/reports/exports/options": {
+      "get": {
+        "operationId": "ExportsController_options",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportOptions"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "What I may export now, formats, limits and the export rows of this month",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/exports": {
+      "post": {
+        "operationId": "ExportsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportJob"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Ask for a file: made in the background, with a notification when it is ready; audited",
+        "tags": [
+          "insights"
+        ]
+      },
+      "get": {
+        "operationId": "ExportsController_list",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportJobList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My export jobs, newest first",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/exports/{id}": {
+      "get": {
+        "operationId": "ExportsController_get",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportJob"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One of my export jobs",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/exports/{id}/cancel": {
+      "post": {
+        "operationId": "ExportsController_cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportJob"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Stop a waiting or running job; 409 FINISHED when it has ended",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/exports/{id}/download": {
+      "post": {
+        "operationId": "ExportsController_download",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportDownload"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Link to the file, valid for 5 minutes; access is checked again, audited",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/exports/{id}/repeat": {
+      "post": {
+        "operationId": "ExportsController_repeat",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ExportJob"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create it again: a new job from the same request with today’s access, scope and quota",
+        "tags": [
+          "insights"
         ]
       }
     },
@@ -29359,7 +30369,14 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/IssueDetail"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/IssueDetail"
+                        },
+                        {
+                          "$ref": "#/components/schemas/SavedComment"
+                        }
+                      ]
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -29396,7 +30413,7 @@
             "bearer": []
           }
         ],
-        "summary": "Reply (Idempotency-Key = the operationId)",
+        "summary": "Reply (Idempotency-Key = the operationId). A repetition (same operationId) changes nothing and answers 200; SavedComment when the issue is no longer mine to see. The same operationId with other content: 409 CLIENT_ID_USED",
         "tags": [
           "mobile"
         ]
@@ -30745,7 +31762,7 @@
             "bearer": []
           }
         ],
-        "summary": "My language (null = organization default)",
+        "summary": "My language (null = organization default) and the languages the organization offers",
         "tags": [
           "me"
         ]
@@ -30809,7 +31826,7 @@
             "bearer": []
           }
         ],
-        "summary": "Set my language (notifications + UI); null = organization default",
+        "summary": "Set my language (notifications + UI); null = organization default; 400 NOT_IN_LANGUAGES when not offered",
         "tags": [
           "me"
         ]
@@ -33378,7 +34395,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested, year, yearStartMonth, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "mobile"
         ]
@@ -33467,6 +34484,62 @@
         "summary": "Withdraw my pending leave, or cancel approved leave before it starts (403 LEAVE_STARTED)",
         "tags": [
           "mobile"
+        ]
+      }
+    },
+    "/api/v1/me/leave": {
+      "get": {
+        "operationId": "MyLeaveController_mine",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MobileLeave"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My leave (web): balances of the current leave year, my requests (12 months + pending), leave types, policy. Apply / preview / cancel: /admin/leave/…",
+        "tags": [
+          "leave"
         ]
       }
     },
@@ -33682,7 +34755,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested, year, yearStartMonth, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "leave"
         ]
@@ -35554,6 +36627,527 @@
         ]
       }
     },
+    "/api/v1/platform/map-settings": {
+      "get": {
+        "operationId": "PlatformMapsController_platform",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MapSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Default map keys (last four characters only), region and Roads limit",
+        "tags": [
+          "platform-maps"
+        ]
+      },
+      "patch": {
+        "operationId": "PlatformMapsController_updatePlatform",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapSettingsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MapSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change the defaults; a key left out stays, null removes it (409 CONFLICT VERSION_CONFLICT)",
+        "tags": [
+          "platform-maps"
+        ]
+      }
+    },
+    "/api/v1/platform/tenants/{id}/map-settings": {
+      "get": {
+        "operationId": "PlatformMapsController_tenant",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TenantMapSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Own map keys of an organization, which key it uses, Google Roads switch and usage today",
+        "tags": [
+          "platform-maps"
+        ]
+      },
+      "patch": {
+        "operationId": "PlatformMapsController_updateTenant",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TenantMapSettingsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TenantMapSettings"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change own keys / Google Roads of an organization (Roads needs both keys: 400 issue KEY_REQUIRED)",
+        "tags": [
+          "platform-maps"
+        ]
+      }
+    },
+    "/api/v1/admin/maps/config": {
+      "get": {
+        "operationId": "MapsController_config",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MapConfig"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Which map to draw and its browser key",
+        "tags": [
+          "maps"
+        ]
+      }
+    },
+    "/api/v1/admin/maps/road-path": {
+      "get": {
+        "operationId": "MapsController_roadPath",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RoadPathAnswer"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Day route on the roads (picture only, written to location_access_audit). PENDING = queued now, ask again later",
+        "tags": [
+          "maps"
+        ]
+      }
+    },
+    "/api/v1/mobile/tracking/route-sharing": {
+      "get": {
+        "operationId": "MobileRouteSharingController_state",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RouteSharingState"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Whether my organization uses Google Roads, and my answer",
+        "tags": [
+          "mobile"
+        ]
+      },
+      "post": {
+        "operationId": "MobileRouteSharingController_answer",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteSharingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/RouteSharingState"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Agree or decline; declining deletes the stored road lines and is always taken; agreeing: 400 issue STALE_VERSION, 409 NOT_AVAILABLE",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
     "/api/v1/admin/visits": {
       "get": {
         "operationId": "VisitsAdminController_list",
@@ -36926,7 +38520,14 @@
                       ]
                     },
                     "data": {
-                      "$ref": "#/components/schemas/TaskRow"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/TaskRow"
+                        },
+                        {
+                          "$ref": "#/components/schemas/SavedComment"
+                        }
+                      ]
                     },
                     "meta": {
                       "$ref": "#/components/schemas/ResponseMeta"
@@ -36963,7 +38564,7 @@
             "bearer": []
           }
         ],
-        "summary": "Comment on a task I see",
+        "summary": "Comment on a task I see. A repetition (same clientId) changes nothing and answers 200; SavedComment when the task is no longer mine to see. The same clientId with other content: 409 CLIENT_ID_USED",
         "tags": [
           "mobile"
         ]
@@ -40129,6 +41730,62 @@
         ]
       }
     },
+    "/api/v1/platform/system/status": {
+      "get": {
+        "operationId": "PlatformConsoleController_systemStatus",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformSystemStatus"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "State of the server: age of the oldest open write transaction and its limits",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
     "/api/v1/platform/roles": {
       "get": {
         "operationId": "PlatformConsoleController_roles",
@@ -41998,6 +43655,11 @@
           },
           "timestamp": {
             "type": "string"
+          },
+          "exportMaxRows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -42034,6 +43696,44 @@
         "required": [
           "nextCursor",
           "hasMore"
+        ]
+      },
+      "SavedComment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "alreadySaved": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "comment": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "savedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "savedAt"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "alreadySaved",
+          "comment"
         ]
       },
       "ErrorBody": {
@@ -42688,6 +44388,49 @@
               "$ref": "#/components/schemas/EmployeeTeam"
             }
           },
+          "deviceLimit": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "maxDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policyLimit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entitlementLimit": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policySource": {
+                "type": "string",
+                "enum": [
+                  "DEFAULT",
+                  "ORG",
+                  "ROLE",
+                  "USER"
+                ]
+              },
+              "activeDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "maxDevices",
+              "policyLimit",
+              "entitlementLimit",
+              "policySource",
+              "activeDevices"
+            ]
+          },
           "version": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -42720,6 +44463,7 @@
           "correctionRequest",
           "territories",
           "teams",
+          "deviceLimit",
           "version"
         ]
       },
@@ -43406,6 +45150,77 @@
                 "$ref": "#/components/schemas/ProfileCorrection"
               }
             ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "INACTIVE",
+              "LOCKED",
+              "SUSPENDED",
+              "EXITED"
+            ]
+          },
+          "shift": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "labels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name",
+              "labels",
+              "start",
+              "end"
+            ]
+          },
+          "offices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "code",
+                "name"
+              ]
+            }
           }
         },
         "required": [
@@ -43417,7 +45232,10 @@
           "team",
           "territory",
           "manager",
-          "correctionRequest"
+          "correctionRequest",
+          "status",
+          "shift",
+          "offices"
         ]
       },
       "DependentGroup": {
@@ -48359,6 +50177,42 @@
           },
           "wipeRequested": {
             "type": "boolean"
+          },
+          "deviceLimit": {
+            "type": "object",
+            "properties": {
+              "maxDevices": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policyLimit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entitlementLimit": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "policySource": {
+                "type": "string",
+                "enum": [
+                  "DEFAULT",
+                  "ORG",
+                  "ROLE",
+                  "USER"
+                ]
+              }
+            },
+            "required": [
+              "maxDevices",
+              "policyLimit",
+              "entitlementLimit",
+              "policySource"
+            ]
           }
         },
         "required": [
@@ -48374,7 +50228,8 @@
           "createdAt",
           "revokedAt",
           "revokeReason",
-          "wipeRequested"
+          "wipeRequested",
+          "deviceLimit"
         ]
       },
       "AdminDeviceList": {
@@ -48844,6 +50699,20 @@
               }
             },
             "additionalProperties": false
+          },
+          "routeSharingNo": {
+            "type": "object",
+            "properties": {
+              "textVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "answeredAt": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
           }
         },
         "required": [
@@ -53353,6 +55222,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BootstrapForm"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
@@ -58589,6 +60464,301 @@
           "asOf"
         ]
       },
+      "PlatformUsageDayRow": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "orgCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "planKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "planName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "activeUsers": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "devices": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "visits": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "storageGb": {
+            "type": "number"
+          },
+          "apiCalls": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "date",
+          "tenantId",
+          "orgCode",
+          "name",
+          "planKey",
+          "planName",
+          "activeUsers",
+          "devices",
+          "visits",
+          "storageGb",
+          "apiCalls"
+        ]
+      },
+      "Rpt19Report": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "totals": {
+            "type": "object",
+            "properties": {
+              "organizations": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "visits": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "organizations",
+              "visits"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformUsageDayRow"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "totals",
+          "rows",
+          "page",
+          "pageSize",
+          "total",
+          "hasMore"
+        ]
+      },
+      "LicenceUseRow": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "orgCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "TRIAL",
+              "ACTIVE",
+              "SUSPENDED",
+              "EXPIRED",
+              "ARCHIVED"
+            ]
+          },
+          "planKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "planName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "subscriptionStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "startDate": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "endDate": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "daysLeft": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usersUsed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usersLimit": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usersPct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "levelsUsed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "levelsLimit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "storageGbUsed": {
+            "type": "number"
+          },
+          "storageGbLimit": {
+            "nullable": true,
+            "type": "number"
+          },
+          "storagePct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "paymentStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "measuredOn": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "required": [
+          "tenantId",
+          "orgCode",
+          "name",
+          "status",
+          "planKey",
+          "planName",
+          "subscriptionStatus",
+          "startDate",
+          "endDate",
+          "daysLeft",
+          "usersUsed",
+          "usersLimit",
+          "usersPct",
+          "levelsUsed",
+          "levelsLimit",
+          "storageGbUsed",
+          "storageGbLimit",
+          "storagePct",
+          "paymentStatus",
+          "measuredOn"
+        ]
+      },
+      "Rpt20Report": {
+        "type": "object",
+        "properties": {
+          "asOf": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LicenceUseRow"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asOf",
+          "rows",
+          "page",
+          "pageSize",
+          "total",
+          "hasMore"
+        ]
+      },
       "BillingPolicySetting": {
         "type": "object",
         "properties": {
@@ -58671,6 +60841,20 @@
         ],
         "additionalProperties": false
       },
+      "ClientRequestsSetting": {
+        "type": "object",
+        "properties": {
+          "retentionDays": {
+            "type": "integer",
+            "minimum": 90,
+            "maximum": 3650
+          }
+        },
+        "required": [
+          "retentionDays"
+        ],
+        "additionalProperties": false
+      },
       "SystemSettings": {
         "type": "object",
         "properties": {
@@ -58690,12 +60874,16 @@
               },
               "quota.alerts": {
                 "$ref": "#/components/schemas/QuotaAlertsSetting"
+              },
+              "client.requests": {
+                "$ref": "#/components/schemas/ClientRequestsSetting"
               }
             },
             "required": [
               "billing.policy",
               "platform.security",
-              "quota.alerts"
+              "quota.alerts",
+              "client.requests"
             ]
           },
           "updatedAt": {
@@ -58737,7 +60925,8 @@
             "enum": [
               "billing.policy",
               "platform.security",
-              "quota.alerts"
+              "quota.alerts",
+              "client.requests"
             ]
           },
           "value": {},
@@ -58818,6 +61007,40 @@
         "items": {
           "$ref": "#/components/schemas/SystemSettingHistoryRow"
         }
+      },
+      "PlatformSystemStatus": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "object",
+            "properties": {
+              "oldestWriteTransactionSeconds": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "warnSeconds": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "alertSeconds": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "oldestWriteTransactionSeconds",
+              "warnSeconds",
+              "alertSeconds"
+            ]
+          }
+        },
+        "required": [
+          "database"
+        ]
       },
       "TenantUserViewRow": {
         "type": "object",
@@ -59364,10 +61587,21 @@
           "language": {
             "nullable": true,
             "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultLanguage": {
+            "type": "string"
           }
         },
         "required": [
-          "language"
+          "language",
+          "languages",
+          "defaultLanguage"
         ]
       },
       "PushTokenRequest": {
@@ -75103,6 +77337,12 @@
                 },
                 "createdAt": {
                   "type": "string"
+                },
+                "clientId": {
+                  "nullable": true,
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                 }
               },
               "required": [
@@ -75111,7 +77351,8 @@
                 "author",
                 "body",
                 "metadata",
-                "createdAt"
+                "createdAt",
+                "clientId"
               ]
             }
           }
@@ -77925,7 +80166,8 @@
           "RECORD_LOCKED",
           "FIELD_WORK_NOT_STARTED",
           "NOT_FROM_STATE",
-          "HANDED_OVER"
+          "HANDED_OVER",
+          "OPERATION_ID_REUSED"
         ]
       },
       "SyncPushResult": {
@@ -82880,6 +85122,1084 @@
           "items"
         ]
       },
+      "KpiThresholds": {
+        "type": "object",
+        "properties": {
+          "good": {
+            "type": "number"
+          },
+          "warn": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "good",
+          "warn"
+        ],
+        "additionalProperties": false
+      },
+      "KpiFormula": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "SUM",
+              "RATIO",
+              "COMPOSITE",
+              "TARGET"
+            ]
+          },
+          "numerator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "denominator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "scale": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "scale"
+        ]
+      },
+      "KpiFormulaInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "SUM",
+              "RATIO",
+              "COMPOSITE",
+              "TARGET"
+            ]
+          },
+          "numerator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "denominator": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "scale": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/LanguageLabels"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "aggregation": {
+            "type": "string"
+          },
+          "definition": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "formula": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormula"
+              }
+            ]
+          },
+          "needsDefinition": {
+            "type": "boolean"
+          },
+          "definitionVersion": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "versionInForce": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effectiveFrom": {
+            "nullable": true,
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "targetTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "standard": {
+            "type": "boolean"
+          },
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "frozenAtClosure": {
+            "type": "boolean"
+          },
+          "period": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "labels",
+          "unit",
+          "aggregation",
+          "definition",
+          "active",
+          "version",
+          "formula",
+          "needsDefinition",
+          "definitionVersion",
+          "versionInForce",
+          "effectiveFrom",
+          "direction",
+          "thresholds",
+          "sortOrder",
+          "targetTypes",
+          "standard",
+          "measures",
+          "requires",
+          "modules",
+          "frozenAtClosure",
+          "period"
+        ]
+      },
+      "KpiDefinitionList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KpiDefinitionRow"
+        }
+      },
+      "KpiDefinitionCreateRequest": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^x_[a-z0-9][a-z0-9_]{0,57}$"
+          },
+          "labels": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "hi": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "mr": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en"
+            ],
+            "additionalProperties": false
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "CURRENCY",
+              "COUNT",
+              "PERCENT",
+              "DURATION",
+              "DISTANCE"
+            ]
+          },
+          "formula": {
+            "$ref": "#/components/schemas/KpiFormulaInput"
+          },
+          "direction": {
+            "default": "NONE",
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "active": {
+            "default": true,
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "effectiveFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "code",
+          "labels",
+          "unit",
+          "formula"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "labels": {
+            "type": "object",
+            "properties": {
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "hi": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "mr": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "en"
+            ],
+            "additionalProperties": false
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "formula": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormulaInput"
+              }
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "effectiveFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "restateFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "replaceScheduled": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "KpiDefinitionVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effectiveFrom": {
+            "nullable": true,
+            "type": "string"
+          },
+          "inForce": {
+            "type": "boolean"
+          },
+          "formula": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiFormula"
+              }
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "thresholds": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KpiThresholds"
+              }
+            ]
+          },
+          "changeNote": {
+            "nullable": true,
+            "type": "string"
+          },
+          "release": {
+            "nullable": true,
+            "type": "string"
+          },
+          "actor": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "effectiveFrom",
+          "inForce",
+          "formula",
+          "direction",
+          "thresholds",
+          "changeNote",
+          "release",
+          "actor",
+          "createdAt"
+        ]
+      },
+      "KpiDefinitionVersionList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KpiDefinitionVersion"
+        }
+      },
+      "KpiMeasureCatalogue": {
+        "type": "object",
+        "properties": {
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "grain": {
+                  "type": "string",
+                  "enum": [
+                    "DAY",
+                    "PERIOD"
+                  ]
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "COUNT",
+                    "DAYS",
+                    "MINUTES",
+                    "KM",
+                    "MONEY",
+                    "VALUE"
+                  ]
+                },
+                "requires": {
+                  "type": "string"
+                },
+                "module": {
+                  "type": "string"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "frozen": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "labels",
+                "grain",
+                "type",
+                "requires",
+                "module",
+                "available",
+                "frozen"
+              ]
+            }
+          },
+          "dynamic": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "FIELD",
+                    "OUTCOME"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "labels",
+                "source"
+              ]
+            }
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "maxOwnKpis": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "ownKpis": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "maxParts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "weight": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "maxOwnKpis",
+              "ownKpis",
+              "maxParts",
+              "weight"
+            ]
+          }
+        },
+        "required": [
+          "measures",
+          "dynamic",
+          "limits"
+        ]
+      },
+      "KpiList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "labels": {
+                  "$ref": "#/components/schemas/LanguageLabels"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "UP",
+                    "DOWN",
+                    "NONE"
+                  ]
+                },
+                "thresholds": {
+                  "nullable": true,
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/KpiThresholds"
+                    }
+                  ]
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "frozenAtClosure": {
+                  "type": "boolean"
+                },
+                "period": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "labels",
+                "unit",
+                "direction",
+                "thresholds",
+                "version",
+                "frozenAtClosure",
+                "period"
+              ]
+            }
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "MODULE",
+                    "PERMISSION"
+                  ]
+                }
+              },
+              "required": [
+                "code",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items",
+          "omitted"
+        ]
+      },
+      "ExportSourceRef": {
+        "type": "object",
+        "properties": {
+          "list": {
+            "type": "string",
+            "enum": [
+              "CUSTOMERS"
+            ]
+          }
+        },
+        "required": [
+          "list"
+        ],
+        "additionalProperties": false
+      },
+      "CustomerExportFilters": {
+        "type": "object",
+        "properties": {
+          "search": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "active": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ]
+          },
+          "verificationStatus": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "verificationCategory": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "IN_PROGRESS",
+              "DONE",
+              "CANCELLED"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "customerClass": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "priority": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "territoryNodeId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "assignedUserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "unassigned": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ]
+          },
+          "beatId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExportCreateRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ExportSourceRef"
+          },
+          "filters": {
+            "default": {},
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CustomerExportFilters"
+              }
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "ExportJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ExportSourceRef"
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "info": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ]
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "READY",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "waiting": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "DATABASE_BUSY"
+            ]
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "totalRows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "totalEstimated": {
+            "type": "boolean"
+          },
+          "orderApplied": {
+            "type": "string",
+            "enum": [
+              "REQUESTED",
+              "DEFAULT"
+            ]
+          },
+          "sizeBytes": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "fileName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "canRepeat": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "startedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "finishedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "expiresAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "filters",
+          "info",
+          "title",
+          "format",
+          "locale",
+          "status",
+          "reason",
+          "waiting",
+          "rows",
+          "totalRows",
+          "totalEstimated",
+          "orderApplied",
+          "sizeBytes",
+          "fileName",
+          "canRepeat",
+          "createdAt",
+          "startedAt",
+          "finishedAt",
+          "expiresAt"
+        ]
+      },
+      "ExportJobList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ExportJob"
+        }
+      },
+      "ExportDownload": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expiresAt",
+          "fileName"
+        ]
+      },
+      "ExportOptions": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "CUSTOMERS"
+              ]
+            }
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "type": "string",
+                  "enum": [
+                    "CSV",
+                    "XLSX",
+                    "PDF"
+                  ]
+                },
+                "maxRows": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "format",
+                "maxRows"
+              ]
+            }
+          },
+          "syncMaxRows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "maxWaiting": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "keepDays": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "monthlyRows": {
+            "type": "object",
+            "properties": {
+              "used": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "used",
+              "limit"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "lists",
+          "formats",
+          "syncMaxRows",
+          "maxWaiting",
+          "keepDays",
+          "monthlyRows"
+        ]
+      },
       "LeaveRequestCreate": {
         "type": "object",
         "properties": {
@@ -82934,6 +86254,39 @@
           "fromDate",
           "toDate",
           "reason"
+        ]
+      },
+      "LeaveBalancePart": {
+        "type": "object",
+        "properties": {
+          "year": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "requested": {
+            "type": "number"
+          },
+          "posted": {
+            "type": "number"
+          },
+          "accrual": {
+            "type": "number"
+          },
+          "carryForward": {
+            "type": "number"
+          },
+          "available": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "year",
+          "requested",
+          "posted",
+          "accrual",
+          "carryForward",
+          "available"
         ]
       },
       "LeaveRequestRow": {
@@ -83040,6 +86393,15 @@
               },
               "afterApproval": {
                 "type": "number"
+              },
+              "expected": {
+                "type": "boolean"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LeaveBalancePart"
+                }
               }
             },
             "required": [
@@ -83199,6 +86561,11 @@
             }
           },
           "year": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "yearStartMonth": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
@@ -83558,6 +86925,15 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "expected": {
+            "type": "boolean"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeaveBalancePart"
+            }
           }
         },
         "required": [
@@ -83569,6 +86945,355 @@
           "documentRequired",
           "overlapping"
         ]
+      },
+      "MapKeyState": {
+        "type": "object",
+        "properties": {
+          "set": {
+            "type": "boolean"
+          },
+          "last4": {
+            "nullable": true,
+            "type": "string"
+          },
+          "readable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "set",
+          "last4",
+          "readable"
+        ]
+      },
+      "MapSettings": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "webKey": {
+            "$ref": "#/components/schemas/MapKeyState"
+          },
+          "roadsKey": {
+            "$ref": "#/components/schemas/MapKeyState"
+          },
+          "region": {
+            "type": "string"
+          },
+          "roadsDailyLimit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "webKey",
+          "roadsKey",
+          "region",
+          "roadsDailyLimit",
+          "updatedAt"
+        ]
+      },
+      "MapSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 500
+          },
+          "webKey": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{20,200}$"
+          },
+          "roadsKey": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{20,200}$"
+          },
+          "region": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$"
+          },
+          "roadsDailyLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "TenantMapSettings": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "webKey": {
+            "$ref": "#/components/schemas/MapKeyState"
+          },
+          "roadsKey": {
+            "$ref": "#/components/schemas/MapKeyState"
+          },
+          "webKeySource": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "DEFAULT",
+              "NONE"
+            ]
+          },
+          "roadsKeySource": {
+            "type": "string",
+            "enum": [
+              "OWN",
+              "DEFAULT",
+              "NONE"
+            ]
+          },
+          "roadsEnabled": {
+            "type": "boolean"
+          },
+          "roadsDailyLimit": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "effectiveDailyLimit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "roadsRequestsToday": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "roadsProblem": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "KEY_REFUSED",
+              "QUOTA"
+            ]
+          },
+          "roadsProblemAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updatedAt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "webKey",
+          "roadsKey",
+          "webKeySource",
+          "roadsKeySource",
+          "roadsEnabled",
+          "roadsDailyLimit",
+          "effectiveDailyLimit",
+          "roadsRequestsToday",
+          "roadsProblem",
+          "roadsProblemAt",
+          "updatedAt"
+        ]
+      },
+      "TenantMapSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 500
+          },
+          "webKey": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{20,200}$"
+          },
+          "roadsKey": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{20,200}$"
+          },
+          "roadsEnabled": {
+            "type": "boolean"
+          },
+          "roadsDailyLimit": {
+            "nullable": true,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "MapConfig": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "GOOGLE",
+              "NONE"
+            ]
+          },
+          "webKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "webKey",
+          "region"
+        ]
+      },
+      "RoadPathAnswer": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "UNAVAILABLE",
+              "DAY_OPEN",
+              "NO_POINTS",
+              "PENDING",
+              "READY",
+              "FAILED",
+              "LIMIT"
+            ]
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ROAD",
+                    "RECORDED"
+                  ]
+                },
+                "points": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "lat": {
+                        "type": "number"
+                      },
+                      "lng": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "lat",
+                      "lng"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "points"
+              ]
+            }
+          },
+          "simulated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "segments",
+          "simulated"
+        ]
+      },
+      "RouteSharingState": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "textVersion": {
+            "type": "string"
+          },
+          "accepted": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "at": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "textVersion",
+          "accepted",
+          "at"
+        ]
+      },
+      "RouteSharingRequest": {
+        "type": "object",
+        "properties": {
+          "textVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "accepted": {
+            "type": "boolean"
+          },
+          "answeredAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          }
+        },
+        "required": [
+          "textVersion",
+          "accepted"
+        ],
+        "additionalProperties": false
       },
       "VisitsQuery": {
         "type": "object",
@@ -86429,699 +90154,6 @@
             "maximum": 100
           }
         }
-      },
-      "KpiThresholds": {
-        "type": "object",
-        "properties": {
-          "good": {
-            "type": "number"
-          },
-          "warn": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "good",
-          "warn"
-        ],
-        "additionalProperties": false
-      },
-      "KpiFormula": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "SUM",
-              "RATIO",
-              "COMPOSITE",
-              "TARGET"
-            ]
-          },
-          "numerator": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "denominator": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "components": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "scale": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "kind",
-          "scale"
-        ]
-      },
-      "KpiFormulaInput": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "SUM",
-              "RATIO",
-              "COMPOSITE",
-              "TARGET"
-            ]
-          },
-          "numerator": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "denominator": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "components": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "number"
-            }
-          },
-          "scale": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "kind"
-        ],
-        "additionalProperties": false
-      },
-      "KpiDefinitionRow": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "labels": {
-            "$ref": "#/components/schemas/LanguageLabels"
-          },
-          "unit": {
-            "type": "string"
-          },
-          "aggregation": {
-            "type": "string"
-          },
-          "definition": {
-            "type": "object",
-            "additionalProperties": {}
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "formula": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiFormula"
-              }
-            ]
-          },
-          "needsDefinition": {
-            "type": "boolean"
-          },
-          "definitionVersion": {
-            "nullable": true,
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "versionInForce": {
-            "nullable": true,
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "effectiveFrom": {
-            "nullable": true,
-            "type": "string"
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "UP",
-              "DOWN",
-              "NONE"
-            ]
-          },
-          "thresholds": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiThresholds"
-              }
-            ]
-          },
-          "sortOrder": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "targetTypes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "standard": {
-            "type": "boolean"
-          },
-          "measures": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "requires": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "modules": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "frozenAtClosure": {
-            "type": "boolean"
-          },
-          "period": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "code",
-          "labels",
-          "unit",
-          "aggregation",
-          "definition",
-          "active",
-          "version",
-          "formula",
-          "needsDefinition",
-          "definitionVersion",
-          "versionInForce",
-          "effectiveFrom",
-          "direction",
-          "thresholds",
-          "sortOrder",
-          "targetTypes",
-          "standard",
-          "measures",
-          "requires",
-          "modules",
-          "frozenAtClosure",
-          "period"
-        ]
-      },
-      "KpiDefinitionList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/KpiDefinitionRow"
-        }
-      },
-      "KpiDefinitionCreateRequest": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "pattern": "^x_[a-z0-9][a-z0-9_]{0,57}$"
-          },
-          "labels": {
-            "type": "object",
-            "properties": {
-              "en": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "hi": {
-                "type": "string",
-                "maxLength": 80
-              },
-              "mr": {
-                "type": "string",
-                "maxLength": 80
-              }
-            },
-            "required": [
-              "en"
-            ],
-            "additionalProperties": false
-          },
-          "unit": {
-            "type": "string",
-            "enum": [
-              "CURRENCY",
-              "COUNT",
-              "PERCENT",
-              "DURATION",
-              "DISTANCE"
-            ]
-          },
-          "formula": {
-            "$ref": "#/components/schemas/KpiFormulaInput"
-          },
-          "direction": {
-            "default": "NONE",
-            "type": "string",
-            "enum": [
-              "UP",
-              "DOWN",
-              "NONE"
-            ]
-          },
-          "thresholds": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiThresholds"
-              }
-            ]
-          },
-          "active": {
-            "default": true,
-            "type": "boolean"
-          },
-          "sortOrder": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 100000
-          },
-          "effectiveFrom": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "code",
-          "labels",
-          "unit",
-          "formula"
-        ],
-        "additionalProperties": false
-      },
-      "KpiDefinitionUpdateRequest": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "labels": {
-            "type": "object",
-            "properties": {
-              "en": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "hi": {
-                "type": "string",
-                "maxLength": 80
-              },
-              "mr": {
-                "type": "string",
-                "maxLength": 80
-              }
-            },
-            "required": [
-              "en"
-            ],
-            "additionalProperties": false
-          },
-          "active": {
-            "type": "boolean"
-          },
-          "sortOrder": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 100000
-          },
-          "formula": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiFormulaInput"
-              }
-            ]
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "UP",
-              "DOWN",
-              "NONE"
-            ]
-          },
-          "thresholds": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiThresholds"
-              }
-            ]
-          },
-          "effectiveFrom": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "restateFrom": {
-            "type": "string",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-          },
-          "replaceScheduled": {
-            "type": "boolean"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "version"
-        ],
-        "additionalProperties": false
-      },
-      "KpiDefinitionVersion": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "effectiveFrom": {
-            "nullable": true,
-            "type": "string"
-          },
-          "inForce": {
-            "type": "boolean"
-          },
-          "formula": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiFormula"
-              }
-            ]
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "UP",
-              "DOWN",
-              "NONE"
-            ]
-          },
-          "thresholds": {
-            "nullable": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/KpiThresholds"
-              }
-            ]
-          },
-          "changeNote": {
-            "nullable": true,
-            "type": "string"
-          },
-          "release": {
-            "nullable": true,
-            "type": "string"
-          },
-          "actor": {
-            "nullable": true,
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "name"
-            ]
-          },
-          "createdAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "version",
-          "effectiveFrom",
-          "inForce",
-          "formula",
-          "direction",
-          "thresholds",
-          "changeNote",
-          "release",
-          "actor",
-          "createdAt"
-        ]
-      },
-      "KpiDefinitionVersionList": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/KpiDefinitionVersion"
-        }
-      },
-      "KpiMeasureCatalogue": {
-        "type": "object",
-        "properties": {
-          "measures": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "labels": {
-                  "$ref": "#/components/schemas/LanguageLabels"
-                },
-                "grain": {
-                  "type": "string",
-                  "enum": [
-                    "DAY",
-                    "PERIOD"
-                  ]
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "COUNT",
-                    "DAYS",
-                    "MINUTES",
-                    "KM",
-                    "MONEY",
-                    "VALUE"
-                  ]
-                },
-                "requires": {
-                  "type": "string"
-                },
-                "module": {
-                  "type": "string"
-                },
-                "available": {
-                  "type": "boolean"
-                },
-                "frozen": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "key",
-                "labels",
-                "grain",
-                "type",
-                "requires",
-                "module",
-                "available",
-                "frozen"
-              ]
-            }
-          },
-          "dynamic": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "labels": {
-                  "$ref": "#/components/schemas/LanguageLabels"
-                },
-                "source": {
-                  "type": "string",
-                  "enum": [
-                    "FIELD",
-                    "OUTCOME"
-                  ]
-                }
-              },
-              "required": [
-                "key",
-                "labels",
-                "source"
-              ]
-            }
-          },
-          "limits": {
-            "type": "object",
-            "properties": {
-              "maxOwnKpis": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "ownKpis": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "maxParts": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "weight": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "maxOwnKpis",
-              "ownKpis",
-              "maxParts",
-              "weight"
-            ]
-          }
-        },
-        "required": [
-          "measures",
-          "dynamic",
-          "limits"
-        ]
-      },
-      "KpiList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "labels": {
-                  "$ref": "#/components/schemas/LanguageLabels"
-                },
-                "unit": {
-                  "type": "string"
-                },
-                "direction": {
-                  "type": "string",
-                  "enum": [
-                    "UP",
-                    "DOWN",
-                    "NONE"
-                  ]
-                },
-                "thresholds": {
-                  "nullable": true,
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/KpiThresholds"
-                    }
-                  ]
-                },
-                "version": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "frozenAtClosure": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "code",
-                "labels",
-                "unit",
-                "direction",
-                "thresholds",
-                "version",
-                "frozenAtClosure"
-              ]
-            }
-          },
-          "omitted": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "reason": {
-                  "type": "string",
-                  "enum": [
-                    "MODULE",
-                    "PERMISSION"
-                  ]
-                }
-              },
-              "required": [
-                "code",
-                "reason"
-              ]
-            }
-          }
-        },
-        "required": [
-          "items",
-          "omitted"
-        ]
       },
       "HealthResponse": {
         "type": "object",

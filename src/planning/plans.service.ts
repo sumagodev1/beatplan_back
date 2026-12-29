@@ -1,3 +1,4 @@
+import { seesOwnOnly, visibleAs } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { applyLogic } from '../form-engine/index.js';
@@ -554,7 +555,7 @@ export class PlansService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = {
         ...(await this.store.ctx(tx, auth, PERM.planView)),
-        visible: { scope: 'OWN' as const, actorId: auth.userId },
+        visible: visibleAs('OWN', auth.userId),
       };
       const d = date ?? c.today;
       const [week, dayPlan] = await Promise.all([
@@ -631,7 +632,7 @@ export class PlansService implements OnModuleInit {
       const u = await tx.user.findFirst({ where: { id: input.ownerUserId }, select: { id: true } });
       if (!u) throw new AppError('NOT_FOUND', 'Employee not found');
       await this.store.scope.assertVisible(tx, c.visible, input.ownerUserId, 'Employee');
-      if (!opts.skipOwnerPolicy && input.ownerUserId === c.actorId && c.visible.scope === 'OWN' && kind === 'WEEK') {
+      if (!opts.skipOwnerPolicy && input.ownerUserId === c.actorId && seesOwnOnly(c.visible) && kind === 'WEEK') {
         const pol = await this.store.policyOf(tx, c.tenantId, c.actorId);
         if (!pol.employeeCreatesWeeklyPlan)
           throw new AppError('FORBIDDEN', 'Your organization lets managers create weekly plans', {
@@ -1776,7 +1777,7 @@ export class PlansService implements OnModuleInit {
   async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
     const auth = systemActor(tenantId, actorId ?? NIL_ACTOR);
     const c = await this.store.ctx(tx, auth, PERM.planView);
-    return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
+    return { ...c, visible: visibleAs('ORG', auth.userId) };
   }
 
   /**
@@ -2074,7 +2075,7 @@ export class PlansService implements OnModuleInit {
   > {
     const c = {
       ...(await this.store.ctx(tx, auth, PERM.planView)),
-      visible: { scope: 'OWN' as const, actorId: auth.userId },
+      visible: visibleAs('OWN', auth.userId),
     };
     const windowDays = intPolicy(await this.store.policyOf(tx, c.tenantId, null), 'syncPullWindowDays');
     // commit-ordered (review H6): position = the newest transaction that wrote the plan or one of its items

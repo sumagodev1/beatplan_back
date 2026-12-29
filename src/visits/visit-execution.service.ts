@@ -23,7 +23,7 @@ import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { applyFlagChange, flagChange, repairPendingFlag } from '../common/flag-set.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { grantFor } from '../rbac/scope.js';
+import { grantsFor } from '../rbac/scope.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { visitRow } from '../sync/prisma-sync.store.js';
 import { blocked, reject } from '../sync/sync-outcome.js';
@@ -341,8 +341,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   }
 
   private async ownerInScope(tx: Tx, actorId: string, ownerId: string): Promise<boolean> {
-    const g = grantFor(RequestContext.get()?.scopes, [PERM.visitJoint], 'any');
-    const v: Visible = { scope: g.scope, actorId, maxDepth: g.maxDepth };
+    const v: Visible = { actorId, grants: grantsFor(RequestContext.get()?.scopes, [PERM.visitJoint]) };
     return this.scope.isVisible(tx, v, ownerId);
   }
 

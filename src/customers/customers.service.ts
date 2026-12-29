@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { assignmentName } from '../notifications/notification-format.js';
 import type { z } from 'zod';
@@ -7,6 +8,7 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
+import { ClientRequests, uuidOfOperation } from '../common/idempotency/client-requests.js';
 import type {
   CustomerCreateRequest,
   CustomerExportQuery,
@@ -24,13 +26,13 @@ import type {
 import { EntityRecordsService } from '../entities/entity-records.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { Prisma, type Customer, type CustomerContact } from '../generated/prisma/client.js';
-import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { customerActiveSql } from '../beats/beat-records.js';
 import { runParse } from '../common/parse-worker/run-parse.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TransferService } from '../people/transfer.service.js';
+import { CUSTOMER_EXPORT_COLUMNS, type CustomerExportCursor, customerExportRows } from './customer-export.js';
 import { customersTransferGroup } from './customers-transfer.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
@@ -44,6 +46,7 @@ import {
 } from './customer-writer.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
+type CustomerFilters = Omit<In<typeof CustomersQuery>, 'page' | 'pageSize' | 'sort'>;
 type Impact = {
   futureVisits: number;
   cancellableVisits: number;
@@ -112,6 +115,7 @@ export class CustomersService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly transfer: TransferService,
     private readonly records: EntityRecordsService,
+    private readonly clientRequests: ClientRequests,
   ) {}
 
   onModuleInit(): void {
@@ -243,7 +247,12 @@ export class CustomersService implements OnModuleInit {
 
   // ───────────────────────────── list ─────────────────────────────
 
-  private where(v: Visible, q: Omit<In<typeof CustomersQuery>, 'page' | 'pageSize' | 'sort'>): Prisma.Sql {
+  /** One row per customer of the list with these filters (export: number of rows). */
+  idsQuery(v: Visible, q: CustomerFilters): Prisma.Sql {
+    return Prisma.sql`SELECT c.id FROM customers c WHERE ${this.where(v, q)}`;
+  }
+
+  where(v: Visible, q: CustomerFilters): Prisma.Sql {
     const parts: Prisma.Sql[] = [Prisma.sql`c.deleted_at IS NULL`, this.scope.customerSql(v, 'c')];
     const search = q.search ?? q.q;
     if (search) {
@@ -336,7 +345,23 @@ export class CustomersService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const ctx = await this.ctx(tx, auth, PERM.customerCreate);
       const { fields, contacts, override } = fieldsOf(body);
+      const { operationId, duplicateOverride: _d, ...content } = body;
+      const sent = operationId
+        ? {
+            tenantId: auth.tenantId,
+            userId: auth.userId,
+            kind: 'CUSTOMER_CREATE' as const,
+            clientId: uuidOfOperation(operationId),
+            content: [content],
+          }
+        : null;
+      const id = randomUUID();
+      if (sent && !(await this.clientRequests.claim(tx, { ...sent, recordId: id }))) {
+        const { recordId } = (await this.clientRequests.earlier(tx, sent))!;
+        return this.detailOf(tx, ctx, await this.load(tx, auth, recordId, PERM.customerCreate));
+      }
       const c = await this.writer.create(tx, ctx, fields as CustomerFields & { name: string }, {
+        id,
         contacts,
         override,
         reason: body.reason ?? null,
@@ -1089,87 +1114,15 @@ export class CustomersService implements OnModuleInit {
       // Security M4: an export shows only what the caller may both VIEW and EXPORT (intersection of the scopes)
       const v = this.scope.visible(auth, [PERM.customerView, PERM.customerExport], 'all');
       const where = this.where(v, q);
-      const rows = await tx.$queryRaw<{ id: string }[]>`SELECT c.id::text AS id FROM customers c WHERE ${where}
-        ORDER BY c.code NULLS LAST, c.id LIMIT ${EXPORT_MAX + 1}`;
-      assertExportSize(rows.length, EXPORT_MAX);
-      const full: Customer[] = [];
-      for (let i = 0; i < rows.length; i += 5000) {
-        full.push(
-          ...(await tx.customer.findMany({
-            where: { id: { in: rows.slice(i, i + 5000).map((r) => r.id) } },
-            orderBy: [{ code: 'asc' }, { id: 'asc' }],
-          })),
-        );
+      const [count] = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM customers c WHERE ${where}`;
+      assertExportSize(Number(count?.n ?? 0), EXPORT_MAX);
+      const header = CUSTOMER_EXPORT_COLUMNS.map((c) => c.key);
+      const data: string[][] = [];
+      for (let after: CustomerExportCursor | null = null, more = true; more; more = after !== null) {
+        const b: Awaited<ReturnType<typeof customerExportRows>> = await customerExportRows(tx, where, after, 5000);
+        for (const r of b.rows) data.push(CUSTOMER_EXPORT_COLUMNS.map((c) => String(c.of(r) ?? '')));
+        after = b.next;
       }
-      const names = await this.names(tx, full);
-      const header = [
-        'customer_code',
-        'name',
-        'type',
-        'category',
-        'class',
-        'priority',
-        'visit_frequency',
-        'visit_every_days',
-        'status',
-        'verification_status',
-        'phone',
-        'email',
-        'tax_id',
-        'address',
-        'address_line2',
-        'city',
-        'district',
-        'state',
-        'pin_code',
-        'lat',
-        'lng',
-        'territory_code',
-        'territory',
-        'assigned_employee',
-      ];
-      const nodeCodes = new Map(
-        (
-          await tx.hierarchyNode.findMany({
-            where: { id: { in: [...names.territory.keys()] }, treeKey: TERRITORY_TREE },
-            select: { id: true, code: true },
-          })
-        ).map((n) => [n.id, n.code]),
-      );
-      const users = new Map(
-        (
-          await tx.user.findMany({
-            where: { id: { in: [...names.users.keys()] } },
-            select: { id: true, employeeCode: true, name: true },
-          })
-        ).map((u) => [u.id, u.employeeCode ?? u.name]),
-      );
-      const data = full.map((c) => [
-        c.code ?? '',
-        c.name,
-        c.type ?? '',
-        c.category ?? '',
-        c.customerClass ?? '',
-        c.priority ?? '',
-        c.visitFrequency ?? '',
-        c.visitEveryDays?.toString() ?? '',
-        c.status,
-        c.verificationStatus ?? '',
-        c.phone ?? '',
-        c.email ?? '',
-        c.taxId ?? '',
-        c.address ?? '',
-        c.addressLine2 ?? '',
-        c.city ?? '',
-        c.district ?? '',
-        c.state ?? '',
-        c.pinCode ?? '',
-        c.lat?.toString() ?? '',
-        c.lng?.toString() ?? '',
-        c.territoryNodeId ? (nodeCodes.get(c.territoryNodeId) ?? '') : '',
-        c.territoryNodeId ? (names.territory.get(c.territoryNodeId) ?? '') : '',
-        c.assignedUserId ? (users.get(c.assignedUserId) ?? '') : '',
-      ]);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,

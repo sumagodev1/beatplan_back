@@ -7,7 +7,14 @@ export const LanguageLabels = z
   .meta({ id: 'LanguageLabels' });
 export type LanguageLabels = z.infer<typeof LanguageLabels>;
 
-export const ResponseMeta = z.object({ requestId: z.string(), timestamp: z.string() }).meta({ id: 'ResponseMeta' });
+export const ResponseMeta = z
+  .object({
+    requestId: z.string(),
+    timestamp: z.string(),
+    /** Lists with a direct export: the most rows it accepts (above → 400 TOO_MANY_ROWS) */
+    exportMaxRows: z.number().int().optional(),
+  })
+  .meta({ id: 'ResponseMeta' });
 /** Cursor lists fill nextCursor/hasMore; page-based admin lists also fill page/pageSize/total. */
 export const Pagination = z
   .object({
@@ -23,6 +30,19 @@ export const PageQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
+
+/**
+ * Answer of the phone's comment routes to a repetition (known by its client id) when the person no longer sees the task
+ * or issue: the comment is saved. Nothing of the task or issue is in it; `id` is the one the phone asked for.
+ */
+export const SavedComment = z
+  .object({
+    id: z.uuid(),
+    alreadySaved: z.literal(true),
+    comment: z.object({ id: z.uuid(), savedAt: z.string() }),
+  })
+  .meta({ id: 'SavedComment' });
+export type SavedComment = z.infer<typeof SavedComment>;
 
 export const ErrorBody = z
   .object({
@@ -44,7 +64,7 @@ export const successEnvelope = <T extends z.ZodType>(data: T) =>
 export type SuccessEnvelope<T> = {
   success: true;
   data: T;
-  meta: { requestId: string; timestamp: string };
+  meta: { requestId: string; timestamp: string; exportMaxRows?: number };
   pagination?: { nextCursor: string | null; hasMore: boolean; page?: number; pageSize?: number; total?: number };
 };
 

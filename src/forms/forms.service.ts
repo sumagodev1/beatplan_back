@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
+import { ClientRequests, operationIdReused } from '../common/idempotency/client-requests.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import type {
@@ -86,6 +87,7 @@ export class FormsService {
     private readonly scope: ScopeService,
     private readonly records: EntityRecordsService,
     private readonly entitlements: EntitlementService,
+    private readonly clientRequests: ClientRequests,
     @Optional() private readonly files?: FilesService,
   ) {}
 
@@ -569,12 +571,24 @@ export class FormsService {
     opts: { id?: string } = {},
   ) {
     {
-      // Idempotent replay: the same operationId returns the first result (same submitter only).
+      const { recordId = null, customerId = null, formVersion = null, values } = input;
+      const sent = {
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        kind: 'FORM_SUBMISSION' as const,
+        clientId: input.operationId,
+        content: [key, formVersion, values, bound?.recordId ?? recordId, bound ? null : customerId],
+      };
+      // Idempotent replay: the same operationId returns the first result (same submitter and same content only: a
+      // corrected form must not be told that it is saved).
       const prior = await tx.formSubmission.findFirst({ where: { operationId: input.operationId } });
       if (prior) {
-        if (prior.submittedBy !== auth.userId || prior.formKey !== key) {
-          throw new AppError('CONFLICT', 'This operation id was already used', { reason: 'OPERATION_ID_REUSED' });
-        }
+        if (
+          prior.submittedBy !== auth.userId ||
+          prior.formKey !== key ||
+          this.clientRequests.differs(prior.contentHash, sent)
+        )
+          throw operationIdReused();
         return (await this.views(tx, [prior]))[0]!;
       }
       const { form, v } = await this.publishedIn(tx, key, input.formVersion, async (f) =>
@@ -626,6 +640,7 @@ export class FormsService {
           data: data as Prisma.InputJsonValue,
           submittedBy: auth.userId,
           operationId: input.operationId,
+          contentHash: this.clientRequests.contentHash(sent),
           clientTime: input.clientTime ? new Date(input.clientTime) : null,
         },
       });

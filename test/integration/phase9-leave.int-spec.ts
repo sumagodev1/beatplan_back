@@ -13,6 +13,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { leaveYearOf } from '../../src/leave/leave-rules.js';
 
 const api = '/api/v1';
 const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
@@ -36,6 +37,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
   let d1 = '';
   let d2 = '';
   let year = 0;
+  let yearStartMonth = 1;
 
   const send = (path: string, body: object, s: WebSession | Session) =>
     h
@@ -64,6 +66,8 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       where: { tenantId: A.tenantId, key: { startsWith: 'plan_' } },
       data: { status: 'INACTIVE' },
     });
+    // the days of the test stay in one leave year; the turn of the year has its own tests (phase11-leave-year)
+    if (['12', '01'].includes(A.today.slice(5, 7))) yearStartMonth = 7;
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
     await h.owner.tenant.update({
       where: { id: A.tenantId },
@@ -72,12 +76,13 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
           ...(t.policyDefaults as object),
           beat: { approvalRequired: false },
           planning: { maxVisitsPerDay: 5 },
+          leave: { yearStartMonth },
         },
       },
     });
     d1 = nextWorking(addDays(A.today, 1));
     d2 = nextWorking(d1);
-    year = Number(A.today.slice(0, 4));
+    year = leaveYearOf(A.today, yearStartMonth);
     // weekly plans of the field user: visits today, on d1 and on d2 (grouped by week)
     const items: [number, string][] = [
       [0, A.today],
@@ -108,7 +113,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     const m = (await get('/mobile/leave', field).expect(200)).body.data;
     expect(m.types.map((t: { code: string }) => t.code)).toEqual(['CASUAL', 'SICK', 'EARNED', 'UNPAID']);
     expect(m.types.find((t: { code: string }) => t.code === 'EARNED')).toMatchObject({ halfDayAllowed: false });
-    expect(m.policy).toMatchObject({ allowNegative: false, backdateDays: 7, yearStartMonth: 1 });
+    expect(m.policy).toMatchObject({ allowNegative: false, backdateDays: 7, yearStartMonth });
     expect(m.balances.find((b: { typeCode: string }) => b.typeCode === 'CASUAL')).toMatchObject({ available: 0 });
     const adj = (
       await send(

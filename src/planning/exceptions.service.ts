@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { type MoveWarning, TransferService, VISITS_GROUP } from '../people/transfer.service.js';
@@ -944,7 +945,7 @@ export class ExceptionsService implements OnModuleInit {
   // ───────────────────────────── reads ─────────────────────────────
 
   private exSql(c: PlanCtx, alias = 'e'): Prisma.Sql {
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     const a = Prisma.raw(alias);
     return Prisma.sql`(${a}.owner_user_id = ${c.actorId}::uuid OR ${this.store.scope.sql(c.visible, Prisma.sql`${a}.user_id`)})`;
   }
@@ -1354,10 +1355,13 @@ export class ExceptionsService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign, PERM.planView]);
       const conds = [
-        c.visible.scope === 'ORG'
+        seesAll(c.visible)
           ? Prisma.sql`TRUE`
-          : Prisma.sql`(${this.store.scope.sql(c.visible, Prisma.sql`r.original_user_id`)}
-               OR ${this.store.scope.sql(c.visible, Prisma.sql`r.new_user_id`)})`,
+          : this.store.scope.perGrant(
+              c.visible,
+              (one) => Prisma.sql`(${this.store.scope.sql(one, Prisma.sql`r.original_user_id`)}
+               OR ${this.store.scope.sql(one, Prisma.sql`r.new_user_id`)})`,
+            ),
       ];
       if (q.userId)
         conds.push(Prisma.sql`(r.original_user_id = ${q.userId}::uuid OR r.new_user_id = ${q.userId}::uuid)`);

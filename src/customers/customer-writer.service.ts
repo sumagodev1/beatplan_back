@@ -19,7 +19,7 @@ import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { circleBBox } from '../geo/geo.js';
 import {
   duplicateRules,
@@ -555,7 +555,7 @@ export class CustomerWriter implements OnModuleInit {
     found: DuplicateCandidate[],
   ): Promise<{ candidates: PublicCandidate[]; hiddenMatches: number }> {
     let visible: Set<string> | null = null;
-    if (ctx.see && ctx.see.scope !== 'ORG' && found.length) {
+    if (ctx.see && !seesAll(ctx.see) && found.length) {
       const ids = found.map((c) => c.id).filter((i) => !i.startsWith('row:'));
       const rows = ids.length
         ? await tx.$queryRaw<{ id: string }[]>`SELECT c.id::text AS id FROM customers c

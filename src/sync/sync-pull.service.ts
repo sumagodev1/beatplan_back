@@ -13,7 +13,6 @@ import { toClientRecord } from './sync-push.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { beatsOfUser } from '../beats/beat-records.js';
 import { todayIn } from '../common/dates.js';
-import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { PullProviders, VisitEventsHub } from './visit-events.js';
 
 type Page = { changes: (PullChange & { _x: string })[] };
@@ -138,9 +137,8 @@ export class SyncPullService {
     const scope =
       table === 'customers'
         ? this.scope.customerSql(visible, 't')
-        : table === 'visits' && visible.scope === 'TERRITORY_SUBTREE'
-          ? Prisma.sql`(${this.scope.sql(visible, col)} OR EXISTS (SELECT 1 FROM customers c
-              WHERE c.id = t.customer_id AND ${this.scope.customerSql(visible, 'c')}))`
+        : table === 'visits'
+          ? this.scope.visitSql(visible, 't')
           : this.scope.sql(visible, col);
     // Phase 9 (§6.3): visits where the caller is a JOINT participant (read-only on the phone) — Phase 10 (§11.8): only
     // while joined; a visit the caller LEFT is selected on an incremental pull too and goes out as a tombstone
@@ -172,12 +170,7 @@ export class SyncPullService {
       table === 'customers' && pos
         ? Prisma.sql`OR EXISTS (SELECT 1 FROM customer_assignments ca
               WHERE ca.customer_id = t.id AND ca.valid_to IS NOT NULL
-                AND (${this.scope.sql(visible, Prisma.sql`ca.user_id`)}
-                     ${
-                       visible.scope === 'TERRITORY_SUBTREE'
-                         ? Prisma.sql`OR ${this.scope.nodeSql(visible, TERRITORY_TREE, Prisma.sql`ca.territory_node_id`)}`
-                         : Prisma.empty
-                     }))`
+                AND ${this.scope.ownerSql(visible, Prisma.sql`ca.user_id`, Prisma.sql`ca.territory_node_id`)})`
         : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string; x: string; visible: boolean }[]>`
       SELECT t.id::text AS id, t.sync_xid::text AS x, (${scope} ${joint}) AS visible FROM ${t} t

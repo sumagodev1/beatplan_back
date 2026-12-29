@@ -138,13 +138,15 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     const [key, before] = [randomUUID(), await tasks()];
     const query = pg.Client.prototype.query as unknown as (...a: unknown[]) => unknown;
     const textOf = (q: unknown) => (typeof q === 'string' ? q : ((q as { text?: string } | null)?.text ?? ''));
-    let [armed, lost] = [false, 0];
+    // only the connection that saved the task loses its answer: others commit at the same time
+    let [armed, lost] = [null as pg.Client | null, 0];
+    const arm = (c: pg.Client) => (armed = c);
     vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...a: unknown[]) {
       const text = textOf(a[0]);
-      if (/INSERT INTO "public"."tasks"/.test(text)) armed = true;
+      if (/INSERT INTO "public"."tasks"/.test(text)) arm(this);
       const r = query.apply(this, a);
-      if (!armed || text !== 'COMMIT') return r as never;
-      armed = false;
+      if (armed !== this || text !== 'COMMIT') return r as never;
+      armed = null;
       lost++;
       return Promise.resolve(r).then(() => {
         throw new Error('Connection terminated unexpectedly');
@@ -340,6 +342,25 @@ describeDb('Idempotency-Key: at most one record per key', () => {
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect(again.body.data.results[0].status).toBe('DUPLICATE_ALREADY_PROCESSED');
     expect(await saved()).toBe(1);
+  });
+
+  it('the same key with other content, or on another route: refused with a reason of its own, nothing is saved', async () => {
+    const key = randomUUID();
+    await create(key).expect(200);
+    const before = await tasks();
+    const post = (path: string, body: object) =>
+      h
+        .http()
+        .post(`${api}${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': key })
+        .send(body);
+    const other = { title: 'Another', categoryCode, dueAt, assignees: { userIds: [A.userId] } };
+    for (const r of [await post('/admin/tasks', other), await post('/admin/issues', { title: 'Once' })]) {
+      expect(outcome(r)).toEqual([409, 'IDEMPOTENCY_KEY_REUSED', false]);
+      expect(r.body.error.code).toBe('CONFLICT');
+    }
+    expect(await tasks()).toBe(before);
+    expect((await create(key).expect(200)).headers['idempotent-replayed']).toBe('true');
   });
 
   it('OpenAPI: every idempotent route documents the header, no other one does', async () => {

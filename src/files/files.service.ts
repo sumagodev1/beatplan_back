@@ -799,12 +799,9 @@ export class FilesService {
   }
 
   /**
-   * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
-   * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.
-   */
-  /**
    * Review L3: files of purposes that belong to a record, still attached to none after `days` days, are soft-deleted
    * (status DELETED; `purge` removes the object). System files (exports) and purposes without parent types are kept.
+   * The days start again when the organization comes back after it did not operate: the phones send their records then.
    */
   async removeOrphans(tx: Tx, days: number, now = new Date()): Promise<number> {
     const cut = new Date(now.getTime() - days * 86_400_000);
@@ -815,6 +812,9 @@ export class FilesService {
           WHERE m.parent_id IS NULL AND m.deleted_at IS NULL
             -- review M5: the age counts from the detach (a photo removed from an old record), else from the upload
             AND COALESCE(m.detached_at, m.created_at) < ${cut}
+            AND NOT EXISTS (SELECT 1 FROM tenant_status_history b
+                             WHERE b.tenant_id = m.tenant_id AND b.created_at >= ${cut}
+                               AND b.to_status IN ('ACTIVE', 'TRIAL') AND b.from_status NOT IN ('ACTIVE', 'TRIAL'))
             AND cardinality(p.parent_types) > 0 AND NOT p.system_only
             -- review M5: never a file a live custom record still names (ambiguous / former owner's files)
             AND NOT EXISTS (SELECT 1 FROM entity_record_files rf JOIN entity_records r ON r.id = rf.record_id
@@ -822,6 +822,10 @@ export class FilesService {
           LIMIT 5000)`;
   }
 
+  /**
+   * files.maintenance (daily): deletes the objects of soft-deleted, expired (retain_until passed), rejected and
+   * quarantined-for-30-days rows; the metadata row stays (purged_at) for history.
+   */
   async purge(tx: Tx, now = new Date()): Promise<number> {
     const rows = await tx.fileMetadata.findMany({
       where: {

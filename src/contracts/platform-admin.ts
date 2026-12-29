@@ -106,6 +106,102 @@ export const UsageReport = z
   })
   .meta({ id: 'UsageReport' });
 
+// ── RPT-19 / RPT-20 (PHASE11_CONTRACT §4.4) ──
+const PlatformReportFilters = PageQuery.extend({
+  planKey: z.string().trim().max(64).optional(),
+  status: TenantStatusValue.optional(),
+  q: z.string().trim().max(100).optional(),
+});
+const Rpt19Filters = PlatformReportFilters.extend({
+  /** Default: the 30 days up to yesterday; at most 366 days */
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+  industry: z.string().trim().max(64).optional(),
+  country: Country.optional(),
+});
+const Rpt20Filters = PlatformReportFilters.extend({
+  /** Only organizations that use more than 80 % of their users or their storage */
+  over80: z.enum(['true', 'false']).optional(),
+});
+const FileOf = {
+  format: z.enum(['CSV', 'XLSX', 'PDF']),
+  /** Language of the headings */
+  lang: z.enum(['en', 'hi', 'mr']).default('en'),
+};
+const ordered = (q: { from?: string; to?: string }) => !q.from || !q.to || q.from <= q.to;
+const ORDER = { path: ['from'], message: 'from must be ≤ to' };
+export const Rpt19Query = Rpt19Filters.refine(ordered, ORDER);
+export const Rpt20Query = Rpt20Filters;
+export const Rpt19ExportQuery = Rpt19Filters.extend(FileOf).refine(ordered, ORDER);
+export const Rpt20ExportQuery = Rpt20Filters.extend(FileOf);
+
+const PageFacts = {
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  total: z.number().int(),
+  hasMore: z.boolean(),
+};
+export const PlatformUsageDayRow = z
+  .object({
+    date: IsoDate,
+    tenantId: z.uuid(),
+    orgCode: z.string(),
+    name: z.string(),
+    /** Plan of the running subscription today; null = none */
+    planKey: z.string().nullable(),
+    planName: z.string().nullable(),
+    /** Users with a sign-in or a synced action on that day */
+    activeUsers: z.number().int(),
+    devices: z.number().int(),
+    /** Visits completed on that day; null = not measured (days before this was counted) */
+    visits: z.number().int().nullable(),
+    storageGb: z.number(),
+    /** null = not measured: calls of the API are not counted per organization yet */
+    apiCalls: z.number().int().nullable(),
+  })
+  .meta({ id: 'PlatformUsageDayRow' });
+export const Rpt19Report = z
+  .object({
+    from: IsoDate,
+    to: IsoDate,
+    /** Totals of all filtered rows. Active users, devices and storage are no sums over days. */
+    totals: z.object({ organizations: z.number().int(), visits: z.number().int().nullable() }),
+    rows: z.array(PlatformUsageDayRow),
+    ...PageFacts,
+  })
+  .meta({ id: 'Rpt19Report' });
+export const LicenceUseRow = z
+  .object({
+    tenantId: z.uuid(),
+    orgCode: z.string(),
+    name: z.string(),
+    status: TenantStatusValue,
+    planKey: z.string().nullable(),
+    planName: z.string().nullable(),
+    /** TRIAL, ACTIVE, EXPIRED, CANCELLED of the running subscription, else of the last one; null = never had one */
+    subscriptionStatus: z.string().nullable(),
+    startDate: IsoDate.nullable(),
+    endDate: IsoDate.nullable(),
+    /** Days until the last day (0 = ends today, below 0 = ended) */
+    daysLeft: z.number().int().nullable(),
+    usersUsed: z.number().int(),
+    /** Limits: null = no limit */
+    usersLimit: z.number().int().nullable(),
+    usersPct: z.number().nullable(),
+    levelsUsed: z.number().int(),
+    levelsLimit: z.number().int(),
+    storageGbUsed: z.number(),
+    storageGbLimit: z.number().nullable(),
+    storagePct: z.number().nullable(),
+    paymentStatus: z.string().nullable(),
+    /** Day of the figures; null = never measured */
+    measuredOn: IsoDate.nullable(),
+  })
+  .meta({ id: 'LicenceUseRow' });
+export const Rpt20Report = z
+  .object({ asOf: IsoDate, rows: z.array(LicenceUseRow), ...PageFacts })
+  .meta({ id: 'Rpt20Report' });
+
 // ── E3 platform system settings ──
 const Days = z.number().int();
 export const BillingPolicySetting = z
@@ -149,12 +245,19 @@ export const QuotaAlertsSetting = z
   .strict()
   .meta({ id: 'QuotaAlertsSetting' });
 export type QuotaAlertsSetting = z.infer<typeof QuotaAlertsSetting>;
-export const SYSTEM_SETTING_KEYS = ['billing.policy', 'platform.security', 'quota.alerts'] as const;
+/** How long the ids that phones give to what they send are remembered (a repetition after that is saved again). */
+export const ClientRequestsSetting = z
+  .object({ retentionDays: z.number().int().min(90).max(3650) })
+  .strict()
+  .meta({ id: 'ClientRequestsSetting' });
+export type ClientRequestsSetting = z.infer<typeof ClientRequestsSetting>;
+export const SYSTEM_SETTING_KEYS = ['billing.policy', 'platform.security', 'quota.alerts', 'client.requests'] as const;
 export type SystemSettingKey = (typeof SYSTEM_SETTING_KEYS)[number];
 export const SYSTEM_SETTING_SCHEMAS = {
   'billing.policy': BillingPolicySetting,
   'platform.security': PlatformSecuritySetting,
   'quota.alerts': QuotaAlertsSetting,
+  'client.requests': ClientRequestsSetting,
 } as const;
 export const SystemSettings = z
   .object({
@@ -164,6 +267,7 @@ export const SystemSettings = z
       'billing.policy': BillingPolicySetting,
       'platform.security': PlatformSecuritySetting,
       'quota.alerts': QuotaAlertsSetting,
+      'client.requests': ClientRequestsSetting,
     }),
     updatedAt: z.string().nullable(),
     updatedBy: z.object({ id: z.uuid(), name: z.string().nullable() }).nullable(),
@@ -193,6 +297,21 @@ export const SystemSettingHistoryRow = z
   })
   .meta({ id: 'SystemSettingHistoryRow' });
 export const SystemSettingHistoryList = z.array(SystemSettingHistoryRow).meta({ id: 'SystemSettingHistoryList' });
+
+// ── State of the server (GET /platform/system/status) ──
+export const PlatformSystemStatus = z
+  .object({
+    database: z.object({
+      /**
+       * Age of the oldest open write transaction on the database server at the last check of this API instance (every
+       * 15 s); phones get no rows newer than it. null = not measured.
+       */
+      oldestWriteTransactionSeconds: z.number().int().nullable(),
+      warnSeconds: z.number().int(),
+      alertSeconds: z.number().int(),
+    }),
+  })
+  .meta({ id: 'PlatformSystemStatus' });
 
 // ── E4 dashboard filters ──
 export const DashboardQuery = z

@@ -2,7 +2,13 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, Res } 
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, ProbeThrottle, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import {
+  hasOperationId,
+  Idempotent,
+  ProbeThrottle,
+  RequireChannel,
+  SkipDevice,
+} from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -27,7 +33,7 @@ import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js'
 import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { CustomersService } from './customers.service.js';
+import { CustomersService, EXPORT_MAX } from './customers.service.js';
 
 /** PHASE7_CONTRACT §4 / §11.5 — customers (module `customers`). Writes carry version + reason; scope per key. */
 @ApiTags('admin')
@@ -46,7 +52,7 @@ export class CustomersController {
   async list(@Auth() auth: AuthContext, @Query() query: unknown) {
     const q = parseOrThrow(CustomersQuery, query);
     const r = await this.s.list(auth, q);
-    return paged(r.items, q.page, q.pageSize, r.total);
+    return paged(r.items, q.page, q.pageSize, r.total, { exportMaxRows: EXPORT_MAX });
   }
 
   @Get('verification-states')
@@ -140,7 +146,7 @@ export class CustomersController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequirePermissions(PERM.customerCreate)
   @ApiOperation({
     summary:

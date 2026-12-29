@@ -115,6 +115,8 @@ export const SYNC_ERROR_REASONS = [
   // Phase 11 (P11-C49): the visit was handed over to someone else (status CONFLICT, permanent). The sent work is kept
   // on the server; its files may still be uploaded (visit as parent, as usual), exactly those the operation names
   'HANDED_OVER',
+  // Phase 11 (P11-K43): CONFLICT — this operation id was already applied with other content
+  'OPERATION_ID_REUSED',
 ] as const;
 export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 

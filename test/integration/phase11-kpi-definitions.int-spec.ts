@@ -892,6 +892,27 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
         );
     });
 
+    it('GET /kpis: `period` marks the KPIs that cannot be split by day, also a composite that contains one', async () => {
+      const withPeriod = async () => {
+        const { items } = (await get('/kpis', admin).expect(200)).body.data as {
+          items: { code: string; period: boolean }[];
+        };
+        expect(items.filter((k) => typeof k.period !== 'boolean')).toEqual([]);
+        return items.filter((k) => k.period).map((k) => k.code);
+      };
+      expect(await withPeriod()).toEqual(['coverage_pct']);
+      const code = 'x_mixed_score';
+      const formula = { kind: 'COMPOSITE', components: { coverage_pct: 40, visit_adherence_pct: 60 } };
+      await h
+        .http()
+        .post('/api/v1/admin/kpi-definitions')
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send({ code, labels: { en: 'Mixed' }, unit: 'PERCENT', formula })
+        .expect(200);
+      expect(await withPeriod()).toEqual(['coverage_pct', code]);
+      expect((await patch(code, { active: false })).status).toBe(200);
+    });
+
     it('module off → MODULE; the score loses the component; the KPI settings follow the module reports', async () => {
       const off = async (featureKey: string, fn: () => Promise<void>) => {
         const bump = () =>

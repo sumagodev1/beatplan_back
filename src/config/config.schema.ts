@@ -59,6 +59,12 @@ export const ConfigSchema = z
      */
     DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
     DB_POOL_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
+    /**
+     * Age of the oldest open write transaction of the database server from which it is logged, and from which the log
+     * line carries `alert: true` (it holds back the pull of every phone). 0 = not measured.
+     */
+    DB_WRITE_TX_WARN_SECONDS: z.coerce.number().int().min(0).max(86_400).default(30),
+    DB_WRITE_TX_ALERT_SECONDS: z.coerce.number().int().min(1).max(86_400).default(120),
     /** A second connection inside a transaction: `strict` = error (default in tests), `warn` = logged (default elsewhere). */
     DB_TX_GUARD: z.enum(['strict', 'warn']).optional(),
     JWT_ACCESS_SECRET: secret,
@@ -74,12 +80,19 @@ export const ConfigSchema = z
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */
     EXPORT_JOB_MAX_ROWS: z.coerce.number().int().min(1).max(20_000_000).default(2_000_000),
+    /** Rows of a PDF: made to be read and printed. */
+    EXPORT_PDF_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     EXPORT_JOB_MAX_BYTES: z.coerce
       .number()
       .int()
       .min(1024)
       .max(2 ** 32)
       .default(2 ** 30),
+    /**
+     * Most people, customers and nodes one file may be about: their ids are kept in memory while it is made, and stored
+     * for the check at the download. 100 000 fit into a process of 128 MB, 250 000 do not.
+     */
+    EXPORT_JOB_MAX_SUBJECTS: z.coerce.number().int().min(1).max(100_000).default(100_000),
     EXPORT_JOB_MAX_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
     /** Export jobs this instance runs at once; 0 = none (another instance runs them). Needs JOBS_ENABLED. */
     EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),
@@ -196,6 +209,8 @@ export const ConfigSchema = z
     STORAGE_LOCAL_DIR: z.string().default('.local/files'),
     /** Signing key of local blob links; unset = derived from JWT_ACCESS_SECRET (separate HMAC domain). */
     FILES_SIGNING_SECRET: secret.optional(),
+    /** Key of the hashes in client_requests; unset = derived from JWT_ACCESS_SECRET. May change at any time. */
+    CLIENT_REQUEST_HASH_SECRET: secret.optional(),
     /**
      * Prefix of local blob links. Links handed to clients are ALWAYS absolute (simulator H2: a phone cannot resolve a
      * relative upload URL): an absolute value is used as is; a path (default `/api/v1`) is joined to API_PUBLIC_URL,
@@ -217,6 +232,10 @@ export const ConfigSchema = z
     S3_SECRET_KEY: z.string().optional(),
     /** Phase 9 outbox dispatcher (in-process worker): poll interval; runs when jobsEnabled() (unset = on, test = off). */
     OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
+    /** Google Roads: mock (recorded line, contacts nobody) or google (key set by the Super Admin). */
+    ROADS_PROVIDER: z.enum(['mock', 'google']).default('mock'),
+    /** Seals the map keys in the database; required in production, else derived from JWT_ACCESS_SECRET. Changing it: enter the keys again. */
+    MAP_KEYS_SECRET: secret.optional(),
     /**
      * Phase 10 (PHASE10_CONTRACT §7.5, D-2): push transport. mock (default; recording adapter), expo (Expo push API —
      * EXPO tokens), native (FCM for FCM tokens, APNs for APNS tokens). MOCK tokens always go to the mock adapter.
@@ -262,6 +281,12 @@ export const ConfigSchema = z
       for (const key of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC'] as const)
         if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required with APNS_KEY_FILE' });
     if (c.NODE_ENV === 'production') {
+      if (!c.MAP_KEYS_SECRET)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MAP_KEYS_SECRET'],
+          message: 'required in production (else a new JWT secret makes every stored map key unreadable)',
+        });
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {
         ctx.addIssue({ code: 'custom', path: ['JOBS_ALLOW_FUTURE_AS_OF'], message: 'forbidden in production' });
       }
@@ -305,6 +330,7 @@ export const ConfigSchema = z
         }
       }
       for (const key of [
+        'MAP_KEYS_SECRET',
         'EXPO_ACCESS_TOKEN',
         'FCM_SERVICE_ACCOUNT_FILE',
         'APNS_KEY_FILE',

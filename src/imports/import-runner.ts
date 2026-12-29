@@ -1,9 +1,10 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { AuditService } from '../common/audit/audit.service.js';
+import { detached } from '../common/context/detached.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { AuthzService } from '../rbac/authz.service.js';
-import { grantFor, type ScopeGrant } from '../rbac/scope.js';
+import { grantsFor, type ScopeGrants } from '../rbac/scope.js';
 import { todayIn } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
 import { isRetryableDbError } from '../common/prisma-errors.js';
@@ -51,7 +52,7 @@ class RollbackAtomic extends Error {
 }
 
 /** The job the runner is working on (lease ownership, review M9). */
-type Run = { tenantId: string; jobId: string; attempt: number; actorId: string; grant: ScopeGrant };
+type Run = { tenantId: string; jobId: string; attempt: number; actorId: string; grants: ScopeGrants };
 
 /**
  * In-process import runner (DECISIONS_LOG 2026-12-16 "import job runner"; BullMQ stays a GAPS row). Jobs run one at
@@ -110,7 +111,8 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   /** Queues a job for this instance (after upload / commit). */
   kick(tenantId: string, jobId: string): void {
     if (!this.queue.some((q) => q.jobId === jobId)) this.queue.push({ tenantId, jobId });
-    if (!this.running) this.running = this.drain();
+    // the runner goes on with jobs of other organizations: never in the context of this request
+    if (!this.running) this.running = detached(() => this.drain());
   }
 
   /** Resolves when the queue is empty (tests, shutdown). */
@@ -229,7 +231,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         sessionId: o.actor?.sessionId ?? '',
         tenantCode: o.actor?.tenantCode ?? '',
       },
-      visible: { scope: run.grant.scope, actorId: run.actorId, maxDepth: run.grant.maxDepth },
+      visible: { actorId: run.actorId, grants: run.grants },
       today,
       jobId: j.id,
       options: j.options as Record<string, unknown>,
@@ -286,7 +288,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       await this.fail(tenantId, jobId, 'FORBIDDEN', j.attempt);
       return;
     }
-    const run: Run = { tenantId, jobId, attempt: j.attempt, actorId, grant: grantFor(authz.scopes, [h.permission]) };
+    const run: Run = { tenantId, jobId, attempt: j.attempt, actorId, grants: grantsFor(authz.scopes, [h.permission]) };
     box.run = run;
     const o = (j.options ?? {}) as { actor?: { sessionId?: string; tenantCode?: string } };
     try {

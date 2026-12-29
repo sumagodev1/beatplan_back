@@ -8,6 +8,7 @@ import {
   type SystemSettingKey,
 } from '../contracts/platform-admin.js';
 import { AppError } from '../common/errors/app-error.js';
+import { CLIENT_REQUESTS_KEY, DEFAULT_CLIENT_REQUESTS } from '../common/idempotency/client-requests.js';
 import { zodIssues } from '../common/errors/error-envelope.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -30,6 +31,7 @@ export const PLATFORM_SETTING_KEYS = {
   billing: 'billing.policy',
   security: 'platform.security',
   quotaAlerts: 'quota.alerts',
+  clientRequests: CLIENT_REQUESTS_KEY,
 } as const;
 
 export const DEFAULT_PLATFORM_SECURITY: PlatformSecuritySetting = {
@@ -51,6 +53,7 @@ export const DEFAULT_PLATFORM_SETTINGS: Record<string, unknown> = {
   },
   [PLATFORM_SETTING_KEYS.security]: DEFAULT_PLATFORM_SECURITY,
   [PLATFORM_SETTING_KEYS.quotaAlerts]: DEFAULT_QUOTA_ALERTS,
+  [PLATFORM_SETTING_KEYS.clientRequests]: DEFAULT_CLIENT_REQUESTS,
   [DISCLOSURE_VERSION_KEY]: DEFAULT_LOCATION_DISCLOSURE_VERSION,
 };
 

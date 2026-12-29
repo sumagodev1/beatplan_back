@@ -15,7 +15,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { parseWorkflow, type WorkflowSpec } from '../workflows/workflow-spec.js';
 import { nowHhMm, timeLocked, type PeriodKind } from './period-math.js';
 
@@ -145,11 +145,14 @@ export class PlanStore {
    */
   planSql(c: Pick<PlanCtx, 'visible' | 'actorId'>, alias = 'p'): Prisma.Sql {
     const v = c.visible;
-    if (v.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(v)) return Prisma.sql`TRUE`;
     const p = Prisma.raw(alias);
     return Prisma.sql`(${p}.created_by = ${c.actorId}::uuid
-      OR (${p}.owner_user_id IS NOT NULL AND ${this.scope.sql(v, Prisma.sql`${p}.owner_user_id`)})
-      OR (${p}.node_id IS NOT NULL AND ${this.scope.nodeSql(v, REPORTING_TREE, Prisma.sql`${p}.node_id`)}))`;
+      OR ${this.scope.perGrant(
+        v,
+        (one) => Prisma.sql`((${p}.owner_user_id IS NOT NULL AND ${this.scope.sql(one, Prisma.sql`${p}.owner_user_id`)})
+          OR (${p}.node_id IS NOT NULL AND ${this.scope.nodeSql(one, REPORTING_TREE, Prisma.sql`${p}.node_id`)}))`,
+      )})`;
   }
 
   /**
