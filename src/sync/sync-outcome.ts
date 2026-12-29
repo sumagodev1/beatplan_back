@@ -40,6 +40,8 @@ export const PERMANENT_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   'GUARD_FAILED',
   // Phase 10 (simulator H8, §11.8): the same check-in without a position can never pass; the phone checks in again
   'NO_FIX',
+  // Phase 11 (P11-C49): the visit belongs to someone else; the work is kept as a conflict record
+  'HANDED_OVER',
 ]);
 const isPermanent = (details?: Details) =>
   typeof details?.reason === 'string' && PERMANENT_REFUSAL_REASONS.has(details.reason);

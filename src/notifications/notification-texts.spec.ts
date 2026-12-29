@@ -109,6 +109,8 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   'tracking.mock_location': { userName: 'Rahul Patil' },
   'visit.missed': { userName: 'Rahul Patil', customerName: 'Shree Traders', date: DAY },
   'visit.unplanned_pending': { userName: 'Rahul Patil', customerName: 'Shree Traders' },
+  'visit.handover_returned': { userName: 'Rahul Patil', customerName: 'Shree Traders', date: DAY },
+  'visit.handover_conflict': { userName: 'Rahul Patil', customerName: 'Shree Traders', date: DAY },
   'task.assigned': { title: 'Shelf audit', dueAt: AT, actorName: SYSTEM_ACTOR },
   'task.submitted': { title: 'Shelf audit', userName: 'Rahul Patil', comment: 'Done' },
   'task.returned': { title: 'Shelf audit', comment: 'Add a photo' },

@@ -913,7 +913,14 @@ export const VISITS_GROUP: DependentGroupDef = {
         UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
          WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
            AND planned_date >= ${dayToDate(from)}
-        RETURNING id),
+        RETURNING id, version, planned_date, plan_item_id),
+      -- P11-C49: the moment the visit left its first person, with the visit as that person's phone knows it
+      trail AS (
+        INSERT INTO visit_events (tenant_id, visit_id, kind, at, actor_user_id, source, data)
+        SELECT ${ctx.tenantId}::uuid, m.id, 'HANDED_OVER', ${new Date()}::timestamptz, ${ctx.actorUserId}::uuid, 'WEB',
+               jsonb_build_object('fromUserId', ${userId}::text, 'toUserId', ${toUserId}::text, 'version', m.version - 1,
+                                  'plannedDate', m.planned_date, 'planItemId', m.plan_item_id)
+          FROM moved m),
       items AS (
         UPDATE plan_items i SET state = 'REASSIGNED', version = i.version + 1, updated_at = now()
          WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')

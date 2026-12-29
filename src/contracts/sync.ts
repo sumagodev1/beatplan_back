@@ -112,6 +112,9 @@ export const SYNC_ERROR_REASONS = [
   'FIELD_WORK_NOT_STARTED',
   // Phase 10 (§7.3): the transition is not possible from the record's current state / its guard fails (permanent)
   'NOT_FROM_STATE',
+  // Phase 11 (P11-C49): the visit was handed over to someone else (status CONFLICT, permanent). The sent work is kept
+  // on the server; its files may still be uploaded (visit as parent, as usual), exactly those the operation names
+  'HANDED_OVER',
 ] as const;
 export const SyncErrorReason = z.enum(SYNC_ERROR_REASONS).meta({ id: 'SyncErrorReason' });
 
@@ -157,6 +160,11 @@ export const SyncPushResult = z
             dayId: z.string().optional(),
             /** the operation's day (YYYY-MM-DD) */
             date: z.string().optional(),
+            /** HANDED_OVER: who has the visit now, since when, and the record that keeps the sent work */
+            toUserId: z.string().optional(),
+            toUserName: z.string().nullable().optional(),
+            handedOverAt: z.string().optional(),
+            conflictId: z.string().optional(),
             /** DATE_MISMATCH: organization-local day of the recorded (server-corrected) time, YYYY-MM-DD */
             recordedDate: z.string().optional(),
             /** DATE_MISMATCH / DAY_CLOSED: the recorded (server-corrected) instant, ISO 8601 */
