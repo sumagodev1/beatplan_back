@@ -417,6 +417,49 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       await h.owner.kpiRangeMark.delete({ where: { id: r.id } });
     });
 
+    it('a comparison also waits for changes of the period before', async () => {
+      const ask = { codes: [DONE], subject: node('Asof'), period: { from: '2027-01-11', to: '2027-01-17' } };
+      const when = async (answer: Promise<{ asOf: string; generatedAt: string }>) => {
+        const r = await answer;
+        return r.asOf === r.generatedAt ? 'now' : r.asOf;
+      };
+      const all = async (compare: object) => [
+        await when(o.values(admin, { ...ask, ...compare })),
+        await when(o.values(admin, { ...ask, ...compare, bucket: 'DAY' })),
+        await when(o.parts(admin, { ...ask, ...compare, by: 'PEOPLE' })),
+      ];
+      const before = { compare: 'PREVIOUS' };
+      // the running week is compared with the same days of the week before: Monday 4 January
+      const m = await h.owner.kpiDirtyMark.create({
+        data: { tenantId: o.tenantId, userId: o.p.Asof!, date: D(MON), reason: 'failed:x', markedAt: new Date(mark) },
+      });
+      expect(await all(before)).toEqual([mark, mark, mark]);
+      expect(await all({})).toEqual(['now', 'now', 'now']);
+      // a day of that week that is not compared changes nothing
+      await h.owner.kpiDirtyMark.update({ where: { id: m.id }, data: { date: D('2027-01-10') } });
+      expect(await all(before)).toEqual(['now', 'now', 'now']);
+      await h.owner.kpiDirtyMark.delete({ where: { id: m.id } });
+      const r = await h.owner.kpiRangeMark.create({
+        data: {
+          tenantId: o.tenantId,
+          userId: null,
+          fromDay: D(MON),
+          toDay: D(MON),
+          reason: 'definition',
+          createdAt: new Date(mark),
+        },
+      });
+      expect(await all(before)).toEqual([mark, mark, mark]);
+      expect(await all({})).toEqual(['now', 'now', 'now']);
+      await h.owner.kpiRangeMark.delete({ where: { id: r.id } });
+      // nights without a run in the compared days
+      const state = (day: string) =>
+        h.owner.kpiFactState.updateMany({ where: { tenantId: o.tenantId }, data: { rolloverDay: D(day) } });
+      await state('2027-01-03');
+      expect(await all(before)).toEqual(Array(3).fill('2027-01-03T18:30:00.000Z'));
+      await state('2027-01-10');
+    });
+
     it('the times of the job, each only where it matters', async () => {
       const state = (data: object) => h.owner.kpiFactState.updateMany({ where: { tenantId: o.tenantId }, data });
       const early = new Date('2027-01-11T03:00:00.000Z');

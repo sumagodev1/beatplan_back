@@ -428,9 +428,15 @@ export class FiguresService {
        WHERE m.date BETWEEN ${days.from}::date AND ${days.to}::date AND (${stored} OR ${now})`;
   }
 
+  /** The period and every period it is compared with (the points of a trend lie inside the period). */
+  private shownDays(p: FigurePlan): Days[] {
+    const all = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    return [...new Map(all.map((d) => [spotKey(d), { from: d.from, to: d.to }])).values()];
+  }
+
   /** People with open marks are calculated first when they are few; the job does the rest. */
   async refresh(p: FigurePlan): Promise<void> {
-    const all = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    const all = this.shownDays(p);
     const days = {
       from: all.map((d) => d.from).reduce((a, b) => (a < b ? a : b)),
       to: all.map((d) => d.to).reduce((a, b) => (a > b ? a : b)),
@@ -456,27 +462,33 @@ export class FiguresService {
    * first day without a nightly run, or the first complete day of the organization when there was none yet (P11-K67).
    */
   private async asOf(tx: Tx, p: FigurePlan, loaded: readonly Loaded[]): Promise<Date> {
-    const { c, days } = p;
+    const { c } = p;
     const user = p.subject.subject.kind === 'USER' ? p.subject.subject.id : null;
-    const stored =
-      p.items.some((i) => i.period) && loaded.some((l) => l.stored.has(rangeKey({ ...days, edition: 'LIVE' })));
-    const today = days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
+    const today = p.days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
+    const yesterday = addDays(c.today, -1);
+    // the period and, in a comparison, the one before it: a change that waits there still moves the answer
+    const parts = this.shownDays(p).flatMap((d) => {
+      const stored =
+        p.items.some((i) => i.period) && loaded.some((l) => l.stored.has(rangeKey({ ...d, edition: 'LIVE' })));
+      const running = d.from <= c.today && c.today <= d.to;
+      const missed = Prisma.sql`GREATEST(st.missed, ${d.from}::date)`;
+      return [
+        Prisma.sql`(SELECT min(m.marked_at) FROM ${this.marksSql(p, d)})`,
+        Prisma.sql`(SELECT min(g.created_at) FROM kpi_range_marks g
+          WHERE g.from_day <= ${d.to}::date AND g.to_day >= ${d.from}::date
+            AND (g.user_id IS NULL OR ${user}::uuid IS NULL OR g.user_id = ${user}::uuid))`,
+        Prisma.sql`(SELECT min(pm.marked_at) FROM kpi_period_marks pm JOIN planning_periods pp ON pp.id = pm.period_id
+          WHERE ${stored} AND pp.start_date = ${d.from}::date AND pp.end_date = ${d.to}::date)`,
+        Prisma.sql`CASE WHEN ${stored && running} THEN st.period_at END`,
+        Prisma.sql`CASE WHEN ${missed} <= LEAST(${d.to}::date, ${yesterday}::date)
+                        THEN ${missed}::timestamp AT TIME ZONE ${c.timezone} END`,
+      ];
+    });
     const [r] = await tx.$queryRaw<{ at: Date | null }[]>`
-      SELECT LEAST(
-        (SELECT min(m.marked_at) FROM ${this.marksSql(p, days)}),
-        (SELECT min(g.created_at) FROM kpi_range_marks g
-          WHERE g.from_day <= ${days.to}::date AND g.to_day >= ${days.from}::date
-            AND (g.user_id IS NULL OR ${user}::uuid IS NULL OR g.user_id = ${user}::uuid)),
-        (SELECT min(pm.marked_at) FROM kpi_period_marks pm JOIN planning_periods pp ON pp.id = pm.period_id
-          WHERE ${stored} AND pp.start_date = ${days.from}::date AND pp.end_date = ${days.to}::date),
-        (SELECT LEAST(
-                  CASE WHEN ${stored && days.running} THEN s.period_at END,
-                  CASE WHEN ${today} THEN s.today_at END,
-                  CASE WHEN GREATEST(m.missed, ${days.from}::date) <= LEAST(${days.to}::date, ${addDays(c.today, -1)}::date)
-                       THEN GREATEST(m.missed, ${days.from}::date)::timestamp AT TIME ZONE ${c.timezone} END)
-           FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed
-                   FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) m
-           LEFT JOIN kpi_fact_state s ON s.tenant_id = ${c.tenantId}::uuid)) AS at`;
+      SELECT LEAST(${Prisma.join(parts, ', ')}, CASE WHEN ${today} THEN st.today_at END) AS at
+        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed,
+                     max(f.period_at) AS period_at, max(f.today_at) AS today_at
+                FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) st`;
     return r?.at && r.at < c.now ? r.at : c.now;
   }
 
