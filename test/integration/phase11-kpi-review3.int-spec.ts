@@ -132,8 +132,16 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
       .mockImplementation((tx, t, per, ...rest) =>
         per.id === id ? Promise.reject(new Error('process killed')) : real(tx, t, per, ...rest),
       );
+    // the block of customers without a person is written by writeNobody since the review should (slices)
+    const realNobody = svc.writeNobody.bind(svc);
+    const spy2 = vi
+      .spyOn(svc, 'writeNobody')
+      .mockImplementation((inTx, t, per, ...rest) =>
+        per.id === id ? Promise.reject(new Error('process killed')) : realNobody(inTx, t, per, ...rest),
+      );
     expect((await step(['period'])).stepsFailed).toBe(1);
     spy.mockRestore();
+    spy2.mockRestore();
     expect(await pmarks(id)).toBeGreaterThan(0);
     expect((await step(['period'])).stepsFailed ?? 0).toBe(0);
     expect((await cover(id)).visited).toBe(1);
@@ -181,7 +189,19 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
     await p.withTenant(T, (tx) => f.chunkOnce(tx, T, A.today, 5));
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: 'visits' } })).toBe(0);
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: 'range:1' } })).toBe(296);
-    // the plan reads the index, never the whole backlog
+    // the plan reads the index, never the whole backlog. Under RLS the planner may not use the statistics of `reason`
+    // for NOT LIKE (not leakproof), so it estimates nearly every row as fresh and chooses by the sizes of the indexes:
+    // on a table of 300 rows with an index not yet vacuumed after the deletes above, the primary key and the partial
+    // index cost the same within 0.05. With the sizes autovacuum keeps (as in production, where the partial index is a
+    // small part of the primary key) the partial index is the cheaper one. As in production the table also holds the
+    // marks of other organizations (the tenant equality is leakproof, so its statistics count): without them the
+    // choice on 300 rows stayed a coin flip under load (B3c round).
+    const other = await seedTestTenant(h, 'RV4');
+    await h.owner.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${other.tenantId}::uuid, ${other.userId}::uuid, ${A.today}::date - (d % 400), 'range:1'
+        FROM generate_series(1, 20000) d`;
+    await h.owner.$executeRawUnsafe('VACUUM (ANALYZE) kpi_dirty_marks');
     const plan = await p.withTenant(
       T,
       (tx) =>
@@ -189,6 +209,7 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
         WHERE tenant_id = ${T}::uuid AND reason NOT LIKE 'range:%' ORDER BY id LIMIT 5`,
     );
     expect(plan.map((x) => x['QUERY PLAN']).join('\n')).toContain('kpi_dirty_marks_fresh_idx');
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: other.tenantId } });
     // a range mark is not expanded while FACTS.rangeBacklog marks of expansions are open
     await h.owner.$executeRaw`
       INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)

@@ -4,7 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
 import { countedItemSql, livePlanKeys } from '../../planning/kpi-engine.js';
-import { type ChunkLimits, nextChunk } from './chunk-size.js';
+import { type ChunkLimits, nextBlock } from './chunk-size.js';
 import { lockFactPeople } from './facts-locks.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 
@@ -18,11 +18,18 @@ import type { Tx } from '../../prisma/prisma.service.js';
 export type PeriodRow = { id: string; kind: string; start: IsoDay; end: IsoDay };
 
 /** Block limits when no configuration is given (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX otherwise). */
-export const PERIOD_FACTS: ChunkLimits = { first: 200, min: 20, max: 2_000, goalMs: 500 };
+export type Slice = { after: string; upto: string };
+/** Lock key of the block of customers without a person (no user has this id). */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+const PERIOD_FACTS: ChunkLimits = { first: 200, min: 20, max: 2_000, goalMs: 500 };
 
 @Injectable()
 export class PeriodFactsService {
+  /** customers per read of the block without a person (review should); a test may narrow it */
+  nobodySlice = 5_000;
   private readonly block = new Map<string, number>();
+  /** the last block's size and time per organization (a shrink that did not pay is not repeated, review W1) */
+  private readonly lastBlock = new Map<string, { size: number; ms: number }>();
 
   /** The running and the last week and month on `today` (planning periods that exist). */
   async periodsOn(tx: Tx, today: IsoDay): Promise<PeriodRow[]> {
@@ -60,7 +67,13 @@ export class PeriodFactsService {
     });
     let rows = 0;
     for (const p of periods) {
-      rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      // a period that has not begun has no coverage yet (review should): its marks go, it is calculated once it begins
+      if (p.start <= today) rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      else
+        await inTx(async (tx) => {
+          await lockFactPeople(tx, tenantId, []);
+          await tx.$executeRaw`DELETE FROM kpi_period_facts WHERE period_id = ${p.id}::uuid AND edition = 'LIVE'`;
+        });
       const ids = marks.get(p.id);
       if (ids?.length)
         await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE id = ANY(${ids}::bigint[])`);
@@ -83,7 +96,7 @@ export class PeriodFactsService {
       const tz = await this.timezone(tx, tenantId);
       const r = await tx.$queryRaw<{ id: string }[]>`
         WITH e AS (SELECT ((${last}::date + 1)::timestamp AT TIME ZONE ${tz}) AS at)
-        SELECT DISTINCT a.user_id::text AS id FROM (${this.assignedSql(Prisma.sql`(SELECT at FROM e)`)}) a
+        SELECT DISTINCT a.user_id::text AS id FROM (${this.assignedSql(tenantId, Prisma.sql`(SELECT at FROM e)`)}) a
          WHERE a.user_id IS NOT NULL
         UNION
         SELECT DISTINCT user_id::text FROM kpi_period_facts
@@ -96,14 +109,19 @@ export class PeriodFactsService {
     const key = `${tenantId}:period`;
     while (i <= people.length) {
       const size = this.block.get(key) ?? limits.first;
-      // the last block (i = people.length) holds the customers without a person
+      // the last block (i = people.length) holds the customers without a person, in slices of customer ids
       const block = i < people.length ? people.slice(i, i + size) : null;
-      const t0 = Date.now();
-      written += await inTx((tx) => this.writeBlock(tx, tenantId, p, last, block, kept));
-      const ms = Date.now() - t0;
+      const t0 = performance.now();
+      written += block
+        ? await inTx((tx) => this.writeBlock(tx, tenantId, p, last, block, kept))
+        : await this.writeNobody(inTx, tenantId, p, last, kept);
+      const ms = performance.now() - t0;
       took(ms, block?.length ?? 0);
       if (block) {
-        this.block.set(key, nextChunk(block.length, ms, limits));
+        const now = { size: block.length, ms };
+        const n = nextBlock(this.lastBlock.get(key) ?? null, now, limits);
+        this.block.set(key, n.size);
+        this.lastBlock.set(key, n.ref);
         i += block.length;
       } else break;
     }
@@ -189,42 +207,57 @@ export class PeriodFactsService {
    * (customer, user_id, territory_node_id) at the instant `at` (end of the last day): the assignment history when the
    * customer has one, else the customer's current columns.
    */
-  private assignedSql(at: Prisma.Sql, people: string[] | null = null): Prisma.Sql {
-    // a block of people reads only their customers (the person comes from one of these two places)
-    const only = people
-      ? Prisma.sql`AND (c.assigned_user_id = ANY(${people}::uuid[])
-                        OR EXISTS (SELECT 1 FROM customer_assignments z WHERE z.customer_id = c.id AND z.user_id = ANY(${people}::uuid[])))`
-      : Prisma.empty;
+  private assignedSql(
+    tenantId: string,
+    at: Prisma.Sql,
+    people: string[] | null = null,
+    slice: Slice | null = null,
+  ): Prisma.Sql {
+    // a block of people reads only their customers, found through the two indexes the person can come from
+    // (customers.assigned_user_id, customer_assignments.user_id) — the cost of a block follows its size (review W1)
+    const from = people
+      ? Prisma.sql`(SELECT c.* FROM customers c
+                     WHERE c.id IN (SELECT c1.id FROM customers c1
+                                     WHERE c1.tenant_id = ${tenantId}::uuid AND c1.assigned_user_id = ANY(${people}::uuid[])
+                                    UNION
+                                    SELECT z.customer_id FROM customer_assignments z
+                                     WHERE z.tenant_id = ${tenantId}::uuid AND z.user_id = ANY(${people}::uuid[]))) c`
+      : slice
+        ? Prisma.sql`(SELECT c.* FROM customers c WHERE c.tenant_id = ${tenantId}::uuid
+                        AND c.id > ${slice.after}::uuid AND c.id <= ${slice.upto}::uuid) c`
+        : Prisma.sql`customers c`;
     return Prisma.sql`
       SELECT c.id AS customer_id,
              CASE WHEN h.found THEN ca.user_id ELSE c.assigned_user_id END AS user_id,
              CASE WHEN h.found THEN ca.territory_node_id ELSE c.territory_node_id END AS territory_node_id
-        FROM customers c
+        FROM ${from}
         LEFT JOIN LATERAL (SELECT x.user_id, x.territory_node_id FROM customer_assignments x
-                            WHERE x.customer_id = c.id AND x.valid_from < ${at} AND (x.valid_to IS NULL OR x.valid_to >= ${at})
+                            WHERE x.tenant_id = ${tenantId}::uuid AND x.customer_id = c.id AND x.valid_from < ${at}
+                              AND (x.valid_to IS NULL OR x.valid_to >= ${at})
                             ORDER BY x.valid_from DESC LIMIT 1) ca ON true
-        CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM customer_assignments y WHERE y.customer_id = c.id) AS found) h
-       WHERE c.deleted_at IS NULL AND c.created_at < ${at} ${only}`;
+        -- one probe per customer (LIMIT 1), never a scan of all assignments
+        CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM customer_assignments y
+                                            WHERE y.tenant_id = ${tenantId}::uuid AND y.customer_id = c.id LIMIT 1) AS found) h
+       WHERE c.tenant_id = ${tenantId}::uuid AND c.deleted_at IS NULL AND c.created_at < ${at}`;
   }
 
-  /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */
-  async writeBlock(
+  /**
+   * The customers of a block with due / visited / planned (CTE chain ending in `d` and `po`): a block of people, or
+   * (`null`) the customers without a person — all of them, or one slice by customer id.
+   */
+  private async blockCte(
     tx: Tx,
     tenantId: string,
     p: PeriodRow,
     last: IsoDay,
     people: string[] | null,
-    kept = false,
-  ): Promise<number> {
-    // the same lock as every other writer of facts (§2.6): the organization shared, then the block's people
-    await lockFactPeople(tx, tenantId, people ?? []);
+    kept: boolean,
+    slice: Slice | null = null,
+  ): Promise<Prisma.Sql> {
     const tz = await this.timezone(tx, tenantId);
     const live = await livePlanKeys(tx);
     const who = people ? Prisma.sql`a.user_id = ANY(${people}::uuid[])` : Prisma.sql`a.user_id IS NULL`;
-    await tx.$executeRaw`
-      DELETE FROM kpi_period_facts f WHERE f.period_id = ${p.id}::uuid AND f.edition = 'LIVE'
-         AND ${people ? Prisma.sql`f.user_id = ANY(${people}::uuid[])` : Prisma.sql`f.user_id IS NULL`}`;
-    return tx.$executeRaw`
+    return Prisma.sql`
       WITH e AS (SELECT ((${last}::date + 1)::timestamp AT TIME ZONE ${tz}) AS at, ((${p.end}::date + 1)::timestamp AT TIME ZONE ${tz}) AS end_at),
       freq AS (
         SELECT mv.code, (mv.metadata ->> 'everyNDays')::int AS days FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
@@ -240,7 +273,7 @@ export class PeriodFactsService {
       done AS (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
-      a AS (${this.assignedSql(Prisma.sql`(SELECT at FROM e)`, people)}),
+      a AS (${this.assignedSql(tenantId, Prisma.sql`(SELECT at FROM e)`, people, slice)}),
       cc AS (${
         kept
           ? Prisma.sql`
@@ -289,7 +322,28 @@ export class PeriodFactsService {
           FROM (SELECT DISTINCT user_id FROM d WHERE user_id IS NOT NULL) x
           JOIN node_user_assignments a2 ON a2.user_id = x.user_id AND a2.tree_key = ${REPORTING_TREE} AND a2.is_primary
                AND a2.effective_from <= ${last}::date AND (a2.effective_to IS NULL OR a2.effective_to >= ${last}::date)
-         ORDER BY x.user_id, a2.effective_from DESC, a2.created_at DESC)
+         ORDER BY x.user_id, a2.effective_from DESC, a2.created_at DESC)`;
+  }
+
+  /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */
+  async writeBlock(
+    tx: Tx,
+    tenantId: string,
+    p: PeriodRow,
+    last: IsoDay,
+    people: string[] | null,
+    kept = false,
+  ): Promise<number> {
+    // the same lock as every other writer of facts (§2.6): the organization shared, then the block's people; the block
+    // of customers without a person has a key of its own (two calculations of it at once ended in 23505 on
+    // kpi_period_facts_key without the job's session lock — review of 6bb6db4)
+    await lockFactPeople(tx, tenantId, people ?? [NOBODY]);
+    const cte = await this.blockCte(tx, tenantId, p, last, people, kept);
+    await tx.$executeRaw`
+      DELETE FROM kpi_period_facts f WHERE f.period_id = ${p.id}::uuid AND f.edition = 'LIVE'
+         AND ${people ? Prisma.sql`f.user_id = ANY(${people}::uuid[])` : Prisma.sql`f.user_id IS NULL`}`;
+    return tx.$executeRaw`
+      ${cte}
       INSERT INTO kpi_period_facts (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
         coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
       SELECT ${tenantId}::uuid, ${p.id}::uuid, d.user_id, d.territory_node_id, 'LIVE', po.node_id,
@@ -298,5 +352,59 @@ export class PeriodFactsService {
              count(*) FILTER (WHERE every IS NULL AND exists_in_period), clock_timestamp()
         FROM d LEFT JOIN po ON po.user_id = d.user_id
        GROUP BY d.user_id, d.territory_node_id, po.node_id`;
+  }
+
+  /**
+   * The customers without a person (review should): their counts are read in slices of customer ids, each a short
+   * read-only transaction (one statement over every customer of a large organization took 8.6 s), added up here, and
+   * written in one short transaction. A customer that moves between two slices may count in neither or both until the
+   * next run (every 30 minutes); the period's rows are never seen half written.
+   */
+  async writeNobody(inTx: StepTx, tenantId: string, p: PeriodRow, last: IsoDay, kept: boolean): Promise<number> {
+    const sums = new Map<string, number[]>();
+    let after = '00000000-0000-0000-0000-000000000000';
+    for (;;) {
+      const upto = await inTx(async (tx) => {
+        const [b] = await tx.$queryRaw<{ upto: string | null }[]>`
+          SELECT x.id::text AS upto FROM (SELECT c.id FROM customers c WHERE c.tenant_id = ${tenantId}::uuid
+            AND c.id > ${after}::uuid ORDER BY c.id LIMIT ${this.nobodySlice}) x ORDER BY x.id DESC LIMIT 1`;
+        if (!b?.upto) return null;
+        const cte = await this.blockCte(tx, tenantId, p, last, null, kept, { after, upto: b.upto });
+        const rows = await tx.$queryRaw<{ t: string | null; n: number[] }[]>`
+          ${cte}
+          SELECT d.territory_node_id::text AS t,
+                 ARRAY[count(*) FILTER (WHERE due), count(*) FILTER (WHERE due AND visited),
+                       count(*) FILTER (WHERE due AND planned),
+                       count(*) FILTER (WHERE every IS NOT NULL AND exists_in_period AND NOT due AND visited),
+                       count(*) FILTER (WHERE every IS NULL AND exists_in_period)]::int[] AS n
+            FROM d GROUP BY d.territory_node_id`;
+        for (const r of rows) {
+          const k = r.t ?? '';
+          const cur = sums.get(k) ?? [0, 0, 0, 0, 0];
+          sums.set(
+            k,
+            cur.map((v, x) => v + Number(r.n[x])),
+          );
+        }
+        return b.upto;
+      });
+      if (!upto) break;
+      after = upto;
+    }
+    return inTx(async (tx) => {
+      await lockFactPeople(tx, tenantId, [NOBODY]);
+      await tx.$executeRaw`
+        DELETE FROM kpi_period_facts f WHERE f.period_id = ${p.id}::uuid AND f.edition = 'LIVE' AND f.user_id IS NULL`;
+      if (!sums.size) return 0;
+      const keys = [...sums.keys()];
+      const col = (x: number) => keys.map((k) => sums.get(k)![x]!);
+      return tx.$executeRaw`
+        INSERT INTO kpi_period_facts (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
+          coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
+        SELECT ${tenantId}::uuid, ${p.id}::uuid, NULL, NULLIF(x.t, '')::uuid, 'LIVE', NULL, x.a, x.b, x.c, x.d, x.e,
+               clock_timestamp()
+          FROM unnest(${keys}::text[], ${col(0)}::int[], ${col(1)}::int[], ${col(2)}::int[], ${col(3)}::int[],
+                      ${col(4)}::int[]) AS x(t, a, b, c, d, e)`;
+    });
   }
 }

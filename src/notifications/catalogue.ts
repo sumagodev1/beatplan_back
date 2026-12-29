@@ -41,6 +41,8 @@ export const NOTIFICATION_ROUTES = [
   'notifications',
   // Phase 10 (§7.5): a workflow record (entityKey + id; visit / task / custom entity) — the SLA timers already send it
   'record',
+  // Phase 11: a role in the organization's roles screen (web only: the phone shows the notice without a link)
+  'roles',
 ] as const;
 
 const L = (en: string, hi: string, mr: string): L3 => ({ en, hi, mr });
@@ -888,6 +890,24 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
       'तुमचे काही स्वतःचे आकडे नवीन आवृत्तीत घेता आले नाहीत आणि ते बंद आहेत. ते पुन्हा ठरवण्यासाठी KPI सेटिंग उघडा. बंद झालेल्या आठवड्यांची मूल्ये तशीच राहतील.',
     ),
     { hint: 'holders of kpi.definition.manage when a KPI could not be taken over (once, by the Phase 11 upgrade)' },
+  ),
+  // Data: `roles` (names), `permissions` ({ en, hi, mr }: the catalogue labels), `roleId` when it is one role (the link
+  // opens it; else the list of roles).
+  e(
+    'role.permissions_not_added',
+    'PRODUCT_NOTICE',
+    ['roles', 'permissions'],
+    [],
+    L('New permissions were not added to a role', 'नई अनुमतियाँ भूमिका में नहीं जोड़ी गईं', 'नवीन परवानग्या भूमिकेत जोडल्या नाहीत'),
+    L(
+      'The new release has new permissions. Roles that your organization changed were left as they are: {{roles}}. Not added: {{permissions}}. Open the role if you want to add them.',
+      'नए संस्करण में नई अनुमतियाँ हैं। आपके संगठन की बदली हुई भूमिकाएँ वैसी ही रखी गई हैं: {{roles}}। नहीं जोड़ी गईं: {{permissions}}। इन्हें जोड़ना हो तो भूमिका खोलें।',
+      'नवीन आवृत्तीत नवीन परवानग्या आहेत. तुमच्या संस्थेने बदललेल्या भूमिका आहेत तशाच ठेवल्या आहेत: {{roles}}. जोडल्या नाहीत: {{permissions}}. त्या जोडायच्या असल्यास भूमिका उघडा.',
+    ),
+    {
+      link: { route: 'roles', params: { id: 'roleId' } },
+      hint: 'holders of role.record.manage when a release left a role the organization edited alone (once per release)',
+    },
   ),
   e(
     'subscription.expiring',

@@ -356,7 +356,8 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     const svc = facts();
     const orig = svc.write.bind(svc);
     let open!: pg.Client;
-    const spy = vi.spyOn(svc, 'write').mockImplementation(async (tx, c, pairs) => {
+    // once: the open change commits inside the first chunk (a later chunk writes as usual)
+    const spy = vi.spyOn(svc, 'write').mockImplementationOnce(async (tx, c, pairs) => {
       await open.query('COMMIT');
       await open.end();
       return orig(tx, c, pairs);
@@ -369,7 +370,8 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
       await open.query(`UPDATE visits SET productive = true WHERE id = $1`, [vid]);
       // a second (committed) mark so the job has something to pick
       await h.owner.kpiDirtyMark.create({ data: { tenantId: tid, userId: T.userId, date: D(day), reason: 'test' } });
-      await runMarks(tid);
+      // one chunk of the job (the next chunk would take the change's own mark, review S1)
+      await asApp(tid, (tx) => svc.chunkOnce(tx, tid, '2027-03-15', 10));
     } finally {
       spy.mockRestore();
     }
@@ -471,7 +473,7 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     }
   });
 
-  it('no value is null, never 0: a column whose source is not calculated yet (B3c) reads null; B3b counts read 0', async () => {
+  it('B3c (v2.3): every computed person-day has its attendance, task, approval, GPS and claim measures (0 = none); a person without rows reads 0', async () => {
     const tid = T.tenantId;
     const day = '2027-03-09';
     await doneVisit(tid, T.userId, day, true);
@@ -481,8 +483,8 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
         .get(FactsReader)
         .daily(tx, { kind: 'USER', ids: [T.userId, T.managerId] }, day, day, ['completed_visits', 'tasks_due']),
     );
-    expect(r.rows.get(T.userId)).toEqual({ completed_visits: '1', tasks_due: null });
-    expect(r.rows.get(T.managerId)).toEqual({ completed_visits: '0', tasks_due: null });
+    expect(r.rows.get(T.userId)).toEqual({ completed_visits: '1', tasks_due: '0' });
+    expect(r.rows.get(T.managerId)).toEqual({ completed_visits: '0', tasks_due: '0' });
   });
 
   // ───────────────────────────── time zones, rollover ─────────────────────────────
@@ -524,10 +526,16 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     await h.owner.tenant.update({ where: { id: ny.tenantId }, data: { timezone: 'America/New_York' } });
     const at = new Date('2027-01-11T04:50:00Z'); // 23:50 on the 10th in New York, 10:20 on the 11th in Kolkata
     for (const t of [ny, T]) {
+      // the marks of a fresh organization (a year of hierarchy assignments) are not this case: without them one run of
+      // the step does it whatever the load; then run until none is left
+      await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t.tenantId } });
+      await h.owner.kpiRangeMark.deleteMany({ where: { tenantId: t.tenantId } });
       await h.owner.customer.create({
         data: { id: randomUUID(), tenantId: t.tenantId, name: 'late', createdBy: t.userId, createdAt: at },
       });
-      await h.app.get(InsightsFactsJob).runTenant(t.tenantId, { day: '2027-01-11', hhmm: '10:00', only: ['marks'] });
+      for (let i = 0; i < 10 && (await h.owner.kpiDirtyMark.count({ where: { tenantId: t.tenantId } })) > 0; i++)
+        await h.app.get(InsightsFactsJob).runTenant(t.tenantId, { day: '2027-01-11', hhmm: '10:00', only: ['marks'] });
+      expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: t.tenantId } })).toBe(0);
     }
     const day = async (tid: string, user: string, d: string) =>
       (

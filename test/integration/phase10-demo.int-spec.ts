@@ -185,4 +185,55 @@ describeDb('Phase 10 DEMO seed', () => {
     await seedDemo(h.owner);
     expect(await adminRole()).toMatchObject({ permissionKeys: edited.permissionKeys, version: edited.version });
   });
+
+  it('Phase 11 permissions of the admin role, although our live tests edited it: added once, later edits stay', async () => {
+    const NEW = ['dashboard.template.manage', 'kpi.definition.manage', 'report.data.view', 'report.view.share'];
+    await seedDemo(h.owner);
+    const t = await h.owner.tenant.findFirstOrThrow({ where: { code: DEMO.orgCode } });
+    const role = () => h.owner.role.findFirstOrThrow({ where: { tenantId: t.id, key: 'ORG_ADMIN', deletedAt: null } });
+    const { id, permissionKeys, confirmedChannel } = await role();
+    const old = [...permissionKeys.filter((k) => !NEW.includes(k)), 'att.correction.request'].sort();
+    const admin = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.id, email: DEMO.adminEmail } });
+    // the local database: edited by a person, so neither the migration nor the seed of the system roles touches it
+    const { version } = await h.owner.role.update({
+      where: { id },
+      data: { permissionKeys: old, version: { increment: 1 } },
+    });
+    await h.owner.roleVersion.create({
+      data: {
+        tenantId: t.id,
+        roleId: id,
+        version,
+        action: 'updated',
+        snapshot: {},
+        actorUserId: admin.id,
+        reason: 'Live e2e (cleaned up)',
+      },
+    });
+
+    const first = await seedDemo(h.owner);
+    expect(first.upgrades.phase11AdminKeys).toBe('UPGRADED');
+    const after = await role();
+    expect(after).toMatchObject({ version: version + 1, status: 'ACTIVE', confirmedChannel });
+    expect(after.permissionKeys).toEqual([...old, ...NEW].sort());
+    const last = await h.owner.roleVersion.findFirstOrThrow({ where: { roleId: id }, orderBy: { version: 'desc' } });
+    expect(last).toMatchObject({
+      version: version + 1,
+      action: 'permissions_changed',
+      actorUserId: null,
+      reason: `Sumago seed update (Phase 11): + ${NEW.join(', ')}`,
+    });
+    const s = await webLogin(h, DEMO.orgCode, DEMO.adminEmail);
+    await h.http().get(`${api}/admin/kpi-definitions/measures`).set(s.headers).expect(200);
+
+    // again: nothing; and a key that somebody took away afterwards does not come back
+    expect((await seedDemo(h.owner)).upgrades.phase11AdminKeys).toBe('ALREADY_DONE');
+    expect((await role()).version).toBe(version + 1);
+    await h.owner.role.update({ where: { id }, data: { permissionKeys: old } });
+    expect((await seedDemo(h.owner)).upgrades.phase11AdminKeys).toBe('ALREADY_DONE');
+    expect((await role()).permissionKeys).toEqual(old);
+    // the shared DEMO of the test database as it was
+    await h.owner.roleVersion.deleteMany({ where: { roleId: id, version: { gte: version } } });
+    await h.owner.role.update({ where: { id }, data: { permissionKeys, version: version - 1 } });
+  }, 120_000);
 });

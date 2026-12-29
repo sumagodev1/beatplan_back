@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { ExceptionsService } from '../../src/planning/exceptions.service.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
@@ -143,7 +142,7 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await visits(f)).toEqual(['taker COMPLETED']);
       expect(await states(f, f.first)).toEqual(['REASSIGNED']);
       expect(await states(f, f.taker)).toEqual([]);
-      await h.app.get(FactsService).refresh(f.tenantId, [f.first, f.taker], today);
+      await f.facts();
       const fact = (userId: string) =>
         h.owner.kpiDailyFact.findFirstOrThrow({
           where: { tenantId: f.tenantId, userId, date: day(today), edition: 'LIVE' },
@@ -215,7 +214,7 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await closeWeek(f)).toMatchObject({ carried: 0, kept: 0 });
       expect(await records(f)).toEqual(['REASSIGN taker closed continued', 'CARRY_FORWARD taker waits']);
       expect(await states(f, f.first)).toEqual(['REASSIGNED']);
-      await h.app.get(FactsService).refresh(f.tenantId, [f.first], today);
+      await f.facts();
       expect(
         await h.owner.kpiDailyFact.findFirstOrThrow({
           where: { tenantId: f.tenantId, userId: f.first, date: day(today), edition: 'LIVE' },
