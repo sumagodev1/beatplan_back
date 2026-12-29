@@ -356,7 +356,8 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     const svc = facts();
     const orig = svc.write.bind(svc);
     let open!: pg.Client;
-    const spy = vi.spyOn(svc, 'write').mockImplementation(async (tx, c, pairs) => {
+    // once: the open change commits inside the first chunk (a later chunk writes as usual)
+    const spy = vi.spyOn(svc, 'write').mockImplementationOnce(async (tx, c, pairs) => {
       await open.query('COMMIT');
       await open.end();
       return orig(tx, c, pairs);
@@ -369,7 +370,8 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
       await open.query(`UPDATE visits SET productive = true WHERE id = $1`, [vid]);
       // a second (committed) mark so the job has something to pick
       await h.owner.kpiDirtyMark.create({ data: { tenantId: tid, userId: T.userId, date: D(day), reason: 'test' } });
-      await runMarks(tid);
+      // one chunk of the job (the next chunk would take the change's own mark, review S1)
+      await asApp(tid, (tx) => svc.chunkOnce(tx, tid, '2027-03-15', 10));
     } finally {
       spy.mockRestore();
     }
