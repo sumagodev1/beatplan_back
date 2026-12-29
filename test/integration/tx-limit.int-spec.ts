@@ -2,7 +2,7 @@ import pg from 'pg';
 import { inject } from 'vitest';
 import { isDatabaseBusy, isOverTime, isStatementTimeout } from '../../src/common/prisma-errors.js';
 import { TenantStepsJob } from '../../src/jobs/tenant-steps.job.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { createHarness, DEMO_PASSWORD, describeDb, type Harness, seedTestTenant, WEB } from '../support/harness.js';
 
@@ -10,7 +10,7 @@ import { createHarness, DEMO_PASSWORD, describeDb, type Harness, seedTestTenant,
  * The time limit of a transaction also ends the statement that is running. Without it a statement went on for as long
  * as it liked (limit 1 s, statement 6 s, end after 6.3 s), and its transaction held back the pull of every phone.
  */
-describeDb('Time limit of withTenant', () => {
+describeDb('Time limit of transactions', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
   let prisma: PrismaService;
@@ -50,6 +50,24 @@ describeDb('Time limit of withTenant', () => {
     expect([isDatabaseBusy(e), isOverTime(e)], String(e)).toEqual([true, true]);
     const [r] = await h.owner.$queryRaw<{ s: string }[]>`SELECT pg_xact_status(${xid}::xid8) AS s`;
     expect(r!.s).toBe('aborted');
+  });
+
+  it('platform transactions have theirs, and a statement ends with it', async () => {
+    const show = (tx: Tx) => tx.$queryRaw<{ v: string }[]>`SELECT current_setting('statement_timeout') AS v`;
+    expect(await prisma.withPlatform(show)).toEqual([{ v: '15s' }]);
+    expect(await prisma.withPlatform(show, { timeoutMs: 60_000 })).toEqual([{ v: '1min' }]);
+    expect(await prisma.client.$transaction(show)).toEqual([{ v: '5s' }]);
+    expect(await prisma.client.$transaction(show, { timeout: 20_000 })).toEqual([{ v: '20s' }]);
+    const sleep = (tx: Tx) => tx.$queryRaw`SELECT pg_sleep(8)::text`;
+    const t0 = Date.now();
+    for (const p of [
+      prisma.withPlatform(sleep, { timeoutMs: 500 }),
+      prisma.client.$transaction(sleep, { timeout: 500 }),
+    ]) {
+      const e = await failure(p);
+      expect(isOverTime(e), String(e)).toBe(true);
+    }
+    expect(Date.now() - t0).toBeLessThan(6_000);
   });
 
   it('each transaction has its own limit; a shorter one of the caller wins; nothing stays on the connection', async () => {
