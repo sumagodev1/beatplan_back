@@ -26,6 +26,122 @@ describeDb('Phase 11 — P11-C48 review: hand-over of visits', () => {
       orderBy: { createdAt: 'asc' },
     });
 
+  describe('A1 work handed over twice stays one visit', () => {
+    it('the waiting record of the second person is closed and chained to the third', async () => {
+      const f = await handoverFixture(h, 'HOA1');
+      const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+      await f.handOver(f.first, f.taker).expect(200); // the taker has no weekly plan: the work waits
+      await f.handOver(f.taker, f.third).expect(200);
+
+      const recs = await h.owner.carryForwardRecord.findMany({
+        where: { tenantId: f.tenantId },
+        orderBy: { chainCount: 'asc' },
+      });
+      expect(recs.map((r) => [r.newUserId, r.chainCount, r.toItemId, r.originItemId, r.originalUserId])).toEqual([
+        [f.taker, 1, null, w.itemId, f.first],
+        [f.third, 2, null, w.itemId, f.first],
+      ]);
+      expect(recs[0]).toMatchObject({ closedAt: expect.any(Date), supersededById: recs[1]!.id });
+      expect(recs[1]).toMatchObject({ closedAt: null, decision: 'REASSIGN' });
+
+      for (const u of [f.taker, f.third]) {
+        await f.plan(u, 'WEEK', f.mon);
+        await f.plan(u, 'DAY', shift(f.mon, 1));
+      }
+      await absorb(f);
+      expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.third, planItemId: expect.any(String) }]);
+      expect(await itemsOf(f, f.taker)).toEqual([]);
+      expect((await itemsOf(f, f.third)).filter((i) => i.visitId === w.visitId)).toHaveLength(1);
+    });
+
+    it('the third person has a weekly plan: the waiting work gets its item there', async () => {
+      const f = await handoverFixture(h, 'HOA1B');
+      const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+      await f.handOver(f.first, f.taker).expect(200);
+      const week = await f.plan(f.third, 'WEEK', f.mon);
+      await f.handOver(f.taker, f.third).expect(200);
+      const [item] = await itemsOf(f, f.third);
+      expect(item).toMatchObject({ planId: week, visitId: w.visitId, originItemId: w.itemId, source: 'REASSIGNED' });
+      expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.third, planItemId: item!.id }]);
+      const open = await h.owner.carryForwardRecord.findMany({ where: { tenantId: f.tenantId, closedAt: null } });
+      expect(open.map((r) => [r.newUserId, r.toItemId])).toEqual([[f.third, item!.id]]);
+    });
+
+    it('the waiting work was planned meanwhile, the day not published: the item moves on with the visit', async () => {
+      const f = await handoverFixture(h, 'HOA1C');
+      const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+      await f.handOver(f.first, f.taker).expect(200);
+      await f.plan(f.taker, 'WEEK', f.mon);
+      await absorb(f);
+      expect(await itemsOf(f, f.taker)).toHaveLength(1);
+      await f.plan(f.third, 'WEEK', f.mon);
+      await f.handOver(f.taker, f.third).expect(200);
+      expect(await itemsOf(f, f.taker)).toEqual([]);
+      expect(await itemsOf(f, f.third)).toMatchObject([{ visitId: w.visitId }]);
+      expect(await f.liveVisits()).toHaveLength(1);
+    });
+  });
+
+  it('waiting work that a manager gives to a third person takes its visit along', async () => {
+    const f = await handoverFixture(h, 'HOCF');
+    const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+    await f.handOver(f.first, f.taker).expect(200);
+    const rec = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId } });
+    const date = shift(f.mon, 2);
+    const r = await f.post(`/carry-forwards/${rec.id}/reassign`, { userId: f.third, date, reason: 'Nearer' });
+    expect(r.status, JSON.stringify(r.body.error)).toBe(200);
+    await f.plan(f.third, 'WEEK', f.mon);
+    await f.plan(f.third, 'DAY', date);
+    await absorb(f);
+    expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.third, planItemId: expect.any(String) }]);
+    expect((await h.owner.visit.findUniqueOrThrow({ where: { id: w.visitId } })).plannedDate).toEqual(day(date));
+  });
+
+  it('waiting work that the plan puts on another day takes its visit there', async () => {
+    const f = await handoverFixture(h, 'HODAY');
+    const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+    await f.handOver(f.first, f.taker).expect(200);
+    // the taker's new plan has this customer on that day already: the waiting work goes to the next free day
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    await h.owner.planItem.create({
+      data: {
+        tenantId: f.tenantId,
+        planId: week,
+        userId: f.taker,
+        date: day(shift(f.mon, 1)),
+        itemType: 'VISIT',
+        state: 'PLANNED',
+        customerId: f.customers[0]!,
+      },
+    });
+    await f.plan(f.taker, 'DAY', shift(f.mon, 2));
+    await absorb(f);
+    expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.taker, planItemId: expect.any(String) }]);
+    expect((await h.owner.visit.findUniqueOrThrow({ where: { id: w.visitId } })).plannedDate).toEqual(
+      day(shift(f.mon, 2)),
+    );
+  });
+
+  it('the day of the new person is generated and published after the hand-over: still one visit', async () => {
+    const f = await handoverFixture(h, 'HOPUB');
+    const date = shift(f.mon, 1);
+    const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, date, f.customers[0]!);
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    await f.handOver(f.first, f.taker).expect(200);
+    await generation(f, async (g, tx) => {
+      await g.generateDailyIn(tx, f.tenantId, date, [f.taker], null);
+      await g.publishDailyIn(tx, f.tenantId, date, { ownerIds: [f.taker] }, null);
+    });
+    const items = await itemsOf(f, f.taker);
+    const copy = items.find((i) => i.planId !== week)!;
+    expect(items).toHaveLength(2);
+    expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.taker, planItemId: copy.id }]);
+    expect(items.map((i) => [i.id === copy.id, i.visitId]).sort()).toEqual([
+      [false, null],
+      [true, w.visitId],
+    ]);
+  });
+
   describe('A2 the plan of the new person stays editable', () => {
     const edit = async (f: HandoverFixture, planId: string, body: object) => {
       const p = await h.owner.plan.findUniqueOrThrow({ where: { id: planId } });
