@@ -973,7 +973,8 @@ export class TrackingAdminService implements OnModuleInit {
     const to = startOfDayIn(addDays(day, 1), tz);
     const policies = await this.tracking.policiesOf(tx, tenantId, ids);
     const rows = await tx.$queryRaw<(SampleRow & { user_id: string })[]>`
-      SELECT user_id::text, recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low
+      SELECT user_id::text, recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low,
+             received_at AS rx
         FROM location_samples
        WHERE user_id = ANY(${ids}::uuid[])
          AND recorded_on BETWEEN ${addDays(day, -1)}::date AND ${addDays(day, 1)}::date
@@ -992,11 +993,11 @@ export class TrackingAdminService implements OnModuleInit {
   /**
    * Summaries of `day` for these employees, made again (one transaction; the nightly job, the facts job for late
    * positions, retention before positions go). The raw positions are never deleted except by retention, so a day that
-   * before the raw cut of the organization's retention (gps.rawRetentionDays, today), or that now has FEWER raw
-   * positions than its stored summary counted, has lost positions to retention (also part of a day, or after the
-   * retention period was made longer): its stored summary stays, whatever asked for it (PHASE11 §2.6 "A day whose raw
-   * positions are deleted"; B3c comparison). A day without positions gets no summary row (not a row with 0 km). The
-   * queue rows of all these people and the day go either way.
+   * before the raw cut of the organization's retention (gps.rawRetentionDays, today), or that now has FEWER of the raw
+   * positions its stored summary counted (received up to its computed_at, both on the database's clock), has lost
+   * positions to retention (also part of a day, or after the retention period was made longer): its stored summary
+   * stays, whatever asked for it (PHASE11 §2.6 "A day whose raw positions are deleted"; B3c comparison). A day without
+   * positions gets no summary row (not a row with 0 km). The queue rows of all these people and the day go either way.
    */
   async summarizeIn(
     tx: Tx,
@@ -1021,19 +1022,21 @@ export class TrackingAdminService implements OnModuleInit {
     const tracks = await this.tracksOf(tx, tenantId, tz, day, all);
     const stored = new Map(
       (
-        await tx.$queryRaw<{ user_id: string; samples: number }[]>`
-          SELECT user_id::text, samples FROM location_daily_summaries
+        await tx.$queryRaw<{ user_id: string; samples: number; computed_at: Date }[]>`
+          SELECT user_id::text, samples, computed_at FROM location_daily_summaries
            WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`
-      ).map((r) => [r.user_id, Number(r.samples)]),
+      ).map((r) => [r.user_id, r]),
     );
     const ids = all.filter((u) => {
-      const n = tracks.get(u)!.raw.length;
+      const { raw } = tracks.get(u)!;
       const had = stored.get(u);
-      return had === undefined ? n > 0 : n >= had;
+      if (!had) return raw.length > 0;
+      // whatever the summary counted had been received by then: fewer of those left = positions were deleted. Late
+      // ones do not make up for them, however many come
+      return raw.filter((r) => r.rx.getTime() <= had.computed_at.getTime()).length >= had.samples;
     });
     await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
     if (!ids.length) return 0;
-    const computedAt = new Date();
     const values = ids.map((userId) => {
       const { raw, f } = tracks.get(userId)!;
       return Prisma.sql`(gen_random_uuid(), ${tenantId}::uuid, ${userId}::uuid, ${day}::date, ${raw[0]?.t ?? null}::timestamptz,
@@ -1041,7 +1044,7 @@ export class TrackingAdminService implements OnModuleInit {
         ${JSON.stringify(
           f.stops.map((st) => ({ ...st, from: new Date(st.from).toISOString(), to: new Date(st.to).toISOString() })),
         )}::jsonb, ${f.movingMinutes}::int, ${f.idleMinutes}::int, ${raw.filter((r) => r.mock).length}::int,
-        ${computedAt}::timestamptz)`;
+        clock_timestamp())`;
     });
     await tx.$executeRaw`
       INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
