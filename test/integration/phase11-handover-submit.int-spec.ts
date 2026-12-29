@@ -157,14 +157,13 @@ describeDb('Phase 11 — P11-C50: submitting a plan after a hand-over', () => {
   const record = async (f: HandoverFixture, toItemId: string, date: string, actorUserId: string | null) => {
     // missed in the week before
     const item = await h.owner.planItem.findUniqueOrThrow({ where: { id: toItemId } });
-    const earlier = {
-      tenantId: f.tenantId,
-      kind: 'WEEK',
-      ownerUserId: f.taker,
-      period: { startDate: { lt: day(f.mon) } },
-    };
+    const periods = await h.owner.planningPeriod.findMany({
+      where: { tenantId: f.tenantId, startDate: { lt: day(f.mon) } },
+      select: { id: true },
+    });
+    const earlier = { tenantId: f.tenantId, kind: 'WEEK', ownerUserId: f.taker };
     const from =
-      (await h.owner.plan.findFirst({ where: earlier }))?.id ??
+      (await h.owner.plan.findFirst({ where: { ...earlier, periodId: { in: periods.map((p) => p.id) } } }))?.id ??
       (await f.plan(f.taker, 'WEEK', shift(f.mon, -7), f.planEnded));
     const missed = await h.owner.planItem.create({
       data: {
