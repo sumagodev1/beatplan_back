@@ -120,7 +120,8 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       await sample(o, older);
       await summary(o, older);
       await sample(o, dirty);
-      await summary(o, dirty, { samples: 1 });
+      // computed a moment after that position was received (this clock and the database's are not the same)
+      await summary(o, dirty, { samples: 1, computedAt: new Date(Date.now() + 1000) });
       await sample(o, dirty, 1);
       // 110: marked, but its positions have gone already
       await summary(o, gone);
