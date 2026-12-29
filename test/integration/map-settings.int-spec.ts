@@ -308,7 +308,11 @@ describeDb('Map keys and Google Roads', () => {
       await consentAt(true, 0);
       await path();
       const snap = vi.spyOn(h.app.get(RoadsAdapter), 'snap').mockRejectedValue(new RoadsError(code));
-      const seen = async () => (await get(`/platform/tenants/${A.tenantId}/map-settings`, sa).expect(200)).body.data;
+      const seen = async () =>
+        (await get(`/platform/tenants/${A.tenantId}/map-settings`, sa).expect(200)).body.data as {
+          version: number;
+          roadsProblem: string | null;
+        };
       const version = (await seen()).version;
       expect(await run()).toMatchObject({ roadsStopped: 1, roadsFailed: 0 });
       expect((await path()).status).toBe('PENDING');
