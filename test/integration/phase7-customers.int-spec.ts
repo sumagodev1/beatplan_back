@@ -12,7 +12,6 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
-import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
 /** A point `m` metres north of (lat, lng) (same earth radius as the server and the app). */
@@ -34,7 +33,6 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
   const push = (operations: unknown[], s: Session = field) =>
     h.http().post(`${api}/mobile/sync/push`).set(s.headers).send({ operations }).expect(200);
   const pullAll = async (s: Session, dataset: string) => {
-    await settled(h);
     const out: Record<string, unknown>[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 50; i++) {
