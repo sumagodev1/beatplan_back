@@ -106,7 +106,9 @@ export async function dropFilesOf(tx: Tx, tenantId: string, reason: string, crea
 }
 
 /** After the retention of the file: the row stays as EXPIRED, what was collected for the access check goes. */
-export async function expireExports(tx: Tx, now: Date): Promise<number> {
+export async function expireExports(tx: Tx, tenantId: string, now: Date): Promise<number> {
+  // the lock first, as everywhere: a deactivation that drops the same files takes the rows in another order
+  await lockExports(tx, tenantId);
   const rows = await tx.exportJob.findMany({
     where: { status: 'READY', expiresAt: { lte: now } },
     select: { id: true },

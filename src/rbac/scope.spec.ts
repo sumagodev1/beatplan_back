@@ -1,4 +1,4 @@
-import { compareGrants, grantOf, grantsFor, intersectGrants, OWN_GRANT } from './scope.js';
+import { compareGrants, escalation, grantOf, grantsFor, grantWithin, intersectGrants, OWN_GRANT } from './scope.js';
 
 describe('scope grants', () => {
   it('depth only on subtree scopes (CR-002)', () => {
@@ -6,6 +6,29 @@ describe('scope grants', () => {
     expect(grantOf('ORG', 1).maxDepth).toBeNull();
     expect(grantOf('OWN', 3).maxDepth).toBeNull();
   });
+  it('inside: ORG contains all, OWN is in all, a depth in a larger one, never one tree in the other', () => {
+    const all = [
+      OWN_GRANT,
+      grantOf('REPORTING_SUBTREE', 1),
+      grantOf('REPORTING_SUBTREE', null),
+      grantOf('TERRITORY_SUBTREE', 1),
+      grantOf('TERRITORY_SUBTREE', null),
+      grantOf('ORG', null),
+    ];
+    // row: wanted, column: own
+    expect(all.map((w) => all.map((own) => (grantWithin(w, own) ? 1 : 0)).join(''))).toEqual([
+      '111111',
+      '011001',
+      '001001',
+      '000111',
+      '000011',
+      '000001',
+    ]);
+    expect(escalation('a.b.c', all[1]!, all[4]!).why).toBe(
+      'for a.b.c it covers the people of a reporting line, 1 level(s) deep; yours covers the people and customers of a territory, and neither contains the other',
+    );
+  });
+
   it('grant order: breadth first, then depth (unlimited beats any depth)', () => {
     expect(compareGrants(grantOf('ORG', null), grantOf('REPORTING_SUBTREE', null))).toBeGreaterThan(0);
     expect(compareGrants(grantOf('REPORTING_SUBTREE', 1), grantOf('REPORTING_SUBTREE', null))).toBeLessThan(0);

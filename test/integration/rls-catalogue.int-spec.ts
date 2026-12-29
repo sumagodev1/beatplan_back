@@ -25,7 +25,10 @@ const PLATFORM_TABLES_WITH_TENANT_REFERENCE: Record<string, string> = {
 /** Allowed RLS policy names: the tenant policy and the platform read/write boundary (withPlatform). */
 const KNOWN_POLICIES = new Set(['tenant_isolation_policy', 'platform_access']);
 /** Further policies of one table. RESTRICTIVE only (they take rights away, never give any). */
-const RESTRICTIVE_POLICIES = new Set(['client_requests.client_requests_keep_policy']);
+const RESTRICTIVE_POLICIES = new Set([
+  'client_requests.client_requests_keep_policy',
+  'location_latest.location_latest_keep_policy',
+]);
 
 type Row = { table: string; rls: boolean; force: boolean; policies: string[] | null };
 

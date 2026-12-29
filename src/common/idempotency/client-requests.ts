@@ -51,10 +51,28 @@ export class ClientRequests implements OnModuleInit {
     this.maintenance.addStep({
       key: 'clientRequests',
       order: 30,
+      retention: true,
       runChunked: async (inTx, _t, _d, _h, now) => {
         let total = 0;
         for (let n = PURGE_CHUNK; n === PURGE_CHUNK; total += n) n = await inTx((tx) => this.purge(tx, now));
         return { clientRequestsDeleted: total };
+      },
+    });
+    // The stored answers of an organization's idempotency keys can contain personal data; after `expires_at` a repetition
+    // does not get them any more (the platform's own table: platform.idempotency-purge).
+    this.maintenance.addStep({
+      key: 'idempotencyKeys',
+      order: 31,
+      retention: true,
+      runChunked: async (inTx, _t, _d, _h, now) => {
+        let total = 0;
+        for (let n = PURGE_CHUNK; n === PURGE_CHUNK; total += n)
+          n = await inTx(
+            (tx) => tx.$executeRaw`
+              DELETE FROM idempotency_records WHERE id IN (
+                SELECT id FROM idempotency_records WHERE expires_at < ${now} ORDER BY expires_at LIMIT ${PURGE_CHUNK})`,
+          );
+        return { idempotencyKeysDeleted: total };
       },
     });
   }

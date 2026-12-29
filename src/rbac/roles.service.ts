@@ -590,6 +590,11 @@ export class RolesService {
 
   async deactivate(auth: AuthContext, id: string, input: z.infer<typeof RoleDeactivateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The people first, in one order, then the role: giving a person other roles locks the person and then needs the
+      // role (user_roles points to it). The other way round the two wait for each other.
+      await tx.$queryRaw`
+        SELECT u.id FROM users u WHERE u.id IN (SELECT ur.user_id FROM user_roles ur WHERE ur.role_id = ${id}::uuid)
+         ORDER BY u.id FOR NO KEY UPDATE`;
       const role = await this.lock(tx, id, input.version);
       if (role.isSystem) {
         throw new AppError('INVALID_TRANSITION', 'System roles cannot be deactivated', { reason: 'SYSTEM_ROLE' });

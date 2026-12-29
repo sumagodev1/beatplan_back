@@ -9,7 +9,10 @@ import type { DataScope } from '../generated/prisma/client.js';
  * the permission.
  */
 
-/** Breadth order of data scopes (§5). */
+/**
+ * Order of data scopes (§5): which one is taken when several roles give the same permission, and how lists are sorted.
+ * NOT "is inside": the reporting line and the territory are different groups of people. For that: `grantWithin`.
+ */
 export const SCOPE_BREADTH: Record<DataScope, number> = {
   OWN: 0,
   REPORTING_SUBTREE: 1,
@@ -29,7 +32,7 @@ export function grantOf(scope: DataScope, maxDepth: number | null | undefined): 
   return { scope, maxDepth: isSubtree(scope) && maxDepth != null && maxDepth >= 1 ? maxDepth : null };
 }
 
-/** > 0 when `a` covers more than `b`, 0 when equal, < 0 when narrower. Unlimited depth (null) beats any depth. */
+/** Order of two grants: > 0 when `a` comes after `b`, 0 when equal. Unlimited depth (null) beats any depth. */
 export function compareGrants(a: ScopeGrant, b: ScopeGrant): number {
   const d = SCOPE_BREADTH[a.scope] - SCOPE_BREADTH[b.scope];
   if (d) return d;
@@ -37,6 +40,44 @@ export function compareGrants(a: ScopeGrant, b: ScopeGrant): number {
   const da = a.maxDepth ?? Number.POSITIVE_INFINITY;
   const db = b.maxDepth ?? Number.POSITIVE_INFINITY;
   return da === db ? 0 : da > db ? 1 : -1;
+}
+
+/**
+ * Is everything `wanted` covers also covered by `own`? Everything is inside ORG, OWN is inside every scope, and of one
+ * kind a depth is inside the same or a larger one. The reporting line is never inside the territory, nor the territory
+ * inside the reporting line, whatever the depth.
+ */
+export function grantWithin(wanted: ScopeGrant, own: ScopeGrant): boolean {
+  if (own.scope === 'ORG' || wanted.scope === 'OWN') return true;
+  return wanted.scope === own.scope && compareGrants(wanted, own) <= 0;
+}
+
+const SEEN: Record<DataScope, string> = {
+  OWN: 'only themself',
+  REPORTING_SUBTREE: 'the people of a reporting line',
+  TERRITORY_SUBTREE: 'the people and customers of a territory',
+  ORG: 'the whole organization',
+};
+
+/** Why `wanted` is not inside `own`, in words: one sentence for the answer, and its facts for the clients. */
+export function escalation(key: string, wanted: ScopeGrant, own: ScopeGrant) {
+  const levels = (g: ScopeGrant) => (g.maxDepth === null ? '' : `, ${g.maxDepth} level(s) deep`);
+  return {
+    why:
+      `for ${key} it covers ${SEEN[wanted.scope]}${levels(wanted)}; ` +
+      `yours covers ${SEEN[own.scope]}${levels(own)}` +
+      (isSubtree(wanted.scope) && isSubtree(own.scope) && wanted.scope !== own.scope
+        ? ', and neither contains the other'
+        : ''),
+    details: {
+      reason: 'SCOPE_ESCALATION',
+      scopedPermission: key,
+      dataScope: wanted.scope,
+      scopeMaxDepth: wanted.maxDepth,
+      ownDataScope: own.scope,
+      ownScopeMaxDepth: own.maxDepth,
+    },
+  };
 }
 
 /** Union of grants from the same actor (several roles holding one permission): the broadest. */
