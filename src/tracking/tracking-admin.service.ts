@@ -50,7 +50,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-type SampleRow = { t: Date; lat: number; lng: number; acc: number | null; mock: boolean; low: boolean };
+type SampleRow = { t: Date; lat: number; lng: number; acc: number | null; mock: boolean; low: boolean; rx: Date };
 
 /** Live status (§5.2): LIVE ≤ 2 × expected interval, STALE ≤ gps.offlineAlertMinutes, OFFLINE beyond (checked in). */
 export function liveStatus(
@@ -162,6 +162,10 @@ export class TrackingAdminService implements OnModuleInit {
     return trackPolicyOf(obj(t.policyDefaults));
   }
 
+  async rawRetentionDays(tx: Tx, tenantId: string): Promise<number> {
+    return (await this.orgPolicy(tx, tenantId)).rawRetentionDays;
+  }
+
   async access(
     tx: Tx,
     auth: AuthContext,
@@ -192,7 +196,7 @@ export class TrackingAdminService implements OnModuleInit {
 
   async samples(tx: Tx, userId: string, from: Date, to: Date): Promise<SampleRow[]> {
     return tx.$queryRaw<SampleRow[]>`
-      SELECT recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low
+      SELECT recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low, received_at AS rx
         FROM location_samples
        WHERE user_id = ${userId}::uuid AND recorded_on BETWEEN ${dateToDay(addDays2(from, -1))}::date AND ${dateToDay(addDays2(to, 1))}::date
          AND recorded_at >= ${from} AND recorded_at < ${to}

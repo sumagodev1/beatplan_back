@@ -55,6 +55,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
 import { SyncHandlersModule } from './sync/sync-handlers.js';
 import { AttendanceModule } from './attendance/attendance.module.js';
 import { LeaveModule } from './leave/leave.module.js';
+import { MapsModule } from './maps/maps.module.js';
 import { TrackingModule } from './tracking/tracking.module.js';
 import { VisitsModule } from './visits/visits.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
@@ -91,6 +92,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
     AttendanceModule,
     LeaveModule,
     TrackingModule,
+    MapsModule,
     VisitsModule,
     TasksModule,
     ExpensesModule,

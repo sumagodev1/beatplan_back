@@ -5,10 +5,12 @@ import {
   FieldMaintenanceJob,
   FilesMaintenanceJob,
   LeaveAccrualJob,
+  RoadsMaintenanceJob,
   TrackingMaintenanceJob,
 } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { JobContext } from '../../src/jobs/scheduled-job.js';
+import { MapSettingsService } from '../../src/maps/map-settings.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
 
@@ -317,6 +319,42 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     expect(await h.app.get(LeaveAccrualJob).run(ctx(orgs.active!.tenantId))).toMatchObject({ organizations: 1 });
   });
 
+  it('road lines: gone with the raw positions of their day and after 28 days, in every organization', async () => {
+    const [past, last] = [addDays(today, -91), addDays(today, -90)];
+    // keys and switch are there: otherwise every line goes at once, and this shows nothing
+    const keys = vi.spyOn(h.app.get(MapSettingsService), 'effectiveFor');
+    keys.mockResolvedValue({ roadsEnabled: true, roadsKey: 'r', webKey: 'w', dailyLimit: 0, problem: null } as never);
+    try {
+      for (const o of Object.values(orgs)) {
+        const line = (day: string, ageDays: number) =>
+          h.owner.roadPath.create({
+            data: {
+              tenantId: o.tenantId,
+              userId: o.userId,
+              date: new Date(`${day}T00:00:00Z`),
+              status: 'READY',
+              inputHash: 'h',
+              computedAt: new Date(Date.now() - ageDays * DAY),
+            },
+          });
+        await line(past, 1);
+        await line(last, 1);
+        await line(addDays(today, -40), 29);
+        await line(addDays(today, -39), 27);
+      }
+      expect(await h.app.get(RoadsMaintenanceJob).run(ctx())).toMatchObject({ failed: 0 });
+      for (const [name, o] of Object.entries(orgs)) {
+        const left = await h.owner.roadPath.findMany({ where: { tenantId: o.tenantId }, orderBy: { date: 'asc' } });
+        expect(
+          left.map((x) => x.date.toISOString().slice(0, 10)),
+          name,
+        ).toEqual([last, addDays(today, -39)]);
+      }
+    } finally {
+      keys.mockRestore();
+    }
+  });
+
   it('every step of the maintenance jobs belongs to one of the two groups', () => {
     const groups = (job: { retentionKeys(): string[]; stepKeys(): string[] }) => ({
       retention: job.retentionKeys().sort(),
@@ -333,6 +371,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       retention: ['clientRequests', 'exports', 'idempotencyKeys', 'parts', 'purge'],
       work: ['orphans'],
     });
+    expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
     ).toThrow(/module/);
