@@ -59,6 +59,12 @@ export const ConfigSchema = z
      */
     DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
     DB_POOL_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
+    /**
+     * Age of the oldest open write transaction of the database server from which it is logged, and from which the log
+     * line carries `alert: true` (it holds back the pull of every phone). 0 = not measured.
+     */
+    DB_WRITE_TX_WARN_SECONDS: z.coerce.number().int().min(0).max(86_400).default(30),
+    DB_WRITE_TX_ALERT_SECONDS: z.coerce.number().int().min(1).max(86_400).default(120),
     /** A second connection inside a transaction: `strict` = error (default in tests), `warn` = logged (default elsewhere). */
     DB_TX_GUARD: z.enum(['strict', 'warn']).optional(),
     JWT_ACCESS_SECRET: secret,

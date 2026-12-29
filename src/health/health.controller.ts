@@ -4,6 +4,7 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../common/decorators/route-flags.js';
 import { AppError } from '../common/errors/app-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { WriteTransactionAge } from './write-transaction-age.js';
 import { ApiEnvelope } from '../openapi/api-docs.js';
 
 const VERSION = process.env.npm_package_version ?? '0.1.0';
@@ -13,7 +14,10 @@ const VERSION = process.env.npm_package_version ?? '0.1.0';
 @Public()
 @SkipThrottle()
 export class HealthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly writeAge: WriteTransactionAge,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'Liveness probe (process is up)' })
@@ -35,6 +39,10 @@ export class HealthController {
     if (db === 'down') {
       throw new AppError('INTERNAL_ERROR', 'Service not ready', { checks: { database: db } }, { status: 503 });
     }
-    return { status: 'ready' as const, checks: { database: db } };
+    return {
+      status: 'ready' as const,
+      checks: { database: db },
+      oldestWriteTransactionSeconds: this.writeAge.seconds,
+    };
   }
 }
