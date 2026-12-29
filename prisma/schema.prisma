@@ -4697,11 +4697,13 @@ model KpiRangeMark {
 
 /// Phase 11 B3b review: periods whose coverage is calculated again by the next period step.
 model KpiPeriodMark {
+  /// append-only (review P11-B42): the period step deletes exactly the ids it read
+  id       BigInt   @id @default(autoincrement())
   tenantId String   @map("tenant_id") @db.Uuid
   periodId String   @map("period_id") @db.Uuid
   markedAt DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
 
-  @@id([tenantId, periodId])
+  @@index([tenantId, periodId], map: "kpi_period_marks_tenant_period_idx")
   @@map("kpi_period_marks")
 }
 
