@@ -31,6 +31,8 @@ export const FACTS = {
   runBudgetMs: 60_000,
   /** a request waits this long for its locks, then answers the stored value (`asOf`) */
   requestLockWaitMs: 2_000,
+  /** a request calculates at most this many marked person-days itself; with more it answers `asOf` (review should) */
+  requestMaxDays: 500,
   /** organization time of the rollover step (yesterday and today for everybody) */
   rolloverAt: '00:10',
   /** today's figures that change without data (tracking minutes, distance, due tasks) at most this often (§2.4) */
@@ -379,15 +381,30 @@ export class FactsService implements OnModuleInit {
   async refresh(tenantId: string, userIds: string[], today: IsoDay): Promise<RefreshResult> {
     const ids = sortIds(userIds);
     if (!ids.length) return { fresh: true };
+    const asOf = async (): Promise<RefreshResult> => {
+      const [r] = await this.prisma.withTenant(
+        tenantId,
+        (tx) => tx.$queryRaw<{ at: Date | null }[]>`
+          SELECT min(marked_at) AS at FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])`,
+      );
+      return { fresh: false, asOf: r?.at ?? null };
+    };
     try {
-      await this.prisma.withTenant(tenantId, async (tx) => {
+      const done = await this.prisma.withTenant(tenantId, async (tx) => {
+        // review should: a request calculates at most FACTS.requestMaxDays person-days (a range of 400 days for 200
+        // people would be a minute-long request); more answer the stored value with asOf and the job does them
+        const [c] = await tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM (SELECT 1 FROM kpi_dirty_marks
+            WHERE tenant_id = ${tenantId}::uuid AND user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+            LIMIT ${FACTS.requestMaxDays + 1}) x`;
+        if (Number(c?.n ?? 0) > FACTS.requestMaxDays) return false;
         await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
         await this.lockPeople(tx, tenantId, ids);
         await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
         const marked = await tx.$queryRaw<Gone[]>`
           DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
           RETURNING user_id::text, date::text, reason`;
-        if (!marked.length) return;
+        if (!marked.length) return true;
         await this.requeueLate(tx, tenantId, today, marked);
         const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
         const pairs = {
@@ -397,16 +414,12 @@ export class FactsService implements OnModuleInit {
         await this.write(tx, await this.context(tx, tenantId, today), pairs);
         // the weeks and months of these days, as the job does (§2.6 "Older periods")
         await this.markPeriods(tx, tenantId, today, pairs.days);
+        return true;
       });
-      return { fresh: true };
+      return done ? { fresh: true } : await asOf();
     } catch (e) {
       if (!isLockTimeout(e)) throw e;
-      const [r] = await this.prisma.withTenant(
-        tenantId,
-        (tx) => tx.$queryRaw<{ at: Date | null }[]>`
-          SELECT min(marked_at) AS at FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])`,
-      );
-      return { fresh: false, asOf: r?.at ?? null };
+      return asOf();
     }
   }
 

@@ -519,4 +519,22 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(await h.owner.kpiPeriodFact.count({ where: { periodId: pp.id } })).toBe(0);
     expect(await h.owner.kpiPeriodMark.count({ where: { periodId: pp.id } })).toBe(0);
   });
+
+  it('review should: a request with more than 500 marked person-days answers the stored value with asOf', async () => {
+    const svc = h.app.get(FactsService);
+    const u = A.userId;
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
+    const days = Array.from({ length: 501 }, (_x, i) => addDays(A.today, -1 - (i % 380)));
+    await h.owner.kpiDirtyMark.createMany({
+      data: days.map((d) => ({ tenantId: T, userId: u, date: D(d), reason: 'test' })),
+    });
+    const r = await svc.refresh(T, [u], A.today);
+    expect(r.fresh).toBe(false);
+    expect(r.fresh === false && r.asOf).toBeInstanceOf(Date);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(501);
+    // within the limit the request calculates them itself
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T, date: { lt: D(addDays(A.today, -10)) } } });
+    expect(await svc.refresh(T, [u], A.today)).toEqual({ fresh: true });
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+  });
 });
