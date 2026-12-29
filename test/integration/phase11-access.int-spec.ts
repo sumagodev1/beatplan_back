@@ -23,6 +23,7 @@ import {
  * to look like Phase 10 ones).
  */
 const FILE = 'prisma/migrations/20270207100000_phase11_access/migration.sql';
+const NOTICE_FILE = 'prisma/migrations/20270218100000_phase11_role_notice/migration.sql';
 const NEW_KEYS = ['dashboard.template.manage', 'kpi.definition.manage', 'report.data.view', 'report.view.share'];
 const api = '/api/v1';
 
@@ -496,6 +497,118 @@ describeDb('Phase 11 B1 — access, limits, policy, productive rule, texts', () 
     expect((await h.owner.tenant.findUniqueOrThrow({ where: { id: U.tenantId } })).policyVersion).toBe(
       before.policyVersion + 1,
     );
+  });
+
+  it('edited roles left alone: one notice per organization with the names of the permissions and the way to the role', async () => {
+    const ONCE = 'phase-11:role_permissions_not_added';
+    const notice = async () => {
+      const sql = readFileSync(NOTICE_FILE, 'utf8');
+      const at = sql.indexOf('DO $$');
+      await h.owner.$transaction(async (tx) => {
+        for (const st of sql
+          .slice(0, at)
+          .replace(/^--.*$/gm, '')
+          .split(/;\s*\n/))
+          if (st.trim()) await tx.$executeRawUnsafe(st);
+        await tx.$executeRawUnsafe(sql.slice(at));
+      });
+    };
+    const adminOf = (o: { tenantId: string; adminEmail: string }) =>
+      h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, email: o.adminEmail } });
+    /** A role of the Auditor template without the new key, with or without a later change by a person. */
+    const auditor = async (tenantId: string, name: string, edited: boolean) => {
+      const keys = (await h.owner.roleTemplate.findUniqueOrThrow({ where: { key: 'AUDITOR' } })).permissionKeys;
+      const r = await h.owner.role.create({
+        data: {
+          tenantId,
+          key: name.toUpperCase(),
+          name,
+          permissionKeys: keys.filter((k) => !NEW_KEYS.includes(k)),
+          dataScope: 'ORG',
+          status: 'ACTIVE',
+          templateKey: 'AUDITOR',
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+        },
+      });
+      const actorUserId = (await h.owner.user.findFirstOrThrow({ where: { tenantId } })).id;
+      for (const [i, action] of (edited ? ['created_from_template', 'updated'] : ['created_from_template']).entries())
+        await h.owner.roleVersion.create({
+          data: { tenantId, roleId: r.id, version: i + 1, action, snapshot: {}, actorUserId, reason: 'org' },
+        });
+      return r;
+    };
+    const holder = async (tenantId: string, roleId: string, status: 'ACTIVE' | 'INACTIVE', n: number) => {
+      const u = await h.owner.user.create({
+        data: {
+          tenantId,
+          employeeCode: `H${n}`,
+          mobile: `977700000${n}`,
+          name: `Holder ${n}`,
+          email: `holder${n}@role-notice.test`,
+          status,
+          language: 'mr',
+        },
+      });
+      await h.owner.userRole.create({ data: { tenantId, userId: u.id, roleId } });
+      return u.id;
+    };
+    // one edited role · two edited roles · every role received the keys · the keys were added by hand since
+    const [one, two, none, added] = await Promise.all(
+      ['P11N1', 'P11N2', 'P11N3', 'P11N4'].map((c) => seedTestTenant(h, c)),
+    );
+    const roleOne = await auditor(one!.tenantId, 'Auditor', true);
+    await auditor(two!.tenantId, 'West auditor', true);
+    await auditor(two!.tenantId, 'East auditor', true);
+    await auditor(none!.tenantId, 'Auditor', false);
+    const roleAdded = await auditor(added!.tenantId, 'Auditor', true);
+    const orgAdmin = await h.owner.role.findFirstOrThrow({ where: { tenantId: one!.tenantId, key: 'ORG_ADMIN' } });
+    const second = await holder(one!.tenantId, orgAdmin.id, 'ACTIVE', 1);
+    await holder(one!.tenantId, orgAdmin.id, 'INACTIVE', 2);
+    await holder(one!.tenantId, roleOne.id, 'ACTIVE', 3); // has the role, may not manage roles
+    const orgs = [one!, two!, none!, added!].map((o) => o.tenantId);
+    await run(orgs);
+    await h.owner.role.update({
+      where: { id: roleAdded.id },
+      data: { permissionKeys: { push: 'report.data.view' } },
+    });
+    await notice();
+
+    const queued = () => h.owner.outboxEvent.findMany({ where: { tenantId: { in: orgs }, aggregateId: ONCE } });
+    const rows = await queued();
+    expect(rows.map((r) => r.tenantId).sort()).toEqual([one!.tenantId, two!.tenantId].sort());
+    for (const o of [one!, two!]) await h.app.get(OutboxDispatcher).drain(new Date(), { tenantId: o.tenantId });
+    const inbox = (tenantId: string) =>
+      h.owner.notification.findMany({
+        where: { tenantId, templateKey: 'role.permissions_not_added' },
+        orderBy: { createdAt: 'asc' },
+      });
+    const first = await inbox(one!.tenantId);
+    expect(first.map((n) => n.userId).sort()).toEqual([(await adminOf(one!)).id, second].sort());
+    for (const n of first) expect(n.link).toEqual({ route: 'roles', params: { id: roleOne.id } });
+    const names = (await h.owner.permissionCatalogue.findUniqueOrThrow({ where: { key: 'report.data.view' } }))
+      .labels as Record<string, string>;
+    const english = first.find((n) => n.userId !== second)!;
+    expect(english.body).toContain(`left as they are: Auditor. Not added: ${names.en}.`);
+    const marathi = first.find((n) => n.userId === second)!;
+    expect(marathi.title).toBe('नवीन परवानग्या भूमिकेत जोडल्या नाहीत');
+    expect(marathi.body).toContain(`Auditor. जोडल्या नाहीत: ${names.mr}.`);
+    // only in the app: no phone message, mail or SMS
+    expect(
+      await h.owner.notificationDelivery.count({ where: { notificationId: { in: first.map((n) => n.id) } } }),
+    ).toBe(0);
+    // two roles: both names, each permission once, the list of roles
+    const [both] = await inbox(two!.tenantId);
+    expect(both!.link).toEqual({ route: 'roles', params: {} });
+    expect(both!.body).toContain(`East auditor, West auditor. Not added: ${names.en}.`);
+
+    // once per organization and release, also after the first one was delivered and removed
+    await h.owner.outboxEvent.deleteMany({ where: { tenantId: one!.tenantId, aggregateId: ONCE } });
+    await notice();
+    expect((await queued()).map((r) => r.tenantId)).toEqual([two!.tenantId]);
+    expect(
+      await h.owner.auditLog.count({ where: { tenantId: { in: orgs }, action: 'role.repair_notice_queued' } }),
+    ).toBe(2);
   });
 
   it('an admin role edited before the upgrade: not changed and noted in the audit trail; its admin adds the keys', async () => {
