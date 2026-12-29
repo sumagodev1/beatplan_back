@@ -44,21 +44,26 @@ export class PeriodFactsService {
     took: (ms: number, n: number) => void,
     limits: ChunkLimits = PERIOD_FACTS,
   ): Promise<Record<string, number>> {
-    const periods = await inTx(async (tx) => {
+    // §2.6 "Older periods" (v2.2): the periods a mark reached, however old. Marks are append-only (review P11-B42):
+    // the ids read here are deleted after their period is calculated; a mark written meanwhile stays for the next run
+    const { periods, marks } = await inTx(async (tx) => {
       const on = await this.periodsOn(tx, today);
-      // §2.6 "Older periods" (v2.2): the periods a mark reached, however old
-      const marked = await tx.$queryRaw<PeriodRow[]>`
-        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+      const rows = await tx.$queryRaw<(PeriodRow & { ids: bigint[] })[]>`
+        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end", array_agg(m.id) AS ids
           FROM kpi_period_marks m JOIN planning_periods pp ON pp.id = m.period_id
-         ORDER BY pp.start_date DESC, pp.kind`;
+         GROUP BY pp.id ORDER BY pp.start_date DESC, pp.kind`;
       const seen = new Set(on.map((p) => p.id));
-      return [...on, ...marked.filter((p) => !seen.has(p.id))];
+      return {
+        periods: [...on, ...rows.filter((p) => !seen.has(p.id)).map(({ ids: _i, ...p }) => p)],
+        marks: new Map(rows.map((r) => [r.id, r.ids])),
+      };
     });
     let rows = 0;
     for (const p of periods) {
-      // the mark goes first: a change that commits while the period is calculated leaves a new one
-      await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE period_id = ${p.id}::uuid`);
       rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      const ids = marks.get(p.id);
+      if (ids?.length)
+        await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE id = ANY(${ids}::bigint[])`);
     }
     return { periodFacts: rows, periods: periods.length };
   }
@@ -136,7 +141,8 @@ export class PeriodFactsService {
                AND (mv.metadata ->> 'active')::boolean IS TRUE),
           -- the customer's own fields as of the end of the period: a change made later is taken back (customer_history)
           c0 AS (
-            SELECT c.* FROM customers c WHERE c.deleted_at IS NULL AND c.id > ${after}::uuid ORDER BY c.id LIMIT 5000),
+            SELECT c.* FROM customers c
+             WHERE c.deleted_at IS NULL AND c.created_at < ${endAt} AND c.id > ${after}::uuid ORDER BY c.id LIMIT 5000),
           c AS (
             SELECT c0.id,
                    CASE WHEN h.status IS NULL THEN c0.status ELSE h.status #>> '{}' END AS status,
@@ -154,7 +160,8 @@ export class PeriodFactsService {
                  WHERE x.customer_id = c0.id AND x.created_at >= ${endAt}) h ON true),
           ins AS (
           INSERT INTO kpi_period_inputs (tenant_id, period_id, customer_id, active, every_days)
-          SELECT ${tenantId}::uuid, ${p.id}::uuid, c.id, c.status IN (SELECT code FROM active),
+          -- a customer without a status (or created after the end: no history row holds its status) is not active
+          SELECT ${tenantId}::uuid, ${p.id}::uuid, c.id, COALESCE(c.status IN (SELECT code FROM active), false),
                  COALESCE(c.visit_every_days, f1.days, f2.days)
             FROM c LEFT JOIN freq f1 ON f1.code = c.visit_frequency
             LEFT JOIN cls ON cls.code = c.customer_class
@@ -240,7 +247,11 @@ export class PeriodFactsService {
         SELECT a.user_id, a.territory_node_id, c.id, k.every_days AS every,
                c.created_at < (SELECT end_at FROM e) AS exists_in_period
           FROM a JOIN customers c ON c.id = a.customer_id
-          JOIN kpi_period_inputs k ON k.period_id = ${p.id}::uuid AND k.customer_id = c.id
+          -- one probe per customer through the key (review P11-B43): right after a period ends the new rows have no
+          -- statistics yet, and a hash join over all kept inputs took 17–28 s in one write transaction
+          CROSS JOIN LATERAL (SELECT i.active, i.every_days FROM kpi_period_inputs i
+                               WHERE i.tenant_id = c.tenant_id AND i.period_id = ${p.id}::uuid AND i.customer_id = c.id
+                               LIMIT 1) k
          WHERE ${who} AND k.active`
           : Prisma.sql`
         SELECT a.user_id, a.territory_node_id, c.id,
