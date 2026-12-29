@@ -290,7 +290,9 @@ describeDb('Phase 10 — own daily plans in the week closure, the week summary a
       expect(s.frozen).toBe(false);
       expect(s.employees.map((e) => e.userId)).toEqual([A.userId]);
       expect(s.totals).toMatchObject({ employees: 1, planned: 3, completed: 1, missed: 1, pending: 0, unplanned: 0 });
-      expect(s.totals.adherencePct).toBeCloseTo(33.33, 1);
+      // Phase 11 §2.9: Adherence % of an open week by planned work TO DATE, like the KPI — this week lies ahead, so
+      // nothing is planned to date yet and there is no percentage (it was 1 / 3 under the old rule)
+      expect(s.totals.adherencePct).toBeNull();
       expect(await kpi(W)).toMatchObject({
         planned_visits: 3,
         completed_visits: 1,
