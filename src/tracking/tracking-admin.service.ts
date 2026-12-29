@@ -1005,14 +1005,14 @@ export class TrackingAdminService implements OnModuleInit {
     day: IsoDay,
     all: string[],
     /** retention itself, right before the positions of a day beyond the cut go: they are still all there */
-    o: { beforePurge?: boolean } = {},
+    opts: { beforeRetention?: boolean } = {},
   ): Promise<number> {
     // B3c code review C1: the facts' locks of these people before the samples are read. Without them the night job
     // could read, a late batch commit, the facts job make the right summary and take the batch's mark, and then the
     // night job write its old figure for good. With them the facts job waits and works the mark off afterwards. The
     // facts job itself holds them already when it calls this (advisory locks of the same transaction nest).
     await lockFactPeople(tx, tenantId, all);
-    if (!o.beforePurge && day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
+    if (!opts.beforeRetention && day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
       await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
       return 0;
     }
@@ -1087,7 +1087,7 @@ export class TrackingAdminService implements OnModuleInit {
         const ids = open.filter((o) => o.d === d).map((o) => o.user_id);
         for (let i = 0; i < ids.length; i += STEP_CHUNK)
           await inTx((tx) =>
-            this.summarizeIn(tx, tenantId, tz, d, ids.slice(i, i + STEP_CHUNK), { beforePurge: true }),
+            this.summarizeIn(tx, tenantId, tz, d, ids.slice(i, i + STEP_CHUNK), { beforeRetention: true }),
           );
       }
     }
