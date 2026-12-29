@@ -142,6 +142,57 @@ describeDb('Leave in the next leave year', () => {
     expect((await request(p, 'CASUAL', '2026-12-30', '2027-01-01')).status).toBe('PENDING');
   });
 
+  it('everything is posted: the years of the request are named all the same, one of them alone is short', async () => {
+    const p = await person();
+    await adjust(p, 'COMP_OFF', 2026, 7);
+    await adjust(p, 'COMP_OFF', 2027, 1);
+    const [from, to] = ['2026-12-30', '2027-01-04'];
+    const v = await preview(p, 'COMP_OFF', from, to);
+    const parts = [
+      { year: 2026, requested: 2, posted: 7, accrual: 0, carryForward: 0, available: 7 },
+      { year: 2027, requested: 3, posted: 1, accrual: 0, carryForward: 0, available: 1 },
+    ];
+    // the sum is enough, the second year is not
+    expect(v).toMatchObject({ days: 5, available: 8, afterApproval: 3, parts });
+    expect(v).not.toHaveProperty('expected');
+    const short = { available: 1, requested: 3, year: 2027, typeCode: 'COMP_OFF', reason: 'YEAR_NOT_OPENED', parts };
+    expect(await refused(request(p, 'COMP_OFF', from, to))).toEqual({ code: 'INSUFFICIENT_BALANCE', details: short });
+
+    await adjust(p, 'COMP_OFF', 2027, 2);
+    const r = await request(p, 'COMP_OFF', from, to);
+    const held = [
+      { ...parts[0], posted: 5, available: 5 },
+      { ...parts[1], posted: 0, available: 0 },
+    ];
+    // the figures beside `parts` stay those of the first year
+    expect(LeaveRequestRow.parse(r).balance).toEqual({ available: 5, afterApproval: 5, parts: held });
+    // several requests in one list: each has its own years
+    const one = await request(p, 'COMP_OFF', '2026-12-29');
+    const list = await asBoss((who) => admin.list(who, { userId: p, page: 1, pageSize: 20 } as never));
+    const balanceOf = (id: string) => list.data.find((x) => x.id === id)!.balance;
+    expect(balanceOf(one.id)).toEqual({ available: 4, afterApproval: 4 });
+    expect(balanceOf(r.id)).toMatchObject({ available: 4, parts: [{ year: 2026, available: 4 }, { year: 2027 }] });
+    const a = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: r.approvalRequestId! } });
+    expect((a.recordSnapshot as { data: object }).data).toMatchObject({
+      balanceExpected: false,
+      balanceParts: [parts[0], { ...parts[1], posted: 3, available: 3 }],
+    });
+  });
+
+  it('days expected in the second year only: `expected` of a request row stays that of the first year', async () => {
+    const p = await person();
+    await adjust(p, 'CASUAL', 2026, 2);
+    const r = await request(p, 'CASUAL', '2026-12-30', '2027-01-01');
+    expect(r.balance).toEqual({
+      available: 0,
+      afterApproval: 0,
+      parts: [
+        { year: 2026, requested: 2, posted: 0, accrual: 0, carryForward: 0, available: 0 },
+        { year: 2027, requested: 1, posted: -1, accrual: 1, carryForward: 0, available: 0 },
+      ],
+    });
+  });
+
   it('within the running year everything is posted: no expected days, the answer as before', async () => {
     const p = await person();
     const v = await preview(p, 'CASUAL', '2026-12-30');

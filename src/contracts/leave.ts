@@ -71,6 +71,7 @@ export const LeaveRequestRow = z
         available: z.number(),
         afterApproval: z.number(),
         expected: z.boolean().optional(),
+        /** As in `LeavePreview`. `available`, `afterApproval` and `expected` are about the first leave year only */
         parts: z.array(LeaveBalancePart).optional(),
       })
       .nullable(),
@@ -262,6 +263,7 @@ export const LeavePreview = z
     overlapping: z.uuid().nullable(),
     /** true: `available` and `afterApproval` count days that are not posted yet; `parts` says which */
     expected: z.boolean().optional(),
+    /** One for each leave year of the request: when it has days in more than one, or when `expected` */
     parts: z.array(LeaveBalancePart).optional(),
   })
   .meta({ id: 'LeavePreview' });
