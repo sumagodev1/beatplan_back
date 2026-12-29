@@ -517,4 +517,177 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect((await exceptions(f)).filter((e) => e.status === 'OPEN')).toEqual([]);
     });
   });
+
+  describe('review of 3032474', () => {
+    const reassign = async (f: HandoverFixture, date: string) => {
+      const r = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId, closedAt: null } });
+      return f.post(`/carry-forwards/${r.id}/reassign`, { userId: f.third, date, reason: 'Nearer' });
+    };
+    const cancelWeek = async (f: HandoverFixture, id: string) => {
+      const { version } = await h.owner.plan.findUniqueOrThrow({ where: { id } });
+      const r = await f.post(`/plans/${id}/transitions`, { version, action: 'cancel', comment: 'New one' });
+      expect(r.status, JSON.stringify(r.body.error)).toBe(200);
+    };
+    const planThird = async (f: HandoverFixture, d: string) => {
+      await f.plan(f.third, 'WEEK', f.mon);
+      await absorb(f);
+      await generateDay(f, f.third, d);
+      await publishDay(f, f.third, d);
+    };
+
+    it('M5 waiting work whose visit has begun cannot be given to somebody else', async () => {
+      const { f, today, w } = await waitingWork('HCM5A');
+      const push = await phone(f);
+      await push(w.visitId, 'check_in');
+      const r = await reassign(f, today);
+      expect([r.status, r.body.error?.details?.reason]).toEqual([409, 'WORK_NOT_CURRENT']);
+      await push(w.visitId, 'complete');
+      await planThird(f, today);
+      expect(await visits(f)).toEqual(['taker COMPLETED']);
+      expect(await records(f)).toEqual(['REASSIGN taker closed']);
+    });
+
+    it('M5 a reassignment approved after the visit began moves nothing and says why', async () => {
+      const { f, today, w } = await waitingWork('HCM5B');
+      const definition = {
+        triggerActions: ['reassign'],
+        steps: [{ route: { type: 'USERS', userIds: [f.A.managerId] }, mode: 'ANY', slaHours: 2 }],
+      };
+      const labels = { en: 'R', hi: 'R', mr: 'R' };
+      const rule = { key: 'mv', labels, entityKey: 'carry_forward', definition, reason: 't' };
+      await f.post('/studio/approval-rules', rule).expect(201);
+      await f.post('/studio/approval-rules/mv/publish', { version: 1, reason: 'go' }).expect(201);
+      expect((await reassign(f, today)).status).toBe(200);
+      const push = await phone(f);
+      await push(w.visitId, 'check_in');
+      const request = await h.owner.approvalRequest.findFirstOrThrow({
+        where: { tenantId: f.tenantId, status: 'PENDING', entityKey: 'carry_forward' },
+      });
+      const web = await webLogin(h, f.A.code, '9876543211');
+      const done = await h
+        .http()
+        .post(`/api/v1/approvals/requests/${request.id}/actions`)
+        .set({ ...web.headers, 'Idempotency-Key': randomUUID() })
+        .send({ action: 'APPROVE', operationId: randomUUID(), version: request.version });
+      expect(done.status, JSON.stringify(done.body.error)).toBe(201);
+      expect(await records(f)).toEqual(['REASSIGN taker waits']);
+      expect(
+        await h.owner.auditLog.findFirst({ where: { tenantId: f.tenantId, action: 'planning.waiting_work_kept' } }),
+      ).toMatchObject({ reason: 'WORK_NOT_CURRENT' });
+      await push(w.visitId, 'complete');
+      await planThird(f, today);
+      expect(await visits(f)).toEqual(['taker COMPLETED']);
+    });
+
+    it.each(['hand-over', 'move'])(
+      'S1 the week is cancelled after its day was published, then planned again (%s): one open visit',
+      async (how) => {
+        const f = await handoverFixture(h, how === 'move' ? 'HCS1M' : 'HCS1H');
+        const d = shift(f.mon, 1);
+        const mine = await f.plan(f.first, 'WEEK', f.mon);
+        const week = await f.plan(f.taker, 'WEEK', f.mon);
+        const w = await f.work(mine, f.first, d, f.customers[0]!);
+        if (how === 'hand-over') await f.handOver(f.first, f.taker).expect(200);
+        else {
+          const { version } = await h.owner.plan.findUniqueOrThrow({ where: { id: mine } });
+          const move = { version, itemIds: [w.itemId], action: 'REASSIGN', userId: f.taker, date: d, reason: 'Help' };
+          expect((await f.post(`/plans/${mine}/items/move`, move)).status).toBeLessThan(300);
+        }
+        const again = async () => {
+          await absorb(f);
+          await generateDay(f, f.taker, d);
+          await publishDay(f, f.taker, d);
+          return (await visits(f)).filter((v) => v.endsWith('PLANNED'));
+        };
+        expect(await again()).toEqual(['taker PLANNED']);
+        await cancelWeek(f, week);
+        await f.plan(f.taker, 'WEEK', f.mon);
+        expect(await again()).toEqual(['taker PLANNED']);
+        expect((await states(f, f.taker)).sort()).toEqual(['CANCELLED', 'PLANNED']);
+      },
+    );
+
+    it('S1 the day is only a draft when the week is cancelled: planned again once', async () => {
+      const f = await handoverFixture(h, 'HCS1D');
+      const d = shift(f.mon, 1);
+      const week = await f.plan(f.taker, 'WEEK', f.mon);
+      await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, d, f.customers[0]!);
+      await f.handOver(f.first, f.taker).expect(200);
+      await generateDay(f, f.taker, d);
+      await cancelWeek(f, week);
+      await f.plan(f.taker, 'WEEK', f.mon);
+      await absorb(f);
+      await generateDay(f, f.taker, d);
+      await publishDay(f, f.taker, d);
+      expect(await visits(f)).toEqual(['taker PLANNED']);
+      expect((await states(f, f.taker)).sort()).toEqual(['CANCELLED', 'CANCELLED', 'PLANNED', 'PLANNED']);
+    });
+
+    it('S2 the week is cancelled, then the visit handed over and missed: the work is still there to decide', async () => {
+      const f = await handoverFixture(h, 'HCS2', { thisWeek: true });
+      const d = f.A.today;
+      const mine = await f.plan(f.first, 'WEEK', f.mon);
+      const { id: item } = await h.owner.planItem.create({
+        data: {
+          tenantId: f.tenantId,
+          planId: mine,
+          userId: f.first,
+          date: day(d),
+          itemType: 'VISIT',
+          state: 'PLANNED',
+          customerId: f.customers[0]!,
+        },
+      });
+      await generateDay(f, f.first, d);
+      await publishDay(f, f.first, d);
+      await cancelWeek(f, mine);
+      await f.plan(f.taker, 'WEEK', f.mon);
+      await f.handOver(f.first, f.taker).expect(200);
+      expect(await records(f)).toEqual(['REASSIGN taker planned']);
+      expect(await h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId } })).toMatchObject({
+        originItemId: item,
+      });
+      const visit = await h.owner.visit.findFirstOrThrow({ where: { tenantId: f.tenantId, deletedAt: null } });
+      await (
+        await phone(f)
+      )(visit.id, 'mark_missed', {
+        missedReason: (
+          await h.owner.masterValue.findFirstOrThrow({
+            where: { tenantId: f.tenantId, list: { key: 'missed_reason' } },
+          })
+        ).code,
+        notes: 'closed',
+      });
+      await f.plan(f.third, 'WEEK', f.mon);
+      const r = await act(f, { action: 'REASSIGN', userId: f.third, date: d, reason: 'Help' });
+      expect(r.status, JSON.stringify(r.body.error)).toBe(200);
+      expect(await records(f)).toEqual(['REASSIGN taker planned', 'REASSIGN third planned']);
+      expect(await states(f, f.third)).toEqual(['PLANNED']);
+    });
+
+    it('S3 given to somebody else at the moment the week takes it in: planned for nobody twice', async () => {
+      const { f, today, w } = await waitingWork('HCS3');
+      await f.plan(f.taker, 'WEEK', f.mon);
+      const record = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId } });
+      let planning: Promise<unknown> = Promise.resolve();
+      // the reassignment is under way (record locked) when the plan reads what waits
+      await h.owner.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM carry_forward_records WHERE id = ${record.id}::uuid FOR UPDATE`;
+        planning = absorb(f);
+        await new Promise((r) => setTimeout(r, 700));
+        const { id: _id, version: _v, createdAt: _c, pendingAction: _p, ...rest } = record;
+        const next = await tx.carryForwardRecord.create({ data: { ...rest, newUserId: f.third, chainCount: 2 } });
+        await tx.carryForwardRecord.update({
+          where: { id: record.id },
+          data: { closedAt: new Date(), supersededById: next.id },
+        });
+        await tx.visit.update({ where: { id: w.visitId }, data: { userId: f.third, version: { increment: 1 } } });
+      });
+      await planning;
+      expect(await states(f, f.taker)).toEqual([]);
+      await planThird(f, today);
+      expect(await visits(f)).toEqual(['third PLANNED']);
+      expect(await states(f, f.taker)).toEqual([]);
+    });
+  });
 });

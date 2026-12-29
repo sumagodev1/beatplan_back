@@ -1530,10 +1530,24 @@ export class PlansService implements OnModuleInit {
     // L7: a plan in a CANCELLED-category state keeps no planned work (commitments, last-planned, capacity)
     if (spec.states.find((s) => s.code === t.to)?.category === 'CANCELLED' && action === 'cancel') {
       // moved-in work of the cancelled plan waits again for this owner's week (absorbed by the next plan), never lost
-      await tx.$executeRaw`
-        UPDATE carry_forward_records SET to_item_id = NULL
-         WHERE to_item_id IN (SELECT id FROM plan_items WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL
-                                AND state = 'PLANNED')`;
+      // — unless its day is published already: then the daily item with its visit goes on and is that work
+      const back = (
+        await tx.$queryRaw<{ id: string }[]>`
+          SELECT i.id::text FROM plan_items i
+           WHERE i.plan_id = ${plan.id}::uuid AND i.deleted_at IS NULL AND i.state = 'PLANNED'
+             AND EXISTS (SELECT 1 FROM carry_forward_records r WHERE r.to_item_id = i.id)
+             AND NOT EXISTS (SELECT 1 FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
+                                AND d.visit_id IS NOT NULL)`
+      ).map((r) => r.id);
+      if (back.length) {
+        await tx.$executeRaw`
+          UPDATE carry_forward_records SET to_item_id = NULL WHERE to_item_id = ANY(${back}::uuid[])`;
+        // a copy in a day that is still a draft would be the same work a second time
+        await tx.planItem.updateMany({
+          where: { sourceItemId: { in: back }, deletedAt: null, visitId: null, state: 'PLANNED' },
+          data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
+        });
+      }
       await tx.planItem.updateMany({
         where: { planId: plan.id, deletedAt: null, state: 'PLANNED' },
         data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
