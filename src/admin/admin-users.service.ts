@@ -5,7 +5,7 @@ import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { assertExportSize } from '../common/export/csv.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { scopeName, ScopeService } from '../rbac/scope.service.js';
 import type { z } from 'zod';
 import type { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -23,7 +23,7 @@ import { dayToDate, todayIn } from '../common/dates.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { AuthzService, type EffectiveAuthz, GRANTING_ROLE_STATUSES, type TenantRef } from '../rbac/authz.service.js';
-import { compareGrants, grantOf, OWN_GRANT, type ScopeGrant, scopesView } from '../rbac/scope.js';
+import { escalation, grantOf, grantWithin, OWN_GRANT, type ScopeGrant, scopesView } from '../rbac/scope.js';
 import { keepRoleManagers } from '../rbac/role-managers.js';
 import { PERM } from '../rbac/permission-keys.js';
 import type { AdminUserDetail, AdminUserRolesRequest, AdminUserUpdateRequest } from '../contracts/quotas.js';
@@ -78,23 +78,18 @@ export class AdminUsersService {
     return (await this.customFields.prepare(tx, tenantId, 'user', values, cur)) as Prisma.InputJsonValue;
   }
 
-  /** 403 SCOPE_ESCALATION: `wanted` (for `key`) covers more than the actor's own scope for that permission (CR-006). */
+  /** 403 SCOPE_ESCALATION: `wanted` (for `key`) is not inside the actor's own scope for that permission (CR-006). */
   private assertScopeWithin(actor: EffectiveAuthz, key: string, wanted: ScopeGrant, message: string) {
-    if (compareGrants(wanted, actor.scopes.get(key) ?? OWN_GRANT) > 0) {
-      throw new AppError('FORBIDDEN', message, {
-        reason: 'SCOPE_ESCALATION',
-        dataScope: wanted.scope,
-        scopeMaxDepth: wanted.maxDepth,
-        scopedPermission: key,
-        permission: PERM.roleManage,
-      });
-    }
+    const own = actor.scopes.get(key) ?? OWN_GRANT;
+    if (grantWithin(wanted, own)) return;
+    const e = escalation(key, wanted, own);
+    throw new AppError('FORBIDDEN', `${message}: ${e.why}`, { ...e.details, permission: PERM.roleManage });
   }
 
   /**
    * Privilege rules for callers WITHOUT role.record.manage (role managers are bounded only by the last-role-manager
    * guard). Every role given must hold only permissions the actor holds (403 FORBIDDEN details.permission) and, per
-   * permission, a data scope no broader than the actor's scope for that same permission (403 FORBIDDEN
+   * permission, a data scope inside the actor's scope for that same permission (`grantWithin`; 403 FORBIDDEN
    * details.reason SCOPE_ESCALATION, H-1 / H3, CR-006).
    */
   private assertGrantable(
@@ -118,7 +113,7 @@ export class AdminUsersService {
 
   /**
    * Target-subset rule (H-2): without role.record.manage you may only change users whose effective permissions are a
-   * subset of yours and whose scope, per permission, is not broader than yours (403 FORBIDDEN details.permission /
+   * subset of yours and whose scope, per permission, is inside yours (403 FORBIDDEN details.permission /
    * details.reason SCOPE_ESCALATION), and never your own role set (403 details.reason OWN_ROLES).
    */
   private async assertMayManage(
@@ -419,6 +414,7 @@ export class AdminUsersService {
       });
       const ref = await this.authz.bump(tx, auth.tenantId);
       const revokedSessions = await this.authz.revokeLostChannelSessions(tx, ref, { userIds: [user.id] }, new Date());
+      await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId: user.id, change: 'ROLES_CHANGED' });
       const after = await this.detailOf(tx, ref, updated, auth);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -495,7 +491,7 @@ export class AdminUsersService {
 
   async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>, opts: { export?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      // Export = view AND export run: the narrower of the two scopes (CR-006).
+      // Export = view AND export run: only who is in both scopes (CR-006).
       const visible = this.scope.visible(
         auth,
         opts.export ? [PERM.employeeView, PERM.reportExport] : PERM.employeeView,
@@ -540,8 +536,10 @@ export class AdminUsersService {
           reason: 'CSV export of users',
           metadata: {
             rows: rows.length,
-            scope: visible.scope,
-            scopeMaxDepth: visible.maxDepth,
+            scope: scopeName(visible),
+            // one value per part of `scope`
+            scopeMaxDepth:
+              visible.grants.length === 1 ? visible.grants[0].maxDepth : visible.grants.map((g) => g.maxDepth),
             filters: { search: maskSearch(q.search), status: q.status, roleId: q.roleId },
           },
         });

@@ -52,11 +52,32 @@ function markErrorsOf<T extends object>(target: T): T {
         const r: unknown = Reflect.apply(v, t, args);
         if (!(r instanceof Promise)) return r;
         return r.then(
-          (x: unknown) => (key === 'startTransaction' ? markErrorsOf(x as object) : x),
+          (x: unknown) => (key === 'startTransaction' ? markErrorsOf(oneAfterAnother(x as object)) : x),
           (e: unknown) => {
             throw markDatabaseError(e);
           },
         );
+      };
+    },
+  });
+}
+
+/**
+ * A transaction has one connection, and a connection answers one query at a time. Prisma sends some queries of a
+ * `Promise.all` together; `pg` 8 puts them in a row itself but warns, `pg` 9 refuses them. So they wait here, and the
+ * end of the transaction (which gives the connection back) waits behind them. A query that fails lets the next one go.
+ * The time limit is Prisma's own timer: it runs on while a query waits.
+ */
+function oneAfterAnother<T extends object>(transaction: T): T {
+  let last: Promise<unknown> = Promise.resolve();
+  return new Proxy(transaction, {
+    get(t, key) {
+      const v: unknown = Reflect.get(t, key, t);
+      if (typeof v !== 'function') return v;
+      return (...args: unknown[]) => {
+        const turn = last.then(() => Reflect.apply(v, t, args) as unknown);
+        last = turn.catch(() => undefined);
+        return turn;
       };
     },
   });

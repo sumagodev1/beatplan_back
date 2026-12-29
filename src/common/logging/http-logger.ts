@@ -2,7 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pinoHttp } from 'pino-http';
 import { logger } from './logger.js';
 
-/** Access log: method, path (no query string — may contain cursors), status, latency. Never headers or bodies. */
+/**
+ * The path as it may be written down: no query string (may contain cursors), and no link of the local file storage,
+ * whose last part opens the file for whoever has it.
+ */
+export const loggedPath = (url: string): string => url.split('?')[0]!.replace(/(\/files\/blob\/)[^/]+/i, '$1:token');
+
+/** Access log: method, path, status, latency. Never headers or bodies. */
 export const httpLogger = pinoHttp({
   logger,
   genReqId: (req: IncomingMessage & { id?: string }) => req.id ?? 'unknown',
@@ -12,7 +18,7 @@ export const httpLogger = pinoHttp({
     req: (req: IncomingMessage & { id?: string }) => ({
       id: req.id,
       method: req.method,
-      path: (req.url ?? '').split('?')[0],
+      path: loggedPath(req.url ?? ''),
     }),
     res: (res: ServerResponse) => ({ statusCode: res.statusCode }),
   },

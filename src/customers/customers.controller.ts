@@ -2,7 +2,13 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, Res } 
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, ProbeThrottle, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import {
+  hasOperationId,
+  Idempotent,
+  ProbeThrottle,
+  RequireChannel,
+  SkipDevice,
+} from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -140,7 +146,7 @@ export class CustomersController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequirePermissions(PERM.customerCreate)
   @ApiOperation({
     summary:

@@ -520,7 +520,7 @@ describeDb('Phase 8 close-out — planning job steps and plan change requests', 
           '/admin/plans',
           {
             kind: 'MONTH',
-            date: o.today,
+            date: shift(o.today, 2), // the month of the two visits, also at the end of a month
             nodeId: o.t.nodeIds.ORG_REPORTING!.team,
             items: [{ itemType: 'COMMITMENT', metricCode: 'VISIT', value: 1 }],
           },
@@ -531,7 +531,7 @@ describeDb('Phase 8 close-out — planning job steps and plan change requests', 
       const p = await planNow(w.id, o.admin);
       const over = await send(
         `/admin/plans/${w.id}/change-requests`,
-        { version: p.version, reason: 'more', add: [{ itemType: 'VISIT', customerId: c[2], date: shift(o.today, 3) }] },
+        { version: p.version, reason: 'more', add: [{ itemType: 'VISIT', customerId: c[2], date: shift(o.today, 2) }] },
         o.admin,
       ).expect(409);
       expect(over.body.error).toMatchObject({

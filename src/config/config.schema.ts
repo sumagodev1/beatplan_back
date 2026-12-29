@@ -74,12 +74,19 @@ export const ConfigSchema = z
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */
     EXPORT_JOB_MAX_ROWS: z.coerce.number().int().min(1).max(20_000_000).default(2_000_000),
+    /** Rows of a PDF: made to be read and printed. */
+    EXPORT_PDF_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     EXPORT_JOB_MAX_BYTES: z.coerce
       .number()
       .int()
       .min(1024)
       .max(2 ** 32)
       .default(2 ** 30),
+    /**
+     * Most people, customers and nodes one file may be about: their ids are kept in memory while it is made, and stored
+     * for the check at the download. 100 000 fit into a process of 128 MB, 250 000 do not.
+     */
+    EXPORT_JOB_MAX_SUBJECTS: z.coerce.number().int().min(1).max(100_000).default(100_000),
     EXPORT_JOB_MAX_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
     /** Export jobs this instance runs at once; 0 = none (another instance runs them). Needs JOBS_ENABLED. */
     EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),
@@ -197,6 +204,8 @@ export const ConfigSchema = z
     STORAGE_LOCAL_DIR: z.string().default('.local/files'),
     /** Signing key of local blob links; unset = derived from JWT_ACCESS_SECRET (separate HMAC domain). */
     FILES_SIGNING_SECRET: secret.optional(),
+    /** Key of the hashes in client_requests; unset = derived from JWT_ACCESS_SECRET. May change at any time. */
+    CLIENT_REQUEST_HASH_SECRET: secret.optional(),
     /**
      * Prefix of local blob links. Links handed to clients are ALWAYS absolute (simulator H2: a phone cannot resolve a
      * relative upload URL): an absolute value is used as is; a path (default `/api/v1`) is joined to API_PUBLIC_URL,

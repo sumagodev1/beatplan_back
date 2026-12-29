@@ -6,7 +6,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { GRANTING_ROLE_STATUSES } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { broadestGrant, grantOf } from '../rbac/scope.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, type Visible } from '../rbac/scope.service.js';
 
 export type Step = ApprovalRuleDefinition['steps'][number];
 export type Via = 'ROUTE' | 'FALLBACK' | 'DELEGATED' | 'ESCALATED' | 'REROUTED';
@@ -130,7 +130,7 @@ export class ApprovalRoutingService {
     for (const [userId, list] of byUser) {
       const g = broadestGrant(list.map((r) => grantOf(r.scope, r.depth)));
       if (!g) continue;
-      const v = { scope: g.scope, actorId: userId, maxDepth: g.maxDepth };
+      const v: Visible = { actorId: userId, grants: [g] };
       if (await this.scope.isVisible(tx, v, target.ownerUserId)) {
         ok.add(userId);
         continue;
@@ -157,7 +157,7 @@ export class ApprovalRoutingService {
     const g = broadestGrant(roles.map((r) => grantOf(r.scope, r.depth)));
     if (!g) return targets.map(() => false);
     if (g.scope === 'ORG') return targets.map(() => true);
-    const v = { scope: g.scope, actorId: userId, maxDepth: g.maxDepth };
+    const v: Visible = { actorId: userId, grants: [g] };
     const trees = [...new Set(targets.map((t) => t.nodeTreeKey).filter((x): x is string => !!x))];
     const nodeOk =
       g.scope === 'OWN' || !trees.length

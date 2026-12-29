@@ -153,6 +153,12 @@ export const BootstrapVisitRules = z
   })
   .meta({ id: 'BootstrapVisitRules' });
 
+/**
+ * CLIENT_IDS: `clientId` on task comments and the profile confirmation, `operationId` of issue comments kept for good.
+ * DEVICE_CONSENT_TIME: `deviceAcceptedAt` on both consent routes, `deviceConfirmedAt` on the profile confirmation.
+ */
+export const SERVER_CAPABILITIES = ['CLIENT_IDS', 'DEVICE_CONSENT_TIME'] as const;
+
 export const BootstrapForm = z
   .object({
     key: z.string(),
@@ -229,6 +235,11 @@ export const BootstrapResponse = z
      * module on; custom forms with form.submission.create; entity forms with entity.<key>.view. Optional.
      */
     forms: z.array(BootstrapForm).optional(),
+    /**
+     * Phase 11: what this server accepts beyond the first version of a request, so that a newer app also works with an
+     * older server (strict requests refuse unknown fields). Missing = none. An app ignores names it does not know.
+     */
+    capabilities: z.array(z.string()).optional(),
   })
   .meta({ id: 'BootstrapResponse' });
 export type BootstrapResponse = z.infer<typeof BootstrapResponse>;

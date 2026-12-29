@@ -252,7 +252,8 @@ export class TeamsService {
       const from = input.effectiveFrom ?? today;
       if (from < today)
         throw invalid('Membership changes start today or later', [{ path: 'effectiveFrom', code: 'IN_PAST' }]);
-      const v = this.scope.visible(auth, PERM.employeeEdit);
+      // the action needs both permissions, so both must cover the person (DATA_SCOPE_RULES §2)
+      const v = this.scope.visible(auth, [PERM.teamManage, PERM.employeeEdit]);
       for (const u of [...input.add.map((a) => a.userId), ...input.remove]) {
         await this.scope.assertVisible(tx, v, u, 'Employee');
       }

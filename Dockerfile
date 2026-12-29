@@ -15,6 +15,8 @@ COPY package.json package-lock.json ./
 # Production deps only; the Prisma client is compiled into dist/ (generated at build time).
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# Fonts of the PDF exports
+COPY assets ./assets
 COPY prisma ./prisma
 USER node
 EXPOSE 3000

@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
@@ -959,7 +960,8 @@ export class PlanGenerationService implements OnModuleInit {
 
   /**
    * Visits for the live VISIT items of the plans that have none: an existing unlinked visit of the same employee,
-   * customer and day is linked; otherwise a visit is created in the visit workflow's initial state.
+   * customer and day is linked (P11-C48: also the visit its weekly item carries since a hand-over made before the day
+   * was planned: the daily copy takes it over); otherwise a visit is created in the visit workflow's initial state.
    */
   async createVisitsFor(tx: Tx, tenantId: string, planIds: string[], actorId: string | null): Promise<number> {
     const wf = await loadPublishedWorkflow(tx, 'visit');
@@ -974,8 +976,12 @@ export class PlanGenerationService implements OnModuleInit {
            AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
            AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
            AND v.status = ANY(${open}::text[])
-           AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL)
-        RETURNING i.id, i.visit_id, i.purpose)
+           AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL
+                             AND o.id IS DISTINCT FROM i.source_item_id)
+        RETURNING i.id, i.visit_id, i.purpose, i.source_item_id),
+      weekly AS (
+        UPDATE plan_items w SET visit_id = NULL, updated_at = now()
+          FROM linked l WHERE w.id = l.source_item_id AND w.visit_id = l.visit_id)
       -- Phase 9 (§6.1): the visit knows its plan item and purpose
       UPDATE visits v SET plan_item_id = l.id, purpose_code = COALESCE(v.purpose_code, l.purpose),
                           version = v.version + 1, updated_at = now()
@@ -1049,7 +1055,7 @@ export class PlanGenerationService implements OnModuleInit {
       for (const id of ids) await this.store.scope.assertVisible(tx, c.visible, id, 'Employee');
       return ids;
     }
-    if (c.visible.scope === 'ORG') return null;
+    if (seesAll(c.visible)) return null;
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT u.id::text FROM users u WHERE ${this.store.scope.sql(c.visible, Prisma.sql`u.id`)}`;
     return rows.map((r) => r.id);

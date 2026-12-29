@@ -33,7 +33,8 @@ import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { PERM, TREE_ACTION_BASE, type TreeAction, treeGate } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { escalation } from '../rbac/scope.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { assertLevelCount, guardQuotas, quotaUsage, treeViolations } from './hierarchy-quotas.js';
 import {
@@ -290,7 +291,7 @@ export class HierarchyService {
 
   /** Whole-tree actions (levels, restructure, integrity) need the ORG scope for their permission. */
   assertOrgScope(auth: AuthContext, key: string): void {
-    if (this.visible(auth, key).scope !== 'ORG') {
+    if (!seesAll(this.visible(auth, key))) {
       throw new AppError('FORBIDDEN', 'This action changes the whole tree and needs organization-wide scope', {
         reason: 'SCOPE_TOO_NARROW',
         permission: key,
@@ -592,7 +593,7 @@ export class HierarchyService {
     if (!node) throw new AppError('NOT_FOUND', 'Node not found');
     const v = await this.treeVisible(ctx.auth, node.treeKey, 'view', 'notFound');
     if (node.deletedAt) {
-      if (!asOf || v.scope !== 'ORG') throw new AppError('NOT_FOUND', 'Node not found');
+      if (!asOf || !seesAll(v)) throw new AppError('NOT_FOUND', 'Node not found');
     } else {
       await this.scope.assertNodeVisible(ctx.tx, v, node.treeKey, node.id);
     }
@@ -830,10 +831,9 @@ export class HierarchyService {
     return this.run(auth, async ({ tx }) => {
       const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
-      const filter =
-        v.scope === 'ORG'
-          ? Prisma.sql`TRUE`
-          : Prisma.sql`(CASE
+      const filter = seesAll(v)
+        ? Prisma.sql`TRUE`
+        : Prisma.sql`(CASE
               WHEN hv.action LIKE 'node.%' THEN ${this.scope.nodeSql(v, treeKey, Prisma.sql`(hv.entity_id::uuid)`)}
               WHEN hv.action LIKE 'assignment.%' THEN EXISTS (
                 SELECT 1 FROM node_user_assignments x WHERE x.id = hv.entity_id::uuid
@@ -1231,7 +1231,7 @@ export class HierarchyService {
             { path: 'parentId', message: 'inactive node', reason: 'PARENT_INACTIVE' },
           ]);
         }
-      } else if (v.scope !== 'ORG') {
+      } else if (!seesAll(v)) {
         throw new AppError('FORBIDDEN', 'Creating a top-level node needs organization-wide scope', {
           reason: 'SCOPE_TOO_NARROW',
           permission: PERM.hierarchyNodeManage,
@@ -1391,7 +1391,7 @@ export class HierarchyService {
               { path: 'newParentId', message: 'CYCLE', reason: 'CYCLE' },
             ]);
           }
-        } else if (v.scope !== 'ORG') {
+        } else if (!seesAll(v)) {
           throw new AppError('FORBIDDEN', 'Making a top-level node needs organization-wide scope', {
             reason: 'SCOPE_TOO_NARROW',
             permission: PERM.hierarchyNodeManage,
@@ -1555,7 +1555,8 @@ export class HierarchyService {
    *  - the actor never places THEMSELF (a secondary assignment below their node would widen their own subtree);
    *  - for every permission the assignee holds with a subtree scope of the node's tree, the assignee's reach from
    *    the actor's anchor (distance to the node + the assignee's scopeMaxDepth, unlimited = ∞) must not exceed the
-   *    actor's own scopeMaxDepth for that permission (when the actor's grant for it is depth-limited in that tree).
+   *    actor's own scopeMaxDepth for that permission; and the actor's own scope for it is of the same kind (or ORG):
+   *    the reporting line is not inside the territory, nor the other way round.
    * → 403 FORBIDDEN details.reason SCOPE_ESCALATION (+ scopedPermission). Applies to assign, transfer and the
    * POST /admin/users placement.
    */
@@ -1588,16 +1589,16 @@ export class HierarchyService {
     for (const [k, eg] of [...target.scopes.entries()].sort(([x], [y]) => x.localeCompare(y))) {
       if (eg.scope !== subtreeOfTree) continue;
       const ag = this.scope.grantOf(k);
-      if (ag.scope !== subtreeOfTree || ag.maxDepth == null) continue;
-      if (dist + (eg.maxDepth ?? Number.POSITIVE_INFINITY) > ag.maxDepth) {
-        throw new AppError('FORBIDDEN', 'This placement would let the person see further than you can', {
-          reason: 'SCOPE_ESCALATION',
-          permission: PERM.hierarchyAssign,
-          scopedPermission: k,
-          dataScope: eg.scope,
-          scopeMaxDepth: eg.maxDepth,
-        });
+      if (ag.scope === 'ORG') continue;
+      // the other tree, or only themself: nothing the actor sees contains a part of this tree
+      if (ag.scope === subtreeOfTree) {
+        if (ag.maxDepth === null ? Number.isFinite(dist) : dist + (eg.maxDepth ?? Infinity) <= ag.maxDepth) continue;
       }
+      const e = escalation(k, eg, ag);
+      throw new AppError('FORBIDDEN', `This placement would let the person see further than you can: ${e.why}`, {
+        ...e.details,
+        permission: PERM.hierarchyAssign,
+      });
     }
   }
 

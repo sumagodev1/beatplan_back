@@ -1,9 +1,9 @@
-import { type ExportJob, Prisma } from '../../generated/prisma/client.js';
+import { type ExportJob, type ExportJobSubject, Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EntitlementService } from '../../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../../saas/entitlements.js';
 import { exportRowsThisMonth } from '../../saas/usage.js';
-import type { ExportJobRef, ExportOrder } from './source.js';
+import type { ExportFileRef, ExportJobRef, ExportOrder } from './source.js';
 import type { ExportColumn } from './table.js';
 
 export const EXPORT_PURPOSE = 'EXPORT';
@@ -23,6 +23,10 @@ export type StoredDefinition = {
   info: { label: string; value: string }[];
   timeZone: string;
   dateFormat: string;
+  /** Missing in jobs from before the PDF format */
+  timeFormat?: string;
+  organization?: string;
+  person?: string;
   orderApplied: ExportOrder;
 };
 
@@ -33,6 +37,14 @@ export const refOf = (j: ExportJob): ExportJobRef<unknown> => ({
   definition: storedOf(j).definition,
   locale: j.locale ?? 'en',
 });
+
+/** The finished file of a job, for the access rule of its source; null = nobody knows whose records are in it. */
+export function fileRefOf(j: ExportJob, s: ExportJobSubject | null): ExportFileRef<unknown> | null {
+  if (!s || !j.scopeType || !j.startedAt) return null;
+  const { userIds, customerIds, nodeIds } = s;
+  const subjects = { userIds, customerIds, nodeIds };
+  return { ...refOf(j), subjects, hashed: s.scopeHash !== null, scopeType: j.scopeType, startedAt: j.startedAt };
+}
 
 /** One at a time per organization: who may start, wait, and what is left of the monthly rows. */
 export async function lockExports(tx: Tx, tenantId: string): Promise<void> {
@@ -71,8 +83,32 @@ export async function dropFile(tx: Tx, j: Pick<ExportJob, 'id' | 'fileId'>, reas
     await tx.fileMetadata.updateMany({ where: { id: j.fileId }, data: { status: 'DELETED', deletedAt: now } });
 }
 
+/**
+ * Finished files the organization, or one person of it, may not have any more; the objects go with files.maintenance.
+ * The caller has changed the person or the organization in this transaction. A job that is just being finished either
+ * has the lock first, and its file is found here, or waits for it and then reads what was changed (the runner).
+ */
+export async function dropFilesOf(tx: Tx, tenantId: string, reason: string, createdBy?: string): Promise<number> {
+  await lockExports(tx, tenantId);
+  const jobs = await tx.exportJob.findMany({
+    where: { status: 'READY', source: { not: Prisma.DbNull }, ...(createdBy ? { createdBy } : {}) },
+    select: { id: true, fileId: true },
+  });
+  if (!jobs.length) return 0;
+  const id = { in: jobs.map((j) => j.id) };
+  await tx.exportJob.updateMany({ where: { id, status: 'READY' }, data: { status: 'EXPIRED', reason } });
+  await tx.exportJobSubject.deleteMany({ where: { jobId: id } });
+  await tx.fileMetadata.updateMany({
+    where: { id: { in: jobs.flatMap((j) => j.fileId ?? []) } },
+    data: { status: 'DELETED', deletedAt: new Date() },
+  });
+  return jobs.length;
+}
+
 /** After the retention of the file: the row stays as EXPIRED, what was collected for the access check goes. */
-export async function expireExports(tx: Tx, now: Date): Promise<number> {
+export async function expireExports(tx: Tx, tenantId: string, now: Date): Promise<number> {
+  // the lock first, as everywhere: a deactivation that drops the same files takes the rows in another order
+  await lockExports(tx, tenantId);
   const rows = await tx.exportJob.findMany({
     where: { status: 'READY', expiresAt: { lte: now } },
     select: { id: true },

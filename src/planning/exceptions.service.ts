@@ -1,5 +1,7 @@
+import { seesAll } from '../rbac/scope.service.js';
+import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { TransferService, VISITS_GROUP } from '../people/transfer.service.js';
+import { type MoveWarning, TransferService, VISITS_GROUP } from '../people/transfer.service.js';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -32,7 +34,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 import type { Candidate } from './generation-rules.js';
-import { periodBounds, periodLabel } from './period-math.js';
+import { type DayLoad, loadIssues, periodBounds, periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import {
@@ -42,6 +44,7 @@ import {
   intPolicy,
   type PlanCtx,
   PlanStore,
+  type PlanWithPeriod,
   versionConflict,
 } from './plan-store.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
@@ -61,8 +64,8 @@ export type EscalationListener = (
 ) => Promise<void>;
 
 type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
-/** P11-C48: an open visit about to be handed over and its planned item */
-type HandOverItem = { visitId: string; date: IsoDay; itemId: string };
+/** P11-C48: an open visit about to be handed over, and its planned item or the record its work waits as */
+type HandOverItem = { visitId: string; date: IsoDay; itemId: string | null; recordId: string | null };
 /** stored pending_action JSON → the PendingAction contract shape (null when absent or not a move) */
 function pendingOf(v: unknown): z.infer<typeof PendingAction> | null {
   if (!v || typeof v !== 'object') return null;
@@ -83,6 +86,22 @@ const MOVE_SOURCE: Record<MoveAction, string> = {
   CARRY_FORWARD: 'CARRY_FORWARD',
 };
 const notFound = () => new AppError('NOT_FOUND', 'Exception not found');
+/** Load issues a hand-over made → warnings of the transfer / exit answer, one per day and rule. */
+function loadWarnings(toUserId: string, load: ReturnType<typeof loadIssues>): MoveWarning[] {
+  const base = { group: VISITS_GROUP.key, toUserId };
+  const dup = new Map<IsoDay, string[]>();
+  for (const d of load.duplicates) dup.set(d.date, [...(dup.get(d.date) ?? []), d.customerId]);
+  return [
+    ...load.capacity.map((x) => ({
+      code: 'CAPACITY_EXCEEDED',
+      params: { ...base, date: x.date, planned: x.planned, max: x.max },
+    })),
+    ...[...dup].map(([date, ids]) => ({
+      code: 'DUPLICATE_VISIT',
+      params: { ...base, date, count: ids.length, customerIds: [...new Set(ids)] },
+    })),
+  ];
+}
 
 /**
  * Planning exceptions (PHASE8_CONTRACT §5 / §11.4): missed visits (visit moved to a CANCELLED-category state from the
@@ -157,7 +176,8 @@ export class ExceptionsService implements OnModuleInit {
       apply: async (tx, ctx, userId, mode, toUserId, from) => {
         const before = toUserId ? await this.handOverItems(tx, userId, from) : [];
         const n = await VISITS_GROUP.apply(tx, ctx, userId, mode, toUserId, from);
-        if (toUserId && before.length) await this.handOverFollowUps(tx, ctx, userId, before, toUserId);
+        if (toUserId && before.length)
+          ctx.warnings?.push(...(await this.handOverFollowUps(tx, ctx, userId, before, toUserId)));
         return n;
       },
     });
@@ -679,7 +699,7 @@ export class ExceptionsService implements OnModuleInit {
   // ───────────────────────────── reads ─────────────────────────────
 
   private exSql(c: PlanCtx, alias = 'e'): Prisma.Sql {
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     const a = Prisma.raw(alias);
     return Prisma.sql`(${a}.owner_user_id = ${c.actorId}::uuid OR ${this.store.scope.sql(c.visible, Prisma.sql`${a}.user_id`)})`;
   }
@@ -984,6 +1004,24 @@ export class ExceptionsService implements OnModuleInit {
       where: { id: r.id },
       data: { closedAt: new Date(), supersededById: next.id },
     });
+    // P11-C48: handed-over work waits with its visit; the visit goes along, else it stays behind without planned work
+    // and the new person's plan makes a second one
+    if (r.fromVisitId)
+      await tx.visit.updateMany({
+        where: {
+          id: r.fromVisitId,
+          userId: r.newUserId,
+          deletedAt: null,
+          status: { in: await this.store.openVisitStates(tx) },
+        },
+        data: {
+          userId,
+          plannedDate: dayToDate(date),
+          planItemId: null,
+          version: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
     const cust = r.customerId
       ? await tx.customer.findUnique({ where: { id: r.customerId }, select: { name: true } })
       : null;
@@ -1045,10 +1083,13 @@ export class ExceptionsService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.exceptionView, PERM.planReassign, PERM.planView]);
       const conds = [
-        c.visible.scope === 'ORG'
+        seesAll(c.visible)
           ? Prisma.sql`TRUE`
-          : Prisma.sql`(${this.store.scope.sql(c.visible, Prisma.sql`r.original_user_id`)}
-               OR ${this.store.scope.sql(c.visible, Prisma.sql`r.new_user_id`)})`,
+          : this.store.scope.perGrant(
+              c.visible,
+              (one) => Prisma.sql`(${this.store.scope.sql(one, Prisma.sql`r.original_user_id`)}
+               OR ${this.store.scope.sql(one, Prisma.sql`r.new_user_id`)})`,
+            ),
       ];
       if (q.userId)
         conds.push(Prisma.sql`(r.original_user_id = ${q.userId}::uuid OR r.new_user_id = ${q.userId}::uuid)`);
@@ -1517,8 +1558,9 @@ export class ExceptionsService implements OnModuleInit {
     };
     const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
     const src = move === 'FOLLOW_UP' ? 'FOLLOW_UP' : MOVE_SOURCE[move];
+    const before = await this.plans.loadOf(tx, weekP);
     const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], src, { skipCheck: true });
-    await this.plans.checkLoad(tx, c, weekP);
+    await this.plans.checkLoad(tx, c, weekP, before);
     const wsaved = await tx.plan.update({
       where: { id: week.id },
       data: { version: { increment: 1 }, updatedAt: new Date() },
@@ -1547,93 +1589,172 @@ export class ExceptionsService implements OnModuleInit {
   }
 
   /**
-   * P11-C48: the live planned items of the open visits a hand-over is about to move (read before the move): the planned
-   * work itself (weekly item, or item of an own daily plan) per visit.
+   * P11-C48: the planned work of the open visits a hand-over is about to move (read before the move), per visit: the
+   * live planned item itself (weekly item, or item of an own daily plan), or the record it still waits as (handed over
+   * before to a person without a weekly plan). In the order of the stops: day, stop number, time.
    */
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
-    const open = (await loadPublishedWorkflow(tx, 'visit'))?.definition.states
-      .filter((s) => s.category === 'OPEN')
-      .map((s) => s.code);
-    if (!open?.length) return [];
-    return tx.$queryRaw<HandOverItem[]>`
-      SELECT DISTINCT ON (v.id) v.id AS "visitId", v.planned_date::text AS date, w.id AS "itemId"
+    const open = await this.store.openVisitStates(tx);
+    if (!open.length) return [];
+    // records before visits: the order of a plan that takes waiting work in (linkInputs)
+    const waiting = await tx.$queryRaw<
+      { id: string; visit: string | null; key: string; stop: number | null; time: string | null }[]
+    >`
+      SELECT r.id::text, r.from_visit_id::text AS visit, r.customer_id::text || '|' || r.new_date::text AS key,
+             f.sequence AS stop, f.time_from AS time
+        FROM carry_forward_records r JOIN plan_items f ON f.id = r.from_item_id
+       WHERE r.new_user_id = ${userId}::uuid AND r.to_item_id IS NULL AND r.closed_at IS NULL
+         AND r.customer_id IS NOT NULL
+       ORDER BY r.id FOR UPDATE OF r`;
+    const visits = await tx.$queryRaw<
+      { id: string; date: string; key: string; itemId: string | null; stop: number | null; time: string | null }[]
+    >`
+      SELECT DISTINCT ON (v.id) v.id::text, v.planned_date::text AS date,
+             v.customer_id::text || '|' || v.planned_date::text AS key, w.id::text AS "itemId",
+             COALESCE(i.sequence, w.sequence, v.sequence) AS stop, COALESCE(i.time_from, w.time_from) AS time
         FROM visits v
-        JOIN plan_items i ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
-        JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id) AND w.deleted_at IS NULL
-                         AND w.state IN ('PLANNED', 'PENDING')
+        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id) AND w.deleted_at IS NULL
+                                                 AND w.state IN ('PLANNED', 'PENDING'))
+               ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
        WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
          AND v.planned_date >= ${dayToDate(from)}
        ORDER BY v.id, (i.source_item_id IS NULL) DESC`;
+    // a waiting record belongs to the visit it names; one that names none, to the visit of its customer and day (as
+    // publishing that day would join them)
+    const named = new Map(waiting.filter((r) => r.visit).map((r) => [r.visit!, r]));
+    const unnamed = new Map<string, typeof waiting>();
+    for (const r of waiting) if (!r.visit) unnamed.set(r.key, [...(unnamed.get(r.key) ?? []), r]);
+    const work = visits.flatMap((v): ((typeof visits)[number] & { recordId: string | null })[] => {
+      if (v.itemId) return [{ ...v, recordId: null }];
+      const r = named.get(v.id) ?? unnamed.get(v.key)?.shift();
+      return r ? [{ ...v, recordId: r.id, stop: r.stop ?? v.stop, time: r.time }] : [];
+    });
+    const last = Number.MAX_SAFE_INTEGER;
+    return work
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          (a.stop ?? last) - (b.stop ?? last) ||
+          (a.time ?? '~').localeCompare(b.time ?? '~') ||
+          a.id.localeCompare(b.id),
+      )
+      .map((v) => ({ visitId: v.id, date: v.date, itemId: v.itemId, recordId: v.recordId }));
+  }
+
+  /**
+   * The person's plans in force (not cancelled / done) of these periods, the oldest per period start, locked. A plan
+   * can end while this waits for its lock, so the choice is made again under the locks until it stands.
+   */
+  private async plansInForce(
+    tx: Tx,
+    userId: string,
+    kind: 'WEEK' | 'DAY',
+    starts: IsoDay[],
+  ): Promise<Map<IsoDay, PlanWithPeriod>> {
+    const locked = new Set<string>();
+    for (;;) {
+      const rows = await tx.$queryRaw<{ id: string; start: string }[]>`
+        SELECT DISTINCT ON (pp.start_date) p.id::text, pp.start_date::text AS start
+          FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.kind = ${kind} AND p.owner_user_id = ${userId}::uuid AND p.deleted_at IS NULL
+           AND pp.start_date = ANY(${starts}::date[])
+           AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                            WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                              AND s ->> 'category' IN ('CANCELLED', 'DONE'))
+         ORDER BY pp.start_date, p.created_at`;
+      const next = rows.map((r) => r.id).filter((id) => !locked.has(id));
+      if (!next.length) {
+        const plans = await tx.plan.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
+        const periods = await tx.planningPeriod.findMany({ where: { id: { in: plans.map((p) => p.periodId) } } });
+        const periodById = new Map(periods.map((x) => [x.id, x]));
+        const byId = new Map(plans.map((p) => [p.id, { ...p, period: periodById.get(p.periodId)! }]));
+        return new Map(rows.map((r) => [r.start, byId.get(r.id)!]));
+      }
+      await tx.$queryRaw`SELECT 1 FROM plans WHERE id = ANY(${next}::uuid[]) ORDER BY id FOR UPDATE`;
+      for (const id of next) locked.add(id);
+    }
+  }
+
+  /** Work that waits for this person's weeks (no plan there yet) as day load. */
+  private async waitingLoad(tx: Tx, userId: string, dates: IsoDay[]): Promise<DayLoad[]> {
+    if (!dates.length) return [];
+    const rows = await tx.$queryRaw<DayLoad[]>`
+      SELECT r.new_date::text AS date, r.customer_id::text AS "customerId", r.new_user_id::text AS "userId"
+        FROM carry_forward_records r
+       WHERE r.new_user_id = ${userId}::uuid AND r.to_item_id IS NULL AND r.closed_at IS NULL
+         AND r.customer_id IS NOT NULL AND r.new_date = ANY(${dates}::date[])`;
+    return rows;
   }
 
   /**
    * P11-C48: after the hand-over moved the visits (their items are REASSIGNED): for each, a follow-up item of the new
    * person in that week's weekly plan (and the daily plan of the day), linked to the same visit — origin chain and a
    * REASSIGN carry-forward record as every other reassignment. Without a weekly plan the record waits as input of that
-   * week; the visit then joins the generated item when the day is published (same person, customer and day).
+   * week (it names the visit, which joins the item made from it). Work that already waited is chained: the giver's
+   * record closes and the new one continues it, so work handed over twice stays one visit.
    * The old items keep their state and history but no longer point at the visit. Set-based: one insert per plan, the
    * links and the records in a few statements (an exit hands over hundreds of visits in one transaction).
+   * Never refused for the load; days over the limit and duplicates it makes come back as warnings.
    */
   private async handOverFollowUps(
     tx: Tx,
     ctx: { tenantId: string; actorUserId: string; reason: string },
     fromUserId: string,
-    moved: HandOverItem[],
+    before: HandOverItem[],
     toUserId: string,
-  ): Promise<void> {
-    const olds = await tx.planItem.findMany({ where: { id: { in: moved.map((m) => m.itemId) }, state: 'REASSIGNED' } });
-    const old = new Map(olds.map((i) => [i.id, i]));
-    const list = moved.filter((m) => old.has(m.itemId)); // the move reached these
-    if (!list.length) return;
+  ): Promise<MoveWarning[]> {
+    const moved = new Set(
+      (
+        await tx.visit.findMany({
+          where: { id: { in: before.map((m) => m.visitId) }, userId: toUserId },
+          select: { id: true },
+        })
+      ).map((v) => v.id),
+    );
+    const records = new Map(
+      (
+        await tx.carryForwardRecord.findMany({
+          where: { id: { in: before.map((m) => m.recordId).filter((x): x is string => !!x) } },
+        })
+      ).map((r) => [r.id, r]),
+    );
+    const sourceId = (m: HandOverItem) => m.itemId ?? records.get(m.recordId!)!.fromItemId!;
+    const sources = new Map(
+      (await tx.planItem.findMany({ where: { id: { in: before.map(sourceId) } } })).map((i) => [i.id, i]),
+    );
+    const list = before
+      .filter((m) => moved.has(m.visitId) && (m.recordId || sources.get(m.itemId!)?.state === 'REASSIGNED'))
+      .map((m) => {
+        const item = sources.get(sourceId(m))!;
+        const record = m.recordId ? records.get(m.recordId)! : null;
+        return { ...m, item, record, root: record?.originItemId ?? item.originItemId ?? item.id };
+      });
+    if (!list.length) return [];
     const c = await this.plans.systemCtx(tx, ctx.tenantId, ctx.actorUserId);
-    const itemIds = list.map((m) => m.itemId);
     const visitIds = list.map((m) => m.visitId);
     await tx.$executeRaw`
       UPDATE plan_items SET visit_id = NULL, version = version + 1, updated_at = now()
-       WHERE visit_id = ANY(${visitIds}::uuid[]) AND (id = ANY(${itemIds}::uuid[]) OR source_item_id = ANY(${itemIds}::uuid[]))`;
+       WHERE visit_id = ANY(${visitIds}::uuid[])`;
     const weekOf = (d: IsoDay) => periodBounds('WEEK', d, c.settings.weekStart).start;
-    // the new person's plans in force (not cancelled / done), the oldest per period start, locked
-    const plansOf = async (kind: 'WEEK' | 'DAY', starts: IsoDay[]) => {
-      const rows = await tx.$queryRaw<{ id: string; start: string }[]>`
-        SELECT DISTINCT ON (pp.start_date) p.id::text, pp.start_date::text AS start
-          FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
-         WHERE p.kind = ${kind} AND p.owner_user_id = ${toUserId}::uuid AND p.deleted_at IS NULL
-           AND pp.start_date = ANY(${starts}::date[])
-           AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-                            WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
-                              AND s ->> 'category' IN ('CANCELLED', 'DONE'))
-         ORDER BY pp.start_date, p.created_at`;
-      if (rows.length)
-        await tx.$queryRaw`SELECT 1 FROM plans WHERE id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY id FOR UPDATE`;
-      const plans = await tx.plan.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
-      const periods = new Map(
-        (await tx.planningPeriod.findMany({ where: { id: { in: plans.map((p) => p.periodId) } } })).map((x) => [
-          x.id,
-          x,
-        ]),
-      );
-      const byId = new Map(plans.map((p) => [p.id, { ...p, period: periods.get(p.periodId)! }]));
-      return new Map(rows.map((r) => [r.start, byId.get(r.id)!]));
-    };
-    const weeks = await plansOf('WEEK', [...new Set(list.map((m) => weekOf(m.date)))]);
-    const days = await plansOf('DAY', [...new Set(list.map((m) => m.date))]);
-    const base = (m: HandOverItem) => {
-      const i = old.get(m.itemId)!;
-      return {
-        itemType: 'VISIT' as const,
-        customerId: i.customerId,
-        beatId: i.beatId,
-        date: m.date,
-        sequence: null,
-        purposeCode: i.purpose,
-        priorityCode: i.priority,
-        timeFrom: i.timeFrom,
-        timeTo: i.timeTo,
-        expectedOutcome: i.expectedOutcome,
-        originItemId: i.originItemId ?? i.id,
-        userId: toUserId,
-      };
-    };
+    const weeks = await this.plansInForce(tx, toUserId, 'WEEK', [...new Set(list.map((m) => weekOf(m.date)))]);
+    const days = await this.plansInForce(tx, toUserId, 'DAY', [...new Set(list.map((m) => m.date))]);
+    const pol = await this.store.policyOf(tx, c.tenantId, toUserId);
+    const rules = { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits };
+    const warnings: MoveWarning[] = [];
+    const base = ({ item: i, date, root }: (typeof list)[number]) => ({
+      itemType: 'VISIT' as const,
+      customerId: i.customerId,
+      beatId: i.beatId,
+      date,
+      sequence: null,
+      purposeCode: i.purpose,
+      priorityCode: i.priority,
+      timeFrom: i.timeFrom,
+      timeTo: i.timeTo,
+      expectedOutcome: i.expectedOutcome,
+      originItemId: root,
+      userId: toUserId,
+    });
     const bump = async (p: { id: string }, n: number) => {
       const saved = await tx.plan.update({
         where: { id: p.id },
@@ -1644,9 +1765,11 @@ export class ExceptionsService implements OnModuleInit {
     const weekItem = new Map<string, string>();
     for (const [start, plan] of weeks) {
       const ms = list.filter((m) => weekOf(m.date) === start);
+      const load = await this.plans.loadOf(tx, plan);
       const made = await this.plans.addItemsIn(tx, c, plan, ms.map(base), 'REASSIGNED', { skipCheck: true });
       made.forEach((it, k) => weekItem.set(ms[k]!.visitId, it.id));
       await bump(plan, ms.length);
+      warnings.push(...loadWarnings(toUserId, loadIssues(await this.plans.loadOf(tx, plan), rules, load)));
     }
     const dayItem = new Map<string, string>();
     for (const [date, plan] of days) {
@@ -1672,9 +1795,10 @@ export class ExceptionsService implements OnModuleInit {
       UPDATE visits v SET plan_item_id = x.i, version = v.version + 1, updated_at = now()
         FROM unnest(${target}::uuid[], ${visitIds}::uuid[]) AS x(i, v) WHERE v.id = x.v`;
     // one REASSIGN record per visit, chained after the records of the same origin
-    const roots = list.map((m) => old.get(m.itemId)!.originItemId ?? m.itemId);
+    const waitingDates = [...new Set(list.filter((m) => !weekItem.has(m.visitId)).map((m) => m.date))];
+    const waitingBefore = await this.waitingLoad(tx, toUserId, waitingDates);
     const fromPeriod = new Map(
-      (await tx.plan.findMany({ where: { id: { in: [...new Set(olds.map((i) => i.planId))] } } })).map((p) => [
+      (await tx.plan.findMany({ where: { id: { in: [...new Set(list.map((m) => m.item.planId))] } } })).map((p) => [
         p.id,
         p.periodId,
       ]),
@@ -1683,37 +1807,50 @@ export class ExceptionsService implements OnModuleInit {
       (
         await tx.$queryRaw<{ o: string; n: number }[]>`
           SELECT origin_item_id::text AS o, count(*)::int AS n FROM carry_forward_records
-           WHERE origin_item_id = ANY(${roots}::uuid[]) GROUP BY 1`
+           WHERE origin_item_id = ANY(${list.map((m) => m.root)}::uuid[]) GROUP BY 1`
       ).map((r) => [r.o, r.n]),
     );
     const periodOf = new Map<IsoDay, string>();
     for (const start of new Set(list.map((m) => weekOf(m.date))))
       periodOf.set(start, (await this.periods.ensure(tx, c.tenantId, 'WEEK', start, c.settings.weekStart)).id);
-    await tx.carryForwardRecord.createMany({
-      data: list.map((m, k) => {
-        const i = old.get(m.itemId)!;
-        const root = roots[k]!;
-        const n = (prior.get(root) ?? 0) + 1;
-        prior.set(root, n);
-        return {
-          tenantId: c.tenantId,
-          originItemId: root,
-          fromItemId: i.id,
-          toItemId: weekItem.get(m.visitId) ?? null,
-          decision: 'REASSIGN',
-          customerId: i.customerId,
-          originalUserId: i.userId ?? fromUserId,
-          originalDate: i.date ?? dayToDate(m.date),
-          originalPeriodId: fromPeriod.get(i.planId)!,
-          newUserId: toUserId,
-          newDate: dayToDate(m.date),
-          newPeriodId: periodOf.get(weekOf(m.date))!,
-          remark: ctx.reason,
-          chainCount: n,
-          actorUserId: ctx.actorUserId,
-        };
-      }),
+    const next = list.map((m) => {
+      const { item: i, record: r } = m;
+      const n = (prior.get(m.root) ?? 0) + 1;
+      prior.set(m.root, n);
+      return {
+        id: randomUUID(),
+        tenantId: c.tenantId,
+        originItemId: m.root,
+        fromItemId: i.id,
+        fromVisitId: m.visitId,
+        toItemId: weekItem.get(m.visitId) ?? null,
+        exceptionId: r?.exceptionId ?? null,
+        decision: 'REASSIGN',
+        customerId: i.customerId,
+        originalUserId: r?.originalUserId ?? i.userId ?? fromUserId,
+        originalDate: r?.originalDate ?? i.date ?? dayToDate(m.date),
+        originalPeriodId: r ? r.originalPeriodId : fromPeriod.get(i.planId)!,
+        newUserId: toUserId,
+        newDate: dayToDate(m.date),
+        newPeriodId: periodOf.get(weekOf(m.date))!,
+        reasonCode: r?.reasonCode ?? null,
+        remark: ctx.reason,
+        chainCount: n,
+        actorUserId: ctx.actorUserId,
+      };
     });
+    await tx.carryForwardRecord.createMany({ data: next });
+    // work that waited for the giver continues in the new record (as reassignWaiting does)
+    const chained = list.flatMap((m, k) => (m.recordId ? [{ from: m.recordId, to: next[k]!.id }] : []));
+    if (chained.length)
+      await tx.$executeRaw`
+        UPDATE carry_forward_records r SET closed_at = now(), superseded_by_id = x.n
+          FROM unnest(${chained.map((x) => x.from)}::uuid[], ${chained.map((x) => x.to)}::uuid[]) AS x(o, n)
+         WHERE r.id = x.o`;
+    warnings.push(
+      ...loadWarnings(toUserId, loadIssues(await this.waitingLoad(tx, toUserId, waitingDates), rules, waitingBefore)),
+    );
+    return warnings.sort((a, b) => String(a.params.date).localeCompare(String(b.params.date)));
   }
 
   /**
@@ -2022,5 +2159,24 @@ export class ExceptionsService implements OnModuleInit {
       UPDATE carry_forward_records r SET to_item_id = x.item_id
         FROM unnest(${links.map((l) => l.recordId)}::uuid[], ${links.map((l) => l.itemId)}::uuid[]) AS x(rec_id, item_id)
        WHERE r.id = x.rec_id AND r.to_item_id IS NULL AND r.closed_at IS NULL`;
+    // P11-C48: work handed over while the person had no weekly plan is still the same open visit: it joins the item (on
+    // the day the plan put it), so publishing that day finds it instead of making a second one
+    const visits = await tx.$queryRaw<{ v: string; i: string }[]>`
+      SELECT v.id::text AS v, i.id::text AS i
+        FROM unnest(${links.map((l) => l.recordId)}::uuid[], ${links.map((l) => l.itemId)}::uuid[]) AS x(rec_id, item_id)
+        JOIN carry_forward_records r ON r.id = x.rec_id AND r.to_item_id = x.item_id
+        JOIN plan_items i ON i.id = x.item_id
+        JOIN visits v ON v.id = r.from_visit_id AND v.user_id = i.user_id AND v.deleted_at IS NULL
+                     AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])`;
+    if (!visits.length) return;
+    const vs = visits.map((x) => x.v);
+    const is = visits.map((x) => x.i);
+    await tx.$executeRaw`UPDATE plan_items SET visit_id = NULL, updated_at = now() WHERE visit_id = ANY(${vs}::uuid[])`;
+    await tx.$executeRaw`
+      UPDATE plan_items i SET visit_id = x.v, updated_at = now()
+        FROM unnest(${vs}::uuid[], ${is}::uuid[]) AS x(v, i) WHERE i.id = x.i`;
+    await tx.$executeRaw`
+      UPDATE visits v SET plan_item_id = i.id, planned_date = i.date, version = v.version + 1, updated_at = now()
+        FROM unnest(${vs}::uuid[], ${is}::uuid[]) AS x(v, i) JOIN plan_items i ON i.id = x.i WHERE v.id = x.v`;
   }
 }

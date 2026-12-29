@@ -1,3 +1,4 @@
+import { seesOwnOnly, visibleAs } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { applyLogic } from '../form-engine/index.js';
@@ -17,6 +18,7 @@ import type {
   PlanSequenceRequest,
   PlanTransitionRequest,
   WorkPlanUpdateRequest,
+  PlanLoadWarning,
 } from '../contracts/planning.js';
 import { ApprovalsService, type PlanStop } from '../approvals/approvals.service.js';
 import { customerActiveSql, onUsersBeatSql } from '../beats/beat-records.js';
@@ -69,6 +71,8 @@ const lab = (j: unknown): Record<string, string> =>
     ? Object.fromEntries(Object.entries(j).filter((e): e is [string, string] => typeof e[1] === 'string'))
     : {};
 const day = (d: Date | null) => (d ? dateToDay(d) : null);
+const itemHasVisit = (itemIds: string[], message = 'These items have a visit; act on the visit instead') =>
+  new AppError('CONFLICT', message, { reason: 'ITEM_HAS_VISIT', itemIds });
 const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
   MONTH: ['COMMITMENT', 'ACTIVITY'],
   WEEK: ['VISIT', 'ACTIVITY'],
@@ -497,6 +501,7 @@ export class PlansService implements OnModuleInit {
       itemCount: Array.isArray((r.snapshot as { items?: unknown[] })?.items)
         ? (r.snapshot as { items: unknown[] }).items.length
         : 0,
+      warnings: (r.snapshot as { warnings?: PlanLoadWarning[] } | null)?.warnings ?? [],
     };
   }
 
@@ -550,7 +555,7 @@ export class PlansService implements OnModuleInit {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = {
         ...(await this.store.ctx(tx, auth, PERM.planView)),
-        visible: { scope: 'OWN' as const, actorId: auth.userId },
+        visible: visibleAs('OWN', auth.userId),
       };
       const d = date ?? c.today;
       const [week, dayPlan] = await Promise.all([
@@ -627,7 +632,7 @@ export class PlansService implements OnModuleInit {
       const u = await tx.user.findFirst({ where: { id: input.ownerUserId }, select: { id: true } });
       if (!u) throw new AppError('NOT_FOUND', 'Employee not found');
       await this.store.scope.assertVisible(tx, c.visible, input.ownerUserId, 'Employee');
-      if (!opts.skipOwnerPolicy && input.ownerUserId === c.actorId && c.visible.scope === 'OWN' && kind === 'WEEK') {
+      if (!opts.skipOwnerPolicy && input.ownerUserId === c.actorId && seesOwnOnly(c.visible) && kind === 'WEEK') {
         const pol = await this.store.policyOf(tx, c.tenantId, c.actorId);
         if (!pol.employeeCreatesWeeklyPlan)
           throw new AppError('FORBIDDEN', 'Your organization lets managers create weekly plans', {
@@ -880,9 +885,10 @@ export class PlansService implements OnModuleInit {
 
   private async editIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, input: In<typeof PlanEditRequest>) {
     {
+      const before = await this.loadOf(tx, plan);
       if (input.remove.length) await this.removeItemsIn(tx, c, plan, input.remove);
-      if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update);
-      const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL') : [];
+      if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update, before);
+      const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL', { before }) : [];
       for (const [n, sq] of input.sequences.entries()) {
         const ids = sq.itemIds.map((x) => {
           if (!x.startsWith('add:')) return x;
@@ -924,14 +930,15 @@ export class PlansService implements OnModuleInit {
 
   /**
    * Validates items against the plan (shape, period, masters, customers active + reachable for the owner) and the
-   * resulting load (capacity per day, duplicates). `existing` = items that stay. Throws 400 with item paths.
+   * resulting load (capacity per day, duplicates) against `before`, the load before the edit. Throws 400 with item
+   * paths.
    */
   async checkItems(
     tx: Tx,
     c: PlanCtx,
     plan: PlanWithPeriod,
     items: { input: ItemIn & { id?: string }; path: string }[],
-    opts: { skipLoad?: boolean } = {},
+    opts: { skipLoad?: boolean; before?: readonly DayLoad[] } = {},
   ): Promise<void> {
     const kind = plan.kind as PeriodKind;
     const start = dateToDay(plan.period.startDate);
@@ -984,7 +991,7 @@ export class PlansService implements OnModuleInit {
     if (kind === 'MONTH') issues.push(...(await this.targetRefIssues(tx, plan, items)));
     if (issues.length) throw invalid('Some plan items are invalid', issues);
     if (opts.skipLoad || kind === 'MONTH') return;
-    await this.checkLoad(tx, c, plan);
+    await this.checkLoad(tx, c, plan, opts.before);
   }
 
   /**
@@ -1019,18 +1026,100 @@ export class PlansService implements OnModuleInit {
     return out;
   }
 
-  /** Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction). */
-  async checkLoad(tx: Tx, c: PlanCtx, plan: Plan): Promise<void> {
-    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+  /**
+   * The plan's live VISIT items as day load (what the capacity and duplicate rules look at). `own` leaves out the work
+   * others put into the plan (P11-C50): items handed over or reassigned by somebody other than the plan's owner. Who
+   * did it stands in the carry-forward record (work that waited may have been taken in by the owner's own planning).
+   */
+  async loadOf(tx: Tx, plan: Pick<Plan, 'id'>, opts: { own?: boolean } = {}): Promise<DayLoad[]> {
+    const own = opts.own
+      ? Prisma.sql`AND NOT (i.source = 'REASSIGNED' AND p.owner_user_id IS DISTINCT FROM COALESCE(
+            (SELECT r.actor_user_id FROM carry_forward_records r
+              WHERE r.new_user_id = p.owner_user_id AND r.to_item_id = COALESCE(i.source_item_id, i.id)
+                AND r.decision = 'REASSIGN' ORDER BY r.created_at DESC LIMIT 1), i.created_by))`
+      : Prisma.empty;
     const visits = await tx.$queryRaw<{ date: Date; customer_id: string; user_id: string | null }[]>`
-      SELECT date, customer_id::text, user_id::text FROM plan_items
-       WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL AND item_type = 'VISIT'
-         AND state = ANY(${LIVE_ITEM_STATES}::text[]) AND customer_id IS NOT NULL AND date IS NOT NULL`;
-    const load = loadIssues(
-      visits.map((v): DayLoad => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id })),
-      { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits },
+      SELECT i.date, i.customer_id::text, i.user_id::text FROM plan_items i JOIN plans p ON p.id = i.plan_id
+       WHERE i.plan_id = ${plan.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+         AND i.state = ANY(${LIVE_ITEM_STATES}::text[]) AND i.customer_id IS NOT NULL AND i.date IS NOT NULL ${own}`;
+    return visits.map((v) => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id }));
+  }
+
+  /**
+   * Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction), against the
+   * load `before` the edit: only what the edit made worse is refused (P11-C48: handed-over work may leave a duplicate
+   * or a day over the limit in the plan).
+   */
+  async checkLoad(tx: Tx, c: PlanCtx, plan: Plan, before: readonly DayLoad[] = []): Promise<void> {
+    await this.refuseLoad(tx, loadIssues(await this.loadOf(tx, plan), await this.loadRules(tx, c, plan), before));
+  }
+
+  /**
+   * The same rules at submission (P11-C50): the owner's own work must keep them; what goes beyond them only because of
+   * work others put into the plan comes back as warnings (approver, history), never as a refusal.
+   */
+  private async checkLoadAtSubmit(tx: Tx, c: PlanCtx, plan: Plan): Promise<PlanLoadWarning[]> {
+    const rules = await this.loadRules(tx, c, plan);
+    const own = await this.loadOf(tx, plan, { own: true });
+    await this.refuseLoad(tx, loadIssues(own, rules));
+    const all = await this.loadOf(tx, plan);
+    const load = loadIssues(all, rules, own);
+    if (!load.capacity.length && !load.duplicates.length) return [];
+    // the work of others = everything beyond the owner's own
+    const key = (v: DayLoad) => `${v.date}|${v.customerId}`;
+    const left = new Map<string, number>();
+    for (const v of own) left.set(key(v), (left.get(key(v)) ?? 0) + 1);
+    const others = all.filter((v) => {
+      const n = left.get(key(v)) ?? 0;
+      left.set(key(v), n - 1);
+      return n <= 0;
+    });
+    const names = await this.customerNames(
+      tx,
+      others.map((v) => v.customerId),
     );
-    const issues: FieldIssue[] = [
+    const named = (ids: string[]) => [...new Set(ids)].map((id) => ({ id, name: names.get(id) ?? null }));
+    const byDay = new Map<IsoDay, string[]>();
+    for (const d of load.duplicates) byDay.set(d.date, [...(byDay.get(d.date) ?? []), d.customerId]);
+    return [
+      ...load.capacity.map((x) => ({
+        code: 'CAPACITY_EXCEEDED' as const,
+        date: x.date,
+        planned: x.planned,
+        max: x.max,
+        customers: named(others.filter((v) => v.date === x.date).map((v) => v.customerId)),
+      })),
+      ...[...byDay].map(([date, ids]) => ({
+        code: 'DUPLICATE_VISIT' as const,
+        date,
+        planned: null,
+        max: null,
+        customers: named(ids),
+      })),
+    ].sort((x, y) => x.date.localeCompare(y.date));
+  }
+
+  private async loadRules(tx: Tx, c: PlanCtx, plan: Plan) {
+    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+    return { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits };
+  }
+
+  private async customerNames(tx: Tx, ids: string[]): Promise<Map<string, string>> {
+    if (!ids.length) return new Map();
+    const rows = await tx.customer.findMany({
+      where: { id: { in: [...new Set(ids)] } },
+      select: { id: true, name: true },
+    });
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+
+  private async refuseLoad(tx: Tx, load: ReturnType<typeof loadIssues>): Promise<void> {
+    if (!load.capacity.length && !load.duplicates.length) return;
+    const names = await this.customerNames(
+      tx,
+      load.duplicates.map((x) => x.customerId),
+    );
+    throw invalid('The plan breaks the planning rules', [
       ...load.capacity.map((x) => ({
         path: 'items',
         code: 'CAPACITY_EXCEEDED',
@@ -1039,10 +1128,14 @@ export class PlansService implements OnModuleInit {
       ...load.duplicates.map((x) => ({
         path: 'items',
         code: 'DUPLICATE_VISIT',
-        params: { date: x.date, customerId: x.customerId, policy: 'planning.allowDuplicateVisits' },
+        params: {
+          date: x.date,
+          customerId: x.customerId,
+          customerName: names.get(x.customerId) ?? null,
+          policy: 'planning.allowDuplicateVisits',
+        },
       })),
-    ];
-    if (issues.length) throw invalid('The plan breaks the planning rules', issues);
+    ]);
   }
 
   /** Inserts items (sequence appended per day when absent); returns the new rows. */
@@ -1052,8 +1145,9 @@ export class PlansService implements OnModuleInit {
     plan: PlanWithPeriod,
     items: (ItemIn & { originItemId?: string | null; sourceItemId?: string | null; userId?: string | null })[],
     source: string,
-    opts: { skipCheck?: boolean } = {},
+    opts: { skipCheck?: boolean; before?: readonly DayLoad[] } = {},
   ): Promise<PlanItem[]> {
+    const before = opts.skipCheck ? [] : (opts.before ?? (await this.loadOf(tx, plan)));
     // sequences appended per day in memory (one query for the current maxima), one insert
     const days = [
       ...new Set(items.filter((i) => i.itemType === 'VISIT' && i.sequence == null && i.date).map((i) => i.date!)),
@@ -1114,6 +1208,7 @@ export class PlansService implements OnModuleInit {
         c,
         plan,
         items.map((input, i) => ({ input, path: `items.${i}` })),
+        { before },
       );
     return created;
   }
@@ -1169,7 +1264,14 @@ export class PlansService implements OnModuleInit {
     if (issues.length) throw invalid('Unknown customers or beats', issues);
   }
 
-  async updateItemsIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, updates: { id: string; patch: ItemPatch }[]) {
+  async updateItemsIn(
+    tx: Tx,
+    c: PlanCtx,
+    plan: PlanWithPeriod,
+    updates: { id: string; patch: ItemPatch }[],
+    loadBefore?: readonly DayLoad[],
+  ) {
+    const before = loadBefore ?? (await this.loadOf(tx, plan));
     const ids = updates.map((u) => u.id);
     const rows = await tx.planItem.findMany({ where: { id: { in: ids }, planId: plan.id, deletedAt: null } });
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -1187,6 +1289,10 @@ export class PlansService implements OnModuleInit {
       tx,
       merged.map((m) => ({ customerId: m.input.customerId, beatId: m.input.beatId, path: m.path })),
     );
+    // an item of the week carries its visit itself since a hand-over (its day is not planned yet): they stay together
+    const withVisit = plan.kind === 'WEEK' ? merged.filter((m) => byId.get(m.input.id)!.visitId) : [];
+    const swapped = withVisit.filter((m) => m.input.customerId !== byId.get(m.input.id)!.customerId);
+    if (swapped.length) throw itemHasVisit(swapped.map((m) => m.input.id));
     for (const m of merged) {
       const it = m.input;
       await tx.planItem.update({
@@ -1212,7 +1318,28 @@ export class PlansService implements OnModuleInit {
         },
       });
     }
-    await this.checkItems(tx, c, plan, merged);
+    await this.checkItems(tx, c, plan, merged, { before });
+    if (withVisit.length)
+      await this.visitsFollow(
+        tx,
+        c,
+        withVisit.map((m) => m.input.id),
+      );
+  }
+
+  /** The open visits of these items get the day and stop number of their item; a visit already begun stays. */
+  private async visitsFollow(tx: Tx, c: PlanCtx, itemIds: string[]): Promise<void> {
+    const open = await this.store.openVisitStates(tx);
+    const fixed = await tx.$queryRaw<{ id: string }[]>`
+      SELECT i.id::text FROM plan_items i JOIN visits v ON v.id = i.visit_id
+       WHERE i.id = ANY(${itemIds}::uuid[]) AND v.planned_date <> i.date AND NOT v.status = ANY(${open}::text[])`;
+    if (fixed.length) throw itemHasVisit(fixed.map((r) => r.id));
+    await tx.$executeRaw`
+      UPDATE visits v SET planned_date = i.date, sequence = i.sequence, version = v.version + 1, updated_at = now(),
+                          updated_by = ${actorOrNull(c.actorId)}::uuid
+        FROM plan_items i
+       WHERE i.id = ANY(${itemIds}::uuid[]) AND v.id = i.visit_id AND i.date IS NOT NULL
+         AND (v.planned_date, v.sequence) IS DISTINCT FROM (i.date, i.sequence) AND v.status = ANY(${open}::text[])`;
   }
 
   async removeItemsIn(tx: Tx, _c: PlanCtx, plan: PlanWithPeriod, itemIds: string[]) {
@@ -1221,10 +1348,10 @@ export class PlansService implements OnModuleInit {
       throw invalid('Unknown plan items', [{ path: 'itemIds', code: 'NOT_FOUND' }]);
     const executed = rows.filter((r) => r.visitId);
     if (executed.length)
-      throw new AppError('CONFLICT', 'Items with a visit cannot be removed; act on the visit instead', {
-        reason: 'ITEM_HAS_VISIT',
-        itemIds: executed.map((r) => r.id),
-      });
+      throw itemHasVisit(
+        executed.map((r) => r.id),
+        'Items with a visit cannot be removed; act on the visit instead',
+      );
     await tx.planItem.updateMany({
       where: { id: { in: itemIds } },
       data: { deletedAt: new Date(), state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
@@ -1381,12 +1508,13 @@ export class PlansService implements OnModuleInit {
     const actorId = actorOrNull(c.actorId);
     const data: Prisma.PlanUncheckedUpdateManyInput = { status: t.to, updatedBy: actorId };
     if ((action === 'submit' || action === 'approve') && plan.kind === 'MONTH') await this.checkWithinTarget(tx, plan);
+    let warnings: PlanLoadWarning[] = [];
     if (action === 'submit') {
       if (plan.kind === 'WEEK') {
         await this.assertHasWork(tx, plan);
         await this.checkWithinCommitments(tx, plan);
       }
-      if (plan.kind !== 'MONTH') await this.checkLoad(tx, c, plan);
+      if (plan.kind !== 'MONTH') warnings = await this.checkLoadAtSubmit(tx, c, plan);
       Object.assign(data, { submittedBy: actorId, submittedAt: now });
     }
     if (action === 'approve') Object.assign(data, { approvedBy: actorId, approvedAt: now, approvalRequestId: null });
@@ -1411,16 +1539,22 @@ export class PlansService implements OnModuleInit {
         data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
       });
     }
-    await this.store.trail(tx, personal ? c.actorId : null, saved, action.toUpperCase(), comment, {
-      status: plan.status,
-    });
+    await this.store.trail(
+      tx,
+      personal ? c.actorId : null,
+      saved,
+      action.toUpperCase(),
+      comment,
+      { status: plan.status },
+      warnings.length ? { warnings } : {},
+    );
     let next: PlanWithPeriod = { ...saved, period: plan.period };
     await this.notify(tx, c, next, action);
     // listeners may append work (waiting carry-forwards, B3) and bump the version: continue from the stored row
     next = { ...(await tx.plan.findUniqueOrThrow({ where: { id: plan.id } })), period: plan.period };
     // After submit: the approval engine (rule on `plan`) or the owner's policy decides
     if (action === 'submit') {
-      next = await this.afterSubmit(tx, c, next, comment);
+      next = await this.afterSubmit(tx, c, next, comment, warnings);
     }
     saved = next;
     return next;
@@ -1435,14 +1569,20 @@ export class PlansService implements OnModuleInit {
   }
 
   /** submit → request on the approval engine; no rule + policy says no approval → approve at once (system). */
-  private async afterSubmit(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, comment: string | null): Promise<PlanWithPeriod> {
+  private async afterSubmit(
+    tx: Tx,
+    c: PlanCtx,
+    plan: PlanWithPeriod,
+    comment: string | null,
+    warnings: PlanLoadWarning[],
+  ): Promise<PlanWithPeriod> {
     const { spec } = await this.store.spec(tx, c.tenantId, plan.workflowVersion);
     const approve = spec.transitions.find((t) => t.from === plan.status && t.action === 'approve');
     if (!approve) return plan;
     const req = await this.approvals.requestCore(tx, {
       auth: c.auth,
       entityKey: 'plan',
-      record: await this.asRecord(tx, plan),
+      record: await this.asRecord(tx, plan, warnings),
       workflowKey: PLAN_WORKFLOW_KEY,
       workflowVersion: plan.workflowVersion,
       // B5: the request is about the submitted plan becoming approved — action `submit` (what rules trigger on and
@@ -1498,7 +1638,7 @@ export class PlansService implements OnModuleInit {
    * Record the approval engine snapshots for a plan (§11.9): owner name, item / visit counts and visits per day — what
    * the approver's inbox (web + phone) shows without opening the plan.
    */
-  private async asRecord(tx: Tx, plan: PlanWithPeriod) {
+  private async asRecord(tx: Tx, plan: PlanWithPeriod, warnings: PlanLoadWarning[]) {
     const owner = plan.ownerUserId
       ? await tx.user.findUnique({ where: { id: plan.ownerUserId }, select: { name: true } })
       : null;
@@ -1528,6 +1668,8 @@ export class PlansService implements OnModuleInit {
         days: days.filter((d) => d.date && d.visits).map((d) => ({ date: dateToDay(d.date!), count: d.visits })),
         // Phase 10 (§11.9.6): a plan the owner made for themselves — approval rules may route it (plan_daily_own)
         ownPlan: isOwnPlanRow(plan),
+        // P11-C50: days over the limit / duplicate customers that only the work of others brought in
+        warnings,
       },
       ownerUserId: plan.ownerUserId,
       nodeId: plan.nodeId,
@@ -1621,7 +1763,7 @@ export class PlansService implements OnModuleInit {
   async systemCtx(tx: Tx, tenantId: string, actorId: string | null): Promise<PlanCtx> {
     const auth = systemActor(tenantId, actorId ?? NIL_ACTOR);
     const c = await this.store.ctx(tx, auth, PERM.planView);
-    return { ...c, visible: { scope: 'ORG', actorId: auth.userId } };
+    return { ...c, visible: visibleAs('ORG', auth.userId) };
   }
 
   /**
@@ -1919,7 +2061,7 @@ export class PlansService implements OnModuleInit {
   > {
     const c = {
       ...(await this.store.ctx(tx, auth, PERM.planView)),
-      visible: { scope: 'OWN' as const, actorId: auth.userId },
+      visible: visibleAs('OWN', auth.userId),
     };
     const windowDays = intPolicy(await this.store.policyOf(tx, c.tenantId, null), 'syncPullWindowDays');
     // commit-ordered (review H6): position = the newest transaction that wrote the plan or one of its items

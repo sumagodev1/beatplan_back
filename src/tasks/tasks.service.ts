@@ -7,8 +7,8 @@ import { ApprovalsService } from '../approvals/approvals.service.js';
 import { OutboxDispatcher, type OutboxRow } from '../notifications/outbox-dispatcher.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { AppError, invalid } from '../common/errors/app-error.js';
-import { claimClientRequest } from '../common/idempotency/client-requests.js';
+import { AppError, invalid, isNotFound } from '../common/errors/app-error.js';
+import { ClientRequests, savedComment } from '../common/idempotency/client-requests.js';
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
@@ -94,6 +94,7 @@ export class TasksService implements OnModuleInit {
     private readonly pull: PullProviders,
     private readonly field: FieldMaintenanceJob,
     private readonly generation: PlanGenerationService,
+    private readonly clientRequests: ClientRequests,
     @Optional() private readonly dispatcher?: OutboxDispatcher,
   ) {}
 
@@ -587,13 +588,7 @@ export class TasksService implements OnModuleInit {
       ).map((u) => [u.id, u.name] as const),
     );
     const comments = history.filter((h) => h.kind === 'COMMENT').map((h) => h.id);
-    const sent = comments.length
-      ? await tx.clientRequest.findMany({
-          where: { recordId: { in: comments }, kind: 'TASK_COMMENT' },
-          select: { recordId: true, clientId: true },
-        })
-      : [];
-    const clientIds = new Map(sent.map((c) => [c.recordId, c.clientId]));
+    const clientIds = await this.clientRequests.idsOf(tx, 'TASK_COMMENT', comments);
     const actions = wf.definition.transitions
       .filter((tr) => tr.from === t.status)
       .filter((tr) => this.allowed(auth, authz, t, tr))
@@ -1093,20 +1088,19 @@ export class TasksService implements OnModuleInit {
   /** `source` MOBILE for the phone's POST /mobile/tasks/:id/comments (PHASE10_CONTRACT §11.9.3). */
   async comment(auth: AuthContext, id: string, input: In<typeof TaskCommentRequest>, source: 'WEB' | 'MOBILE' = 'WEB') {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const t = await this.load(tx, auth, id);
       const { tenantId, userId } = auth;
       const recordId = randomUUID();
-      if (
-        input.clientId &&
-        !(await claimClientRequest(tx, {
-          tenantId,
-          userId,
-          kind: 'TASK_COMMENT',
-          clientId: input.clientId,
-          recordId,
-          content: [id, input.body],
-        }))
-      )
+      const sent = input.clientId
+        ? { tenantId, userId, kind: 'TASK_COMMENT' as const, clientId: input.clientId, content: [id, input.body] }
+        : null;
+      // asked before the task: it may belong to somebody else by now, and a saved comment must not look like a failed one
+      const earlier = sent && (await this.clientRequests.earlier(tx, sent));
+      const t = await this.load(tx, auth, id).catch((e: unknown) => {
+        if (earlier && source === 'MOBILE' && isNotFound(e)) return null;
+        throw e;
+      });
+      if (!t) return savedComment(id, earlier!);
+      if (earlier || (sent && !(await this.clientRequests.claim(tx, { ...sent, recordId }))))
         return (await this.rows(tx, [t]))[0]!;
       const saved = await tx.task.update({ where: { id }, data: { version: { increment: 1 }, updatedAt: new Date() } });
       await this.history(tx, saved, {

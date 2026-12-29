@@ -27,6 +27,7 @@ import { endRoleGrants, roleHistoryOf, rolesBetween } from './role-history.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 export type Mode = 'KEEP' | 'REASSIGN' | 'UNASSIGN';
+export type MoveWarning = { code: string; params: Record<string, unknown> };
 type Move = { kind: 'TRANSFER' | 'DEACTIVATE' | 'EXIT'; from: IsoDay };
 const rank = (t: 'STATUS' | 'TRANSFER' | 'EXIT') => (t === 'STATUS' ? 1 : 0);
 
@@ -55,11 +56,12 @@ export interface DependentGroupDef {
   sample(tx: Tx, userId: string, from: IsoDay): Promise<{ id: string; label: string }[]>;
   /**
    * Hands over the items (mode REASSIGN → toUserId; UNASSIGN → nobody). `at` = when the change takes effect (local
-   * midnight of a past effective day, else now). Returns the number of items moved.
+   * midnight of a past effective day, else now). Returns the number of items moved; what the new person should know
+   * (never a refusal) goes to `warnings` of the answer.
    */
   apply(
     tx: Tx,
-    ctx: { tenantId: string; actorUserId: string; reason: string; at: Date },
+    ctx: { tenantId: string; actorUserId: string; reason: string; at: Date; warnings?: MoveWarning[] },
     userId: string,
     mode: Exclude<Mode, 'KEEP'>,
     toUserId: string | null,
@@ -329,7 +331,7 @@ export class TransferService {
   private async plan(ctx: Ctx, userId: string, rs: In<typeof Reassignment>[], move: Move, held: ReadonlySet<string>) {
     const issues = [];
     const out: { def: DependentGroupDef; mode: Mode; toUserId: string | null; count: number }[] = [];
-    const warnings: { code: string; params: Record<string, unknown> }[] = [];
+    const warnings: MoveWarning[] = [];
     const seen = new Set<string>();
     const active = await this.activeGroups(ctx.auth.tenantId);
     for (const [i, r] of rs.entries()) {
@@ -405,6 +407,7 @@ export class TransferService {
     plan: Awaited<ReturnType<TransferService['plan']>>['groups'],
     move: Move,
     reason: string,
+    warnings: MoveWarning[],
   ) {
     const done = [];
     // a past effective day takes effect at its local midnight (assignment history, review M5); otherwise now
@@ -415,7 +418,7 @@ export class TransferService {
           ? 0
           : await p.def.apply(
               ctx.tx,
-              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason, at },
+              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason, at, warnings },
               userId,
               p.mode,
               p.toUserId,
@@ -486,7 +489,7 @@ export class TransferService {
           const before = await this.snapshot(tx, userId, from < ctx.today ? from : ctx.today);
           const mgrBefore = (await this.snapshotOn(tx, userId, from < ctx.today ? from : ctx.today)).managerUserId;
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: { code: string; params: Record<string, unknown> }[] = [...planWarnings];
+          const warnings: MoveWarning[] = [...planWarnings];
           if (input.reporting) {
             const open = await tx.nodeUserAssignment.findFirst({
               where: { userId, treeKey: REPORTING_TREE, isPrimary: true, effectiveTo: null },
@@ -536,7 +539,7 @@ export class TransferService {
               input.reason,
               ctx.today,
             );
-          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason);
+          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason, warnings);
           // Approvals: a reporting / territory move already re-routed through the hierarchy hook; make sure (idempotent).
           if (!input.reporting && !input.territories)
             await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'TRANSFERRED' });
@@ -576,7 +579,11 @@ export class TransferService {
               userId,
               effectiveFrom: from,
               reassignments,
-              managerUserIds: [...new Set([mgrBefore, (await this.snapshotOn(tx, userId, from)).managerUserId].filter((x): x is string => !!x))],
+              managerUserIds: [
+                ...new Set(
+                  [mgrBefore, (await this.snapshotOn(tx, userId, from)).managerUserId].filter((x): x is string => !!x),
+                ),
+              ],
             },
           });
           // I.8 ASSIGNMENT_NEW (P9-B2): the person hears about their new place (territory / team), named
@@ -681,11 +688,11 @@ export class TransferService {
         return this.dryRun(ctx, preview, async () => {
           const before = await this.snapshot(tx, userId, ctx.today);
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: { code: string; params: Record<string, unknown> }[] = [...planWarnings];
+          const warnings: MoveWarning[] = [...planWarnings];
           for (const p of plan)
             if (p.mode === 'KEEP' && p.count > 0)
               warnings.push({ code: 'WORK_LEFT_WITH_PERSON', params: { group: p.def.key, count: p.count } });
-          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason);
+          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason, warnings);
           if (input.kind === 'EXIT') {
             // every placement (all trees) ends on the last working day; future rows are cancelled
             const open = await tx.nodeUserAssignment.findMany({

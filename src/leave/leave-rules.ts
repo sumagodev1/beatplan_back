@@ -107,6 +107,16 @@ export function accrualFor(rule: LeaveTypeRule, accruedThisYear: number): number
   return Math.max(0, Math.min(rule.accrualPerMonth, cap - accruedThisYear));
 }
 
+/** Which month of its leave year a day is in (1–12). */
+export const monthOfLeaveYear = (day: IsoDay, startMonth: number) =>
+  ((Number(day.slice(5, 7)) - startMonth + 12) % 12) + 1;
+
+/** Accrual that is still to be posted for `months` months, as the monthly job will post it (up to maxPerYear). */
+export function accrualAhead(rule: LeaveTypeRule, months: number, accruedThisYear: number): number {
+  if (rule.accrualPerMonth <= 0 || months <= 0) return 0;
+  return r2(Math.max(0, Math.min(r2(rule.accrualPerMonth) * months, (rule.maxPerYear ?? Infinity) - accruedThisYear)));
+}
+
 /** Year end: what moves to the next year and what lapses (negative balances are not carried). */
 export function yearEnd(rule: LeaveTypeRule, available: number): { carry: number; lapse: number } {
   if (available <= 0) return { carry: 0, lapse: 0 };

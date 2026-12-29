@@ -13,13 +13,14 @@ import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../../saas/entitlements.js';
 import { ExportAccessService, refusal } from './export-access.js';
+import { ExportEvents } from './export-events.js';
 import {
   DEFAULT_ORDER_ROWS,
   dropFile,
   dropObjects,
   exportQuota,
+  fileRefOf,
   lockExports,
-  refOf,
   storedOf,
   type StoredDefinition,
   WAITING_PER_PERSON,
@@ -27,7 +28,7 @@ import {
 import { ExportRunner } from './export-runner.js';
 import { type ExportSource, ExportSources } from './source.js';
 import { exportFileName } from './table.js';
-import { type ExportFormat, writerOf } from './writers.js';
+import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
 
 /** Longest time a request waits for the exact number of rows. */
 const COUNT_TIMEOUT_MS = 5_000;
@@ -39,6 +40,8 @@ export type ExportRequest = {
   source: Prisma.InputJsonObject;
   format: ExportFormat;
   locale: string;
+  /** "Create it again": the job it is made from (audit) */
+  repeatOf?: string;
 };
 
 /**
@@ -54,6 +57,7 @@ export class ExportQueue {
     private readonly runner: ExportRunner,
     private readonly storage: FileStorageAdapter,
     private readonly entitlements: EntitlementService,
+    private readonly events: ExportEvents,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -67,27 +71,37 @@ export class ExportQueue {
     const writer = writerOf(input.format);
     const source = this.source(input.kind);
     const p = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // answered after the commit, so the refusal stays in the audit
+      const no = async (r: Parameters<typeof refusal>[0]) => {
+        const { kind, source: asked, format } = input;
+        await this.events.denied(tx, auth, 'REQUEST', r.code, { kind, source: asked, format });
+        return refusal(r);
+      };
       // person, organization, plan; then the definition is read, which names the keys and modules that are asked next
       const viewer = await this.access.viewer(tx, auth.tenantId, auth.userId);
-      if ('code' in viewer) throw refusal(viewer);
+      if ('code' in viewer) return no(viewer);
       const prepared = await this.access.as(viewer, () => source.prepare(tx, viewer, input.source, input.locale));
       const c = await this.access.check(tx, auth.userId, auth.tenantId, source, prepared.definition);
-      if (!c.allowed) throw refusal(c);
-      return { prepared, grant: c.grant, formats: await this.formats(tx, auth.tenantId) };
+      if (!c.allowed) return no(c);
+      return { prepared, grant: c.grant, formats: await this.formats(tx, auth) };
     });
+    if (p instanceof AppError) throw p;
     const { rows, estimated } = await this.count(auth.tenantId, source.countQuery(p.grant, p.prepared.definition));
-    assertExportSize(rows, Math.min(this.config.EXPORT_JOB_MAX_ROWS, writer.maxRows ?? Infinity));
+    assertExportSize(rows, maxRowsOf(writer, this.config));
 
     const stored: StoredDefinition = {
       definition: p.prepared.definition,
       title: p.prepared.title,
       columns: p.prepared.columns,
       info: p.prepared.info ?? [],
-      timeZone: p.formats.timeZone,
-      dateFormat: p.formats.dateFormat,
+      ...p.formats,
       orderApplied: rows > DEFAULT_ORDER_ROWS ? 'DEFAULT' : 'REQUESTED',
     };
     const job = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The new row refers to both. Whoever deactivates the person or suspends the organization holds that row and then
+      // waits for the lock (dropFilesOf): in the other order the two would wait for each other.
+      await tx.$queryRaw`SELECT 1 FROM tenants WHERE id = ${auth.tenantId}::uuid FOR KEY SHARE`;
+      await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${auth.userId}::uuid FOR KEY SHARE`;
       await lockExports(tx, auth.tenantId);
       const waiting = await tx.exportJob.count({
         where: { createdBy: auth.userId, status: 'QUEUED', source: { not: Prisma.DbNull } },
@@ -99,7 +113,7 @@ export class ExportQueue {
           retryAfterSeconds: 60,
         });
       await this.assertQuota(tx, auth.tenantId, rows);
-      return tx.exportJob.create({
+      const created = await tx.exportJob.create({
         data: {
           tenantId: auth.tenantId,
           kind: input.kind,
@@ -115,15 +129,25 @@ export class ExportQueue {
           createdBy: auth.userId,
         },
       });
+      await this.events.requested(tx, created, source.access.scopeType(p.grant), input.repeatOf);
+      return created;
     });
     this.runner.kick();
-    return exportView(job);
+    return this.view(job);
   }
 
-  private async formats(tx: Tx, tenantId: string): Promise<{ timeZone: string; dateFormat: string }> {
-    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
-    const s = await tx.orgSettings.findUnique({ where: { tenantId }, select: { dateFormat: true } });
-    return { timeZone: t.timezone, dateFormat: s?.dateFormat ?? ORG_SETTINGS_DEFAULTS.dateFormat };
+  /** How the file shows days and times, and whose it is. */
+  private async formats(tx: Tx, { tenantId, userId }: AuthContext) {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true, name: true } });
+    const s = await tx.orgSettings.findUnique({ where: { tenantId }, select: { dateFormat: true, timeFormat: true } });
+    const u = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } });
+    return {
+      timeZone: t.timezone,
+      dateFormat: s?.dateFormat ?? ORG_SETTINGS_DEFAULTS.dateFormat,
+      timeFormat: s?.timeFormat ?? ORG_SETTINGS_DEFAULTS.timeFormat,
+      organization: t.name,
+      person: u.name,
+    };
   }
 
   /** Exact number of rows, or the planner's estimate when counting takes too long. */
@@ -158,16 +182,36 @@ export class ExportQueue {
       });
   }
 
-  async list(auth: AuthContext, limit = 50) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) =>
-      (
+  /** My jobs, newest first. */
+  async list(auth: AuthContext, page = 1, pageSize = 50) {
+    const where: Prisma.ExportJobWhereInput = { createdBy: auth.userId, source: { not: Prisma.DbNull } };
+    return this.prisma.withTenant(auth.tenantId, async (tx) => ({
+      items: (
         await tx.exportJob.findMany({
-          where: { createdBy: auth.userId, source: { not: Prisma.DbNull } },
+          where,
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: limit,
+          skip: (page - 1) * pageSize,
+          take: pageSize,
         })
-      ).map(exportView),
-    );
+      ).map((j) => this.view(j)),
+      total: await tx.exportJob.count({ where }),
+    }));
+  }
+
+  /** A new job from what was asked then, with today's access, scope and quota; the old one stays as it is. */
+  async repeat(auth: AuthContext, id: string) {
+    const j = await this.prisma.withTenant(auth.tenantId, (tx) => this.mine(tx, auth, id));
+    return this.request(auth, {
+      kind: j.kind,
+      source: j.source as Prisma.InputJsonObject,
+      format: j.format as ExportFormat,
+      locale: j.locale ?? 'en',
+      repeatOf: j.id,
+    });
+  }
+
+  private view(j: ExportJob) {
+    return exportView(j, this.sources.get(j.kind) !== undefined);
   }
 
   private async mine(tx: Tx, auth: AuthContext, id: string): Promise<ExportJob> {
@@ -179,7 +223,7 @@ export class ExportQueue {
   }
 
   get(auth: AuthContext, id: string) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => exportView(await this.mine(tx, auth, id)));
+    return this.prisma.withTenant(auth.tenantId, async (tx) => this.view(await this.mine(tx, auth, id)));
   }
 
   /** QUEUED or RUNNING → CANCELLED (the runner stops at its next batch); cancelled twice is the same as once. */
@@ -197,7 +241,7 @@ export class ExportQueue {
         await this.sources.closed(tx, j);
       } else if (j.status !== 'CANCELLED')
         throw new AppError('CONFLICT', 'This export is already finished', { reason: 'FINISHED', status: j.status });
-      return exportView(j);
+      return this.view(j);
     });
   }
 
@@ -221,12 +265,20 @@ export class ExportQueue {
         const c = await this.access.check(tx, auth.userId, auth.tenantId, source, storedOf(j).definition);
         const subjects = await tx.exportJobSubject.findUnique({ where: { jobId: j.id } });
         // no record of whose data is inside: nobody can say that the person may still have it
+        const made = fileRefOf(j, subjects);
         const allowed =
           c.allowed &&
-          subjects !== null &&
-          (await this.access.as(c.viewer, () => source.access.mayDownload(tx, c.viewer, { ...refOf(j), subjects })));
+          made !== null &&
+          (await this.access.as(c.viewer, async () => {
+            if (made.hashed) {
+              const now = await source.access.scopeHash(tx, c.viewer, made.definition, c.grant);
+              if (now !== subjects!.scopeHash) return false;
+            }
+            return source.access.mayDownload(tx, c.viewer, made, c.grant);
+          }));
         if (!allowed) {
           await dropFile(tx, j, 'SCOPE_CHANGED');
+          await this.events.denied(tx, auth, 'DOWNLOAD', c.allowed ? 'EXPORT_SCOPE_CHANGED' : c.code, j);
           // answered after the commit: the file stays deleted
           return new AppError('EXPORT_SCOPE_CHANGED', 'Your access has changed. Please create the file again');
         }
@@ -234,6 +286,7 @@ export class ExportQueue {
           { tenantId: auth.tenantId, key: file.storageKey, mime: file.mime!, fileName: file.fileName },
           DOWNLOAD_TTL_S,
         );
+        await this.events.downloaded(tx, j);
         return { ...url, name: file.fileName! };
       },
     );
@@ -251,23 +304,32 @@ function isStatementTimeout(e: unknown): boolean {
   return c?.originalCode === '57014' || c?.code === '57014' || /statement timeout/i.test(x.message ?? '');
 }
 
-export function exportView(j: ExportJob) {
+export type ExportJobView = ReturnType<typeof exportView>;
+export function exportView(j: ExportJob, canRepeat: boolean) {
   const s = storedOf(j);
+  const open = j.status === 'QUEUED' || j.status === 'RUNNING';
   return {
     id: j.id,
     kind: j.kind,
     source: j.source,
+    filters: (j.filters ?? {}) as Record<string, unknown>,
+    /** The filters for people: label and value in the language of the job */
+    info: s.info,
     title: s.title,
     format: j.format as ExportFormat,
+    locale: j.locale ?? 'en',
     status: j.status,
     /** FAILED, CANCELLED, EXPIRED: why */
     reason: j.reason,
+    /** Paused or repeating a step because the database is slow; it goes on by itself */
+    waiting: open && j.busyUntil && j.busyUntil > new Date() ? ('DATABASE_BUSY' as const) : null,
     rows: j.status === 'READY' || j.status === 'EXPIRED' ? j.rowCount : j.progressRows,
     totalRows: j.totalRows,
     totalEstimated: j.totalEstimated,
     orderApplied: s.orderApplied,
     sizeBytes: j.sizeBytes === null ? null : Number(j.sizeBytes),
     fileName: j.fileName,
+    canRepeat,
     createdAt: j.createdAt.toISOString(),
     startedAt: j.startedAt?.toISOString() ?? null,
     finishedAt: j.finishedAt?.toISOString() ?? null,

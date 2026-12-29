@@ -715,7 +715,8 @@ describeDb('Phase 10 security audit 2 — own daily plans, Home card, photos, su
         } as never,
       });
       const stuck = await makeOwn(fieldB, day(9, 3), B.customerIds[0]!, true);
-      const draft = await makeOwn(fieldB, day(10, 1), B.customerIds[0]!);
+      // week 10 is beyond the horizon of 90 days on a Monday or Tuesday
+      const draft = await makeOwn(fieldB, day(9, 4), B.customerIds[0]!);
       expect((await planRow(stuck.id)).workflowVersion).toBe(version);
       await job().runTenant(B.tenantId, day(10, 2), '00:30');
       expect((await planRow(draft.id)).status).toBe('CANCELLED');
