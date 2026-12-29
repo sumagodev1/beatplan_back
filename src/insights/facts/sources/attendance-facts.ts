@@ -24,6 +24,8 @@ type Row = {
   user_id: string;
   date: string;
   employee: boolean;
+  /** the organization was suspended for the whole day (§2.4) */
+  suspended: boolean;
   active: boolean;
   check_in: boolean;
   source: string | null;
@@ -46,7 +48,8 @@ const OFF_KINDS = new Set<StatusKind>(['ABSENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY
  */
 export function attendanceFact(
   r: Pick<Row, 'employee' | 'active' | 'check_in' | 'source' | 'status_code' | 'status_codes' | 'note'> &
-    Pick<Row, 'late_minutes' | 'worked_minutes'>,
+    Pick<Row, 'late_minutes' | 'worked_minutes'> &
+    Partial<Pick<Row, 'suspended'>>,
   m: Pick<AttMasters, 'kindOfCode'>,
   off: Off,
   leave: Leave,
@@ -62,8 +65,9 @@ export function attendanceFact(
       .filter((k): k is StatusKind => !!k),
   );
   const worked = r.check_in || r.source === 'CORRECTION' || (!!primary && !OFF_KINDS.has(primary));
-  // expected: active on the day, joined, may mark attendance, not a full weekly off or a holiday; leave changes nothing
-  const expected = r.employee && r.active && !off;
+  // expected: active on the day, joined, may mark attendance, not a full weekly off or a holiday, the organization not
+  // suspended for the whole day; leave changes nothing
+  const expected = r.employee && r.active && !off && !r.suspended;
   // today: a working day only once the row of the day has a status (v2.3)
   const working = expected && (when === 'PAST' || !!r.status_code) ? 1 : 0;
   const attended = working && worked && primary !== 'ABSENT' ? 1 : 0;
@@ -115,8 +119,27 @@ export class AttendanceFacts {
     if (!userIds.length) return;
     const rows = await tx.$queryRaw<Row[]>`
       WITH p AS (
-        SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date))
+        SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
+      -- a past day on which the organization was SUSPENDED from its start to its end, in organization time (§2.4,
+      -- decided 2026-12-29): the status at the start of the day (latest history row before it; before the first row
+      -- its from_status; without rows the status of now) and no change during the day
+      sd AS (
+        SELECT d.date FROM (SELECT DISTINCT p.date FROM p WHERE p.date < ${c.today}::date) d
+         CROSS JOIN LATERAL (SELECT (d.date::timestamp AT TIME ZONE ${c.timezone}) AS s,
+                                    ((d.date + 1)::timestamp AT TIME ZONE ${c.timezone}) AS e) w
+         WHERE COALESCE(
+                 (SELECT h.to_status::text FROM tenant_status_history h
+                   WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at <= w.s
+                   ORDER BY h.created_at DESC LIMIT 1),
+                 (SELECT h.from_status::text FROM tenant_status_history h
+                   WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s
+                   ORDER BY h.created_at LIMIT 1),
+                 (SELECT t.status::text FROM tenants t WHERE t.id = ${c.tenantId}::uuid)) = 'SUSPENDED'
+           AND NOT EXISTS (SELECT 1 FROM tenant_status_history h
+                            WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s AND h.created_at < w.e
+                              AND h.to_status::text <> 'SUSPENDED'))
       SELECT p.user_id::text, p.date::text, ${attendanceEmployeeSql(Prisma.sql`p.user_id`)} AS employee,
+             (p.date IN (SELECT sd.date FROM sd)) AS suspended,
              -- status on D (v2.3): the latest history row on or before D; an EXITED row counts from the day after
              -- (it is dated on the last working day); before the first row its from_status; without rows today's
              -- the first day is the later of joining date and creation day, both in organization time (P11-B3C1)

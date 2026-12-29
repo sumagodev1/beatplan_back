@@ -391,4 +391,41 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
     expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(0);
   });
+
+  it('days the organization was suspended as a whole are no working days; days suspended in part count (§2.4)', async () => {
+    const u = A.userId;
+    const days = [-19, -18, -17, -16, -15].map((b) => addDays(A.today, b));
+    await factsOf(u, days);
+    const base = [];
+    for (const d of days) base.push(await wd(u, d));
+    expect(base[1]! + base[2]!).toBeGreaterThan(0);
+    const [d0, , , d3] = days as [IsoDay, IsoDay, IsoDay, IsoDay, IsoDay];
+    const ranges = await h.owner.kpiRangeMark.count({ where: { tenantId: T } });
+    // suspended at 10:00 on d0, active again at 15:00 on d3 (organization time): d1 and d2 suspended as a whole
+    await h.owner.tenantStatusHistory.create({
+      data: {
+        tenantId: T,
+        fromStatus: 'ACTIVE',
+        toStatus: 'SUSPENDED',
+        action: 'SUSPEND',
+        actorType: 'SYSTEM',
+        createdAt: ist(d0, '10:00'),
+      },
+    });
+    await h.owner.tenantStatusHistory.create({
+      data: {
+        tenantId: T,
+        fromStatus: 'SUSPENDED',
+        toStatus: 'ACTIVE',
+        action: 'REACTIVATE',
+        actorType: 'SYSTEM',
+        createdAt: ist(d3, '15:00'),
+      },
+    });
+    expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(ranges + 2);
+    await runAll();
+    const got = [];
+    for (const d of days) got.push(await wd(u, d));
+    expect(got).toEqual(base.map((x, i) => (i === 1 || i === 2 ? 0 : x)));
+  });
 });
