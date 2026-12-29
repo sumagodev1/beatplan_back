@@ -78,25 +78,31 @@ export class CalendarDaysOff {
       calendarId: rows.find((x) => x.date === day)?.calendar_id ?? null,
       nodeId: null,
     }));
-    const people = Prisma.sql`SELECT DISTINCT a.user_id FROM node_user_assignments a
-        JOIN hierarchy_closure h ON h.descendant_id = a.node_id AND h.ancestor_id = ${node.id}::uuid
-         AND h.tree_key = ${node.treeKey}
-       WHERE a.tree_key = ${node.treeKey} AND a.is_primary AND a.effective_from <= ${to}::date
-         AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`;
+    // review B9 #2 (P11-C63): a person counts only on the days they stand in the node, by the structure of that day
     const [m] = await tx.$queryRaw<{ mixed: boolean }[]>`
+      WITH d AS (SELECT gs::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') gs),
+      inn AS (
+        SELECT DISTINCT a.user_id, d.day FROM d
+          JOIN node_user_assignments a ON a.tree_key = ${node.treeKey} AND a.is_primary
+           AND a.effective_from <= d.day AND (a.effective_to IS NULL OR a.effective_to >= d.day)
+          JOIN hierarchy_closure_history h ON h.tree_key = ${node.treeKey} AND h.ancestor_id = ${node.id}::uuid
+           AND h.descendant_id = a.node_id AND h.valid_from <= d.day AND (h.valid_to IS NULL OR h.valid_to > d.day))
       SELECT EXISTS (
-               SELECT 1 FROM employee_calendars ec JOIN calendars c ON c.id = ec.calendar_id AND c.deleted_at IS NULL
-                 JOIN generate_series(${from}::date, ${to}::date, interval '1 day') d
-                   ON ec.effective_from <= d::date AND (ec.effective_to IS NULL OR ec.effective_to >= d::date)
-                WHERE ec.user_id IN (${people})
-                  AND ec.calendar_id IS DISTINCT FROM ${defaultCalendarSql(Prisma.sql`d::date`)}::uuid)
+               SELECT 1 FROM inn
+                 JOIN LATERAL (SELECT ec.calendar_id::text AS id FROM employee_calendars ec
+                                 JOIN calendars c ON c.id = ec.calendar_id AND c.deleted_at IS NULL
+                                WHERE ec.user_id = inn.user_id AND ec.effective_from <= inn.day
+                                  AND (ec.effective_to IS NULL OR ec.effective_to >= inn.day)
+                                ORDER BY ec.effective_from DESC LIMIT 1) own ON TRUE
+                WHERE own.id IS DISTINCT FROM ${defaultCalendarSql(Prisma.sql`inn.day`)})
           OR EXISTS (
-               SELECT 1 FROM holidays hd
-                 JOIN hierarchy_closure hc ON hc.ancestor_id = hd.territory_node_id AND hc.tree_key = ${TERRITORY_TREE}
-                 JOIN node_user_assignments t ON t.node_id = hc.descendant_id AND t.tree_key = ${TERRITORY_TREE}
-                  AND t.is_primary AND t.effective_from <= hd.date AND (t.effective_to IS NULL OR t.effective_to >= hd.date)
-                WHERE hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL
-                  AND hd.date BETWEEN ${from}::date AND ${to}::date AND t.user_id IN (${people})) AS mixed`;
+               SELECT 1 FROM inn
+                 JOIN holidays hd ON hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL AND hd.date = inn.day
+                 JOIN node_user_assignments t ON t.user_id = inn.user_id AND t.tree_key = ${TERRITORY_TREE} AND t.is_primary
+                  AND t.effective_from <= inn.day AND (t.effective_to IS NULL OR t.effective_to >= inn.day)
+                 JOIN hierarchy_closure_history th ON th.tree_key = ${TERRITORY_TREE}
+                  AND th.ancestor_id = hd.territory_node_id AND th.descendant_id = t.node_id
+                  AND th.valid_from <= inn.day AND (th.valid_to IS NULL OR th.valid_to > inn.day)) AS mixed`;
     return { days: out, mixed: !!m?.mixed };
   }
 
@@ -120,20 +126,25 @@ export class CalendarDaysOff {
        ORDER BY optional, name`;
     const nodes = [...new Set(list.map((d) => of(d).nodeId).filter((x): x is string => !!x))];
     const holNodes = [...new Set(hols.flatMap((h) => (h.territory_node_id ? [h.territory_node_id] : [])))];
-    const under = new Set<string>();
-    if (nodes.length && holNodes.length) {
-      const rows = await tx.$queryRaw<{ a: string; d: string }[]>`
-        SELECT ancestor_id::text AS a, descendant_id::text AS d FROM hierarchy_closure
-         WHERE ancestor_id = ANY(${holNodes}::uuid[]) AND descendant_id = ANY(${nodes}::uuid[])`;
-      for (const r of rows) under.add(`${r.a}|${r.d}`);
-    }
+    // review B9 #2: a territory holiday by the structure of that day (closure history), not of today
+    const under: { a: string; d: string; from: IsoDay; to: IsoDay | null }[] = [];
+    if (nodes.length && holNodes.length)
+      under.push(
+        ...(await tx.$queryRaw<{ a: string; d: string; from: IsoDay; to: IsoDay | null }[]>`
+          SELECT ancestor_id::text AS a, descendant_id::text AS d, valid_from::text AS "from", valid_to::text AS "to"
+            FROM hierarchy_closure_history
+           WHERE tree_key = ${TERRITORY_TREE} AND ancestor_id = ANY(${holNodes}::uuid[])
+             AND descendant_id = ANY(${nodes}::uuid[])`),
+      );
+    const isUnder = (a: string, d: string, day: IsoDay) =>
+      under.some((u) => u.a === a && u.d === d && u.from <= day && (u.to === null || u.to > day));
     const out = new Map<IsoDay, DayOff[]>();
     for (const day of list) {
       const { calendarId, nodeId } = of(day);
       const list: DayOff[] = [];
       for (const h of hols) {
         if (h.date !== day || (h.calendar_id && h.calendar_id !== calendarId)) continue;
-        if (h.territory_node_id && !(nodeId && under.has(`${h.territory_node_id}|${nodeId}`))) continue;
+        if (h.territory_node_id && !(nodeId && isUnder(h.territory_node_id, nodeId, day))) continue;
         const labels = (h.labels && typeof h.labels === 'object' ? h.labels : {}) as Record<string, string>;
         list.push({ kind: 'HOLIDAY', name: textIn(labels, language, h.name), half: false, optional: h.optional });
       }

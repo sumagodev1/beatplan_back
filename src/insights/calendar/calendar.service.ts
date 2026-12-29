@@ -101,11 +101,14 @@ export class CalendarService {
         ? { kind: 'USER', id: q.userId }
         : { kind: 'ME' };
 
+    // review S1: module and key first, the id only then — without any layer's key nobody learns whether an id exists
+    const ownAsked = input.kind === 'ME' || (input.kind === 'USER' && input.id === auth.userId);
+    const { layers, omitted } = this.allowed(q.layers, ownAsked, authz, modules);
+    if (!ownAsked && !layers.length) throw new AppError('FORBIDDEN', 'You do not have access to this function');
     const { c, subject } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.figures.context(tx, auth, authz, modules, new Date());
       return { c, subject: await this.figures.access.subject(tx, auth, input) };
     });
-    const { layers, omitted } = this.allowed(q.layers, subject.own, authz, modules);
 
     // the counts: one answer of the figures per view key (planned and pending share one, leave and attendance too)
     const groups = new Map<string, CalendarLayerKey[]>();
@@ -144,6 +147,25 @@ export class CalendarService {
     const ahead = shown.includes(TASKS)
       ? await this.tasksAhead(auth, authz, modules, input, q.from, q.to, c.today)
       : null;
+    const all = [...new Set(answers.values())];
+    // review B9 #3 (§2.8a, P11-C63): a node's calendar has hiddenPeople under the condition of its lists of people,
+    // over all days and layers of the answer
+    let hiddenPeople = all.some((a) => a.hiddenPeople) || !!ahead?.hidden;
+    if (subject.subject.kind === 'NODE')
+      for (const [key, ls] of groups) {
+        if (hiddenPeople) break;
+        const mine = ls.filter((l) => answers.has(l));
+        if (!mine.length) continue;
+        const r = await this.breakdown(key, auth, authz, modules, {
+          codes: [...new Set(mine.flatMap((l) => Object.values(layerDef(l).parts).map(measureCode)))],
+          subject: input,
+          period: { from: q.from, to: q.to },
+          by: 'PEOPLE',
+          page: 1,
+          pageSize: 1,
+        });
+        if (!('reason' in r) && r.hiddenPeople) hiddenPeople = true;
+      }
 
     const userId = subject.subject.kind === 'USER' ? subject.subject.id : null;
     const items = new Map<CalendarLayerKey, Map<IsoDay, Cell>>();
@@ -167,7 +189,7 @@ export class CalendarService {
       const cells = shown.map((l) => {
         const row = answers.get(l)!.rows.find((r) => r.key.kind === 'DAY' && r.key.date === d);
         let parts = partsOf(l, row?.values ?? []);
-        if (l === TASKS && d >= c.today) parts = { count: String(ahead?.get(d) ?? 0) };
+        if (l === TASKS && d >= c.today) parts = { count: String(ahead?.days.get(d) ?? 0) };
         const cell = items.get(l)?.get(d);
         return {
           layer: l,
@@ -177,7 +199,6 @@ export class CalendarService {
       });
       days.push({ date: d, off: off!.get(d) ?? [], cells });
     }
-    const all = [...new Set(answers.values())];
     const asOf = all.map((a) => a.asOf).sort()[0] ?? c.now.toISOString();
     const v = subject.view;
     return {
@@ -196,7 +217,7 @@ export class CalendarService {
       layers: shown,
       omitted: this.ordered(omitted, q.layers),
       asOf,
-      ...(all.some((a) => a.hiddenPeople) ? { hiddenPeople: true as const } : {}),
+      ...(hiddenPeople ? { hiddenPeople: true as const } : {}),
       days,
     };
   }
@@ -370,15 +391,18 @@ export class CalendarService {
     from: IsoDay,
     to: IsoDay,
     today: IsoDay,
-  ): Promise<Map<IsoDay, number>> {
-    const out = new Map<IsoDay, number>();
+  ): Promise<{ days: Map<IsoDay, number>; hidden: boolean }> {
+    const out = { days: new Map<IsoDay, number>(), hidden: false };
     const start = from > today ? from : today;
     if (start > to) return out;
-    await this.taskPlan(auth, authz, modules, subject, from, to, async (tx, c, where) => {
-      const rows = await tx.$queryRaw<{ date: IsoDay; n: number }[]>(
-        CalendarService.tasksSql(c, start, to, where(Prisma.sql`t.assignee_user_id`)),
-      );
-      for (const r of rows) out.set(r.date, (out.get(r.date) ?? 0) + r.n);
+    await this.taskPlan(auth, authz, modules, subject, from, to, async (tx, c, where, open) => {
+      const rows = await tx.$queryRaw<{ date: IsoDay; n: number; open: boolean }[]>`
+        SELECT x.date, x.n, ${open(Prisma.sql`x.user_id::uuid`)} AS open
+          FROM (${CalendarService.tasksSql(c, start, to, where(Prisma.sql`t.assignee_user_id`))}) x`;
+      for (const r of rows) {
+        out.days.set(r.date, (out.days.get(r.date) ?? 0) + r.n);
+        if (!r.open) out.hidden = true;
+      }
     });
     return out;
   }
@@ -393,13 +417,16 @@ export class CalendarService {
   ): Promise<DayAnswer> {
     let answer: DayAnswer | null = null;
     await this.taskPlan(auth, authz, modules, subject, q.date, q.date, async (tx, c, where, open) => {
+      // review B9: listed as on past days (§2.8a) — everybody of the cell, an active person also with 0
       const rows = await tx.$queryRaw<
         { user_id: string; n: number; open: boolean; code: string | null; name: string; inactive: boolean }[]
       >`
-        SELECT x.user_id, x.n, ${open(Prisma.sql`u.id`)} AS open, u.employee_code AS code, u.full_name AS name,
-               u.status <> 'ACTIVE' AS inactive
-          FROM (${CalendarService.tasksSql(c, q.date, q.date, where(Prisma.sql`t.assignee_user_id`))}) x
-          JOIN users u ON u.id = x.user_id::uuid
+        SELECT u.id::text AS user_id, COALESCE(x.n, 0)::int AS n, ${open(Prisma.sql`u.id`)} AS open,
+               u.employee_code AS code, u.full_name AS name, u.status <> 'ACTIVE' AS inactive
+          FROM users u
+          LEFT JOIN (${CalendarService.tasksSql(c, q.date, q.date, where(Prisma.sql`t.assignee_user_id`))}) x
+            ON x.user_id::uuid = u.id
+         WHERE (x.n IS NOT NULL OR (u.status = 'ACTIVE' AND ${where(Prisma.sql`u.id`)}))
          ORDER BY u.full_name, u.id`;
       const node = await this.figures.access.node(tx, q.nodeId);
       const seen = rows.filter((r) => r.open);
@@ -414,7 +441,7 @@ export class CalendarService {
         })),
         total: { count: String(seen.reduce((a, r) => a + r.n, 0)) },
         pagination: { page: q.page, pageSize: q.pageSize, total: seen.length },
-        ...(seen.length < rows.length ? { hiddenPeople: true as const } : {}),
+        ...(rows.some((r) => !r.open && r.n > 0) ? { hiddenPeople: true as const } : {}),
       };
     });
     if (!answer) throw new AppError('NOT_FOUND', 'Not found');

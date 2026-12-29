@@ -89421,6 +89421,18 @@
                     ]
                   }
                 },
+                "truncated": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                "stopsHidden": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
                 "withoutPosition": {
                   "type": "object",
                   "properties": {
