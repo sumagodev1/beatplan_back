@@ -4,8 +4,16 @@ import { inject } from 'vitest';
 import { logger } from '../../src/common/logging/logger.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { AppConfig } from '../../src/config/config.schema.js';
-import { WriteTransactionAge } from '../../src/health/write-transaction-age.js';
-import { createHarness, describeDb, type Harness, login, seedTestTenant, syncOp } from '../support/harness.js';
+import { WriteTransactionAge } from '../../src/prisma/write-transaction-age.js';
+import {
+  createHarness,
+  describeDb,
+  type Harness,
+  login,
+  platformLogin,
+  seedTestTenant,
+  syncOp,
+} from '../support/harness.js';
 
 /** An open write transaction anywhere on the server holds back the pull of every phone: it is measured and logged. */
 describeDb('Age of the oldest write transaction', () => {
@@ -67,8 +75,20 @@ describeDb('Age of the oldest write transaction', () => {
     expect(lines()[1]![0]).toMatchObject({ alert: true, seconds: 121 });
     await age.check(T0 + 422_000);
     expect(lines()).toHaveLength(3);
+    const status = '/api/v1/platform/system/status';
+    const root = await platformLogin(h);
+    const seen = await h.http().get(status).set(root.headers).expect(200);
+    expect(seen.body.data.database).toEqual({ oldestWriteTransactionSeconds: 422, warnSeconds: 30, alertSeconds: 120 });
+    // nobody else learns when the server is under strain
+    await h.http().get(status).expect(401);
+    for (const role of ['PLATFORM_VIEWER', 'PLATFORM_SUPPORT'])
+      await h
+        .http()
+        .get(status)
+        .set((await platformLogin(h, [role])).headers)
+        .expect(403);
     const ready = await h.http().get('/api/v1/health/ready').expect(200);
-    expect(ready.body.data).toMatchObject({ status: 'ready', oldestWriteTransactionSeconds: 422 });
+    expect(ready.body.data).toEqual({ status: 'ready', checks: { database: 'up' } });
     await other.query('ROLLBACK');
     expect(await age.check(T0 + 430_000)).toBeLessThan(422);
   });

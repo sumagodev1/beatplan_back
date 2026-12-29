@@ -25,7 +25,6 @@ import { APP_CONFIG, ConfigModule } from './config/config.module.js';
 import type { AppConfig } from './config/config.schema.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { HealthController } from './health/health.controller.js';
-import { WriteTransactionAge } from './health/write-transaction-age.js';
 import { MobileModule } from './mobile/mobile.module.js';
 import { PlatformGuard } from './platform/platform.guard.js';
 import { PlatformModule } from './platform/platform.module.js';
@@ -166,7 +165,6 @@ import { PermissionGuard } from './rbac/permission.guard.js';
   ],
   controllers: [HealthController],
   providers: [
-    WriteTransactionAge,
     // Guard chain — order matters (BUILD_GUIDE F.1). Platform routes are handled by PlatformGuard only; the tenant
     // chain skips them. PermissionGuard checks catalogue permissions (Phase 4); data scope is applied in the repository
     // layer (ScopeResolver); EntitlementGuard checks modules.

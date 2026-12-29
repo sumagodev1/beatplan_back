@@ -3,7 +3,7 @@ import { detached } from '../common/context/detached.js';
 import { logger } from '../common/logging/logger.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService } from './prisma.service.js';
 
 const CHECK_MS = 15_000;
 /** While it lasts, the same transaction is logged again after this time. */
@@ -46,6 +46,14 @@ export class WriteTransactionAge implements OnApplicationBootstrap, OnModuleDest
 
   onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);
+  }
+
+  status() {
+    return {
+      oldestWriteTransactionSeconds: this.seconds,
+      warnSeconds: this.config.DB_WRITE_TX_WARN_SECONDS,
+      alertSeconds: this.config.DB_WRITE_TX_ALERT_SECONDS,
+    };
   }
 
   async check(now = Date.now()): Promise<number | null> {
