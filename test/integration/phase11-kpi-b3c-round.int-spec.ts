@@ -8,7 +8,16 @@ import { TrackingMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
-import { createHarness, describeDb, type Harness, login, seedTestTenant, type Session } from '../support/harness.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  seedTestTenant,
+  type Session,
+  webLogin,
+} from '../support/harness.js';
 
 const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
 const api = '/api/v1';
@@ -470,7 +479,12 @@ describeDb('Phase 11 B3c review round', () => {
     const db = h.app.get(PrismaService);
     await db.withTenant(T, (tx) => tx.userRole.create({ data: { tenantId: T, userId: u, roleId: role.id } }));
     await db.withTenant(T, (tx) => tx.userRole.deleteMany({ where: { userId: u } }));
-    expect(await ranges()).toEqual([`roles:${u}:${y}..${today()}`, `roles:${u}:${y}..${today()}`]);
+    // N1 (security check of f153a02): a person's two days go straight into kpi_dirty_marks, no range mark
+    expect(await ranges()).toEqual([]);
+    const own = await h.owner.kpiDirtyMark.findMany({ where: { tenantId: T }, orderBy: { id: 'asc' } });
+    expect(own.map((m) => `${m.reason}:${m.userId}:${m.date.toISOString().slice(0, 10)}`).sort()).toEqual(
+      [y, y, today(), today()].map((d) => `roles:${u}:${d}`),
+    );
     await clear();
     // the kind of an attendance status (a master value's metadata)
     const v = await h.owner.$queryRaw<{ id: string }[]>`
@@ -691,4 +705,82 @@ describeDb('Phase 11 B3c review round', () => {
     expect(await call(month(12))).toBe('ok');
     expect(await call(month(-60))).toBe('ok');
   });
+  // ───────────────────────── security check of f153a02: N1 ─────────────────────────
+
+  it('N1: a role given to 3,000 people and the bulk move of its holders mark their days in one statement each, and one marks run works them off', async () => {
+    const O = B.tenantId;
+    const N = 3000;
+    const db = h.app.get(PrismaService);
+    const left = async () => ({
+      marks: await h.owner.kpiDirtyMark.count({ where: { tenantId: O } }),
+      ranges: await h.owner.kpiRangeMark.count({ where: { tenantId: O } }),
+    });
+    const role = (key: string) =>
+      h.owner.role.create({
+        data: {
+          tenantId: O,
+          key,
+          name: key,
+          permissionKeys: ['visit.record.view'],
+          dataScope: 'OWN',
+          status: 'ACTIVE',
+          calculatedChannel: 'MOBILE',
+          confirmedChannel: 'MOBILE',
+          isSystem: false,
+        } as never,
+      });
+    const [from, to] = [await role('N1_FROM'), await role('N1_TO')];
+    await c.query(
+      `INSERT INTO users (id, tenant_id, full_name, mobile, employee_code, created_at, updated_at)
+       SELECT gen_random_uuid(), $1, 'N1 ' || g, '96' || lpad(g::text, 8, '0'), 'N1-' || g, '2020-01-01', now()
+         FROM generate_series(1, $2::int) g`,
+      [O, N],
+    );
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: O } });
+    await h.owner.kpiRangeMark.deleteMany({ where: { tenantId: O } });
+    const run = async () => {
+      const t0 = Date.now();
+      await job.runTenant(O, { day: B.today, hhmm: '10:00', only: ['marks'] });
+      return Date.now() - t0;
+    };
+    const timings: Record<string, number | number[]> = {};
+    // giving the role: one statement
+    let t0 = Date.now();
+    await db.withTenant(
+      O,
+      (tx) =>
+        tx.$executeRaw`INSERT INTO user_roles (id, tenant_id, user_id, role_id, created_at)
+        SELECT gen_random_uuid(), u.tenant_id, u.id, ${from.id}::uuid, now() FROM users u
+         WHERE u.tenant_id = ${O}::uuid AND u.employee_code LIKE 'N1-%'`,
+    );
+    timings.give = Date.now() - t0;
+    expect(await left()).toEqual({ marks: 2 * N, ranges: 0 });
+    timings.giveRuns = [];
+    for (let i = 0; i < 5 && (await left()).marks > 0; i++) timings.giveRuns.push(await run());
+    expect(await left()).toEqual({ marks: 0, ranges: 0 });
+    // the bulk move of the holders (deactivate with reassignment): insert for everybody, then delete
+    const admin = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);
+    t0 = Date.now();
+    await h
+      .http()
+      .post(`${api}/admin/roles/${from.id}/deactivate`)
+      .set(admin.headers)
+      .send({ reason: 'N1 bulk move', version: from.version, reassignToRoleId: to.id })
+      .expect(200);
+    timings.move = Date.now() - t0;
+    // and the role's own status: one range mark for the organization (a role reaches many people)
+    expect(await left()).toEqual({ marks: 4 * N, ranges: 1 });
+    timings.moveRuns = [];
+    for (let i = 0; i < 5 && Object.values(await left()).some((n) => n > 0); i++) timings.moveRuns.push(await run());
+    expect(await left()).toEqual({ marks: 0, ranges: 0 });
+    // every person's yesterday and today are calculated
+    const facts = await h.owner.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM kpi_daily_facts f JOIN users u ON u.id = f.user_id
+       WHERE f.tenant_id = ${O}::uuid AND u.employee_code LIKE 'N1-%' AND f.edition = 'LIVE'
+         AND f.date IN (${B.today}::date, ${B.today}::date - 1)`;
+    expect(Number(facts[0]!.n)).toBe(2 * N);
+    process.stdout.write(`N1 timings (ms) ${JSON.stringify(timings)}\n`);
+    expect(timings.giveRuns).toHaveLength(1);
+    expect(timings.moveRuns).toHaveLength(1);
+  }, 600_000);
 });
