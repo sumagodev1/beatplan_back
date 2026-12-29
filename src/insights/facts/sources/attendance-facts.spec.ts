@@ -107,8 +107,8 @@ describe('attendanceFact (§2.4)', () => {
     expect(Object.values(f).every((v) => v === 0)).toBe(true);
   });
 
-  it('a day the organization was suspended as a whole: working 0, so nothing of attendance counts', () => {
-    const f = day({ suspended: true, check_in: true, status_code: 'P', worked_minutes: 120 });
+  it('a day the organization did not operate as a whole: working 0, so nothing of attendance counts', () => {
+    const f = day({ idle: true, check_in: true, status_code: 'P', worked_minutes: 120 });
     expect(pick(f, 'working_day', 'attended_days', 'absent_days', 'worked_minutes')).toEqual([0, 0, 0, 120]);
   });
 });
