@@ -59,6 +59,12 @@ export const ConfigSchema = z
      */
     DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
     DB_POOL_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3_000),
+    /**
+     * Age of the oldest open write transaction of the database server from which it is logged, and from which the log
+     * line carries `alert: true` (it holds back the pull of every phone). 0 = not measured.
+     */
+    DB_WRITE_TX_WARN_SECONDS: z.coerce.number().int().min(0).max(86_400).default(30),
+    DB_WRITE_TX_ALERT_SECONDS: z.coerce.number().int().min(1).max(86_400).default(120),
     /** A second connection inside a transaction: `strict` = error (default in tests), `warn` = logged (default elsewhere). */
     DB_TX_GUARD: z.enum(['strict', 'warn']).optional(),
     JWT_ACCESS_SECRET: secret,
@@ -227,6 +233,10 @@ export const ConfigSchema = z
     S3_SECRET_KEY: z.string().optional(),
     /** Phase 9 outbox dispatcher (in-process worker): poll interval; runs when jobsEnabled() (unset = on, test = off). */
     OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
+    /** Google Roads: mock (recorded line, contacts nobody) or google (key set by the Super Admin). */
+    ROADS_PROVIDER: z.enum(['mock', 'google']).default('mock'),
+    /** Seals the map keys in the database; required in production, else derived from JWT_ACCESS_SECRET. Changing it: enter the keys again. */
+    MAP_KEYS_SECRET: secret.optional(),
     /**
      * Phase 10 (PHASE10_CONTRACT §7.5, D-2): push transport. mock (default; recording adapter), expo (Expo push API —
      * EXPO tokens), native (FCM for FCM tokens, APNs for APNS tokens). MOCK tokens always go to the mock adapter.
@@ -272,6 +282,12 @@ export const ConfigSchema = z
       for (const key of ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC'] as const)
         if (!c[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'required with APNS_KEY_FILE' });
     if (c.NODE_ENV === 'production') {
+      if (!c.MAP_KEYS_SECRET)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MAP_KEYS_SECRET'],
+          message: 'required in production (else a new JWT secret makes every stored map key unreadable)',
+        });
       if (c.JOBS_ALLOW_FUTURE_AS_OF) {
         ctx.addIssue({ code: 'custom', path: ['JOBS_ALLOW_FUTURE_AS_OF'], message: 'forbidden in production' });
       }
@@ -315,6 +331,7 @@ export const ConfigSchema = z
         }
       }
       for (const key of [
+        'MAP_KEYS_SECRET',
         'EXPO_ACCESS_TOKEN',
         'FCM_SERVICE_ACCOUNT_FILE',
         'APNS_KEY_FILE',

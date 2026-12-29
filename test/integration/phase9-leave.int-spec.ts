@@ -14,7 +14,6 @@ import {
   type WebSession,
 } from '../support/harness.js';
 import { leaveYearOf } from '../../src/leave/leave-rules.js';
-import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
 const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
@@ -278,7 +277,6 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       .data;
     expect(cal[0].days.map((d: { date: string }) => d.date)).toEqual([d1, d2]);
     // phone pull: dataset leave
-    await settled(h);
     const pull = (await get('/mobile/sync/pull?dataset=leave', field).expect(200)).body.data;
     expect(pull.changes.find((c: { id: string }) => c.id === r.id)).toMatchObject({
       entity: 'leave_request',

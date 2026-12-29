@@ -117,6 +117,17 @@ export const TrackingBatch = z
       })
       .strict()
       .optional(),
+    /**
+     * Phase 11 (map settings): the person said "do not send my route to Google" and that answer still waits on the
+     * phone. Written before the points, in the same transaction. A value that cannot be read never refuses the points:
+     * it counts as a no from the receipt.
+     */
+    routeSharingNo: z
+      .object({ textVersion: z.string().min(1).max(40).optional(), answeredAt: z.string().max(64).optional() })
+      .optional()
+      .catch({})
+      // absent = no answer waits: the fallback for unreadable values must not read as a default in the document
+      .meta({ default: undefined }),
   })
   .meta({ id: 'TrackingBatch' });
 

@@ -10,7 +10,7 @@ export function toSuccessEnvelope<T>(value: T | Paginated<T>, requestId: string,
     return {
       success: true,
       data: value.data,
-      meta,
+      meta: { ...value.meta, ...meta },
       pagination: { nextCursor: value.nextCursor, hasMore: value.hasMore, ...(value.page ?? {}) },
     };
   }

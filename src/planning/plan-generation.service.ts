@@ -967,7 +967,9 @@ export class PlanGenerationService implements OnModuleInit {
     const wf = await loadPublishedWorkflow(tx, 'visit');
     if (!wf) throw new AppError('CONFLICT', 'The visit workflow is not published', { reason: 'WORKFLOW_MISSING' });
     const initial = (wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!).code;
-    const open = wf.definition.states.filter((s) => s.category === 'OPEN').map((s) => s.code);
+    const codes = (category: string) => wf.definition.states.filter((s) => s.category === category).map((s) => s.code);
+    const open = codes('OPEN');
+    const running = codes('IN_PROGRESS');
     await tx.$executeRaw`
       WITH linked AS (
         UPDATE plan_items i SET visit_id = v.id, updated_at = now()
@@ -975,7 +977,9 @@ export class PlanGenerationService implements OnModuleInit {
          WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.visit_id IS NULL AND i.deleted_at IS NULL
            AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
            AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
-           AND v.status = ANY(${open}::text[])
+           -- a visit the weekly item carries can have begun before its day was published: still the same visit
+           AND (v.status = ANY(${open}::text[]) OR (v.status = ANY(${running}::text[]) AND EXISTS (
+                 SELECT 1 FROM plan_items s WHERE s.id = i.source_item_id AND s.visit_id = v.id)))
            AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL
                              AND o.id IS DISTINCT FROM i.source_item_id)
         RETURNING i.id, i.visit_id, i.purpose, i.source_item_id),

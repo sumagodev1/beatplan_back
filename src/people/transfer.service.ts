@@ -918,7 +918,9 @@ export const VISITS_GROUP: DependentGroupDef = {
         UPDATE plan_items i SET state = 'REASSIGNED', version = i.version + 1, updated_at = now()
          WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
            AND (i.visit_id IN (SELECT id FROM moved)
-                OR i.id IN (SELECT d.source_item_id FROM plan_items d WHERE d.visit_id IN (SELECT id FROM moved)))
+                OR i.id IN (SELECT d.source_item_id FROM plan_items d WHERE d.visit_id IN (SELECT id FROM moved))
+                -- the weekly item can carry the visit itself: a daily copy not published yet is the same work
+                OR i.source_item_id IN (SELECT w.id FROM plan_items w WHERE w.visit_id IN (SELECT id FROM moved)))
         RETURNING i.id)
       SELECT (SELECT count(*) FROM moved)::int AS n, (SELECT count(*) FROM items)::int AS i`;
     return r?.n ?? 0;

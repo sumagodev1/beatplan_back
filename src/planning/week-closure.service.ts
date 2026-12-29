@@ -390,7 +390,8 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE i.state = 'MISSED') AS missed,
                count(*) FILTER (WHERE i.state = 'PENDING') AS pending,
                -- moved during the week + open missed / pending / absence work carried at closure
-               count(*) FILTER (WHERE i.state = 'CARRIED_FORWARD' OR EXISTS (
+               -- (work that moved on, was done or cancelled is not carried again)
+               count(*) FILTER (WHERE i.state = 'CARRIED_FORWARD' OR i.state IN ('PLANNED', 'PENDING', 'MISSED') AND EXISTS (
                  SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id AND e.status = 'OPEN'
                     AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.approval_request_id IS NULL)) AS carried_forward,
                count(*) FILTER (WHERE i.state = 'RESCHEDULED') AS rescheduled,

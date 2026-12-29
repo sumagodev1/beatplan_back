@@ -29,6 +29,7 @@ import { CommitOutcomeUnknownError } from '../common/prisma-errors.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
+import { SYSTEM_CANCEL_ACTION } from '../customers/customer-writer.service.js';
 import { customerActiveSql } from '../beats/beat-records.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -65,7 +66,38 @@ export type EscalationListener = (
 
 type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
 /** P11-C48: an open visit about to be handed over, and its planned item or the record its work waits as */
-type HandOverItem = { visitId: string; date: IsoDay; itemId: string | null; recordId: string | null };
+type HandOverItem = {
+  visitId: string;
+  date: IsoDay;
+  /** the weekly item (canonical, also when its week was cancelled after the day was published) */
+  itemId: string | null;
+  /** the item that carries the visit: the daily copy, or the weekly item itself */
+  carrierId: string | null;
+  recordId: string | null;
+};
+/** States of planned work that is still to be done or decided; any other state = moved on, done or cancelled. */
+const OPEN_WORK_STATES = ['PLANNED', 'PENDING', 'MISSED'];
+/** Is this item (weekly item, or a daily copy of it) still current planned work? */
+const currentWorkSql = (item: Prisma.Sql) => Prisma.sql`(
+  EXISTS (SELECT 1 FROM plan_items cw WHERE cw.id = ${item} AND cw.deleted_at IS NULL
+             AND cw.state = ANY(${OPEN_WORK_STATES}::text[]))
+  OR EXISTS (SELECT 1 FROM plan_items cw WHERE cw.source_item_id = ${item} AND cw.deleted_at IS NULL
+                AND cw.state = ANY(${OPEN_WORK_STATES}::text[])))`;
+/**
+ * The record behind a missed visit whose work never had an item of this person (handed over to somebody without a
+ * weekly plan): exception `e` names the visit only, the record leads to the first item of the work.
+ */
+const waitedWorkSql = Prisma.sql`LEFT JOIN LATERAL (
+  SELECT wr.id, wr.from_item_id, wr.superseded_by_id FROM carry_forward_records wr
+   WHERE e.plan_item_id IS NULL AND e.kind = 'MISSED' AND wr.new_user_id = e.user_id AND wr.from_visit_id = e.visit_id
+     AND wr.decision <> 'FOLLOW_UP' AND wr.closed_at IS NOT NULL AND wr.from_item_id IS NOT NULL
+   ORDER BY wr.created_at DESC, wr.id LIMIT 1) w ON TRUE`;
+/** The planned work an exception is about: its item, the waiting record it came from, and whether it is still current. */
+type ExceptionWork = { itemId: string; root: string; recordId: string | null; current: boolean };
+const workMoved = () =>
+  new AppError('CONFLICT', 'This work was moved, done or cancelled meanwhile. Close the exception.', {
+    reason: 'WORK_NOT_CURRENT',
+  });
 /** stored pending_action JSON → the PendingAction contract shape (null when absent or not a move) */
 function pendingOf(v: unknown): z.infer<typeof PendingAction> | null {
   if (!v || typeof v !== 'object') return null;
@@ -207,49 +239,185 @@ export class ExceptionsService implements OnModuleInit {
   // ───────────────────────────── visit transitions → item states, missed exceptions ─────────────────────────────
 
   private async visitTransitioned(tx: Tx, e: VisitTransitionEvent): Promise<void> {
+    if (e.category !== 'DONE' && e.category !== 'CANCELLED') return;
+    // handed-over work without a weekly plan of this person: no item points at the visit, only the record it waits as
+    const waiting = await this.waitingOf(tx, e.visitId);
     const items = await tx.planItem.findMany({ where: { visitId: e.visitId, deletedAt: null } });
-    if (!items.length) return;
+    if (!items.length && !waiting.length) return;
     // SEC8-L5: planning reacts only while the organization has the module
     if (!(await this.entitlements.enabledModules(e.tenantId)).includes('beat_planning')) return;
-    const ids = [...new Set(items.flatMap((i) => [i.id, i.sourceItemId].filter((x): x is string => !!x)))];
+    const linked = [...new Set(items.flatMap((i) => [i.id, i.sourceItemId].filter((x): x is string => !!x)))];
+    // the weekly item can carry the visit itself (hand-over): its daily copies are the same work
+    const copies = linked.length
+      ? await tx.planItem.findMany({ where: { sourceItemId: { in: linked }, deletedAt: null }, select: { id: true } })
+      : [];
+    const ids = [...new Set([...linked, ...copies.map((i) => i.id)])];
+    const canonical = items.length ? (items[0]!.sourceItemId ?? items[0]!.id) : null;
     if (e.category === 'DONE') {
       await this.reconcileLateCompletion(tx, e, ids);
       await tx.planItem.updateMany({
         where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING', 'MISSED'] } },
         data: { state: 'EXECUTED', version: { increment: 1 }, updatedAt: new Date() },
       });
+      await this.endWaiting(tx, e, waiting, 'VISIT_COMPLETED');
       // a pending / missed exception of this work closes by itself (done late)
-      const canonical = items[0]!.sourceItemId ?? items[0]!.id;
-      const open = await tx.exceptionEvent.findMany({ where: { planItemId: canonical, status: 'OPEN' } });
-      for (const ex of open) {
-        await tx.exceptionEvent.update({
-          where: { id: ex.id },
-          data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
-        });
-        await this.logAction(tx, ex, 'CLOSE', {}, { reason: 'VISIT_COMPLETED' }, null);
-      }
+      if (canonical)
+        await this.settleOpen(tx, e.tenantId, [{ itemId: canonical }], { reason: 'VISIT_COMPLETED', actorId: null });
       return;
     }
-    if (e.category !== 'CANCELLED') return;
     // planned work that did not happen: MISSED (reason = master missed_reason; pending work never disappears)
     await tx.planItem.updateMany({
       where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING'] } },
       data: { state: 'MISSED', version: { increment: 1 }, updatedAt: new Date() },
     });
-    const canonical = items[0]!.sourceItemId ?? items[0]!.id;
-    await this.raise(tx, {
+    if (waiting.length && (await this.wasCancelled(tx, e))) {
+      // cancelled by somebody entitled to: the work ends with the visit (its reason stays on the visit)
+      await this.endWaiting(tx, e, waiting, 'VISIT_CANCELLED');
+      return;
+    }
+    const raised = await this.raise(tx, {
       tenantId: e.tenantId,
       kind: 'MISSED',
       userId: e.userId,
       customerId: e.customerId,
       visitId: e.visitId,
-      planItemId: canonical,
+      // work that waited has no item of this person; the exception finds it through the visit's record
+      planItemId: waiting.length ? null : canonical,
       date: e.plannedDate,
       reasonCode: e.missedReason,
       remark: e.notes,
       source: 'SYNC',
       createdBy: e.actorUserId,
     });
+    // now decided through the exception, no longer waiting for a plan
+    if (raised) await this.endWaiting(tx, e, waiting, 'VISIT_MISSED');
+  }
+
+  /**
+   * Records that wait for a weekly plan and name this visit, locked (hand-over without a plan). Found by the visit
+   * alone: whoever the record names, the work ends with its visit.
+   */
+  private async waitingOf(tx: Tx, visitId: string): Promise<CarryForwardRecord[]> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM carry_forward_records
+       WHERE from_visit_id = ${visitId}::uuid AND to_item_id IS NULL AND closed_at IS NULL AND decision <> 'FOLLOW_UP'
+       ORDER BY id FOR UPDATE`;
+    if (!rows.length) return [];
+    return tx.carryForwardRecord.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
+  }
+
+  /** Did the visit get here through the workflow's cancel action (not by being missed)? */
+  private async wasCancelled(tx: Tx, e: VisitTransitionEvent): Promise<boolean> {
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    return !!wf?.definition.transitions.some(
+      (t) => t.action === SYSTEM_CANCEL_ACTION && t.from === e.from && t.to === e.to,
+    );
+  }
+
+  /** Waiting records end with their visit: closed (history kept), a reassignment waiting for approval is withdrawn. */
+  private async endWaiting(
+    tx: Tx,
+    e: Pick<VisitTransitionEvent, 'tenantId' | 'visitId' | 'missedReason' | 'notes' | 'to'> & {
+      actorUserId: string | null;
+    },
+    records: CarryForwardRecord[],
+    reason: 'VISIT_COMPLETED' | 'VISIT_CANCELLED' | 'VISIT_MISSED',
+  ): Promise<void> {
+    for (const r of records) {
+      if (r.pendingRequestId) await this.approvals.cancelCore(tx, r.pendingRequestId, e.actorUserId, e.notes);
+      await tx.carryForwardRecord.update({
+        where: { id: r.id },
+        data: { closedAt: new Date(), pendingRequestId: null, pendingAction: Prisma.DbNull },
+      });
+      await this.audit.record(tx, {
+        tenantId: e.tenantId,
+        actorUserId: e.actorUserId,
+        action: 'planning.waiting_work_closed',
+        entity: 'carry_forward_record',
+        entityId: r.id,
+        after: { visitId: e.visitId, visitStatus: e.to, reasonCode: e.missedReason, remark: e.notes },
+        reason,
+      });
+    }
+  }
+
+  /**
+   * Open exceptions of these items, locked (each approval request before its exception, as a decision takes them). An
+   * approval can start while this waits, so it looks again until nothing new appears.
+   */
+  private async lockOpen(tx: Tx, itemIds: string[]): Promise<{ id: string; request: string | null }[]> {
+    if (!itemIds.length) return [];
+    const locked = new Set<string>();
+    for (;;) {
+      const rows = await tx.$queryRaw<{ request: string }[]>`
+        SELECT approval_request_id::text AS request FROM exception_events
+         WHERE plan_item_id = ANY(${itemIds}::uuid[]) AND status = 'OPEN' AND approval_request_id IS NOT NULL`;
+      const next = rows.map((r) => r.request).filter((id) => !locked.has(id));
+      if (next.length) {
+        await tx.$queryRaw`SELECT 1 FROM approval_requests WHERE id = ANY(${next}::uuid[]) ORDER BY id FOR UPDATE`;
+        for (const id of next) locked.add(id);
+      }
+      const open = await tx.$queryRaw<{ id: string; request: string | null }[]>`
+        SELECT id::text, approval_request_id::text AS request FROM exception_events
+         WHERE plan_item_id = ANY(${itemIds}::uuid[]) AND status = 'OPEN' ORDER BY id FOR UPDATE`;
+      if (open.every((x) => !x.request || locked.has(x.request))) return open;
+    }
+  }
+
+  /**
+   * What is still open on work that moved on (handed over, moved by another exception, done): the exceptions close with
+   * the reason and, when there is one, the new person, day and visit; approvals still waiting are cancelled (the engine
+   * tells the requester). Nothing may act on that work any more. Set-based (a hand-over moves hundreds of items).
+   */
+  private async settleOpen(
+    tx: Tx,
+    tenantId: string,
+    work: { itemId: string; userId?: string; date?: IsoDay; visitId?: string }[],
+    x: { reason: string; actorId: string | null; comment?: string | null; except?: string },
+  ): Promise<number> {
+    const open = (await this.lockOpen(tx, [...new Set(work.map((w) => w.itemId))])).filter((o) => o.id !== x.except);
+    if (!open.length) return 0;
+    for (const o of open) if (o.request) await this.approvals.cancelCore(tx, o.request, x.actorId, x.comment ?? null);
+    const ids = open.map((o) => o.id);
+    await tx.$executeRaw`
+      WITH w AS (
+        SELECT DISTINCT ON (item) * FROM unnest(${work.map((m) => m.itemId)}::uuid[], ${work.map((m) => m.userId ?? null)}::uuid[],
+          ${work.map((m) => m.date ?? null)}::date[], ${work.map((m) => m.visitId ?? null)}::uuid[]) AS u(item, usr, d, visit)),
+      upd AS (
+        UPDATE exception_events e SET status = 'CLOSED', actioned_at = now(), pending_action = NULL,
+               approval_request_id = NULL, version = e.version + 1, updated_at = now()
+          FROM w WHERE e.id = ANY(${ids}::uuid[]) AND w.item = e.plan_item_id
+        RETURNING e.id, e.owner_user_id, w.usr, w.d, w.visit),
+      act AS (
+        INSERT INTO exception_actions (id, tenant_id, exception_id, action, params, new_user_id, new_date, new_visit_id,
+                                       reason, remark, actor_user_id)
+        SELECT gen_random_uuid(), ${tenantId}::uuid, upd.id, 'CLOSE', '{"auto": true}'::jsonb, upd.usr, upd.d, upd.visit,
+               ${x.reason}, ${x.comment ?? null}, ${x.actorId}::uuid FROM upd)
+      INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, 'exception_event', upd.id::text, 'exception.close',
+             jsonb_build_object('exceptionId', upd.id, 'status', 'CLOSED', 'ownerUserId', upd.owner_user_id) FROM upd`;
+    await this.audit.record(tx, {
+      tenantId,
+      actorUserId: x.actorId,
+      action: 'exception.close',
+      entity: 'exception_event',
+      entityId: ids.length === 1 ? ids[0]! : tenantId,
+      after: { status: 'CLOSED', reason: x.reason, exceptionIds: ids },
+    });
+    return ids.length;
+  }
+
+  /** The work behind these exceptions (nothing for the ones about a person's day). */
+  private async workOf(tx: Tx, exceptionIds: string[]): Promise<Map<string, ExceptionWork>> {
+    if (!exceptionIds.length) return new Map();
+    const rows = await tx.$queryRaw<(ExceptionWork & { id: string })[]>`
+      SELECT e.id::text, i.id::text AS "itemId", COALESCE(i.origin_item_id, i.id)::text AS root, w.id::text AS "recordId",
+             CASE WHEN e.plan_item_id IS NULL THEN w.superseded_by_id IS NULL
+                  ELSE ${currentWorkSql(Prisma.sql`e.plan_item_id`)} END AS current
+        FROM exception_events e ${waitedWorkSql}
+        JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id)
+       WHERE e.id = ANY(${exceptionIds}::uuid[])`;
+    return new Map(rows.map(({ id, ...r }) => [id, r]));
   }
 
   /**
@@ -289,11 +457,23 @@ export class ExceptionsService implements OnModuleInit {
         data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
       });
       // open exceptions of the cancelled follow-ups close as resolved by the late completion
-      await tx.exceptionEvent.updateMany({
-        where: { planItemId: { in: follow.map((f) => f.id) }, status: 'OPEN' },
-        data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
-      });
+      await this.settleOpen(
+        tx,
+        e.tenantId,
+        follow.map((f) => ({ itemId: f.id })),
+        { reason: 'VISIT_COMPLETED', actorId: null },
+      );
     }
+    // a follow-up that still waits for a weekly plan must not be planned after the work was done
+    await this.endWaiting(
+      tx,
+      e,
+      await tx.carryForwardRecord.findMany({
+        where: { originItemId: { in: roots }, toItemId: null, closedAt: null, decision: { not: 'FOLLOW_UP' } },
+        orderBy: { id: 'asc' },
+      }),
+      'VISIT_COMPLETED',
+    );
     const exs = await tx.exceptionEvent.findMany({ where: { planItemId: { in: moved.map((m) => m.id) } } });
     for (const ex of exs)
       await this.logAction(
@@ -329,7 +509,34 @@ export class ExceptionsService implements OnModuleInit {
       const [t] = await tx.$queryRaw<{ id: string }[]>`SELECT current_setting('app.current_tenant_id') AS id`;
       await this.generation.bulkTrail(tx, t!.id, plans, 'CUSTOMER_INACTIVE', null, 'Customer deactivated');
     }
+    // handed-over work that waits for a weekly plan ends with its visit (which the customer module cancels)
+    await this.endInactive(tx, customerIds);
     return 0;
+  }
+
+  private async endInactive(tx: Tx, customerIds: string[]): Promise<void> {
+    const rows = await tx.$queryRaw<{ id: string; visit: string; status: string }[]>`
+      SELECT r.id::text, v.id::text AS visit, v.status FROM carry_forward_records r JOIN visits v ON v.id = r.from_visit_id
+       WHERE r.customer_id = ANY(${customerIds}::uuid[]) AND r.to_item_id IS NULL AND r.closed_at IS NULL
+         AND r.decision <> 'FOLLOW_UP' AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])
+       ORDER BY r.id`;
+    if (!rows.length) return;
+    const recs = await tx.carryForwardRecord.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
+    for (const r of recs)
+      await this.endWaiting(
+        tx,
+        {
+          tenantId: r.tenantId,
+          // the customer module names the actor on the visit it cancels
+          actorUserId: null,
+          visitId: r.fromVisitId!,
+          to: rows.find((x) => x.id === r.id)!.status,
+          missedReason: null,
+          notes: 'Customer deactivated',
+        },
+        [r],
+        'VISIT_CANCELLED',
+      );
   }
 
   /** Creates an exception unless the same work already has one of that kind (idempotent). */
@@ -499,15 +706,27 @@ export class ExceptionsService implements OnModuleInit {
   ): Promise<{ carried: number; kept: number; overCapacity: number; duplicates: number; visitsCancelled: number }> {
     const none = { carried: 0, kept: 0, overCapacity: 0, duplicates: 0, visitsCancelled: 0 };
     // open work of the week; inactive customers / employees keep their exception OPEN for a person to decide (H2)
-    const open = await tx.$queryRaw<{ id: string; user_id: string; d: Date; movable: boolean }[]>`
+    // (so does work that moved on, was done or cancelled meanwhile: it is not carried a second time)
+    const open = await tx.$queryRaw<{ id: string; user_id: string; d: Date; work: string; movable: boolean }[]>`
       SELECT e.id::text, e.user_id::text, GREATEST(e.date + ${shift}::int, ${today}::date) AS d,
-             (u.status = 'ACTIVE' AND (c.id IS NULL OR (c.deleted_at IS NULL AND ${customerActiveSql(Prisma.sql`c`)}))) AS movable
+             COALESCE(e.plan_item_id, e.id)::text AS work,
+             (u.status = 'ACTIVE' AND (c.id IS NULL OR (c.deleted_at IS NULL AND ${customerActiveSql(Prisma.sql`c`)}))
+              AND CASE WHEN e.plan_item_id IS NULL THEN w.superseded_by_id IS NULL
+                       ELSE ${currentWorkSql(Prisma.sql`e.plan_item_id`)} END) AS movable
         FROM exception_events e JOIN users u ON u.id = e.user_id LEFT JOIN customers c ON c.id = e.customer_id
+        ${waitedWorkSql}
        WHERE e.tenant_id = ${tenantId}::uuid AND e.status = 'OPEN' AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE')
-         AND e.plan_item_id IS NOT NULL AND e.approval_request_id IS NULL
-         AND e.date BETWEEN ${from}::date AND ${to}::date`;
-    const movable = open.filter((o) => o.movable);
-    if (!movable.length) return { ...none, kept: open.length };
+         AND (e.plan_item_id IS NOT NULL OR w.id IS NOT NULL) AND e.approval_request_id IS NULL
+         AND e.date BETWEEN ${from}::date AND ${to}::date
+         -- a move of the same work that waits for a decision comes first
+         AND NOT EXISTS (SELECT 1 FROM exception_events o WHERE o.plan_item_id = e.plan_item_id AND o.id <> e.id
+                            AND o.status = 'OPEN' AND o.approval_request_id IS NOT NULL)
+       ORDER BY e.created_at DESC, e.id`;
+    // two open exceptions of the same work (absent, then missed) are one piece of work: the latest carries it
+    const works = new Set<string>();
+    const movable = open.filter((o) => o.movable && !works.has(o.work) && works.add(o.work));
+    const kept = open.filter((o) => !o.movable).length;
+    if (!movable.length) return { ...none, kept };
     const org = await this.plans.systemCtx(tx, tenantId, actorId);
     // the new day = the employee's first working day on or after (same weekday + shift, not before today)
     const newDate = new Map<string, IsoDay>();
@@ -549,13 +768,13 @@ export class ExceptionsService implements OnModuleInit {
     >`
       WITH nd AS (SELECT * FROM unnest(${ids}::uuid[], ${dates}::date[]) AS nd(id, d)),
       ex AS (
-        SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code,
+        SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code, e.visit_id, w.id AS waited_id,
                COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date,
                (SELECT pp.id FROM planning_periods pp WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK'
                    AND pp.start_date <= nd.d AND pp.end_date >= nd.d LIMIT 1) AS new_period_id,
                i.beat_id, i.purpose, i.priority, i.time_from, i.time_to, i.expected_outcome
-          FROM exception_events e JOIN nd ON nd.id = e.id
-          JOIN plan_items i ON i.id = e.plan_item_id JOIN plans p ON p.id = i.plan_id
+          FROM exception_events e JOIN nd ON nd.id = e.id ${waitedWorkSql}
+          JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id) JOIN plans p ON p.id = i.plan_id
          WHERE e.status = 'OPEN' AND e.approval_request_id IS NULL
          FOR UPDATE OF e),
       prior AS (
@@ -587,12 +806,18 @@ export class ExceptionsService implements OnModuleInit {
       recs AS (
         INSERT INTO carry_forward_records (id, tenant_id, origin_item_id, from_item_id, to_item_id, exception_id, decision,
                                            customer_id, original_user_id, original_date, original_period_id, new_user_id,
-                                           new_date, new_period_id, reason_code, remark, chain_count, actor_user_id)
+                                           new_date, new_period_id, reason_code, remark, chain_count, actor_user_id,
+                                           from_visit_id, purpose_code)
         SELECT gen_random_uuid(), ${tenantId}::uuid, ex.root, ex.plan_item_id, tgt.item_id, ex.id, 'CARRY_FORWARD',
                ex.customer_id, ex.user_id, ex.date, ex.period_id, ex.user_id, ex.new_date, ex.new_period_id,
-               ex.reason_code, ${remark}, COALESCE(prior.n, 0) + 1, ${actorId}::uuid
+               ex.reason_code, ${remark}, COALESCE(prior.n, 0) + 1, ${actorId}::uuid,
+               CASE WHEN ex.plan_item_id IS NULL THEN ex.visit_id END,
+               CASE WHEN ex.plan_item_id IS NULL THEN ex.purpose END
           FROM ex LEFT JOIN prior ON prior.origin_item_id = ex.root LEFT JOIN tgt ON tgt.ex_id = ex.id
         RETURNING id, exception_id, new_date, new_user_id, chain_count),
+      waited AS (
+        UPDATE carry_forward_records o SET superseded_by_id = recs.id
+          FROM recs JOIN ex ON ex.id = recs.exception_id WHERE o.id = ex.waited_id),
       items AS (
         UPDATE plan_items x SET state = 'CARRIED_FORWARD', version = x.version + 1, updated_at = now()
          WHERE x.deleted_at IS NULL AND x.state IN ('PLANNED', 'MISSED', 'PENDING')
@@ -622,12 +847,12 @@ export class ExceptionsService implements OnModuleInit {
                WHERE ${limit}::int > 0 AND COALESCE(prior.cf, 0) + 1 >= ${limit}::int) AS hot,
              (SELECT array_agg(id::text) FROM newitems) AS new_items,
              (SELECT array_agg(DISTINCT plan_id::text) FROM newitems) AS plans,
-             (SELECT array_agg(plan_item_id::text) FROM ex) AS originals,
+             (SELECT array_agg(plan_item_id::text) FROM ex WHERE plan_item_id IS NOT NULL) AS originals,
              (SELECT count(*) FROM items)::int AS i,
              (SELECT count(*) FROM exu)::int AS e, (SELECT count(*) FROM acts)::int AS a,
              (SELECT count(*) FROM notes)::int AS o`;
     const n = r?.n ?? 0;
-    if (!n) return { ...none, kept: open.length - movable.length };
+    if (!n) return { ...none, kept };
     const newItems = r?.new_items ?? [];
     const weekPlans = r?.plans ?? [];
     // the moved work also reaches live daily plans of its new day (published → visits), review H2
@@ -638,6 +863,12 @@ export class ExceptionsService implements OnModuleInit {
       r?.originals ?? [],
       actorId,
       'Carried forward at week close',
+    );
+    await this.settleOpen(
+      tx,
+      tenantId,
+      (r?.originals ?? []).map((itemId) => ({ itemId })),
+      { reason: 'WORK_MOVED', actorId },
     );
     // versions + trail of every plan the closure added work to
     const touched = [...weekPlans, ...dayPlans];
@@ -673,7 +904,7 @@ export class ExceptionsService implements OnModuleInit {
     });
     return {
       carried: n,
-      kept: open.length - movable.length,
+      kept,
       overCapacity: w?.over ?? 0,
       duplicates: pol.allowDuplicateVisits ? 0 : (w?.dup ?? 0),
       visitsCancelled,
@@ -722,14 +953,13 @@ export class ExceptionsService implements OnModuleInit {
     });
     const un = new Map(users.map((u) => [u.id, u.name]));
     const cn = new Map(cust.map((u) => [u.id, u.name]));
-    const items = await tx.planItem.findMany({
-      where: { id: { in: list.map((e) => e.planItemId).filter((x): x is string => !!x) } },
-      select: { id: true, originItemId: true },
-    });
-    const rootOf = new Map(items.map((i) => [i.id, i.originItemId ?? i.id]));
+    const work = await this.workOf(
+      tx,
+      list.map((e) => e.id),
+    );
     const counts = await tx.$queryRaw<{ o: string; n: bigint }[]>`
       SELECT origin_item_id::text AS o, count(*) FILTER (WHERE decision = 'CARRY_FORWARD') AS n FROM carry_forward_records
-       WHERE origin_item_id = ANY(${[...new Set(rootOf.values())]}::uuid[]) GROUP BY origin_item_id`;
+       WHERE origin_item_id = ANY(${[...new Set([...work.values()].map((w) => w.root))]}::uuid[]) GROUP BY origin_item_id`;
     const cm = new Map(counts.map((r) => [r.o, Number(r.n)]));
     const last = await tx.$queryRaw<{ e: string; action: string }[]>`
       SELECT DISTINCT ON (exception_id) exception_id::text AS e, action FROM exception_actions
@@ -747,7 +977,7 @@ export class ExceptionsService implements OnModuleInit {
         ? []
         : [...master.values()]
             .filter((m) => m.kinds.includes(e.kind))
-            .filter((m) => (MOVE_OR_CANCEL.has(m.action) ? !!e.planItemId : true))
+            .filter((m) => (MOVE_OR_CANCEL.has(m.action) ? !!work.get(e.id)?.current : true))
             .filter((m) => m.action !== 'ESCALATE' || hasAbove.has(e.ownerUserId ?? e.userId))
             .map(({ kinds: _k, ...m }) => m);
     return list.map((e) => ({
@@ -769,7 +999,7 @@ export class ExceptionsService implements OnModuleInit {
       escalationLevel: e.escalationLevel,
       source: e.source,
       replanningEventId: e.replanningEventId,
-      carryForwardCount: e.planItemId ? (cm.get(rootOf.get(e.planItemId) ?? '') ?? 0) : 0,
+      carryForwardCount: cm.get(work.get(e.id)?.root ?? '') ?? 0,
       pendingAction: pendingOf(e.pendingAction),
       approvalRequestId: e.approvalRequestId,
       lastAction: lm.get(e.id) ?? null,
@@ -848,21 +1078,15 @@ export class ExceptionsService implements OnModuleInit {
     });
     const un = new Map(users.map((u) => [u.id, u.name]));
     let chain: Awaited<ReturnType<ExceptionsService['recordRows']>> = [];
-    if (ex.planItemId) {
-      const item = await tx.planItem.findUnique({
-        where: { id: ex.planItemId },
-        select: { id: true, originItemId: true },
-      });
-      const root = item?.originItemId ?? item?.id;
-      if (root)
-        chain = await this.recordRows(
-          tx,
-          await tx.carryForwardRecord.findMany({
-            where: { originItemId: root },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          }),
-        );
-    }
+    const root = (await this.workOf(tx, [ex.id])).get(ex.id)?.root;
+    if (root)
+      chain = await this.recordRows(
+        tx,
+        await tx.carryForwardRecord.findMany({
+          where: { originItemId: root },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        }),
+      );
     return {
       ...row!,
       actions: acts.map((a) => ({
@@ -904,8 +1128,7 @@ export class ExceptionsService implements OnModuleInit {
   ) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, [PERM.exceptionAction]);
-      await tx.$queryRaw`SELECT id FROM carry_forward_records WHERE id = ${id}::uuid FOR UPDATE`;
-      const r = await tx.carryForwardRecord.findUnique({ where: { id } });
+      const { record: r, begun } = await this.lockWaiting(tx, id);
       if (!r) throw new AppError('NOT_FOUND', 'Carry-forward not found');
       await this.store.scope.assertVisible(tx, c.visible, r.newUserId, 'Carry-forward');
       if (input.version !== undefined && input.version !== r.version)
@@ -915,6 +1138,10 @@ export class ExceptionsService implements OnModuleInit {
         });
       if (r.toItemId || r.closedAt)
         throw new AppError('CONFLICT', 'This work is not waiting any more', { reason: 'NOT_WAITING' });
+      if (begun)
+        throw new AppError('CONFLICT', 'The visit of this work has begun; the work ends with that visit', {
+          reason: 'WORK_NOT_CURRENT',
+        });
       if (r.pendingRequestId)
         throw new AppError('CONFLICT', 'A reassignment waits for approval', { reason: 'APPROVAL_PENDING' });
       if (input.userId === r.newUserId)
@@ -968,6 +1195,24 @@ export class ExceptionsService implements OnModuleInit {
     });
   }
 
+  /**
+   * A waiting record under its locks, the visit it names first (as a push, a hand-over and a plan that takes waiting
+   * work in lock them), and whether that visit has begun or is done: then nobody else can get the work any more.
+   */
+  private async lockWaiting(tx: Tx, id: string): Promise<{ record: CarryForwardRecord | null; begun: boolean }> {
+    const [visit] = await tx.$queryRaw<{ status: string }[]>`
+      SELECT v.status FROM visits v WHERE v.deleted_at IS NULL AND v.id = (
+        SELECT r.from_visit_id FROM carry_forward_records r WHERE r.id = ${id}::uuid AND r.decision <> 'FOLLOW_UP')
+         FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM carry_forward_records WHERE id = ${id}::uuid FOR UPDATE`;
+    const record = await tx.carryForwardRecord.findUnique({ where: { id } });
+    if (!visit) return { record, begun: false };
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    const category = wf?.definition.states.find((x) => x.code === visit.status)?.category;
+    return { record, begun: category === 'IN_PROGRESS' || category === 'DONE' };
+  }
+
+  /** `r` as locked by `lockWaiting`, still waiting and not begun. */
   private async chainWaiting(
     tx: Tx,
     r: CarryForwardRecord,
@@ -1299,16 +1544,11 @@ export class ExceptionsService implements OnModuleInit {
     if (a.action === 'CLOSE' || a.action === 'CANCEL') {
       if (!a.reason) throw invalid('Give a reason', [{ path: 'reason', code: 'REQUIRED' }]);
       if (a.action === 'CANCEL') {
-        if (!ex.planItemId) throw invalid('Nothing planned to cancel', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
-        await tx.planItem.updateMany({
-          where: {
-            OR: [{ id: ex.planItemId }, { sourceItemId: ex.planItemId }],
-            deletedAt: null,
-            state: { notIn: ['EXECUTED'] },
-          },
-          data: { state: 'CANCELLED', version: { increment: 1 }, updatedAt: new Date() },
-        });
+        const work = (await this.workOf(tx, [ex.id])).get(ex.id);
+        if (!work) throw invalid('Nothing planned to cancel', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+        if (!(await this.takeWork(tx, ex, work, 'CANCELLED'))) throw workMoved();
         await this.cancelOpenVisit(tx, ex, c.actorId, `Cancelled: ${a.reason}`);
+        await this.settleOthers(tx, c, ex, 'WORK_CANCELLED', a.reason);
       }
       const saved = await tx.exceptionEvent.update({
         where: { id: ex.id },
@@ -1329,7 +1569,9 @@ export class ExceptionsService implements OnModuleInit {
   private async moveIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
     // moves: RESCHEDULE / REASSIGN / CARRY_FORWARD
     const move = a.action as MoveAction;
-    if (!ex.planItemId) throw invalid('Nothing planned to move', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+    const work = (await this.workOf(tx, [ex.id])).get(ex.id);
+    if (!work) throw invalid('Nothing planned to move', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+    if (!work.current) throw workMoved();
     const date =
       a.date ?? (move === 'REASSIGN' ? (dateToDay(ex.date) < c.today ? c.today : dateToDay(ex.date)) : undefined);
     if (!date) throw invalid('Give the new day', [{ path: 'date', code: 'REQUIRED' }]);
@@ -1396,8 +1638,52 @@ export class ExceptionsService implements OnModuleInit {
         return saved;
       }
     }
-    return this.applyMove(tx, c, ex, move, date, userId, a.reason ?? null, a.remark ?? null);
+    const moved = await this.applyMove(tx, c, ex, move, date, userId, a.reason ?? null, a.remark ?? null);
+    if (!moved) throw workMoved();
+    return moved;
   }
+
+  /**
+   * Ends the exception's work in this state, only while it is still current (the update itself decides, so a hand-over
+   * or another move at the same moment cannot be overtaken). False = somebody was faster, nothing changed.
+   */
+  private async takeWork(tx: Tx, ex: ExceptionEvent, work: ExceptionWork, state: string): Promise<boolean> {
+    if (work.recordId) {
+      const [r] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id::text FROM carry_forward_records
+         WHERE id = ${work.recordId}::uuid AND superseded_by_id IS NULL FOR UPDATE`;
+      return !!r;
+    }
+    const n = await tx.planItem.updateMany({
+      where: {
+        OR: [{ id: work.itemId }, { sourceItemId: work.itemId }],
+        deletedAt: null,
+        state: { in: OPEN_WORK_STATES },
+      },
+      data: { state, version: { increment: 1 }, updatedAt: new Date() },
+    });
+    return n.count > 0;
+  }
+
+  /** The other open exceptions of the same work end with it (absent and missed, a move waiting for approval). */
+  private async settleOthers(
+    tx: Tx,
+    c: PlanCtx,
+    ex: ExceptionEvent,
+    reason: string,
+    comment: string | null,
+    to: { userId?: string; date?: IsoDay } = {},
+  ) {
+    if (!ex.planItemId) return;
+    await this.settleOpen(tx, c.tenantId, [{ itemId: ex.planItemId, ...to }], {
+      reason,
+      comment,
+      actorId: c.actorId,
+      except: ex.id,
+    });
+  }
+
+  /** null = the work is not current any more (moved, done or cancelled meanwhile); nothing was changed. */
 
   private async applyMove(
     tx: Tx,
@@ -1408,20 +1694,15 @@ export class ExceptionsService implements OnModuleInit {
     userId: string,
     reason: string | null,
     remark: string | null,
-  ): Promise<ExceptionEvent> {
-    const item = await tx.planItem.findUniqueOrThrow({ where: { id: ex.planItemId! } });
-    const root = item.originItemId ?? item.id;
-    const fromPlan = await tx.plan.findUniqueOrThrow({ where: { id: item.planId } });
+  ): Promise<ExceptionEvent | null> {
+    const work = (await this.workOf(tx, [ex.id])).get(ex.id);
     // the original work ends with the move (history keeps it)
-    await tx.planItem.updateMany({
-      where: {
-        OR: [{ id: item.id }, { sourceItemId: item.id }],
-        deletedAt: null,
-        state: { notIn: ['EXECUTED', 'CANCELLED'] },
-      },
-      data: { state: MOVE_STATE[move], version: { increment: 1 }, updatedAt: new Date() },
-    });
+    if (!work || !(await this.takeWork(tx, ex, work, MOVE_STATE[move]))) return null;
+    const item = await tx.planItem.findUniqueOrThrow({ where: { id: work.itemId } });
+    const root = work.root;
+    const fromPlan = await tx.plan.findUniqueOrThrow({ where: { id: item.planId } });
     await this.cancelOpenVisit(tx, ex, c.actorId, `Moved: ${move}`);
+    await this.settleOthers(tx, c, ex, 'WORK_MOVED', reason, { userId, date });
     // follow-up item in the target employee's weekly plan of that week (+ the daily plan of that day)
     const placed = await this.placeFollowUp(tx, c, item, root, move, date, userId);
     const week = await this.periods.ensure(tx, c.tenantId, 'WEEK', date, c.settings.weekStart);
@@ -1430,7 +1711,10 @@ export class ExceptionsService implements OnModuleInit {
       data: {
         tenantId: c.tenantId,
         originItemId: root,
-        fromItemId: item.id,
+        // missed work that never had an item of this person: the item is somebody else's and keeps its own history
+        ...(work.recordId
+          ? { fromItemId: null, fromVisitId: ex.visitId, purposeCode: item.purpose }
+          : { fromItemId: item.id }),
         toItemId: placed.weekItemId,
         exceptionId: ex.id,
         decision: move,
@@ -1447,6 +1731,8 @@ export class ExceptionsService implements OnModuleInit {
         actorUserId: c.actorId,
       },
     });
+    if (work.recordId)
+      await tx.carryForwardRecord.update({ where: { id: work.recordId }, data: { supersededById: rec.id } });
     let saved = await tx.exceptionEvent.update({
       where: { id: ex.id },
       data: {
@@ -1596,7 +1882,16 @@ export class ExceptionsService implements OnModuleInit {
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
     const open = await this.store.openVisitStates(tx);
     if (!open.length) return [];
-    // records before visits: the order of a plan that takes waiting work in (linkInputs)
+    // a reassignment of a waiting record that waits for approval, then the visits, then the records: the order of the
+    // decision, of a push and of a plan that takes waiting work in
+    await tx.$queryRaw`
+      SELECT 1 FROM approval_requests WHERE id IN (
+        SELECT pending_request_id FROM carry_forward_records
+         WHERE new_user_id = ${userId}::uuid AND to_item_id IS NULL AND closed_at IS NULL AND pending_request_id IS NOT NULL)
+       ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`
+      SELECT 1 FROM visits WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
+         AND planned_date >= ${dayToDate(from)} ORDER BY id FOR UPDATE`;
     const waiting = await tx.$queryRaw<
       { id: string; visit: string | null; key: string; stop: number | null; time: string | null }[]
     >`
@@ -1607,14 +1902,22 @@ export class ExceptionsService implements OnModuleInit {
          AND r.customer_id IS NOT NULL
        ORDER BY r.id FOR UPDATE OF r`;
     const visits = await tx.$queryRaw<
-      { id: string; date: string; key: string; itemId: string | null; stop: number | null; time: string | null }[]
+      {
+        id: string;
+        date: string;
+        key: string;
+        itemId: string | null;
+        carrierId: string | null;
+        stop: number | null;
+        time: string | null;
+      }[]
     >`
       SELECT DISTINCT ON (v.id) v.id::text, v.planned_date::text AS date,
-             v.customer_id::text || '|' || v.planned_date::text AS key, w.id::text AS "itemId",
+             v.customer_id::text || '|' || v.planned_date::text AS key, w.id::text AS "itemId", i.id::text AS "carrierId",
              COALESCE(i.sequence, w.sequence, v.sequence) AS stop, COALESCE(i.time_from, w.time_from) AS time
         FROM visits v
-        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id) AND w.deleted_at IS NULL
-                                                 AND w.state IN ('PLANNED', 'PENDING'))
+        -- the weekly item may be cancelled (its week, after the day was published): the live daily item is still planned
+        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id))
                ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
        WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
          AND v.planned_date >= ${dayToDate(from)}
@@ -1629,6 +1932,11 @@ export class ExceptionsService implements OnModuleInit {
       const r = named.get(v.id) ?? unnamed.get(v.key)?.shift();
       return r ? [{ ...v, recordId: r.id, stop: r.stop ?? v.stop, time: r.time }] : [];
     });
+    // exceptions before visits, as an action on them takes the locks; they are settled once the visits have moved
+    await this.lockOpen(
+      tx,
+      work.flatMap((v) => (v.itemId ? [v.itemId] : [])),
+    );
     const last = Number.MAX_SAFE_INTEGER;
     return work
       .sort(
@@ -1638,7 +1946,13 @@ export class ExceptionsService implements OnModuleInit {
           (a.time ?? '~').localeCompare(b.time ?? '~') ||
           a.id.localeCompare(b.id),
       )
-      .map((v) => ({ visitId: v.id, date: v.date, itemId: v.itemId, recordId: v.recordId }));
+      .map((v) => ({
+        visitId: v.id,
+        date: v.date,
+        itemId: v.itemId,
+        carrierId: v.carrierId,
+        recordId: v.recordId,
+      }));
   }
 
   /**
@@ -1720,10 +2034,14 @@ export class ExceptionsService implements OnModuleInit {
     );
     const sourceId = (m: HandOverItem) => m.itemId ?? records.get(m.recordId!)!.fromItemId!;
     const sources = new Map(
-      (await tx.planItem.findMany({ where: { id: { in: before.map(sourceId) } } })).map((i) => [i.id, i]),
+      (
+        await tx.planItem.findMany({
+          where: { id: { in: before.flatMap((m) => [sourceId(m), ...(m.carrierId ? [m.carrierId] : [])]) } },
+        })
+      ).map((i) => [i.id, i]),
     );
     const list = before
-      .filter((m) => moved.has(m.visitId) && (m.recordId || sources.get(m.itemId!)?.state === 'REASSIGNED'))
+      .filter((m) => moved.has(m.visitId) && (m.recordId || sources.get(m.carrierId!)?.state === 'REASSIGNED'))
       .map((m) => {
         const item = sources.get(sourceId(m))!;
         const record = m.recordId ? records.get(m.recordId)! : null;
@@ -1840,11 +2158,22 @@ export class ExceptionsService implements OnModuleInit {
       };
     });
     await tx.carryForwardRecord.createMany({ data: next });
+    // what was still open on this work (an absence, a move waiting for approval) is settled by the hand-over
+    await this.settleOpen(
+      tx,
+      ctx.tenantId,
+      list.flatMap((m) => (m.itemId ? [{ itemId: m.itemId, userId: toUserId, date: m.date, visitId: m.visitId }] : [])),
+      { reason: 'HANDED_OVER', actorId: ctx.actorUserId, comment: ctx.reason },
+    );
+    for (const m of list)
+      if (m.record?.pendingRequestId)
+        await this.approvals.cancelCore(tx, m.record.pendingRequestId, ctx.actorUserId, ctx.reason);
     // work that waited for the giver continues in the new record (as reassignWaiting does)
     const chained = list.flatMap((m, k) => (m.recordId ? [{ from: m.recordId, to: next[k]!.id }] : []));
     if (chained.length)
       await tx.$executeRaw`
-        UPDATE carry_forward_records r SET closed_at = now(), superseded_by_id = x.n
+        UPDATE carry_forward_records r SET closed_at = now(), superseded_by_id = x.n, pending_request_id = NULL,
+                                           pending_action = NULL
           FROM unnest(${chained.map((x) => x.from)}::uuid[], ${chained.map((x) => x.to)}::uuid[]) AS x(o, n)
          WHERE r.id = x.o`;
     warnings.push(
@@ -1919,25 +2248,20 @@ export class ExceptionsService implements OnModuleInit {
     return { recordId: rec.id, ...placed };
   }
 
-  /** The original visit, when still open, is cancelled through the visit workflow `cancel` transition. */
+  /**
+   * The person's open visit of this work is cancelled through the visit workflow `cancel` transition: the one the
+   * exception names and any its item carries (the daily copy, or the weekly item itself since a hand-over).
+   */
   private async cancelOpenVisit(tx: Tx, ex: ExceptionEvent, actorId: string | null, note: string) {
-    const visitId =
-      ex.visitId ??
-      (ex.planItemId
-        ? (
-            await tx.planItem.findFirst({
-              where: { sourceItemId: ex.planItemId, visitId: { not: null }, deletedAt: null },
-            })
-          )?.visitId
-        : null);
-    if (!visitId) return;
+    if (ex.planItemId) await this.cancelOpenVisitsOf(tx, [ex.planItemId], actorId, note);
+    if (!ex.visitId) return;
     const wf = await loadPublishedWorkflow(tx, 'visit');
     if (!wf) return;
     for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel'))
       await tx.$executeRaw`
         UPDATE visits SET status = ${t.to}, notes = COALESCE(notes, ${note}), version = version + 1,
                updated_by = ${actorId}::uuid, updated_at = now()
-         WHERE id = ${visitId}::uuid AND status = ${t.from} AND check_in_at IS NULL`;
+         WHERE id = ${ex.visitId}::uuid AND user_id = ${ex.userId}::uuid AND status = ${t.from} AND check_in_at IS NULL`;
   }
 
   /** Ownership one level up the reporting line (back traversal); 409 when nobody is above. */
@@ -2019,8 +2343,8 @@ export class ExceptionsService implements OnModuleInit {
     const ex = await tx.exceptionEvent.findFirst({ where: { id: req.recordId, approvalRequestId: req.id } });
     if (!ex) {
       // Phase 9 (§9): a direct reassignment of a waiting carry-forward record
-      const rec = await tx.carryForwardRecord.findFirst({ where: { id: req.recordId, pendingRequestId: req.id } });
-      if (!rec) return;
+      const { record: rec, begun } = await this.lockWaiting(tx, req.recordId);
+      if (!rec || rec.pendingRequestId !== req.id) return;
       const p = (rec.pendingAction ?? {}) as {
         userId?: string;
         date?: string;
@@ -2031,8 +2355,19 @@ export class ExceptionsService implements OnModuleInit {
         where: { id: rec.id },
         data: { pendingRequestId: null, pendingAction: Prisma.DbNull },
       });
-      if (outcome === 'APPROVED' && p.userId && p.date && !rec.closedAt && !rec.toItemId)
-        await this.chainWaiting(tx, rec, p.userId, p.date, p.reason ?? comment ?? '', p.remark ?? null, actor);
+      if (outcome !== 'APPROVED' || !p.userId || !p.date) return;
+      if (begun || rec.closedAt || rec.toItemId)
+        // approved after the visit began, or the work was planned or done another way: nothing moves, the audit says why
+        await this.audit.record(tx, {
+          tenantId: rec.tenantId,
+          actorUserId: actor,
+          action: 'planning.waiting_work_kept',
+          entity: 'carry_forward_record',
+          entityId: rec.id,
+          after: { approval: outcome, requested: p, visitId: rec.fromVisitId },
+          reason: 'WORK_NOT_CURRENT',
+        });
+      else await this.chainWaiting(tx, rec, p.userId, p.date, p.reason ?? comment ?? '', p.remark ?? null, actor);
       return;
     }
     const p = (ex.pendingAction ?? {}) as {
@@ -2057,9 +2392,31 @@ export class ExceptionsService implements OnModuleInit {
     }
     const c = await this.plans.systemCtx(tx, ex.tenantId, actor ?? req.requesterUserId);
     const date = p.date < c.today ? c.today : p.date;
+    const late = async () => {
+      // approved after the work was moved, done or cancelled another way: nothing moves, the history says why
+      const saved = await tx.exceptionEvent.update({
+        where: { id: ex.id },
+        data: {
+          ...(ex.status === 'OPEN' ? { status: 'CLOSED', actionedAt: new Date() } : {}),
+          pendingAction: Prisma.DbNull,
+          approvalRequestId: null,
+          version: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      await this.logAction(
+        tx,
+        saved,
+        'CLOSE',
+        { approval: outcome, requested: p },
+        { reason: 'WORK_NOT_CURRENT', remark: comment },
+        actor,
+      );
+    };
+    if (ex.status !== 'OPEN') return late();
     // the approved move is the one requested (a reassignment stays a reassignment)
     const move: MoveAction = p.action === 'REASSIGN' || p.action === 'RESCHEDULE' ? p.action : 'CARRY_FORWARD';
-    await this.applyMove(
+    const moved = await this.applyMove(
       tx,
       c,
       { ...ex, approvalRequestId: null },
@@ -2069,6 +2426,7 @@ export class ExceptionsService implements OnModuleInit {
       p.reason ?? null,
       p.remark ?? comment ?? null,
     );
+    if (!moved) await late();
   }
 
   // ───────────────────────────── origin chain (PlanItem.origin), next-week inputs ─────────────────────────────
@@ -2123,12 +2481,13 @@ export class ExceptionsService implements OnModuleInit {
 
   /** Moved work waiting for a week without a plan → candidates of that week's generation (ranked first). */
   private async pendingInputs(tx: Tx, owner: string, from: IsoDay, to: IsoDay): Promise<Candidate[]> {
-    const recs = await tx.carryForwardRecord.findMany({
+    const found = await tx.carryForwardRecord.findMany({
       // no lower bound (review H1): work due before `from` (a week generated mid-week, a closure after the week began)
       // is placed on the first working day ≥ `from`, never lost
       where: { toItemId: null, closedAt: null, newUserId: owner, newDate: { lte: dayToDate(to) } },
       orderBy: [{ newDate: 'asc' }, { createdAt: 'asc' }],
     });
+    const recs = await this.notBegun(tx, found);
     const items = await tx.planItem.findMany({
       where: { id: { in: recs.map((r) => r.fromItemId).filter((x): x is string => !!x) } },
       select: { id: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
@@ -2150,6 +2509,44 @@ export class ExceptionsService implements OnModuleInit {
         timeFrom: (r.fromItemId ? im.get(r.fromItemId)?.timeFrom : null) ?? null,
         timeTo: (r.fromItemId ? im.get(r.fromItemId)?.timeTo : null) ?? null,
       }));
+  }
+
+  /**
+   * Waiting work whose visit has begun (the person checked in before a weekly plan existed) or is being changed right
+   * now is not planned: it ends with that visit. The visits and the records stay locked until the plan is saved, so a
+   * check-in, a completion or a reassignment comes before or after it, never in between.
+   */
+  private async notBegun(tx: Tx, recs: CarryForwardRecord[]): Promise<CarryForwardRecord[]> {
+    if (!recs.length) return recs;
+    const named = recs.filter((r) => r.fromVisitId && r.decision !== 'FOLLOW_UP').map((r) => r.fromVisitId!);
+    const visits = new Map(
+      named.length
+        ? (
+            await tx.$queryRaw<{ id: string; status: string }[]>`
+              SELECT id::text, status FROM visits WHERE id = ANY(${named}::uuid[]) ORDER BY id FOR UPDATE SKIP LOCKED`
+          ).map((v) => [v.id, v.status])
+        : [],
+    );
+    const wf = await loadPublishedWorkflow(tx, 'visit');
+    const running = new Set(
+      (wf?.definition.states ?? []).filter((s) => s.category === 'IN_PROGRESS').map((s) => s.code),
+    );
+    // a record can have been closed or given to somebody else since it was read; one that is being changed right now
+    // waits for the next round. Locked until the plan is saved, so nobody reassigns work that gets its item here
+    const still = new Set(
+      (
+        await tx.$queryRaw<{ id: string }[]>`
+          SELECT id::text FROM carry_forward_records
+           WHERE id = ANY(${recs.map((r) => r.id)}::uuid[]) AND to_item_id IS NULL AND closed_at IS NULL
+           ORDER BY id FOR UPDATE SKIP LOCKED`
+      ).map((r) => r.id),
+    );
+    return recs.filter((r) => {
+      if (!still.has(r.id)) return false;
+      if (!r.fromVisitId || r.decision === 'FOLLOW_UP') return true;
+      const status = visits.get(r.fromVisitId);
+      return status !== undefined && !running.has(status);
+    });
   }
 
   /** After generation: waiting records point at the items generated for them (by record id — the date may differ). */

@@ -1573,6 +1573,8 @@ model UsageDaily {
   storageMb         Int      @default(0) @map("storage_mb")
   apiCalls          Int      @default(0) @map("api_calls")
   syncOperations    Int      @map("sync_operations")
+  /// Visits completed on the day (RPT-19); null = measured before Phase 11
+  completedVisits   Int?     @map("completed_visits")
   /// { "android": { "12": 3 }, "ios": { "4": 1 } } active devices by platform and app build
   deviceBuilds      Json     @default("{}") @map("device_builds")
   /// Enabled module keys on that day
@@ -4729,4 +4731,71 @@ model KpiPeriodKept {
 
   @@id([tenantId, periodId])
   @@map("kpi_period_kept")
+}
+
+/// Own map keys (sealed) and the Roads switch of an organization; no row = platform default keys, Roads off
+model TenantMapSettings {
+  tenantId             String    @id @map("tenant_id") @db.Uuid
+  webKeySealed         String?   @map("web_key_sealed")
+  webKeyLast4          String?   @map("web_key_last4")
+  roadsKeySealed       String?   @map("roads_key_sealed")
+  roadsKeyLast4        String?   @map("roads_key_last4")
+  roadsEnabled         Boolean   @default(false) @map("roads_enabled")
+  roadsDailyLimit      Int?      @map("roads_daily_limit")
+  /// KEY_REFUSED | QUOTA: Google's last answer about the key (whose last four characters follow), null = none
+  roadsProblem         String?   @map("roads_problem")
+  roadsProblemAt       DateTime? @map("roads_problem_at") @db.Timestamptz(3)
+  roadsProblemKeyLast4 String?   @map("roads_problem_key_last4")
+  version              Int       @default(1)
+  updatedBy            String?   @map("updated_by") @db.Uuid
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("tenant_map_settings")
+}
+
+/// An employee's own answer whether recorded routes may go to Google Roads (append-only; the last row counts)
+model RouteSharingConsent {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  textVersion String   @map("text_version")
+  accepted    Boolean
+  /// From when it counts: a yes from receipt, a no from the earlier of phone time and receipt
+  at          DateTime @db.Timestamptz(3)
+  receivedAt  DateTime @default(dbgenerated("clock_timestamp()")) @map("received_at") @db.Timestamptz(3)
+  deviceId    String?  @map("device_id") @db.Uuid
+  appVersion  String?  @map("app_version")
+
+  @@index([tenantId, userId, receivedAt])
+  @@map("route_sharing_consents")
+}
+
+/// Line on the roads of one person and day (picture only; kept 30 days at most)
+model RoadPath {
+  tenantId    String    @map("tenant_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  date        DateTime  @db.Date
+  status      String    @default("PENDING")
+  inputHash   String    @map("input_hash")
+  segments    Json      @default("[]")
+  simulated   Boolean   @default(false)
+  errorCode   String?   @map("error_code")
+  attempts    Int       @default(0)
+  requestedAt DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  computedAt  DateTime? @map("computed_at") @db.Timestamptz(3)
+  /// The run that works on this day took it at this moment
+  claimedAt   DateTime? @map("claimed_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, date])
+  @@index([tenantId, status, requestedAt])
+  @@map("road_paths")
+}
+
+model RoadUsageDaily {
+  tenantId String   @map("tenant_id") @db.Uuid
+  date     DateTime @db.Date
+  requests Int      @default(0)
+
+  @@id([tenantId, date])
+  @@map("road_usage_daily")
 }

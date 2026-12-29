@@ -7,7 +7,14 @@ export const LanguageLabels = z
   .meta({ id: 'LanguageLabels' });
 export type LanguageLabels = z.infer<typeof LanguageLabels>;
 
-export const ResponseMeta = z.object({ requestId: z.string(), timestamp: z.string() }).meta({ id: 'ResponseMeta' });
+export const ResponseMeta = z
+  .object({
+    requestId: z.string(),
+    timestamp: z.string(),
+    /** Lists with a direct export: the most rows it accepts (above → 400 TOO_MANY_ROWS) */
+    exportMaxRows: z.number().int().optional(),
+  })
+  .meta({ id: 'ResponseMeta' });
 /** Cursor lists fill nextCursor/hasMore; page-based admin lists also fill page/pageSize/total. */
 export const Pagination = z
   .object({
@@ -57,7 +64,7 @@ export const successEnvelope = <T extends z.ZodType>(data: T) =>
 export type SuccessEnvelope<T> = {
   success: true;
   data: T;
-  meta: { requestId: string; timestamp: string };
+  meta: { requestId: string; timestamp: string; exportMaxRows?: number };
   pagination?: { nextCursor: string | null; hasMore: boolean; page?: number; pageSize?: number; total?: number };
 };
 

@@ -6,6 +6,7 @@ import {
   FilesMaintenanceJob,
   LeaveAccrualJob,
   TrackingMaintenanceJob,
+  RoadsMaintenanceJob,
 } from '../jobs/field-jobs.js';
 import { InProcessJobScheduler } from '../jobs/in-process-scheduler.js';
 import { InsightsFactsJob } from '../jobs/insights-jobs.js';
@@ -55,6 +56,7 @@ import { SubscriptionsService } from './subscriptions.service.js';
         LeaveAccrualJob,
         TrackingMaintenanceJob,
         InsightsFactsJob,
+        RoadsMaintenanceJob,
       ],
     },
     { provide: JobScheduler, useClass: InProcessJobScheduler },

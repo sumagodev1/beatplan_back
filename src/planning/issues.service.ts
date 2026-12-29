@@ -664,7 +664,13 @@ export class IssuesService implements OnModuleInit {
       SELECT DISTINCT x.origin_issue_id::text AS id FROM plan_items d
         LEFT JOIN plan_items s ON s.id = d.source_item_id
         JOIN plan_items x ON x.id IN (d.id, d.source_item_id, d.origin_item_id, s.origin_item_id)
-       WHERE d.visit_id = ${e.visitId}::uuid AND d.deleted_at IS NULL AND x.origin_issue_id IS NOT NULL`;
+       WHERE d.visit_id = ${e.visitId}::uuid AND d.deleted_at IS NULL AND x.origin_issue_id IS NOT NULL
+      UNION
+      -- handed over to somebody without a weekly plan: only the record knows which planned work the visit is
+      SELECT x.origin_issue_id::text FROM carry_forward_records r
+        JOIN plan_items x ON x.id IN (r.origin_item_id, r.from_item_id)
+       WHERE r.new_user_id = ${e.userId}::uuid AND r.from_visit_id = ${e.visitId}::uuid AND r.decision <> 'FOLLOW_UP'
+         AND x.origin_issue_id IS NOT NULL`;
     const pl = await this.plannable(tx);
     const same = pl
       ? await tx.$queryRaw<{ id: string }[]>`

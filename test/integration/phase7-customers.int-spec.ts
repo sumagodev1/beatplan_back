@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ImportRunner } from '../../src/imports/import-runner.js';
+import { EXPORT_MAX } from '../../src/customers/customers.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -12,7 +13,6 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
-import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
 /** A point `m` metres north of (lat, lng) (same earth radius as the server and the app). */
@@ -34,7 +34,6 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
   const push = (operations: unknown[], s: Session = field) =>
     h.http().post(`${api}/mobile/sync/push`).set(s.headers).send({ operations }).expect(200);
   const pullAll = async (s: Session, dataset: string) => {
-    await settled(h);
     const out: Record<string, unknown>[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 50; i++) {
@@ -76,6 +75,8 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
 
   it('list / detail with the Phase 7 fields; filters; other organization isolated', async () => {
     const list = (await get('/customers?pageSize=50').expect(200)).body;
+    // the limit of the direct export, also for people who may not use background exports
+    expect(list.meta.exportMaxRows).toBe(EXPORT_MAX);
     expect(list.pagination.total).toBe(A.customerIds.length);
     const first = list.data.find((c: { code: string }) => c.code === 'OUT-0001');
     expect(first).toMatchObject({

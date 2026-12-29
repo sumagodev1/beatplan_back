@@ -53,9 +53,35 @@ export class TrackingMaintenanceJob extends TenantStepsJob {
   }
 }
 
+/** roads.maintenance — Google Roads lines; a job of its own, so that a slow Google delays nothing else. */
+@Injectable()
+export class RoadsMaintenanceJob extends TenantStepsJob {
+  readonly key = 'roads.maintenance';
+  readonly description = 'Google Roads: deletes lines at the end of their time, asks for the waiting days';
+  readonly runAt = '00:00';
+  override readonly repeatEveryMinutes = 5;
+  constructor(prisma: PrismaService, entitlements: EntitlementService) {
+    super(prisma, entitlements);
+  }
+}
+
 @Global()
 @Module({
-  providers: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob, InsightsFactsJob],
-  exports: [FieldMaintenanceJob, FilesMaintenanceJob, LeaveAccrualJob, TrackingMaintenanceJob, InsightsFactsJob],
+  providers: [
+    FieldMaintenanceJob,
+    FilesMaintenanceJob,
+    LeaveAccrualJob,
+    TrackingMaintenanceJob,
+    InsightsFactsJob,
+    RoadsMaintenanceJob,
+  ],
+  exports: [
+    FieldMaintenanceJob,
+    FilesMaintenanceJob,
+    LeaveAccrualJob,
+    TrackingMaintenanceJob,
+    InsightsFactsJob,
+    RoadsMaintenanceJob,
+  ],
 })
 export class FieldJobsModule {}

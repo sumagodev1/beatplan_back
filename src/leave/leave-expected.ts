@@ -98,8 +98,19 @@ export async function expectedBalances(
   });
 }
 
-/** `expected` and `parts` of an answer; nothing when every day is posted. */
-export function expectedAnswer(list: readonly ExpectedBalance[]): { expected?: true; parts?: LeaveBalancePart[] } {
-  if (!list.some((x) => x.expected)) return {};
-  return { expected: true, parts: list.map(({ expected: _e, notOpened: _n, ...part }) => part) };
+/**
+ * `expected` and `parts` of an answer about one request (`list`: its leave years, the first one first). `parts` also
+ * when every day is posted but the request touches more than one year: the sum hides that one year alone is short.
+ * `counted`: the years the answer's `available` counts, when these are not all.
+ */
+export function expectedAnswer(
+  list: readonly ExpectedBalance[],
+  counted: readonly ExpectedBalance[] = list,
+): { expected?: true; parts?: LeaveBalancePart[] } {
+  const expected = counted.some((x) => x.expected);
+  if (!expected && list.length < 2) return {};
+  return {
+    ...(expected ? { expected } : {}),
+    parts: list.map(({ expected: _e, notOpened: _n, ...part }) => part),
+  };
 }

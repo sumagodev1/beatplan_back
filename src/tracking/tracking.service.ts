@@ -18,6 +18,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { distanceM, pointInGeometry, type AreaGeometry } from '../geo/geo.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { lockUser } from '../people/employee-profile.js';
+import { takeRouteNo } from '../maps/route-no.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { DisclosureService } from '../rbac/disclosure.service.js';
 import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
@@ -314,6 +315,7 @@ export class TrackingService {
         disclosureVersion: consent.disclosureVersion,
         policyHash: consent.policyHash,
       });
+    if (batch.routeSharingNo) await takeRouteNo(tx, auth, batch.routeSharingNo);
     const tz = await this.att.tz(tx, auth.tenantId);
     const skew = Date.parse(batch.deviceTime) - now.getTime();
     const shift = Math.abs(skew) > SKEW_IGNORE_MS ? skew : 0;

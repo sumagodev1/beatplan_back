@@ -33,7 +33,7 @@ import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js'
 import { GATE, PERM } from '../rbac/permission-keys.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
-import { CustomersService } from './customers.service.js';
+import { CustomersService, EXPORT_MAX } from './customers.service.js';
 
 /** PHASE7_CONTRACT §4 / §11.5 — customers (module `customers`). Writes carry version + reason; scope per key. */
 @ApiTags('admin')
@@ -52,7 +52,7 @@ export class CustomersController {
   async list(@Auth() auth: AuthContext, @Query() query: unknown) {
     const q = parseOrThrow(CustomersQuery, query);
     const r = await this.s.list(auth, q);
-    return paged(r.items, q.page, q.pageSize, r.total);
+    return paged(r.items, q.page, q.pageSize, r.total, { exportMaxRows: EXPORT_MAX });
   }
 
   @Get('verification-states')
