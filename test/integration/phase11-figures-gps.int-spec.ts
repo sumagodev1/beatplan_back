@@ -7,6 +7,7 @@ import {
   DEMO_PASSWORD,
   describeDb,
   type Harness,
+  login,
   webLogin,
   type WebSession,
 } from '../support/harness.js';
@@ -491,6 +492,156 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
     });
   });
 
+  describe('every route shows one person the same number (§2.8b, group c)', () => {
+    const formula = {
+      kind: 'RATIO',
+      numerator: { distance_km: 1 },
+      denominator: { completed_visits: 1 },
+      scale: 1,
+    };
+    const next = { from: '2027-01-11', to: '2027-01-17' };
+    afterEach(async () => {
+      await h.owner.userRole.deleteMany({ where: { userId: leadId, roleId: { not: roleId } } });
+      await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: x } });
+      await h.owner.role.update({
+        where: { id: roleId },
+        data: { calculatedChannel: 'WEB', confirmedChannel: 'WEB' },
+      });
+      await scope('REPORTING_SUBTREE', KEYS);
+    });
+    /** Distance of team X in the week, by every way that this module has. */
+    const routes = async (s: WebSession) => ({
+      value: show((await values(s, { codes: [KM] })).items[0]),
+      month: show((await values(s, { codes: [KM], period: { from: MON, to: '2027-01-31' } })).items[0]),
+      byDay: show((await parts(s, { codes: [KM], by: 'DAY' })).totals[0]),
+      byNode: show((await parts(s, { codes: [KM], by: 'CHILD_NODES' })).totals[0]),
+      filter: show((await values(s, { codes: [KM], subject: undefined, filters: { nodeId: x } })).items[0]),
+      point: (await values(s, { codes: [KM], bucket: 'WEEK' })).items[0]!.trend![0]!.value,
+      previous: (await values(s, { codes: [KM], period: next, compare: 'PREVIOUS' })).items[0]!.previous,
+      target: (await values(s, { codes: ['target_achievement_pct'], targetType: 'KM' })).items[0]!.numerator,
+    });
+    const phone = async (s: { headers: Record<string, string> }) => {
+      const r = await h
+        .http()
+        .post('/api/v1/mobile/kpis/values')
+        .set(s.headers)
+        .send({ codes: [KM], subject: team(), period: week });
+      return r.status === 200 ? show((r.body.data as Answer).items[0]) : r.status;
+    };
+    const preview = async (s: WebSession) =>
+      show(
+        (
+          (
+            await send(
+              'post',
+              '/admin/kpi-definitions/preview',
+              { unit: 'DISTANCE', formula, subject: team(), period: week },
+              s,
+            )
+          ).body.data as Answer
+        ).items[0],
+      );
+
+    it('manager and organization', async () => {
+      await h.owner.kpiSnapshot.deleteMany({ where: { subjectId: { in: [x, x1] }, kpiCode: KM } });
+      const mine = await routes(lead);
+      const all = await routes(admin);
+      expect(mine).toEqual({
+        value: '30.00*',
+        month: '30.00*',
+        byDay: '30.00*',
+        byNode: '30.00*',
+        filter: '30.00*',
+        point: '30.00',
+        previous: '10.00', // of the running week: its Monday, 10 and 5 km
+        target: '30.00',
+      });
+      expect(all).toEqual({
+        value: '46.00',
+        month: '46.00',
+        byDay: '46.00',
+        byNode: '46.00',
+        filter: '46.00',
+        point: '46.00',
+        previous: '15.00',
+        target: '46.00',
+      });
+      // the phone asks its own route, with a session of its own
+      await h.owner.role.update({
+        where: { id: roleId },
+        data: { calculatedChannel: 'BOTH', confirmedChannel: 'BOTH' },
+      });
+      await scope('REPORTING_SUBTREE', [...KEYS, 'portal.mobile.access']);
+      const mobile = await login(h, f.T.code, '9876543211');
+      expect(await phone(mobile)).toBe('30.00*');
+      // distance ÷ visits: the saved definition and its preview
+      for (const s of [lead, admin])
+        expect(await preview(s)).toBe(show((await values(s, { codes: [PER_VISIT] })).items[0]));
+      await scope('REPORTING_SUBTREE', KEYS);
+    });
+
+    it('a filter for a place of only hidden people shows no number, and no difference shows one', async () => {
+      const r = await values(lead, { codes: [KM, VISITS], filters: { nodeId: x2 } });
+      expect(cells(r.items)).toEqual({ [KM]: 'SCOPE*', [VISITS]: '4.00' });
+      const rest = await values(lead, { codes: [KM], filters: { nodeId: x1 } });
+      expect(cells(rest.items)).toEqual({ [KM]: '30.00' });
+    });
+
+    it('a score with tracked time: its GPS component counts the open people, and never a score without it', async () => {
+      const labels = { en: 'x', hi: 'x', mr: 'x' };
+      const score = { kind: 'COMPOSITE', components: { [TRACK]: 50, x_done_pct: 50 }, scale: 1 };
+      const done = {
+        kind: 'RATIO',
+        numerator: { completed_visits: 1 },
+        denominator: { completed_visits: 1 },
+        scale: 100,
+      };
+      for (const [code, formula] of [
+        ['x_done_pct', done],
+        ['x_gps_score', score],
+      ] as const) {
+        const r = await send('post', '/admin/kpi-definitions', { code, labels, unit: 'PERCENT', formula });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+      }
+      const ask = { codes: ['x_gps_score'] };
+      expect(cells((await values(admin, ask)).items)).toEqual({ x_gps_score: '77.68' }); // (55.357… + 100) ÷ 2
+      expect(cells((await values(lead, ask)).items)).toEqual({ x_gps_score: '79.17*' }); // (58.333… + 100) ÷ 2
+      const hidden = await values(lead, { ...ask, subject: { kind: 'NODE', id: x2 } });
+      expect(cells(hidden.items)).toEqual({ x_gps_score: 'SCOPE*' });
+      expect(hidden.items[0]).not.toHaveProperty('missingComponents');
+    });
+
+    it('a component with a smaller depth on another key limits the whole score', async () => {
+      const { tenantId } = f;
+      const near = await h.owner.role.create({
+        data: {
+          tenantId,
+          key: 'GPS_NEAR',
+          name: 'GPS near',
+          status: 'ACTIVE',
+          dataScope: 'REPORTING_SUBTREE',
+          scopeMaxDepth: 1,
+          permissionKeys: ['gps.timeline.view'],
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+        },
+      });
+      await h.owner.userRole.create({ data: { tenantId, userId: leadId, roleId: near.id } });
+      await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: f.nodes.root } });
+      await scope(
+        'REPORTING_SUBTREE',
+        KEYS.filter((k) => k !== 'gps.timeline.view'),
+      );
+      // from Root only North and South are within depth 1: team X counts in neither component of the score
+      const ask = { codes: ['x_gps_score', TRACK, 'x_done_pct'], subject: { kind: 'NODE', id: f.nodes.root } };
+      const [mine, all] = [await values(lead, ask), await values(admin, ask)];
+      const of = (a: Answer, code: string) => a.items.find((i) => i.code === code)!;
+      expect(of(mine, 'x_done_pct')).toMatchObject({ value: '100.00', denominator: '27.00' });
+      expect(Number(of(mine, TRACK).denominator)).toBe(Number(of(all, TRACK).denominator) - 280);
+      expect(Number(of(mine, 'x_gps_score').value)).toBeCloseTo((Number(of(mine, TRACK).value) + 100) / 2, 1);
+    });
+  });
+
   describe('the access log', () => {
     const rows = () =>
       h.owner.locationAccessAudit.findMany({
@@ -525,6 +676,32 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       expect(await during(() => values(lead, { codes, subject: { kind: 'ME' } }))).toEqual([]);
       expect(await during(() => values(lead, { codes: [VISITS], subject: { kind: 'USER', id: p.A } }))).toEqual([]);
       expect(await during(() => values(lead, { codes: [KM], subject: { kind: 'NODE', id: x2 } }))).toEqual([]);
+    });
+
+    it('the frozen actual of a target of one person writes a row too', async () => {
+      const { tenantId } = f;
+      const base = await h.owner.target.findFirstOrThrow({ where: { tenantId, nodeId: x1, typeCode: 'KM' } });
+      await h.owner.targetAllocation.create({ data: { tenantId, targetId: base.id, userId: p.A!, value: 50 } });
+      await h.owner.kpiSnapshot.create({
+        data: {
+          tenantId,
+          periodId: base.periodId,
+          kpiCode: KM,
+          subjectKind: 'USER',
+          subjectId: p.A!,
+          frozen: true,
+          targetValue: 50,
+          actualValue: 25,
+        },
+      });
+      const ask = { codes: ['target_achievement_pct'], targetType: 'KM', subject: { kind: 'USER', id: p.A } };
+      let shown = '';
+      const [row, ...more] = await during(async () => {
+        shown = show((await values(lead, ask)).items[0]);
+      });
+      expect(shown).toBe('50.00'); // the frozen 25, not the 30 of today
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({ actorUserId: leadId, subjectUserId: p.A, subjects: 1 });
     });
 
     it('who looked at one person finds the lists too, says only how many, and refuses a person outside the scope', async () => {
