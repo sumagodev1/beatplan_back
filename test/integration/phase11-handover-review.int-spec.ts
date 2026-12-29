@@ -243,6 +243,51 @@ describeDb('Phase 11 — P11-C48 review: hand-over of visits', () => {
     });
   });
 
+  it('A3 the answer names duplicates and days over the limit, in the preview too', async () => {
+    const f = await handoverFixture(h, 'HOA3', { customers: 40 });
+    const date = shift(f.mon, 1);
+    const mine = await f.plan(f.first, 'WEEK', f.mon);
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    for (let k = 0; k < 12; k++) await f.work(week, f.taker, date, f.customers[k]!);
+    for (let k = 11; k < 24; k++) await f.work(mine, f.first, date, f.customers[k]!);
+    await f.work(mine, f.first, shift(f.mon, 2), f.customers[0]!); // an ordinary day: no warning
+    const max = 20;
+    const want = [
+      {
+        code: 'CAPACITY_EXCEEDED',
+        params: { group: 'visits', toUserId: f.taker, date, planned: 25, max },
+      },
+      {
+        code: 'DUPLICATE_VISIT',
+        params: { group: 'visits', toUserId: f.taker, date, count: 1, customerIds: [f.customers[11]!] },
+      },
+    ];
+    const preview = await f.handOver(f.first, f.taker, '/preview');
+    expect(preview.status, JSON.stringify(preview.body.error)).toBe(200);
+    expect(preview.body.data.warnings).toEqual(want);
+    expect(await h.owner.visit.count({ where: { tenantId: f.tenantId, userId: f.first, deletedAt: null } })).toBe(14);
+    const exit = await f.post(`/employees/${f.first}/exit`, {
+      kind: 'EXIT',
+      reassignments: [{ group: 'visits', mode: 'REASSIGN', toUserId: f.taker }],
+      reason: 'Left',
+    });
+    expect(exit.status, JSON.stringify(exit.body.error)).toBe(200);
+    expect(
+      (exit.body.data.warnings as { params: { group?: string; toUserId?: string } }[]).filter((w) => w.params.toUserId),
+    ).toEqual(want);
+  });
+
+  it('A3 without a weekly plan of the new person the waiting work is counted', async () => {
+    const f = await handoverFixture(h, 'HOA3B', { customers: 30 });
+    const date = shift(f.mon, 1);
+    const mine = await f.plan(f.first, 'WEEK', f.mon);
+    for (let k = 0; k < 21; k++) await f.work(mine, f.first, date, f.customers[k]!);
+    const r = await f.handOver(f.first, f.taker).expect(200);
+    expect(r.body.data.warnings).toEqual([
+      { code: 'CAPACITY_EXCEEDED', params: { group: 'visits', toUserId: f.taker, date, planned: 21, max: 20 } },
+    ]);
+  });
+
   it('A4 the plan of the new person ends while the hand-over waits for it: the work waits', async () => {
     const f = await handoverFixture(h, 'HOA4');
     const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { TransferService, VISITS_GROUP } from '../people/transfer.service.js';
+import { type MoveWarning, TransferService, VISITS_GROUP } from '../people/transfer.service.js';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -33,7 +33,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 import type { Candidate } from './generation-rules.js';
-import { periodBounds, periodLabel } from './period-math.js';
+import { type DayLoad, loadIssues, periodBounds, periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import {
@@ -85,6 +85,22 @@ const MOVE_SOURCE: Record<MoveAction, string> = {
   CARRY_FORWARD: 'CARRY_FORWARD',
 };
 const notFound = () => new AppError('NOT_FOUND', 'Exception not found');
+/** Load issues a hand-over made → warnings of the transfer / exit answer, one per day and rule. */
+function loadWarnings(toUserId: string, load: ReturnType<typeof loadIssues>): MoveWarning[] {
+  const base = { group: VISITS_GROUP.key, toUserId };
+  const dup = new Map<IsoDay, string[]>();
+  for (const d of load.duplicates) dup.set(d.date, [...(dup.get(d.date) ?? []), d.customerId]);
+  return [
+    ...load.capacity.map((x) => ({
+      code: 'CAPACITY_EXCEEDED',
+      params: { ...base, date: x.date, planned: x.planned, max: x.max },
+    })),
+    ...[...dup].map(([date, ids]) => ({
+      code: 'DUPLICATE_VISIT',
+      params: { ...base, date, count: ids.length, customerIds: [...new Set(ids)] },
+    })),
+  ];
+}
 
 /**
  * Planning exceptions (PHASE8_CONTRACT §5 / §11.4): missed visits (visit moved to a CANCELLED-category state from the
@@ -159,7 +175,8 @@ export class ExceptionsService implements OnModuleInit {
       apply: async (tx, ctx, userId, mode, toUserId, from) => {
         const before = toUserId ? await this.handOverItems(tx, userId, from) : [];
         const n = await VISITS_GROUP.apply(tx, ctx, userId, mode, toUserId, from);
-        if (toUserId && before.length) await this.handOverFollowUps(tx, ctx, userId, before, toUserId);
+        if (toUserId && before.length)
+          ctx.warnings?.push(...(await this.handOverFollowUps(tx, ctx, userId, before, toUserId)));
         return n;
       },
     });
@@ -1660,6 +1677,17 @@ export class ExceptionsService implements OnModuleInit {
     }
   }
 
+  /** Work that waits for this person's weeks (no plan there yet) as day load. */
+  private async waitingLoad(tx: Tx, userId: string, dates: IsoDay[]): Promise<DayLoad[]> {
+    if (!dates.length) return [];
+    const rows = await tx.$queryRaw<DayLoad[]>`
+      SELECT r.new_date::text AS date, r.customer_id::text AS "customerId", r.new_user_id::text AS "userId"
+        FROM carry_forward_records r
+       WHERE r.new_user_id = ${userId}::uuid AND r.to_item_id IS NULL AND r.closed_at IS NULL
+         AND r.customer_id IS NOT NULL AND r.new_date = ANY(${dates}::date[])`;
+    return rows;
+  }
+
   /**
    * P11-C48: after the hand-over moved the visits (their items are REASSIGNED): for each, a follow-up item of the new
    * person in that week's weekly plan (and the daily plan of the day), linked to the same visit — origin chain and a
@@ -1668,6 +1696,7 @@ export class ExceptionsService implements OnModuleInit {
    * record closes and the new one continues it, so work handed over twice stays one visit.
    * The old items keep their state and history but no longer point at the visit. Set-based: one insert per plan, the
    * links and the records in a few statements (an exit hands over hundreds of visits in one transaction).
+   * Never refused for the load; days over the limit and duplicates it makes come back as warnings.
    */
   private async handOverFollowUps(
     tx: Tx,
@@ -1675,7 +1704,7 @@ export class ExceptionsService implements OnModuleInit {
     fromUserId: string,
     before: HandOverItem[],
     toUserId: string,
-  ): Promise<void> {
+  ): Promise<MoveWarning[]> {
     const moved = new Set(
       (
         await tx.visit.findMany({
@@ -1702,7 +1731,7 @@ export class ExceptionsService implements OnModuleInit {
         const record = m.recordId ? records.get(m.recordId)! : null;
         return { ...m, item, record, root: record?.originItemId ?? item.originItemId ?? item.id };
       });
-    if (!list.length) return;
+    if (!list.length) return [];
     const c = await this.plans.systemCtx(tx, ctx.tenantId, ctx.actorUserId);
     const visitIds = list.map((m) => m.visitId);
     await tx.$executeRaw`
@@ -1711,6 +1740,9 @@ export class ExceptionsService implements OnModuleInit {
     const weekOf = (d: IsoDay) => periodBounds('WEEK', d, c.settings.weekStart).start;
     const weeks = await this.plansInForce(tx, toUserId, 'WEEK', [...new Set(list.map((m) => weekOf(m.date)))]);
     const days = await this.plansInForce(tx, toUserId, 'DAY', [...new Set(list.map((m) => m.date))]);
+    const pol = await this.store.policyOf(tx, c.tenantId, toUserId);
+    const rules = { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits };
+    const warnings: MoveWarning[] = [];
     const base = ({ item: i, date, root }: (typeof list)[number]) => ({
       itemType: 'VISIT' as const,
       customerId: i.customerId,
@@ -1735,9 +1767,11 @@ export class ExceptionsService implements OnModuleInit {
     const weekItem = new Map<string, string>();
     for (const [start, plan] of weeks) {
       const ms = list.filter((m) => weekOf(m.date) === start);
+      const load = await this.plans.loadOf(tx, plan);
       const made = await this.plans.addItemsIn(tx, c, plan, ms.map(base), 'REASSIGNED', { skipCheck: true });
       made.forEach((it, k) => weekItem.set(ms[k]!.visitId, it.id));
       await bump(plan, ms.length);
+      warnings.push(...loadWarnings(toUserId, loadIssues(await this.plans.loadOf(tx, plan), rules, load)));
     }
     const dayItem = new Map<string, string>();
     for (const [date, plan] of days) {
@@ -1763,6 +1797,8 @@ export class ExceptionsService implements OnModuleInit {
       UPDATE visits v SET plan_item_id = x.i, version = v.version + 1, updated_at = now()
         FROM unnest(${target}::uuid[], ${visitIds}::uuid[]) AS x(i, v) WHERE v.id = x.v`;
     // one REASSIGN record per visit, chained after the records of the same origin
+    const waitingDates = [...new Set(list.filter((m) => !weekItem.has(m.visitId)).map((m) => m.date))];
+    const waitingBefore = await this.waitingLoad(tx, toUserId, waitingDates);
     const fromPeriod = new Map(
       (await tx.plan.findMany({ where: { id: { in: [...new Set(list.map((m) => m.item.planId))] } } })).map((p) => [
         p.id,
@@ -1813,6 +1849,10 @@ export class ExceptionsService implements OnModuleInit {
         UPDATE carry_forward_records r SET closed_at = now(), superseded_by_id = x.n
           FROM unnest(${chained.map((x) => x.from)}::uuid[], ${chained.map((x) => x.to)}::uuid[]) AS x(o, n)
          WHERE r.id = x.o`;
+    warnings.push(
+      ...loadWarnings(toUserId, loadIssues(await this.waitingLoad(tx, toUserId, waitingDates), rules, waitingBefore)),
+    );
+    return warnings.sort((a, b) => String(a.params.date).localeCompare(String(b.params.date)));
   }
 
   /**
