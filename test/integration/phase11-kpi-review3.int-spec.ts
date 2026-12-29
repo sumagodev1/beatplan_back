@@ -209,4 +209,32 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
     await h.owner.kpiRangeMark.delete({ where: { id: rm.id } });
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
   });
+
+  it('must 5: soft-deleting many customers marks each period once, through one row per organization', async () => {
+    for (let w = 2; w < 60; w++) await week(addDays(A.today, -7 * w - 100)).catch(() => 0);
+    await h.owner.$executeRaw`
+      INSERT INTO customers (id, tenant_id, code, name, status, source, created_at, updated_at)
+      SELECT gen_random_uuid(), ${T}::uuid, 'BULK-' || g, 'Bulk ' || g, 'ACTIVE', 'SYSTEM', timestamptz '2024-01-01' + g * interval '1 minute', now()
+        FROM generate_series(1, 20000) g`;
+    await h.owner.kpiPeriodMark.deleteMany({ where: { tenantId: T } });
+    // the time of the trigger itself, as EXPLAIN ANALYZE reports it (the update and its other triggers vary with load)
+    const plan = await p.withTenant(
+      T,
+      async (tx) => {
+        // a slow trigger fails here instead of running on after the test
+        await tx.$executeRaw`SELECT set_config('statement_timeout', '60s', true)`;
+        return tx.$queryRaw<
+          { 'QUERY PLAN': string }[]
+        >`EXPLAIN (ANALYZE) UPDATE customers SET deleted_at = now() WHERE code LIKE 'BULK-%'`;
+      },
+      { timeoutMs: 120_000 },
+    );
+    const line = plan.map((x) => x['QUERY PLAN']).find((x) => x.startsWith('Trigger kpi_mark_customer_periods_upd'));
+    const ms = Number(/time=([\d.]+)/.exec(line ?? '')?.[1] ?? NaN);
+    const periods = await h.owner.planningPeriod.count({
+      where: { tenantId: T, kind: { in: ['WEEK', 'MONTH'] }, startDate: { lte: D(A.today) } },
+    });
+    expect(await pmarks()).toBe(periods);
+    expect(ms).toBeLessThan(300);
+  }, 120_000);
 });
