@@ -15,6 +15,11 @@ describe('config validation', () => {
     expect(c.JWT_ACCESS_TTL_SECONDS).toBe(900);
     expect(c.CORS_ORIGINS).toEqual([]);
   });
+  it('KPI chunk sizes stay at most 5 000 person-days (review should: a chunk is one short transaction)', () => {
+    expect(loadConfig({ ...base, FACTS_CHUNK_MAX: '5000' }).FACTS_CHUNK_MAX).toBe(5_000);
+    expect(() => loadConfig({ ...base, FACTS_CHUNK_MAX: '5001' })).toThrow(/FACTS_CHUNK_MAX/);
+    expect(() => loadConfig({ ...base, FACTS_CHUNK_MIN: '5001' })).toThrow(/FACTS_CHUNK_MIN/);
+  });
   it('rejects short secrets and lists the key (never the value)', () => {
     expect(() => loadConfig({ ...base, JWT_ACCESS_SECRET: 'short' })).toThrow(/JWT_ACCESS_SECRET/);
   });
