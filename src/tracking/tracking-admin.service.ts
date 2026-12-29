@@ -132,9 +132,9 @@ export class TrackingAdminService implements OnModuleInit {
     this.maintenance.addStep({
       key: 'retention',
       order: 30,
-      modules: [TRACKING_MODULE],
+      retention: true,
       runChunked: async (inTx, tenantId, day) => {
-        const r = await inTx((tx) => this.retention(tx, tenantId, day));
+        const r = await this.retention(inTx, tenantId, day);
         // review L12: partitions are platform-wide — dropped once a day per process, in a short transaction of their
         // own that gives up after 5 s instead of queueing every organization's ingest behind an exclusive lock
         if (this.partitionsDroppedOn !== day) {
@@ -1001,26 +1001,61 @@ export class TrackingAdminService implements OnModuleInit {
     return ids.length;
   }
 
-  /** Retention (§5.3): raw samples + geofence events (+ Phase 10 batch receipts) older than gps.rawRetentionDays, summaries older than N months. */
-  async retention(tx: Tx, tenantId: string, day: IsoDay): Promise<Record<string, number>> {
-    const p = await this.orgPolicy(tx, tenantId);
-    const tz = await this.att.tz(tx, tenantId);
-    const cutDay = addDays(day, -p.rawRetentionDays);
-    const cut = startOfDayIn(cutDay, tz);
-    const samples =
-      await tx.$executeRaw`DELETE FROM location_samples WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}`;
-    const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });
-    // Phase 10: batch receipts follow the raw samples
-    const batches = await tx.trackingBatchReceipt.deleteMany({ where: { receivedAt: { lt: cut } } });
-    const sumCut = new Date(`${day}T00:00:00Z`);
-    sumCut.setUTCMonth(sumCut.getUTCMonth() - p.summaryRetentionMonths);
-    const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
-    return {
-      purgedSamples: samples,
-      purgedEvents: events.count,
-      purgedBatches: batches.count,
-      purgedSummaries: summaries.count,
-    };
+  /**
+   * Retention (§5.3): raw samples + geofence events (+ Phase 10 batch receipts) older than gps.rawRetentionDays, summaries
+   * older than N months. One transaction per day of samples: an organization that was away may have many.
+   *
+   * The summary of a day is promised for longer than its positions. So a day without one, or with positions that came
+   * after it, is summarized before they go; afterwards a mark for such a day would only empty its summary.
+   */
+  async retention(inTx: StepTx, tenantId: string, day: IsoDay): Promise<Record<string, number>> {
+    const { tz, cutDay, cut, sumCut, raw } = await inTx(async (tx) => {
+      const p = await this.orgPolicy(tx, tenantId);
+      const tz = await this.att.tz(tx, tenantId);
+      const cutDay = addDays(day, -p.rawRetentionDays);
+      const cut = startOfDayIn(cutDay, tz);
+      const sumCut = new Date(`${day}T00:00:00Z`);
+      sumCut.setUTCMonth(sumCut.getUTCMonth() - p.summaryRetentionMonths);
+      const raw = await tx.$queryRaw<{ d: IsoDay }[]>`
+        SELECT DISTINCT recorded_on::text AS d FROM location_samples
+         WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut} ORDER BY 1`;
+      return { tz, cutDay, cut, sumCut, raw };
+    });
+    if (raw.length) {
+      const open = await inTx(
+        (tx) => tx.$queryRaw<{ user_id: string; d: IsoDay }[]>`
+          SELECT x.user_id::text, x.d::text AS d
+            FROM (SELECT DISTINCT user_id, (recorded_at AT TIME ZONE ${tz})::date AS d FROM location_samples
+                   WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}) x
+           WHERE x.d >= ${dateToDay(sumCut)}::date
+             AND (NOT EXISTS (SELECT 1 FROM location_daily_summaries s WHERE s.user_id = x.user_id AND s.date = x.d)
+               OR EXISTS (SELECT 1 FROM location_summary_dirty m WHERE m.user_id = x.user_id AND m.date = x.d))
+           ORDER BY x.d, x.user_id`,
+      );
+      for (const d of new Set(open.map((o) => o.d))) {
+        const ids = open.filter((o) => o.d === d).map((o) => o.user_id);
+        for (let i = 0; i < ids.length; i += STEP_CHUNK)
+          await inTx((tx) => this.summarizeIn(tx, tenantId, tz, d, ids.slice(i, i + STEP_CHUNK)));
+      }
+    }
+    let purgedSamples = 0;
+    for (const { d } of raw)
+      purgedSamples += await inTx(
+        (tx) => tx.$executeRaw`DELETE FROM location_samples WHERE recorded_on = ${d}::date AND recorded_at < ${cut}`,
+      );
+    return inTx(async (tx) => {
+      await tx.locationSummaryDirty.deleteMany({ where: { date: { lt: dayToDate(cutDay) } } });
+      const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });
+      // Phase 10: batch receipts follow the raw samples
+      const batches = await tx.trackingBatchReceipt.deleteMany({ where: { receivedAt: { lt: cut } } });
+      const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
+      return {
+        purgedSamples,
+        purgedEvents: events.count,
+        purgedBatches: batches.count,
+        purgedSummaries: summaries.count,
+      };
+    });
   }
 
   /** For tests / the coordinator: the consent hash of an employee. */

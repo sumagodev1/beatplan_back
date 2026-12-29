@@ -51,6 +51,7 @@ export class ClientRequests implements OnModuleInit {
     this.maintenance.addStep({
       key: 'clientRequests',
       order: 30,
+      retention: true,
       runChunked: async (inTx, _t, _d, _h, now) => {
         let total = 0;
         for (let n = PURGE_CHUNK; n === PURGE_CHUNK; total += n) n = await inTx((tx) => this.purge(tx, now));

@@ -1,0 +1,270 @@
+import { randomUUID } from 'node:crypto';
+import { addDays, todayIn } from '../../src/common/dates.js';
+import type { TenantStatus } from '../../src/generated/prisma/client.js';
+import {
+  FieldMaintenanceJob,
+  FilesMaintenanceJob,
+  LeaveAccrualJob,
+  TrackingMaintenanceJob,
+} from '../../src/jobs/field-jobs.js';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import type { JobContext } from '../../src/jobs/scheduled-job.js';
+import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
+
+const TZ = 'Asia/Kolkata';
+const DAY = 86_400_000;
+const LAT = 19.99;
+const LNG = 73.78;
+
+/**
+ * What an organization was promised to be deleted after a time is deleted whatever its status is and whatever modules
+ * it has; work for people is done only for the ones that operate (P11-K56).
+ */
+describeDb('Phase 11 — retention does not depend on the status of the organization', () => {
+  let h: Harness;
+  const today = todayIn(TZ);
+  type Org = { tenantId: string; userId: string; day: string };
+  const orgs: Record<string, Org> = {};
+  const STATUS: Record<string, TenantStatus> = {
+    active: 'ACTIVE',
+    noModule: 'ACTIVE',
+    suspended: 'SUSPENDED',
+    expired: 'EXPIRED',
+    archived: 'ARCHIVED',
+  };
+  const NOT_OPERATING = ['suspended', 'expired', 'archived'];
+
+  const ctx = (tenantId?: string): JobContext => ({ asOf: today, asOfFixed: false, trigger: 'SCHEDULE', tenantId });
+  const at = (day: string, hhmm = '11:30') => new Date(`${day}T${hhmm}:00+05:30`);
+  const sample = (o: Org, day: string, n = 0) => h.owner.$executeRaw`
+    INSERT INTO location_samples (tenant_id, user_id, recorded_at, recorded_on, lat, lng)
+    VALUES (${o.tenantId}::uuid, ${o.userId}::uuid, ${new Date(at(day).getTime() + n * 600_000)}, ${day}::date,
+            ${LAT + n * 0.01}, ${LNG})`;
+  const samples = async (o: Org) =>
+    (
+      await h.owner.$queryRaw<{ d: string }[]>`
+        SELECT recorded_on::text AS d FROM location_samples WHERE tenant_id = ${o.tenantId}::uuid ORDER BY recorded_at`
+    ).map((r) => r.d);
+  const summary = (o: Org, day: string, data: object = {}) =>
+    h.owner.locationDailySummary.create({
+      data: { tenantId: o.tenantId, userId: o.userId, date: new Date(`${day}T00:00:00Z`), samples: 9, ...data },
+    });
+  const summaries = async (o: Org) =>
+    Object.fromEntries(
+      (await h.owner.locationDailySummary.findMany({ where: { tenantId: o.tenantId }, orderBy: { date: 'asc' } })).map(
+        (s) => [s.date.toISOString().slice(0, 10), { samples: s.samples, km: Number(s.distanceKm) }],
+      ),
+    );
+  const file = async (o: Org, over: object) => {
+    const id = randomUUID();
+    await h.owner.fileMetadata.create({
+      data: {
+        id,
+        tenantId: o.tenantId,
+        purpose: 'VISIT_PHOTO',
+        storageKey: `${o.tenantId}/test/${id}`,
+        status: 'READY',
+        ...over,
+      } as never,
+    });
+    return id;
+  };
+  const request = async (o: Org, days: number) => {
+    const id = randomUUID();
+    await h.owner.clientRequest.create({
+      data: {
+        id,
+        tenantId: o.tenantId,
+        userId: o.userId,
+        kind: 'TASK_COMMENT',
+        clientId: id,
+        recordId: id,
+        contentHash: 'x',
+        createdAt: new Date(Date.now() - days * DAY),
+      },
+    });
+    return id;
+  };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    for (const name of Object.keys(STATUS)) {
+      const t = await seedTestTenant(h, `R${name.slice(0, 2).toUpperCase()}`);
+      const { id: userId } = await h.owner.user.findFirstOrThrow({
+        where: { tenantId: t.tenantId, mobile: '9876543211' },
+      });
+      orgs[name] = { tenantId: t.tenantId, userId, day: '' };
+    }
+    const { tenantId } = orgs.noModule!;
+    await h.owner.tenantEntitlementOverride.create({
+      data: { tenantId, featureKey: 'gps_tracking', enabled: false, reason: 'test' } as never,
+    });
+    await h.owner.tenant.update({ where: { id: tenantId }, data: { entitlementVersion: { increment: 1 } } });
+    for (const name of NOT_OPERATING)
+      await h.owner.tenant.update({ where: { id: orgs[name]!.tenantId }, data: { status: STATUS[name] } });
+  }, 180_000);
+  afterAll(async () => h?.close());
+
+  it('positions: past the period they go in every organization, the rest stays, and no summary is lost', async () => {
+    const past = addDays(today, -91);
+    const last = addDays(today, -90);
+    const yesterday = addDays(today, -1);
+    const [older, gone, dirty] = [addDays(today, -120), addDays(today, -110), addDays(today, -100)];
+    for (const o of Object.values(orgs)) {
+      // 120: its summary is right. 100: late points came after its summary. 91: never summarized.
+      await sample(o, older);
+      await summary(o, older);
+      await sample(o, dirty);
+      await sample(o, dirty, 1);
+      await summary(o, dirty);
+      // 110: marked, but its positions have gone already
+      await summary(o, gone);
+      for (const d of [dirty, gone])
+        await h.owner.locationSummaryDirty.create({
+          data: { tenantId: o.tenantId, userId: o.userId, date: new Date(`${d}T00:00:00Z`) },
+        });
+      await sample(o, past);
+      await sample(o, last);
+      await sample(o, yesterday);
+      await summary(o, addDays(today, -500));
+      await h.owner.geofenceEvent.deleteMany({ where: { tenantId: o.tenantId } });
+    }
+    const r = await h.app.get(TrackingMaintenanceJob).run(ctx());
+    expect(r).toMatchObject({ failed: 0 });
+    for (const [name, o] of Object.entries(orgs)) {
+      expect(await samples(o), name).toEqual([last, yesterday]);
+      const s = await summaries(o);
+      expect(s[older], name).toEqual({ samples: 9, km: 0 });
+      if (name !== 'active') expect(s[gone], name).toEqual({ samples: 9, km: 0 });
+      expect(s[dirty], name).toMatchObject({ samples: 2 });
+      expect(s[dirty]!.km, name).toBeGreaterThan(1);
+      expect(s[past], name).toMatchObject({ samples: 1 });
+      expect(s[addDays(today, -500)], name).toBeUndefined();
+      // work: the summary of yesterday only where the organization operates and has the module
+      expect(s[yesterday] !== undefined, name).toBe(name === 'active');
+      expect(await h.owner.locationSummaryDirty.count({ where: { tenantId: o.tenantId } }), name).toBe(0);
+    }
+    // the organization comes back: nothing is calculated again from positions that are gone
+    const back = orgs.suspended!;
+    const before = await summaries(back);
+    await h.owner.tenant.update({ where: { id: back.tenantId }, data: { status: 'ACTIVE' } });
+    try {
+      await h.app.get(TrackingMaintenanceJob).run(ctx(back.tenantId));
+      expect(await summaries(back)).toEqual({ ...before, [yesterday]: { samples: 1, km: 0 } });
+      expect(await samples(back)).toEqual([last, yesterday]);
+    } finally {
+      await h.owner.tenant.update({ where: { id: back.tenantId }, data: { status: 'SUSPENDED' } });
+    }
+  });
+
+  it('files, exports and remembered client ids: the same; a file without a record only where people can still attach it', async () => {
+    const made: Record<string, Record<string, string>> = {};
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    for (const [name, o] of Object.entries(orgs)) {
+      const exported = async (days: number) => {
+        const fileId = await file(o, { purpose: 'EXPORT', retainUntil: ago(days), createdAt: ago(9) });
+        const { id } = await h.owner.exportJob.create({
+          data: {
+            tenantId: o.tenantId,
+            kind: 'TEST',
+            format: 'CSV',
+            status: 'READY',
+            createdBy: o.userId,
+            fileId,
+            expiresAt: ago(days),
+          } as never,
+        });
+        return [fileId, id] as const;
+      };
+      const [oldFile, oldJob] = await exported(1);
+      const [newFile, newJob] = await exported(-1);
+      made[name] = {
+        oldFile,
+        oldJob,
+        newFile,
+        newJob,
+        deleted: await file(o, { deletedAt: ago(1), status: 'DELETED', parentType: 'visit', parentId: randomUUID() }),
+        kept: await file(o, { parentType: 'visit', parentId: randomUUID(), createdAt: ago(300) }),
+        orphan: await file(o, { createdAt: ago(30) }),
+        oldId: await request(o, 731),
+        newId: await request(o, 700),
+      };
+    }
+    const r = await h.app.get(FilesMaintenanceJob).run(ctx());
+    expect(r).toMatchObject({ failed: 0 });
+    for (const [name, o] of Object.entries(orgs)) {
+      const m = made[name]!;
+      const files = await h.owner.fileMetadata.findMany({ where: { tenantId: o.tenantId, purgedAt: { not: null } } });
+      const purged = files.map((f) => f.id);
+      const operates = !NOT_OPERATING.includes(name);
+      expect(purged.sort(), name).toEqual([m.oldFile, m.deleted, ...(operates ? [m.orphan] : [])].sort());
+      const jobs = await h.owner.exportJob.findMany({ where: { tenantId: o.tenantId } });
+      expect(Object.fromEntries(jobs.map((j) => [j.id, j.status])), name).toEqual({
+        [m.oldJob!]: 'EXPIRED',
+        [m.newJob!]: 'READY',
+      });
+      const ids = await h.owner.clientRequest.findMany({ where: { tenantId: o.tenantId } });
+      expect(
+        ids.map((x) => x.id),
+        name,
+      ).toEqual([m.newId]);
+    }
+  });
+
+  it('back after a suspension: a file waits for its record again for the whole time', async () => {
+    const { tenantId } = orgs.active!;
+    const o = orgs.active!;
+    const clean = () => h.app.get(FilesMaintenanceJob).runTenant(tenantId, { only: ['orphans'] });
+    const status = (fromStatus: TenantStatus | null, toStatus: TenantStatus, days: number) =>
+      h.owner.tenantStatusHistory.create({
+        data: {
+          tenantId,
+          fromStatus,
+          toStatus,
+          action: 'test',
+          actorType: 'SYSTEM',
+          createdAt: new Date(Date.now() - days * DAY),
+        },
+      });
+    await h.owner.tenantStatusHistory.deleteMany({ where: { tenantId } });
+    await file(o, { createdAt: new Date(Date.now() - 30 * DAY) });
+    await status('TRIAL', 'ACTIVE', 1);
+    const back = await status('SUSPENDED', 'ACTIVE', 6);
+    expect(await clean()).toEqual({ filesOrphaned: 0 });
+    await h.owner.tenantStatusHistory.update({
+      where: { id: back.id },
+      data: { createdAt: new Date(Date.now() - 8 * DAY) },
+    });
+    expect(await clean()).toEqual({ filesOrphaned: 1 });
+  });
+
+  it('work for people: no step for an organization that does not operate', async () => {
+    for (const name of NOT_OPERATING) {
+      const c = ctx(orgs[name]!.tenantId);
+      for (const job of [FieldMaintenanceJob, LeaveAccrualJob, InsightsFactsJob])
+        expect(await h.app.get(job).run(c), `${name} ${job.name}`).toMatchObject({ organizations: 0, attempted: 0 });
+    }
+    expect(await h.app.get(LeaveAccrualJob).run(ctx(orgs.active!.tenantId))).toMatchObject({ organizations: 1 });
+  });
+
+  it('every step of the maintenance jobs belongs to one of the two groups', () => {
+    const groups = (job: { retentionKeys(): string[]; stepKeys(): string[] }) => ({
+      retention: job.retentionKeys().sort(),
+      work: job
+        .stepKeys()
+        .filter((k) => !job.retentionKeys().includes(k))
+        .sort(),
+    });
+    expect(groups(h.app.get(TrackingMaintenanceJob))).toEqual({
+      retention: ['retention'],
+      work: ['partitions', 'summaries'],
+    });
+    expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({
+      retention: ['clientRequests', 'exports', 'parts', 'purge'],
+      work: ['orphans'],
+    });
+    expect(() =>
+      h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
+    ).toThrow(/module/);
+  });
+});

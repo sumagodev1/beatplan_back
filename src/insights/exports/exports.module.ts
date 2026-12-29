@@ -33,6 +33,7 @@ export class ExportsModule implements OnModuleInit {
     this.maintenance.addStep({
       key: 'exports',
       order: 20,
+      retention: true,
       run: async (tx, tenantId, _d, _h, now) => ({ exportsExpired: await expireExports(tx, tenantId, now) }),
     });
     this.sources.onClosed((tx, job) => this.events.closed(tx, job));
