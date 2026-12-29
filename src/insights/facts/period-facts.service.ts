@@ -136,7 +136,8 @@ export class PeriodFactsService {
                AND (mv.metadata ->> 'active')::boolean IS TRUE),
           -- the customer's own fields as of the end of the period: a change made later is taken back (customer_history)
           c0 AS (
-            SELECT c.* FROM customers c WHERE c.deleted_at IS NULL AND c.id > ${after}::uuid ORDER BY c.id LIMIT 5000),
+            SELECT c.* FROM customers c
+             WHERE c.deleted_at IS NULL AND c.created_at < ${endAt} AND c.id > ${after}::uuid ORDER BY c.id LIMIT 5000),
           c AS (
             SELECT c0.id,
                    CASE WHEN h.status IS NULL THEN c0.status ELSE h.status #>> '{}' END AS status,
@@ -154,7 +155,8 @@ export class PeriodFactsService {
                  WHERE x.customer_id = c0.id AND x.created_at >= ${endAt}) h ON true),
           ins AS (
           INSERT INTO kpi_period_inputs (tenant_id, period_id, customer_id, active, every_days)
-          SELECT ${tenantId}::uuid, ${p.id}::uuid, c.id, c.status IN (SELECT code FROM active),
+          -- a customer without a status (or created after the end: no history row holds its status) is not active
+          SELECT ${tenantId}::uuid, ${p.id}::uuid, c.id, COALESCE(c.status IN (SELECT code FROM active), false),
                  COALESCE(c.visit_every_days, f1.days, f2.days)
             FROM c LEFT JOIN freq f1 ON f1.code = c.visit_frequency
             LEFT JOIN cls ON cls.code = c.customer_class
