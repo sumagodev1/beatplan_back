@@ -78,7 +78,7 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         effectiveTo: to ? D(to) : null,
       },
     });
-  const person = async (name: string, mobile: string, passwordHash?: string | null) =>
+  const person = async (name: string, mobile: string) =>
     (
       await h.owner.user.create({
         data: {
@@ -88,7 +88,6 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           mobile,
           status: 'ACTIVE',
           createdAt: new Date('2026-01-01T06:00:00Z'),
-          ...(passwordHash ? { passwordHash } : {}),
         },
       })
     ).id;
@@ -372,6 +371,22 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
     await h.owner.userRole.deleteMany({ where: { userId: leadId, roleId: other.id } });
     await scope('REPORTING_SUBTREE');
     expect(cells((await values(lead, { codes: [KM] })).items)).toEqual({ [KM]: '30.00*' });
+  });
+
+  it('a depth of 1 from Root counts only placements on Root and directly below it, for every figure', async () => {
+    const codes = [VISITS, KM];
+    const ask = { codes, subject: { kind: 'NODE', id: f.nodes.root } };
+    // 17 completed visits of KPI-FIX in North and South, 10 of team X two levels down; 91.625 km and 46
+    expect(cells((await values(admin, ask)).items)).toEqual({ [VISITS]: '27.00', [KM]: '137.63' });
+    await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: f.nodes.root } });
+    await scope('REPORTING_SUBTREE');
+    expect(cells((await values(lead, ask)).items)).toEqual({ [VISITS]: '27.00', [KM]: '121.63*' });
+    await h.owner.role.update({ where: { id: roleId }, data: { scopeMaxDepth: 1 } });
+    await scope('REPORTING_SUBTREE');
+    expect(cells((await values(lead, ask)).items)).toEqual({ [VISITS]: '17.00', [KM]: '91.63' });
+    await h.owner.role.update({ where: { id: roleId }, data: { scopeMaxDepth: null } });
+    await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: x } });
+    await scope('REPORTING_SUBTREE');
   });
 
   describe('a target for distance', () => {
