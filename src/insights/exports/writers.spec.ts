@@ -5,7 +5,7 @@ import { exportFileName, type ExportCell, type ExportColumn, type TableMeta } fr
 import { writerOf } from './writers.js';
 import { columnName, sheetName, XlsxWriter } from './xlsx-writer.js';
 
-/** PHASE11_CONTRACT §6.3, §11.2 B7a: CSV and XLSX, formula injection in data, headers and names. */
+/** PHASE11_CONTRACT §6.3, §11.2 B7a: CSV and XLSX (PDF: pdf-writer.spec.ts), formula injection in data, headers and names. */
 class Memory implements ByteSink {
   readonly parts: Buffer[] = [];
   write(c: Uint8Array | string): Promise<void> {
@@ -21,7 +21,10 @@ const meta = (columns: ExportColumn[], over: Partial<TableMeta> = {}): TableMeta
   columns,
   timeZone: 'Asia/Kolkata',
   dateFormat: 'DD/MM/YYYY',
+  timeFormat: 'HH:mm',
   locale: 'en',
+  organization: 'Sample Traders',
+  person: 'Asha Patil',
   info: [{ label: 'Period', value: 'January 2027' }],
   startedAt: new Date('2027-01-04T03:42:00Z'),
   ...over,
@@ -184,11 +187,13 @@ describe('XLSX', () => {
   });
 });
 
-it('PDF: a clear answer that the format cannot be made, with the ones that can', () => {
-  expect(() => writerOf('PDF')).toThrowError(
+it('a format that cannot be made: a clear answer with the ones that can', () => {
+  expect(() => writerOf('ODS' as never)).toThrowError(
     expect.objectContaining({
       code: 'VALIDATION_FAILED',
-      details: [{ path: 'format', code: 'NOT_AVAILABLE', params: { format: 'PDF', available: ['CSV', 'XLSX'] } }],
+      details: [
+        { path: 'format', code: 'NOT_AVAILABLE', params: { format: 'ODS', available: ['CSV', 'XLSX', 'PDF'] } },
+      ],
     }) as Error,
   );
 });

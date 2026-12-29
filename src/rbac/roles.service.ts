@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
 import type { z } from 'zod';
 import type {
   AdminRoleDetail,
@@ -115,6 +116,7 @@ export class RolesService {
     private readonly outbox: OutboxService,
     private readonly config: TenantConfigService,
     private readonly policies: RolePolicyReader,
+    @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {}
 
   private async ctx(tenantId: string): Promise<Ctx> {
@@ -588,6 +590,11 @@ export class RolesService {
 
   async deactivate(auth: AuthContext, id: string, input: z.infer<typeof RoleDeactivateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The people first, in one order, then the role: giving a person other roles locks the person and then needs the
+      // role (user_roles points to it). The other way round the two wait for each other.
+      await tx.$queryRaw`
+        SELECT u.id FROM users u WHERE u.id IN (SELECT ur.user_id FROM user_roles ur WHERE ur.role_id = ${id}::uuid)
+         ORDER BY u.id FOR NO KEY UPDATE`;
       const role = await this.lock(tx, id, input.version);
       if (role.isSystem) {
         throw new AppError('INVALID_TRANSITION', 'System roles cannot be deactivated', { reason: 'SYSTEM_ROLE' });
@@ -595,6 +602,7 @@ export class RolesService {
       await this.assertTransition(tx, role.status, 'INACTIVE', 'deactivate');
       if (role.status === 'INACTIVE') throw new AppError('INVALID_TRANSITION', 'The role is already inactive');
       const holders = await this.holderCount(tx, role.id);
+      let moved: string[] = [];
       if (holders && !input.reassignToRoleId) {
         throw new AppError('INVALID_TRANSITION', 'Users still hold this role; reassign them first', {
           reason: 'ROLE_IN_USE',
@@ -615,7 +623,7 @@ export class RolesService {
         if (target) {
           // P7-B1: the dated role history records the move (trigger on user_roles) with this actor / reason
           await roleChangeContext(tx, { actorUserId: auth.userId, reason: input.reason, source: 'ROLE_REASSIGN' });
-          // Set-based move (no per-holder list in memory): holders get the target role, then lose this one. Exited
+          // Set-based move (no per-holder statements): holders get the target role, then lose this one. Exited
           // people get nothing new (SEC2-L3: their dated grants ended with the exit; no new open period).
           await tx.$executeRaw`
             INSERT INTO user_roles (id, tenant_id, user_id, role_id, created_at)
@@ -623,16 +631,22 @@ export class RolesService {
             FROM user_roles ur JOIN users u ON u.id = ur.user_id AND u.status <> 'EXITED'
             WHERE ur.role_id = ${role.id}::uuid
             ON CONFLICT (tenant_id, user_id, role_id) DO NOTHING`;
+          const held = await tx.userRole.findMany({ where: { roleId: role.id }, select: { userId: true } });
           await tx.userRole.deleteMany({ where: { roleId: role.id } });
+          moved = held.map((r) => r.userId);
         }
         return tx.role.update({ where: { id: role.id }, data: { status: 'INACTIVE', version: { increment: 1 } } });
       });
       // Former holders are re-checked through the role they now hold.
       const revoke: RevokeTarget | null = target ? { roleIds: [target.id] } : null;
-      return this.commit(tx, auth, 'deactivated', role, updated, input.reason, revoke, {
+      const out = await this.commit(tx, auth, 'deactivated', role, updated, input.reason, revoke, {
         reassignToRoleId: input.reassignToRoleId ?? null,
         reassignedUsers: holders,
       });
+      // after the new version of the permissions, as when a person gets other roles
+      for (const userId of moved)
+        await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'ROLES_CHANGED' });
+      return out;
     });
   }
 

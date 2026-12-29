@@ -11,6 +11,7 @@ import { Idempotent, PlatformRoles, PlatformRoute } from '../common/decorators/r
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { WriteTransactionAge } from '../prisma/write-transaction-age.js';
 import { PlatformAuth, type PlatformAuthContext } from './platform-context.js';
 import { PlatformTenantRead, SUPER_ADMIN } from './platform-roles.js';
 import { PlatformSettingsService } from './platform-settings.service.js';
@@ -29,7 +30,15 @@ export class PlatformConsoleController {
   constructor(
     private readonly users: PlatformUsersService,
     private readonly settings: PlatformSettingsService,
+    private readonly writeAge: WriteTransactionAge,
   ) {}
+
+  @Get('system/status')
+  @ApiOperation({ summary: 'State of the server: age of the oldest open write transaction and its limits' })
+  @ApiEnvelope('PlatformSystemStatus')
+  systemStatus() {
+    return { database: this.writeAge.status() };
+  }
 
   @Get('roles')
   @PlatformTenantRead()

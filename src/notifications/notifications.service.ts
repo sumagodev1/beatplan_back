@@ -1,3 +1,4 @@
+import { ORG_SETTINGS_DEFAULTS } from '../org-setup/org-defaults.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { maskSecrets } from './channels.js';
 import type { z } from 'zod';
@@ -28,7 +29,7 @@ import type {
 } from '../contracts/notifications.js';
 import { NOTIFY_CHANNELS } from '../contracts/notifications.js';
 import { type Notification, Prisma } from '../generated/prisma/client.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, seesAll } from '../rbac/scope.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -236,15 +237,33 @@ export class NotificationsService {
     });
   }
 
+  private async languagesOf(tx: Tx, tenantId: string) {
+    const s = await tx.orgSettings.findUnique({
+      where: { tenantId },
+      select: { languages: true, defaultLanguage: true },
+    });
+    return {
+      languages: s?.languages ?? [...ORG_SETTINGS_DEFAULTS.languages],
+      defaultLanguage: s?.defaultLanguage ?? ORG_SETTINGS_DEFAULTS.defaultLanguage,
+    };
+  }
   async myLanguage(auth: AuthContext) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => ({
       language: (await tx.user.findUniqueOrThrow({ where: { id: auth.userId }, select: { language: true } })).language,
+      ...(await this.languagesOf(tx, auth.tenantId)),
     }));
   }
   async setLanguage(auth: AuthContext, language: string | null) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const offered = await this.languagesOf(tx, auth.tenantId);
+      if (language !== null && !offered.languages.includes(language)) {
+        // a stored language the organization offers no longer may be sent back unchanged
+        const u = await tx.user.findUniqueOrThrow({ where: { id: auth.userId }, select: { language: true } });
+        if (u.language !== language)
+          throw invalid([{ path: 'language', code: 'NOT_IN_LANGUAGES', params: { languages: offered.languages } }]);
+      }
       const u = await tx.user.update({ where: { id: auth.userId }, data: { language }, select: { language: true } });
-      return { language: u.language };
+      return { language: u.language, ...offered };
     });
   }
 
@@ -542,13 +561,12 @@ export class NotificationsService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       // SEC9-L1: below ORG scope only the deliveries to people in my notify.channel.manage scope
       const v = this.scope.visible(auth, PERM.notifyChannelManage);
-      const inScope =
-        v.scope === 'ORG'
-          ? null
-          : (
-              await tx.$queryRaw<{ id: string }[]>`
+      const inScope = seesAll(v)
+        ? null
+        : (
+            await tx.$queryRaw<{ id: string }[]>`
                 SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
-            ).map((r) => r.id);
+          ).map((r) => r.id);
       const where: Prisma.NotificationDeliveryWhereInput = {
         ...(inScope ? { AND: [{ userId: { in: inScope } }] } : {}),
         ...(q.status ? { status: q.status } : {}),

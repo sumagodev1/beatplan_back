@@ -34,3 +34,5 @@ export type FieldIssue = { path: string; code: string; params?: Record<string, u
 export function invalid(message: string, issues: FieldIssue[]): AppError {
   return new AppError('VALIDATION_FAILED', message, issues);
 }
+
+export const isNotFound = (e: unknown): boolean => e instanceof AppError && e.code === 'NOT_FOUND';

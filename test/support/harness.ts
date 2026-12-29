@@ -8,6 +8,7 @@ import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
 import { recordServerErrors } from './error-log.js';
 import { assertContracts, installContractCheck } from './contract-check.js';
+import { settled } from './settled.js';
 import {
   seedAppVersions,
   seedPlatformCatalogue,
@@ -26,6 +27,12 @@ export const describeDb = (name: string, fn: () => void) =>
 export type Harness = {
   app: INestApplication;
   http: () => ReturnType<typeof request>;
+  /**
+   * A pull shows only rows older than every open write transaction of the server, and other test files and databases
+   * have theirs. So a pull waits for the ones that are open when it is asked for. `false` = the test wants to see the
+   * delay itself (or holds a transaction open).
+   */
+  pullWaits: boolean;
   owner: PrismaClient;
   appUrl: string;
   close: () => Promise<void>;
@@ -54,6 +61,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     JOBS_ALLOW_FUTURE_AS_OF: 'true',
     // Tests run jobs themselves; a developer's .env must not let background workers change rows in between.
     JOBS_ENABLED: 'false',
+    DB_WRITE_TX_WARN_SECONDS: '0',
     ...env,
   });
   process.env.PLATFORM_JWT_ACCESS_SECRET ??= 'test-only-platform-secret-0123456789abcdef';
@@ -63,6 +71,10 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false, logger: false });
   configureApp(app);
+  app.use('/api/v1/mobile/sync/pull', (_req: unknown, _res: unknown, next: (e?: unknown) => void) => {
+    if (!harness.pullWaits) return next();
+    settled(harness).then(() => next(), next);
+  });
   // test-only: JSON success answers are checked against their documented contract (contract-check.ts)
   const contracts = installContractCheck(app);
   await app.init();
@@ -71,9 +83,10 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   await seedAppVersions(owner);
   await seedPlatformSettings(owner);
   await seedPlatformCatalogue(owner);
-  return {
+  const harness: Harness = {
     app,
     http: () => request(app.getHttpServer()),
+    pullWaits: true,
     owner,
     appUrl,
     close: async () => {
@@ -84,6 +97,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
       if (txGuardViolations.length) throw new Error(txGuardViolations.splice(0).join('\n'));
     },
   };
+  return harness;
 }
 
 export const uniqueCode = (prefix: string) => `${prefix}${randomUUID().slice(0, 6).toUpperCase()}`;

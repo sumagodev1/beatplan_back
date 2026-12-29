@@ -15,7 +15,7 @@ import {
   type BeatUpdateRequest,
 } from '../contracts/beats.js';
 import { CustomersService } from '../customers/customers.service.js';
-import { Prisma, type Beat, type BeatAssignment } from '../generated/prisma/client.js';
+import { Prisma, type Beat, type BeatAssignment, type DataScope } from '../generated/prisma/client.js';
 import { customerActiveSql } from './beat-records.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
@@ -24,7 +24,7 @@ import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { TransferService } from '../people/transfer.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { beatsTransferGroup } from './beats-transfer.js';
 import { weekdayCodes } from './weekdays.js';
 
@@ -168,9 +168,11 @@ export class BeatsService implements OnModuleInit {
    * assignment (direct or through a team member) is visible; TERRITORY_SUBTREE also by the beat's territory node.
    */
   private beatSql(c: Ctx, alias = 'b'): Prisma.Sql {
-    const v = c.visible;
-    if (v.scope === 'ORG') return Prisma.sql`TRUE`;
-    const b = Prisma.raw(alias);
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
+    return this.scope.perGrant(c.visible, (v, scope) => this.beatGrantSql(c, v, scope, Prisma.raw(alias)));
+  }
+
+  private beatGrantSql(c: Ctx, v: Visible, scope: DataScope, b: Prisma.Sql): Prisma.Sql {
     const byAssignee = Prisma.sql`EXISTS (SELECT 1 FROM beat_assignments ba
         WHERE ba.beat_id = ${b}.id AND (ba.effective_to IS NULL OR ba.effective_to >= ${c.today}::date)
           AND (${this.scope.sql(v, Prisma.sql`ba.user_id`)}
@@ -178,7 +180,7 @@ export class BeatsService implements OnModuleInit {
                            AND (tm.effective_to IS NULL OR tm.effective_to >= ${c.today}::date)
                            AND ${this.scope.sql(v, Prisma.sql`tm.user_id`)})))`;
     const byNode =
-      v.scope === 'TERRITORY_SUBTREE'
+      scope === 'TERRITORY_SUBTREE'
         ? Prisma.sql` OR ${this.scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`${b}.territory_node_id`)}`
         : Prisma.empty;
     return Prisma.sql`(${b}.created_by = ${c.actorId}::uuid OR ${byAssignee}${byNode})`;
@@ -761,7 +763,7 @@ export class BeatsService implements OnModuleInit {
         // current members is a visible employee (an ORG grant sees every team)
         const inScope =
           !!t &&
-          (c.visible.scope === 'ORG' ||
+          (seesAll(c.visible) ||
             (
               await tx.$queryRaw<{ ok: boolean }[]>`
                 SELECT EXISTS (

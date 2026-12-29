@@ -1,3 +1,4 @@
+import { seesAll, type Visible } from '../rbac/scope.service.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -113,12 +114,25 @@ export class TargetsService implements OnModuleInit {
 
   /** SQL "target `alias` is visible": its node, or one of its allocations' nodes / people, is in my scope. */
   private targetSql(c: PlanCtx, alias = 't'): Prisma.Sql {
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     const a = Prisma.raw(alias);
-    return Prisma.sql`(${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`${a}.node_id`)}
+    return this.store.scope.perGrant(
+      c.visible,
+      (one) => Prisma.sql`(${this.store.scope.nodeSql(one, REPORTING_TREE, Prisma.sql`${a}.node_id`)}
       OR EXISTS (SELECT 1 FROM target_allocations x WHERE x.target_id = ${a}.id AND x.deleted_at IS NULL
-                   AND ((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`x.node_id`)})
-                     OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(c.visible, Prisma.sql`x.user_id`)}))))`;
+                   AND ${this.shareSql(one)}))`,
+    );
+  }
+
+  /** SQL "allocation `x` is visible": its node or its person. */
+  private shareSql(v: Visible): Prisma.Sql {
+    return this.store.scope.perGrant(
+      v,
+      (
+        one,
+      ) => Prisma.sql`((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(one, REPORTING_TREE, Prisma.sql`x.node_id`)})
+                     OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(one, Prisma.sql`x.user_id`)}))`,
+    );
   }
 
   private async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<TargetWithPeriod> {
@@ -131,7 +145,7 @@ export class TargetsService implements OnModuleInit {
   }
 
   private async nodeVisible(c: PlanCtx, tx: Tx, nodeId: string): Promise<boolean> {
-    if (c.visible.scope === 'ORG') return true;
+    if (seesAll(c.visible)) return true;
     const [r] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`${nodeId}::uuid`)} AS ok`;
     return !!r?.ok;
@@ -253,11 +267,10 @@ export class TargetsService implements OnModuleInit {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     let visible = all;
-    if (c.visible.scope !== 'ORG' && all.length) {
+    if (!seesAll(c.visible) && all.length) {
       const ok = await tx.$queryRaw<{ id: string }[]>`
         SELECT x.id::text FROM target_allocations x WHERE x.id = ANY(${all.map((a) => a.id)}::uuid[])
-           AND ((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(c.visible, REPORTING_TREE, Prisma.sql`x.node_id`)})
-             OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(c.visible, Prisma.sql`x.user_id`)}))`;
+           AND ${this.shareSql(c.visible)}`;
       const set = new Set(ok.map((r) => r.id));
       visible = all.filter((a) => set.has(a.id));
     }
@@ -325,7 +338,7 @@ export class TargetsService implements OnModuleInit {
    * (organization scope, or placed on the target's node).
    */
   private async shareOf(tx: Tx, c: PlanCtx, t: Target, type: TypeInfo) {
-    if (c.visible.scope === 'ORG') return null;
+    if (seesAll(c.visible)) return null;
     const mine = await tx.$queryRaw<{ node_id: string }[]>`
       SELECT a.node_id::text FROM node_user_assignments a
        WHERE a.user_id = ${c.actorId}::uuid AND a.tree_key = ${REPORTING_TREE}

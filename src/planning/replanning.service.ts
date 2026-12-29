@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { onUsersBeatSql } from '../beats/beat-records.js';
@@ -108,7 +109,7 @@ export class ReplanningService implements OnModuleInit {
   }
 
   private evSql(c: PlanCtx): Prisma.Sql {
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     return Prisma.sql`(r.owner_user_id = ${c.actorId}::uuid OR ${this.store.scope.sql(c.visible, Prisma.sql`r.user_id`)})`;
   }
 
@@ -396,8 +397,9 @@ export class ReplanningService implements OnModuleInit {
     const from = dateToDay(ev.fromDate) < c.today ? c.today : dateToDay(ev.fromDate);
     const items = await tx.$queryRaw<{ id: string; customer_id: string | null; date: Date; visit_id: string | null }[]>`
       SELECT i.id::text, i.customer_id::text, i.date,
-             (SELECT d.visit_id::text FROM plan_items d WHERE d.source_item_id = i.id AND d.deleted_at IS NULL
-                 AND d.visit_id IS NOT NULL LIMIT 1) AS visit_id
+             -- the weekly item carries the visit itself since a hand-over, else its daily copy does
+             COALESCE(i.visit_id, (SELECT d.visit_id FROM plan_items d WHERE d.source_item_id = i.id
+                 AND d.deleted_at IS NULL AND d.visit_id IS NOT NULL LIMIT 1))::text AS visit_id
         FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.kind = 'WEEK' AND p.deleted_at IS NULL
        WHERE i.user_id = ${ev.userId}::uuid AND i.deleted_at IS NULL AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
          AND i.date BETWEEN ${from}::date AND ${dateToDay(ev.toDate)}::date

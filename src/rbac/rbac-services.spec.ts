@@ -16,7 +16,7 @@ import { GatesService } from './gates.service.js';
 import { NavigationService } from './navigation.service.js';
 import { PermissionsService } from './permissions.service.js';
 import { RoleChannelsService } from './role-channels.service.js';
-import { ScopeService } from './scope.service.js';
+import { scopeName, ScopeService } from './scope.service.js';
 
 const e = (key: string, channel: string, moduleKey: string | null = null, o: Partial<CatalogueEntry> = {}) =>
   ({
@@ -462,7 +462,10 @@ describe('ScopeService', () => {
 
   it('visible(auth, permission): the scope of THAT permission (CR-006), OWN when unknown (safe default)', () => {
     const auth = { userId: 'a' };
-    expect(scope.visible(auth, 'employee.record.view')).toEqual({ scope: 'OWN', actorId: 'a', maxDepth: null });
+    expect(scope.visible(auth, 'employee.record.view')).toEqual({
+      actorId: 'a',
+      grants: [{ scope: 'OWN', maxDepth: null }],
+    });
     const scopes = new Map([
       ['report.export.run', { scope: 'ORG' as const, maxDepth: null }],
       ['employee.record.view', { scope: 'REPORTING_SUBTREE' as const, maxDepth: null }],
@@ -470,32 +473,31 @@ describe('ScopeService', () => {
     ]);
     const run = <T>(fn: () => T) => RequestContext.run({ dataScope: 'ORG', scopes } as never, fn);
     // the broadest scope of the user (ORG, from the reporting role) never leaks into employee.record.view
-    expect(run(() => scope.visible(auth, 'employee.record.view').scope)).toBe('REPORTING_SUBTREE');
-    expect(run(() => scope.visible(auth, 'report.export.run').scope)).toBe('ORG');
-    // all-of → narrowest; any-of → broadest held; a key not held → OWN
-    expect(run(() => scope.visible(auth, ['employee.record.view', 'report.export.run']).scope)).toBe(
+    expect(run(() => scopeName(scope.visible(auth, 'employee.record.view')))).toBe('REPORTING_SUBTREE');
+    expect(run(() => scopeName(scope.visible(auth, 'report.export.run')))).toBe('ORG');
+    // all-of → every scope; any-of → broadest held; a key not held → OWN
+    expect(run(() => scopeName(scope.visible(auth, ['employee.record.view', 'report.export.run'])))).toBe(
       'REPORTING_SUBTREE',
     );
     expect(run(() => scope.visible(auth, ['visit.record.view', 'employee.record.view'], 'any'))).toMatchObject({
-      scope: 'REPORTING_SUBTREE',
-      maxDepth: null,
+      grants: [{ scope: 'REPORTING_SUBTREE', maxDepth: null }],
     });
     expect(run(() => scope.visible(auth, ['visit.record.view', 'employee.record.view']))).toMatchObject({
-      maxDepth: 1,
+      grants: [{ maxDepth: 1 }],
     });
-    expect(run(() => scope.visible(auth, 'role.record.manage').scope)).toBe('OWN');
+    expect(run(() => scopeName(scope.visible(auth, 'role.record.manage')))).toBe('OWN');
   });
   it('sql(): a depth-limited subtree stops the recursion at max depth (CR-002)', () => {
     const col = { sql: 'u.id', strings: ['u.id'], values: [] } as never;
-    const sql = sqlText(scope.sql({ scope: 'REPORTING_SUBTREE', actorId: 'a', maxDepth: 1 }, col));
+    const sql = sqlText(scope.sql({ actorId: 'a', grants: [{ scope: 'REPORTING_SUBTREE', maxDepth: 1 }] }, col));
     expect(sql).toContain('depth');
   });
   it('sql(): ORG → TRUE, OWN → equality, subtree scopes → closure-table subquery of their tree (no id list)', () => {
     const col = { sql: 'u.id', strings: ['u.id'], values: [] } as never;
-    expect(sqlText(scope.sql({ scope: 'ORG', actorId: 'a' }, col))).toBe('TRUE');
-    expect(sqlText(scope.sql({ scope: 'OWN', actorId: 'a' }, col))).toContain('= ');
+    expect(sqlText(scope.sql({ actorId: 'a', grants: [{ scope: 'ORG', maxDepth: null }] }, col))).toBe('TRUE');
+    expect(sqlText(scope.sql({ actorId: 'a', grants: [{ scope: 'OWN', maxDepth: null }] }, col))).toContain('= ');
     for (const s of ['REPORTING_SUBTREE', 'TERRITORY_SUBTREE'] as const) {
-      const text = sqlText(scope.sql({ scope: s, actorId: 'a' }, col));
+      const text = sqlText(scope.sql({ actorId: 'a', grants: [{ scope: s, maxDepth: null }] }, col));
       expect(text).toContain('hierarchy_closure');
       expect(text).not.toContain('WITH RECURSIVE');
     }
@@ -503,27 +505,35 @@ describe('ScopeService', () => {
   it('isVisible: OWN answers without a query; ORG (user exists, TE7-2) and subtree run one EXISTS', async () => {
     const q = vi.fn(() => Promise.resolve([{ ok: true }]));
     const tx = { $queryRaw: q } as never;
-    expect(await scope.isVisible(tx, { scope: 'OWN', actorId: 'a' }, 'a')).toBe(true);
-    expect(await scope.isVisible(tx, { scope: 'OWN', actorId: 'a' }, 'z')).toBe(false);
+    expect(await scope.isVisible(tx, { actorId: 'a', grants: [{ scope: 'OWN', maxDepth: null }] }, 'a')).toBe(true);
+    expect(await scope.isVisible(tx, { actorId: 'a', grants: [{ scope: 'OWN', maxDepth: null }] }, 'z')).toBe(false);
     expect(q).not.toHaveBeenCalled();
-    expect(await scope.isVisible(tx, { scope: 'ORG', actorId: 'a' }, 'z')).toBe(true);
+    expect(await scope.isVisible(tx, { actorId: 'a', grants: [{ scope: 'ORG', maxDepth: null }] }, 'z')).toBe(true);
     expect(q).toHaveBeenCalledTimes(1);
-    expect(await scope.isVisible(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' }, 'z')).toBe(true);
+    expect(
+      await scope.isVisible(tx, { actorId: 'a', grants: [{ scope: 'REPORTING_SUBTREE', maxDepth: null }] }, 'z'),
+    ).toBe(true);
     expect(q).toHaveBeenCalledTimes(2);
     const none = { $queryRaw: () => Promise.resolve([{ ok: false }]) } as never;
-    expect(await scope.isVisible(none, { scope: 'ORG', actorId: 'a' }, 'unknown')).toBe(false);
+    expect(await scope.isVisible(none, { actorId: 'a', grants: [{ scope: 'ORG', maxDepth: null }] }, 'unknown')).toBe(
+      false,
+    );
   });
   it('assertVisible: out of scope → 404 NOT_FOUND (never 403, no existence leak)', async () => {
     const tx = { $queryRaw: () => Promise.resolve([{ ok: false }]) } as never;
-    await expect(scope.assertVisible(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' }, 'z')).rejects.toMatchObject({
+    await expect(
+      scope.assertVisible(tx, { actorId: 'a', grants: [{ scope: 'REPORTING_SUBTREE', maxDepth: null }] }, 'z'),
+    ).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
   });
   it('cursorBinding: ORG / OWN are stable; subtree scopes include the actor scope_version', async () => {
     const tx = { user: { findUnique: () => Promise.resolve({ scopeVersion: 7 }) } } as never;
-    expect(await scope.cursorBinding(tx, { scope: 'ORG', actorId: 'a' })).toBe('ORG');
-    expect(await scope.cursorBinding(tx, { scope: 'OWN', actorId: 'a' })).toBe('OWN');
-    expect(await scope.cursorBinding(tx, { scope: 'REPORTING_SUBTREE', actorId: 'a' })).toBe('REPORTING_SUBTREE:7');
+    expect(await scope.cursorBinding(tx, { actorId: 'a', grants: [{ scope: 'ORG', maxDepth: null }] })).toBe('ORG');
+    expect(await scope.cursorBinding(tx, { actorId: 'a', grants: [{ scope: 'OWN', maxDepth: null }] })).toBe('OWN');
+    expect(
+      await scope.cursorBinding(tx, { actorId: 'a', grants: [{ scope: 'REPORTING_SUBTREE', maxDepth: null }] }),
+    ).toBe('REPORTING_SUBTREE:7');
   });
   it('treeOf: TERRITORY_SUBTREE reads the territory tree, everything else the reporting tree', () => {
     expect(scope.treeOf('TERRITORY_SUBTREE')).toBe('TERRITORY');

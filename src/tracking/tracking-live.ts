@@ -6,7 +6,7 @@ import { dayToDate, todayIn } from '../common/dates.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthzService } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { grantFor } from '../rbac/scope.js';
+import { grantsFor } from '../rbac/scope.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
@@ -63,8 +63,7 @@ export class TrackingLive implements OnModuleInit, OnModuleDestroy {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const a = await this.authz.resolve(tx, tenant, auth.userId);
       if (!a.permissions.has(PERM.gpsLiveView)) return null;
-      const g = grantFor(a.scopes, [PERM.gpsLiveView]);
-      const v = { scope: g.scope, actorId: auth.userId, maxDepth: g.maxDepth };
+      const v = { actorId: auth.userId, grants: grantsFor(a.scopes, [PERM.gpsLiveView]) };
       const rows = await tx.$queryRaw<{ id: string }[]>`
         SELECT u.id::text FROM users u WHERE u.status = 'ACTIVE' AND ${this.scope.sql(v, Prisma.sql`u.id`)}
         ${

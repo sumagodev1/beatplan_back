@@ -82,6 +82,7 @@ describeDb('Phase 8 review fixes — contracts and regressions (§11.9)', () => 
     const first = await pull(field, 'customers');
     const target = A.customerIds[0]!;
     let during: { changes: Change[]; cursor: string } | null = null;
+    h.pullWaits = false;
     await h.owner.$transaction(
       async (tx) => {
         await tx.$executeRaw`UPDATE customers SET name = name || ' ·', version = version + 1 WHERE id = ${target}::uuid`;
@@ -90,6 +91,7 @@ describeDb('Phase 8 review fixes — contracts and regressions (§11.9)', () => 
       },
       { timeout: 30_000 },
     );
+    h.pullWaits = true;
     expect(during!.changes.map((c) => c.id)).not.toContain(target);
     const after = await pull(field, 'customers', during!.cursor);
     expect(after.changes.map((c) => c.id)).toContain(target);

@@ -78,6 +78,17 @@ function signsOf(e: object): { codes: string[]; kinds: string[]; text: string } 
 
 const TX_OVER_TIME = /expired transaction|timeout for this transaction/i;
 
+/** PostgreSQL ended a statement that ran longer than `statement_timeout` (not one that somebody cancelled). */
+export function isStatementTimeout(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const { codes, text } = signsOf(e);
+  const x = e as { meta?: { driverAdapterError?: { cause?: { originalMessage?: unknown } } } };
+  const original = x.meta?.driverAdapterError?.cause?.originalMessage;
+  return (
+    codes.includes('57014') && /statement timeout/i.test(`${text} ${typeof original === 'string' ? original : ''}`)
+  );
+}
+
 /**
  * The database could not serve the request right now (no free connection, connection lost, transaction over its time).
  * The same request may work a moment later. A transaction used after its end ("already closed … could not perform
@@ -87,12 +98,20 @@ export function isDatabaseBusy(e: unknown): boolean {
   if (typeof e !== 'object' || e === null) return false;
   const { codes, kinds, text } = signsOf(e);
   if (codes.includes('P2028')) return /Unable to start a transaction/i.test(text) || TX_OVER_TIME.test(text);
+  if (isStatementTimeout(e)) return true;
   return (
     codes.some((c) => BUSY_CODES.has(c)) ||
     kinds.some((k) => BUSY_KINDS.has(k)) ||
     BUSY_TEXT.test(text) ||
     (isDatabaseError(e) && codes.some((c) => NETWORK_CODES.has(c)))
   );
+}
+
+/** The transaction itself took too long. Its work would take as long again: not the same as a database that is busy. */
+export function isOverTime(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const { codes, text } = signsOf(e);
+  return (codes.includes('P2028') && TX_OVER_TIME.test(text)) || isStatementTimeout(e);
 }
 
 /**
@@ -102,7 +121,8 @@ export function isDatabaseBusy(e: unknown): boolean {
  */
 export function isRolledBack(e: unknown): boolean {
   if (typeof e !== 'object' || e === null) return false;
-  if (isUniqueViolation(e) || isExclusionViolation(e) || isSerializationFailure(e)) return true;
+  if (isUniqueViolation(e) || isExclusionViolation(e) || isSerializationFailure(e) || isStatementTimeout(e))
+    return true;
   const { codes, text } = signsOf(e);
   if (codes.includes('P2028')) return TX_OVER_TIME.test(text);
   return codes.some((c) => /^(2[0-9A-Z]|4[0-9]|P0)[0-9A-Z]{3}$/.test(c) || c === 'P2003' || c === 'P2004');

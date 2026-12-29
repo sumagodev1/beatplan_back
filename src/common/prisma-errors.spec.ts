@@ -43,6 +43,7 @@ describe('error of COMMIT', () => {
       e({ code: 'P2002' }),
       conflict(),
       e({ code: '23503' }),
+      e({ code: '57014' }, 'canceling statement due to statement timeout'),
       e({ meta: { driverAdapterError: { cause: { originalCode: '23514' } } } }),
       e({ code: 'P2028' }, 'A commit cannot be executed on an expired transaction. The timeout …'),
     ])

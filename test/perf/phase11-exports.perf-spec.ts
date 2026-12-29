@@ -8,6 +8,7 @@ import { Unzip, UnzipInflate } from 'fflate';
 import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
 import { FileStorageAdapter, type LocalDiskStorageAdapter } from '../../src/files/storage.adapter.js';
 import { ExportQueue } from '../../src/insights/exports/export-queue.service.js';
+import { ExportRunner } from '../../src/insights/exports/export-runner.js';
 import { ExportSources } from '../../src/insights/exports/source.js';
 import { numbersSource } from '../support/export-sources.js';
 import {
@@ -19,6 +20,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { grantToRole } from '../support/rbac.js';
 
 /**
  * PHASE11_CONTRACT §11.1 / §11.3: 1 000 000 rows as a job, CSV and XLSX, in a process of its own with a fixed heap
@@ -30,6 +32,7 @@ const HEAP_MB = 128;
 
 describeDb('Phase 11 stress — exports of 1 000 000 rows', () => {
   let h: Harness;
+  let t: Awaited<ReturnType<typeof seedTestTenant>>;
   let who: AuthContext;
   let web: WebSession;
   let queue: ExportQueue;
@@ -37,7 +40,7 @@ describeDb('Phase 11 stress — exports of 1 000 000 rows', () => {
 
   beforeAll(async () => {
     h = await createHarness({ EXPORT_WORKERS: '0', EXPORT_SPOOL_DIR: spool });
-    const t = await seedTestTenant(h, 'EXP');
+    t = await seedTestTenant(h, 'EXP');
     const u = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.tenantId, email: t.adminEmail } });
     // the test plan may have fewer rows a month than this file makes
     await h.owner.tenantEntitlementOverride.create({
@@ -131,6 +134,86 @@ describeDb('Phase 11 stress — exports of 1 000 000 rows', () => {
     // the dead process left its temporary file; the running server deletes it with its next sweep
     expect(readdirSync(spool)).toEqual([`export-${j.id}-1.part`]);
   }, 900_000);
+
+  it('PDF: 10 000 rows in at most 60 seconds, other requests meanwhile', async () => {
+    const rows = 10_000;
+    const j = await queue.request(who, { kind: 'test.numbers', source: { rows }, format: 'PDF', locale: 'mr' });
+    const calm = await ping(30);
+    const t0 = performance.now();
+    const w = worker();
+    let over = false;
+    void w.ended.then(() => (over = true));
+    const busy = await ping(0, () => over);
+    expect(await w.ended).toEqual({ code: 0, signal: null });
+    const seconds = Math.round((performance.now() - t0) / 100) / 10;
+    const m = JSON.parse(w.out()) as { peakRssMb: number; startRssMb: number };
+    const done = await job(j.id);
+    expect(done).toMatchObject({ status: 'READY', rowCount: rows, attempt: 1 });
+    const otherRequestsP95Ms = { calm: p95(calm), during: p95(busy) };
+    const fileKb = Math.round(Number(done.sizeBytes) / 1024);
+    process.stderr.write(`[perf] PDF: ${JSON.stringify({ rows, seconds, ...m, fileKb, otherRequestsP95Ms })}\n`);
+    expect(seconds).toBeLessThanOrEqual(60);
+  }, 120_000);
+
+  // M5: the ids of the people in the file stay in memory until its end
+  it.each([
+    { label: 'as many people as allowed', rows: 100_000, listed: 100_000 },
+    { label: 'every row about somebody else: the scope as a hash', rows: ROWS, listed: 0 },
+  ])(
+    '$label ($rows): the process lives, the last write transaction is short',
+    async ({ label, rows, listed }) => {
+      const source = { rows, people: true };
+      const j = await queue.request(who, { kind: 'test.numbers', source, format: 'CSV', locale: 'en' });
+      const w = worker();
+      expect(await w.ended).toEqual({ code: 0, signal: null });
+      const m = JSON.parse(w.out()) as { peakRssMb: number; startRssMb: number; lastTxMs: number };
+      process.stderr.write(`[perf] ${label}: ${JSON.stringify({ rows, ...m })}\n`);
+      expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 1 });
+      const s = await h.owner.exportJobSubject.findUnique({ where: { jobId: j.id } });
+      expect(s?.userIds).toHaveLength(listed);
+      expect(s?.scopeHash).toBe(listed ? null : 'same');
+      expect(m.lastTxMs).toBeLessThan(3_000);
+    },
+    300_000,
+  );
+
+  it('customer list: 150 000 customers of a manager’s team, held against the hash of the scope', async () => {
+    const n = 150_000;
+    await h.owner.$executeRaw`
+      INSERT INTO customers (id, tenant_id, code, name, assigned_user_id, status, customer_class, city, lat, lng)
+      SELECT gen_random_uuid(), ${t.tenantId}::uuid, 'P-' || lpad(i::text, 7, '0'), 'Customer ' || i || ' ग्राहक',
+             ${t.userId}::uuid, 'ACTIVE', 'A', 'पुणे', 18.5 + i / 1e6, 73.8
+        FROM generate_series(1, ${n}::int) i`;
+    await h.owner.$executeRaw`
+      INSERT INTO customer_assignments (id, tenant_id, customer_id, user_id, valid_from)
+      SELECT gen_random_uuid(), tenant_id, id, assigned_user_id, now() - interval '1 day' FROM customers
+       WHERE tenant_id = ${t.tenantId}::uuid AND code LIKE 'P-%'`;
+    await h.owner.$executeRaw`ANALYZE customers, customer_assignments`;
+    await grantToRole(h, t.tenantId, 'MANAGER', [
+      'customer.record.view',
+      'customer.record.export',
+      'report.export.run',
+    ]);
+    const m = await h.owner.user.findFirstOrThrow({ where: { tenantId: t.tenantId, mobile: '9876543211' } });
+    const mgr = systemActor(t.tenantId, m.id);
+    const source = { list: 'CUSTOMERS', filters: {} };
+    const ms = async (fn: () => Promise<unknown>) => {
+      const t0 = performance.now();
+      await fn();
+      return Math.round(performance.now() - t0);
+    };
+    let id = '';
+    const request = await ms(async () => {
+      id = (await queue.request(mgr, { kind: 'list.customers', source, format: 'CSV', locale: 'en' })).id;
+    });
+    const run = await ms(() => h.app.get(ExportRunner).drain());
+    expect(await job(id)).toMatchObject({ status: 'READY', scopeType: 'REPORTING_SUBTREE' });
+    expect((await job(id)).rowCount).toBeGreaterThanOrEqual(n);
+    expect((await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: id } })).scopeHash).not.toBeNull();
+    const download = await ms(() => queue.download(mgr, id));
+    process.stderr.write(`[perf] customer list: ${JSON.stringify({ rows: n, request, run, download })} ms\n`);
+    expect(download).toBeLessThan(3_000);
+  }, 300_000);
 
   it('XLSX: every row once, one sheet of data and the information sheet', async () => {
     const j = await queue.request(who, { kind: 'test.numbers', source: { rows: ROWS }, format: 'XLSX', locale: 'en' });
