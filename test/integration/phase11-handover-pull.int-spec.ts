@@ -325,6 +325,34 @@ describeDb('Phase 11 — pull after a hand-over', () => {
     expect(about((await pull(taker, b.cursor)).changes, [v!])).toEqual(['live']);
   });
 
+  it('back-dated exit of somebody whose only visit goes away: the phone of the manager loses it too', async () => {
+    const yesterday = shift(F.A.today, -1);
+    const hire = async (n: number) =>
+      (
+        await F.post('/employees', {
+          employeeCode: `HO-L${n}`,
+          name: `Leaver ${n}`,
+          mobile: `982231120${n}`,
+          roleKeys: ['FIELD_EMPLOYEE'],
+          placement: { nodeId: n === 9 ? F.A.nodeIds.ORG_REPORTING!.root! : F.A.nodeIds.ORG_REPORTING!.team! },
+          reason: 'Hire',
+        }).expect(200)
+      ).body.data.id as string;
+    const [leaver, outside] = [await hire(1), await hire(9)];
+    const w = await F.work(await F.plan(leaver, 'WEEK', F.mon), leaver, F.A.today, F.customers[0]!);
+    const m = await pull(manager);
+    expect(about(m.changes, [w.visitId])).toEqual(['live']);
+    await F.post(`/employees/${leaver}/exit`, {
+      kind: 'EXIT',
+      lastWorkingDay: yesterday,
+      reassignments: [{ group: 'visits', mode: 'REASSIGN', toUserId: outside }],
+      reason: 'Left',
+    }).expect(200);
+    // the person is not in the team any more, so no tombstone names them: the phone loads its visits again
+    expect((await pull(manager, m.cursor)).reset).toBe(true);
+    expect(about((await pull(manager)).changes, [w.visitId])).toEqual([]);
+  });
+
   it('the one full load after the release: pages of 200, interrupted and changed on the way, ends at the truth', async () => {
     const config = h.app.get<AppConfig>(APP_CONFIG) as { SYNC_PULL_PAGE_SIZE: number };
     const before = config.SYNC_PULL_PAGE_SIZE;
