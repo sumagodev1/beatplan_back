@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { onUsersBeatSql } from '../beats/beat-records.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
@@ -69,10 +70,13 @@ export class IssuesService implements OnModuleInit {
 
   private visibleSql(c: PlanCtx, alias = 'i'): Prisma.Sql {
     const a = Prisma.raw(alias);
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     return Prisma.sql`(${a}.raised_by_user_id = ${c.actorId}::uuid OR ${a}.owner_user_id = ${c.actorId}::uuid
-      OR ${this.store.scope.sql(c.visible, Prisma.sql`${a}.raised_by_user_id`)}
-      OR ${this.store.scope.sql(c.visible, Prisma.sql`${a}.owner_user_id`)})`;
+      OR ${this.store.scope.perGrant(
+        c.visible,
+        (one) => Prisma.sql`(${this.store.scope.sql(one, Prisma.sql`${a}.raised_by_user_id`)}
+          OR ${this.store.scope.sql(one, Prisma.sql`${a}.owner_user_id`)})`,
+      )})`;
   }
 
   private async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<Issue> {

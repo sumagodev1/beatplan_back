@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
-import type { ScopeService, Visible } from '../../rbac/scope.service.js';
+import { type ScopeService, seesAll, type Visible } from '../../rbac/scope.service.js';
 import type { ExportFileRef } from './source.js';
 
 /**
@@ -16,20 +16,25 @@ const CLOCK_MARGIN_MS = 60_000;
 
 /** Scope type and depth, and everybody and every territory in it. ORG and OWN are complete with their name. */
 export async function scopeHashOf(scope: ScopeService, tx: Tx, v: Visible): Promise<string> {
-  const parts = [v.scope, String(v.maxDepth ?? '')];
-  if (v.scope === 'OWN') parts.push(v.actorId);
-  else if (v.scope !== 'ORG') {
-    const [r] = await tx.$queryRaw<{ users: string | null; nodes: string | null }[]>`
-      SELECT (SELECT md5(string_agg(u.id::text, ',' ORDER BY u.id)) FROM users u
-               WHERE ${scope.sql(v, Prisma.sql`u.id`)}) AS users,
-             ${
-               v.scope === 'TERRITORY_SUBTREE'
-                 ? Prisma.sql`(SELECT md5(string_agg(n.id::text, ',' ORDER BY n.id)) FROM hierarchy_nodes n
-                                WHERE n.tree_key = ${TERRITORY_TREE} AND n.deleted_at IS NULL
-                                  AND ${scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`n.id`)})`
-                 : Prisma.sql`NULL`
-             } AS nodes`;
-    parts.push(r?.users ?? '', r?.nodes ?? '');
+  const parts: string[] = [];
+  // each grant by itself: together they say less (who is in the one and which territory in the other)
+  for (const g of v.grants) {
+    const one: Visible = { actorId: v.actorId, grants: [g] };
+    parts.push(g.scope, String(g.maxDepth ?? ''));
+    if (g.scope === 'OWN') parts.push(v.actorId);
+    else if (g.scope !== 'ORG') {
+      const [r] = await tx.$queryRaw<{ users: string | null; nodes: string | null }[]>`
+        SELECT (SELECT md5(string_agg(u.id::text, ',' ORDER BY u.id)) FROM users u
+                 WHERE ${scope.sql(one, Prisma.sql`u.id`)}) AS users,
+               ${
+                 g.scope === 'TERRITORY_SUBTREE'
+                   ? Prisma.sql`(SELECT md5(string_agg(n.id::text, ',' ORDER BY n.id)) FROM hierarchy_nodes n
+                                  WHERE n.tree_key = ${TERRITORY_TREE} AND n.deleted_at IS NULL
+                                    AND ${scope.nodeSql(one, TERRITORY_TREE, Prisma.sql`n.id`)})`
+                   : Prisma.sql`NULL`
+               } AS nodes`;
+      parts.push(r?.users ?? '', r?.nodes ?? '');
+    }
   }
   return createHash('sha256').update(parts.join('|')).digest('hex');
 }
@@ -41,7 +46,7 @@ export async function customersStillVisible(
   v: Visible,
   file: Pick<ExportFileRef<unknown>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt'>,
 ): Promise<boolean> {
-  if (v.scope === 'ORG') return true;
+  if (seesAll(v)) return true;
   if (file.scopeType === 'ORG') return false;
   if (!file.hashed) {
     // an id that does not exist any more is not visible either
@@ -55,20 +60,19 @@ export async function customersStillVisible(
   /*
    * The people and territories are the same (hash), so a customer can only have left by a change of the assignment. Its
    * row normally ends at that moment; a transfer with an earlier effective day ends it in the past, and then the row
-   * after it, or the customer without one, says when it was really done.
+   * after it, or the customer without one, says when it was really done. When that day is before the row itself began,
+   * the row is left with no time at all (`valid_to = valid_from`) and the next one begins earlier.
    */
   const since = new Date(file.startedAt.getTime() - CLOCK_MARGIN_MS);
-  const was =
-    v.scope === 'TERRITORY_SUBTREE'
-      ? Prisma.sql`(${scope.sql(v, Prisma.sql`a.user_id`)} OR ${scope.nodeSql(v, TERRITORY_TREE, Prisma.sql`a.territory_node_id`)})`
-      : scope.sql(v, Prisma.sql`a.user_id`);
+  const was = scope.ownerSql(v, Prisma.sql`a.user_id`, Prisma.sql`a.territory_node_id`);
   const [r] = await tx.$queryRaw<{ gone: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM customers c JOIN customer_assignments a ON a.customer_id = c.id AND a.valid_to IS NOT NULL
        WHERE c.updated_at > ${since} AND (${scope.customerSql(v, 'c')}) IS NOT TRUE AND ${was}
          AND (a.valid_to > ${since}
               OR EXISTS (SELECT 1 FROM customer_assignments n
-                          WHERE n.customer_id = c.id AND n.created_at > ${since} AND n.valid_from >= a.valid_to)
+                          WHERE n.customer_id = c.id AND n.created_at > ${since}
+                            AND (n.valid_from >= a.valid_to OR a.valid_to = a.valid_from))
               OR NOT EXISTS (SELECT 1 FROM customer_assignments o
                               WHERE o.customer_id = c.id AND o.valid_to IS NULL))) AS gone`;
   return r?.gone === false;

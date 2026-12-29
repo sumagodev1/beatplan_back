@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
@@ -162,7 +163,7 @@ export class WeekClosureService implements OnModuleInit {
       auth.tenantId,
       async (tx) => {
         const c = await this.store.ctx(tx, auth, PERM.periodClose);
-        if (c.visible.scope !== 'ORG')
+        if (!seesAll(c.visible))
           throw new AppError('FORBIDDEN', 'Closing a week needs organization-wide scope', {
             permission: PERM.periodClose,
           });
@@ -545,7 +546,7 @@ export class WeekClosureService implements OnModuleInit {
       for (const w of list) {
         const r = await this.row(tx, w);
         // SEC8-L1: organization totals only for organization scope; others see the totals of their own scope
-        if (c.visible.scope !== 'ORG') {
+        if (!seesAll(c.visible)) {
           const [t] = await tx.$queryRaw<Record<string, unknown>[]>`
             SELECT COALESCE(sum(planned), 0) AS planned, COALESCE(sum(completed), 0) AS completed,
                    COALESCE(sum(missed), 0) AS missed, COALESCE(sum(pending), 0) AS pending,

@@ -28,7 +28,7 @@ import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../jobs/field-jobs.
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { downsample, filterTrack, type TrackPoint } from './track-filter.js';
 import {
   expectedIntervalSec,
@@ -765,13 +765,12 @@ export class TrackingAdminService implements OnModuleInit {
       const tz = await this.att.tz(tx, auth.tenantId);
       // SEC9-L2: below ORG scope of audit.log.view only rows whose actor or subject is in my scope
       const v = this.scope.visible(auth, PERM.auditView);
-      const inScope =
-        v.scope === 'ORG'
-          ? null
-          : (
-              await tx.$queryRaw<{ id: string }[]>`
+      const inScope = seesAll(v)
+        ? null
+        : (
+            await tx.$queryRaw<{ id: string }[]>`
                 SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
-            ).map((r) => r.id);
+          ).map((r) => r.id);
       const where: Prisma.LocationAccessAuditWhereInput = {
         ...(inScope ? { AND: [{ OR: [{ actorUserId: { in: inScope } }, { subjectUserId: { in: inScope } }] }] } : {}),
         ...(q.subjectUserId ? { subjectUserId: q.subjectUserId } : {}),

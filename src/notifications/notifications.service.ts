@@ -29,7 +29,7 @@ import type {
 } from '../contracts/notifications.js';
 import { NOTIFY_CHANNELS } from '../contracts/notifications.js';
 import { type Notification, Prisma } from '../generated/prisma/client.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, seesAll } from '../rbac/scope.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -561,13 +561,12 @@ export class NotificationsService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       // SEC9-L1: below ORG scope only the deliveries to people in my notify.channel.manage scope
       const v = this.scope.visible(auth, PERM.notifyChannelManage);
-      const inScope =
-        v.scope === 'ORG'
-          ? null
-          : (
-              await tx.$queryRaw<{ id: string }[]>`
+      const inScope = seesAll(v)
+        ? null
+        : (
+            await tx.$queryRaw<{ id: string }[]>`
                 SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
-            ).map((r) => r.id);
+          ).map((r) => r.id);
       const where: Prisma.NotificationDeliveryWhereInput = {
         ...(inScope ? { AND: [{ userId: { in: inScope } }] } : {}),
         ...(q.status ? { status: q.status } : {}),

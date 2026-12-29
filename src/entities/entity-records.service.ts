@@ -34,7 +34,7 @@ import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import {
   type EntityDefinition,
   fromCsvCell,
@@ -413,11 +413,15 @@ export class EntityRecordsService implements OnModuleInit {
 
   /** SQL predicate "record r is visible for this scope". */
   private visibleSql(v: Visible, def: EntityDefinition, alias = 'r'): Prisma.Sql {
-    if (v.scope === 'ORG') return Prisma.sql`TRUE`;
-    const owner = this.scope.sql(v, Prisma.raw(`${alias}.owner_user_id`));
-    if (!def.nodeTreeKey) return owner;
-    const node = this.scope.nodeSql(v, def.nodeTreeKey, Prisma.raw(`${alias}.node_id`));
-    return Prisma.sql`(${owner} OR (${Prisma.raw(`${alias}.node_id`)} IS NOT NULL AND ${node}))`;
+    if (seesAll(v)) return Prisma.sql`TRUE`;
+    const [owner, node] = [Prisma.raw(`${alias}.owner_user_id`), Prisma.raw(`${alias}.node_id`)];
+    const tree = def.nodeTreeKey;
+    if (!tree) return this.scope.sql(v, owner);
+    return this.scope.perGrant(
+      v,
+      (one) => Prisma.sql`(${this.scope.sql(one, owner)}
+        OR (${node} IS NOT NULL AND ${this.scope.nodeSql(one, tree, node)}))`,
+    );
   }
 
   private async loadVisible(tx: Tx, p: Published, v: Visible, id: string, lock = false): Promise<EntityRecord> {

@@ -9,7 +9,7 @@ import { customersStillVisible, scopeHashOf } from '../insights/exports/subjects
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { storedScope, ScopeService, type Visible } from '../rbac/scope.service.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { CUSTOMER_EXPORT_COLUMNS, type CustomerExportCursor, customerExportRows } from './customer-export.js';
 import { CustomersService } from './customers.service.js';
@@ -64,7 +64,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
     modules: () => [SYNC_ENTITY_MODULE.customer],
     // what the person may both see and export (Security M4), as in the direct export
     grant: (_tx, viewer) => Promise.resolve(this.scope.visible(viewer.auth, KEYS, 'all')),
-    scopeType: (v) => v.scope,
+    scopeType: (v) => storedScope(v),
     scopeHash: (tx, _viewer, _definition, v) => scopeHashOf(this.scope, tx, v),
     stillValid: (tx, _viewer, file, v) => customersStillVisible(this.scope, tx, v, file),
     mayDownload: (tx, _viewer, file, v) => customersStillVisible(this.scope, tx, v, file),

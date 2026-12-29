@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { onUsersBeatSql } from '../beats/beat-records.js';
@@ -108,7 +109,7 @@ export class ReplanningService implements OnModuleInit {
   }
 
   private evSql(c: PlanCtx): Prisma.Sql {
-    if (c.visible.scope === 'ORG') return Prisma.sql`TRUE`;
+    if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     return Prisma.sql`(r.owner_user_id = ${c.actorId}::uuid OR ${this.store.scope.sql(c.visible, Prisma.sql`r.user_id`)})`;
   }
 

@@ -20,7 +20,7 @@ import { csvCell } from '../common/export/csv.js';
 import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { AttendanceContext, type AttMasters } from './attendance-context.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
@@ -518,7 +518,7 @@ export class AttendanceAdminService {
           action: 'attendance.exported',
           entity: 'export_job',
           entityId: id,
-          after: { from: input.from, to: input.to, rows: job.rowCount, scope: v.scope },
+          after: { from: input.from, to: input.to, rows: job.rowCount, scope: scopeName(v) },
         });
         return {
           id,

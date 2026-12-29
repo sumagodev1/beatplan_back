@@ -4,7 +4,7 @@ import { Prisma } from '../../src/generated/prisma/client.js';
 import type { ExportSource } from '../../src/insights/exports/source.js';
 import { scopeHashOf } from '../../src/insights/exports/subjects.js';
 import { PERM } from '../../src/rbac/permission-keys.js';
-import type { ScopeService, Visible } from '../../src/rbac/scope.service.js';
+import { storedScope, type ScopeService, type Visible } from '../../src/rbac/scope.service.js';
 
 /** Export sources for tests only (B7a); the product's first one is the customer list (B7b). */
 
@@ -99,7 +99,7 @@ export function customersSource(
       requires: () => [PERM.customerView],
       modules: () => ['reports'],
       grant: (_tx, viewer) => Promise.resolve(scope.visible(viewer.auth, PERM.customerView)),
-      scopeType: (g) => g.scope,
+      scopeType: (g) => storedScope(g),
       scopeHash: (tx, _v, _d, g) => scopeHashOf(scope, tx, g),
       stillValid: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),
       mayDownload: (_tx, _v, job) => Promise.resolve(asked.push(job.subjects) > 0),

@@ -33,7 +33,7 @@ import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { PERM, TREE_ACTION_BASE, type TreeAction, treeGate } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { assertLevelCount, guardQuotas, quotaUsage, treeViolations } from './hierarchy-quotas.js';
 import {
@@ -290,7 +290,7 @@ export class HierarchyService {
 
   /** Whole-tree actions (levels, restructure, integrity) need the ORG scope for their permission. */
   assertOrgScope(auth: AuthContext, key: string): void {
-    if (this.visible(auth, key).scope !== 'ORG') {
+    if (!seesAll(this.visible(auth, key))) {
       throw new AppError('FORBIDDEN', 'This action changes the whole tree and needs organization-wide scope', {
         reason: 'SCOPE_TOO_NARROW',
         permission: key,
@@ -592,7 +592,7 @@ export class HierarchyService {
     if (!node) throw new AppError('NOT_FOUND', 'Node not found');
     const v = await this.treeVisible(ctx.auth, node.treeKey, 'view', 'notFound');
     if (node.deletedAt) {
-      if (!asOf || v.scope !== 'ORG') throw new AppError('NOT_FOUND', 'Node not found');
+      if (!asOf || !seesAll(v)) throw new AppError('NOT_FOUND', 'Node not found');
     } else {
       await this.scope.assertNodeVisible(ctx.tx, v, node.treeKey, node.id);
     }
@@ -830,10 +830,9 @@ export class HierarchyService {
     return this.run(auth, async ({ tx }) => {
       const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
-      const filter =
-        v.scope === 'ORG'
-          ? Prisma.sql`TRUE`
-          : Prisma.sql`(CASE
+      const filter = seesAll(v)
+        ? Prisma.sql`TRUE`
+        : Prisma.sql`(CASE
               WHEN hv.action LIKE 'node.%' THEN ${this.scope.nodeSql(v, treeKey, Prisma.sql`(hv.entity_id::uuid)`)}
               WHEN hv.action LIKE 'assignment.%' THEN EXISTS (
                 SELECT 1 FROM node_user_assignments x WHERE x.id = hv.entity_id::uuid
@@ -1231,7 +1230,7 @@ export class HierarchyService {
             { path: 'parentId', message: 'inactive node', reason: 'PARENT_INACTIVE' },
           ]);
         }
-      } else if (v.scope !== 'ORG') {
+      } else if (!seesAll(v)) {
         throw new AppError('FORBIDDEN', 'Creating a top-level node needs organization-wide scope', {
           reason: 'SCOPE_TOO_NARROW',
           permission: PERM.hierarchyNodeManage,
@@ -1391,7 +1390,7 @@ export class HierarchyService {
               { path: 'newParentId', message: 'CYCLE', reason: 'CYCLE' },
             ]);
           }
-        } else if (v.scope !== 'ORG') {
+        } else if (!seesAll(v)) {
           throw new AppError('FORBIDDEN', 'Making a top-level node needs organization-wide scope', {
             reason: 'SCOPE_TOO_NARROW',
             permission: PERM.hierarchyNodeManage,
