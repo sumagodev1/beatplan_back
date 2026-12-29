@@ -699,7 +699,8 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     const b = await approvedRow(p.id, d, 'HALF');
     const res = await apply(p, { fromDate: d, toDate: d, toHalf: 'FIRST' });
     expect(res.status).toBe(409);
-    expect(res.body.error.details).toMatchObject({ reason: 'OVERLAPPING_LEAVE', requestId: a.id, part: 'MORNING' });
+    expect(res.body.error.details).toMatchObject({ reason: 'OVERLAPPING_LEAVE', part: 'MORNING' });
+    expect([a.id, b.id]).toContain(res.body.error.details.requestId); // both cover the morning
     expect((await h.owner.leaveRequest.findMany({ where: { id: { in: [a.id, b.id] } } })).map((r) => r.status)).toEqual(
       ['APPROVED', 'APPROVED'],
     );

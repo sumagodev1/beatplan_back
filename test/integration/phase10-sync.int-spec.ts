@@ -12,6 +12,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { settled } from '../support/settled.js';
 
 /**
  * Phase 10 step N.3 (PHASE10_CONTRACT §7.3, module B3): custom records and standalone forms offline on the phone —
@@ -46,6 +47,7 @@ describeDb('Phase 10 — offline custom records + forms (§7.3)', () => {
   const push = async (s: S, ops: object[]) =>
     (await req('post', '/mobile/sync/push', s, { operations: ops }).expect(200)).body.data.results as Res[];
   const pullAll = async (s: S, cursor?: string) => {
+    await settled(h);
     const out: Change[] = [];
     let c = cursor;
     let last = '';

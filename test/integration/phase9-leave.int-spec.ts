@@ -13,6 +13,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
 const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
@@ -36,6 +37,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
   let d1 = '';
   let d2 = '';
   let year = 0;
+  let yearStartMonth = 1;
 
   const send = (path: string, body: object, s: WebSession | Session) =>
     h
@@ -64,6 +66,8 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       where: { tenantId: A.tenantId, key: { startsWith: 'plan_' } },
       data: { status: 'INACTIVE' },
     });
+    // in December the days of the test would be in the next leave year, whose balance is empty
+    if (A.today.slice(5, 7) === '12') yearStartMonth = 7;
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
     await h.owner.tenant.update({
       where: { id: A.tenantId },
@@ -72,6 +76,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
           ...(t.policyDefaults as object),
           beat: { approvalRequired: false },
           planning: { maxVisitsPerDay: 5 },
+          leave: { yearStartMonth },
         },
       },
     });
@@ -108,7 +113,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     const m = (await get('/mobile/leave', field).expect(200)).body.data;
     expect(m.types.map((t: { code: string }) => t.code)).toEqual(['CASUAL', 'SICK', 'EARNED', 'UNPAID']);
     expect(m.types.find((t: { code: string }) => t.code === 'EARNED')).toMatchObject({ halfDayAllowed: false });
-    expect(m.policy).toMatchObject({ allowNegative: false, backdateDays: 7, yearStartMonth: 1 });
+    expect(m.policy).toMatchObject({ allowNegative: false, backdateDays: 7, yearStartMonth });
     expect(m.balances.find((b: { typeCode: string }) => b.typeCode === 'CASUAL')).toMatchObject({ available: 0 });
     const adj = (
       await send(
@@ -272,6 +277,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       .data;
     expect(cal[0].days.map((d: { date: string }) => d.date)).toEqual([d1, d2]);
     // phone pull: dataset leave
+    await settled(h);
     const pull = (await get('/mobile/sync/pull?dataset=leave', field).expect(200)).body.data;
     expect(pull.changes.find((c: { id: string }) => c.id === r.id)).toMatchObject({
       entity: 'leave_request',

@@ -57,6 +57,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
     (await send('/mobile/sync/push', { operations: ops }, s).expect(200)).body.data.results as Res[];
   let today = '';
   let month0 = '';
+  let monthEnd = '';
 
   beforeAll(async () => {
     h = await createHarness();
@@ -64,6 +65,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
     B = await seedTestTenant(h, 'P9F');
     today = A.today;
     month0 = `${today.slice(0, 8)}01`;
+    monthEnd = addDays(`${addDays(month0, 31).slice(0, 8)}01`, -1);
     field = await login(h, A.code);
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
@@ -155,7 +157,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
         {
           title: 'Week 1',
           periodFrom: month0,
-          periodTo: addDays(month0, 27),
+          periodTo: monthEnd,
           items: [
             { typeCode: 'TA_DA', date: today, amount: 170, distanceKm: 60 },
             { typeCode: 'LODGING', date: today, amount: 1800 },
@@ -180,7 +182,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
         {
           version: draft.version,
           periodFrom: month0,
-          periodTo: addDays(month0, 27),
+          periodTo: monthEnd,
           items: [
             { id: ta.id, typeCode: 'TA_DA', date: today, amount: 170, distanceKm: 42.5 },
             { typeCode: 'MISC', date: today, amount: 50 },
@@ -305,7 +307,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
         op: 'CREATE',
         payload: {
           periodFrom: month0,
-          periodTo: addDays(month0, 27),
+          periodTo: monthEnd,
           items: [{ typeCode: 'MISC', date: today, amount: 6000 }],
         },
       }),
@@ -380,7 +382,7 @@ describeDb('Phase 9 module 8 — expenses and claims (§8 / §11.8)', () => {
     const draft = (
       await send(
         '/mobile/expense-claims',
-        { periodFrom: month0, periodTo: addDays(month0, 27), items: [{ typeCode: 'MISC', date: today, amount: 100 }] },
+        { periodFrom: month0, periodTo: monthEnd, items: [{ typeCode: 'MISC', date: today, amount: 100 }] },
         field,
       ).expect(200)
     ).body.data as Claim;
