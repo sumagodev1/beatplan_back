@@ -3,9 +3,14 @@
 -- (only the stored days, worked off in short chunks by the facts job, P11-B44), never one mark per person: a holiday
 -- for 5 000 people is one row here.
 
--- one range mark, written with the organization's own setting (SECURITY DEFINER: a platform change runs without it;
--- the owner of the function may be a role without BYPASSRLS, so FORCE RLS applies to it as well). The caller's
--- setting is put back afterwards.
+-- One range mark, written with the organization's own setting. Why SECURITY DEFINER: the triggers below fire for
+-- changes made by the platform (tenant status, platform jobs) that run without an organization setting, and for the API
+-- role inside one organization; the insert into kpi_range_marks (FORCE RLS) must work in both. The function sets the
+-- setting to p_tenant for the insert (FORCE RLS also binds an owner without BYPASSRLS) and puts the caller's back.
+-- Safety: fixed search_path (public, pg_temp), so no object of the caller's schema is used; EXECUTE is revoked from
+-- PUBLIC and granted to nobody: only the trigger functions of this migration and the next (owned by the same role)
+-- call it, with the tenant_id of the changed row, which RLS of the changed table has already checked. The API role
+-- cannot call it, so a caller of organization A cannot make it mark B (spec phase11-kpi-b3c).
 CREATE FUNCTION kpi_range_mark(p_tenant UUID, p_from DATE, p_to DATE, p_reason TEXT) RETURNS VOID
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -20,6 +25,7 @@ BEGIN
   PERFORM set_config('app.current_tenant_id', COALESCE(prev, ''), true);
 END $$;
 REVOKE ALL ON FUNCTION kpi_range_mark(UUID, DATE, DATE, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kpi_range_mark(UUID, DATE, DATE, TEXT) FROM beatplan_app;
 
 -- The days a changed row touches, as (tenant_id, f, t); one function per table and operation, because a trigger
 -- function may read only the transition tables its operation has (an INSERT has no old_rows). Each organization gets

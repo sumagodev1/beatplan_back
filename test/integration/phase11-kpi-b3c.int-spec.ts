@@ -425,4 +425,31 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     for (const d of days) got.push(await wd(u, d));
     expect(got).toEqual(base.map((x, i) => (i === 1 || i === 2 ? 0 : x)));
   });
+
+  it('kpi_range_mark() cannot be called by the API role: organization A cannot make it mark B; a holiday of B cannot be written from A', async () => {
+    const B = await seedTestTenant(h, 'B3CB');
+    const before = await h.owner.kpiRangeMark.count({ where: { tenantId: B.tenantId } });
+    const app = new pg.Client({ connectionString: inject('appUrl') });
+    await app.connect();
+    try {
+      await app.query('BEGIN');
+      await app.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [T]);
+      await expect(
+        app.query(`SELECT kpi_range_mark($1::uuid, CURRENT_DATE - 3, CURRENT_DATE, 'attack')`, [B.tenantId]),
+      ).rejects.toThrow(/permission denied/);
+      await app.query('ROLLBACK');
+      await app.query('BEGIN');
+      await app.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [T]);
+      await expect(
+        app.query(
+          `INSERT INTO holidays (id, tenant_id, date, name, type_code) VALUES (gen_random_uuid(), $1, CURRENT_DATE - 3, 'x', 'NATIONAL')`,
+          [B.tenantId],
+        ),
+      ).rejects.toThrow(/row-level security/);
+      await app.query('ROLLBACK');
+    } finally {
+      await app.end();
+    }
+    expect(await h.owner.kpiRangeMark.count({ where: { tenantId: B.tenantId } })).toBe(before);
+  });
 });
