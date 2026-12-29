@@ -1,0 +1,90 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { inject } from 'vitest';
+import { addDays, type IsoDay } from '../../src/common/dates.js';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
+import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
+
+const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
+
+/** B3c (PHASE11_CONTRACT §2.4, §2.6 v2.3): sources of attendance, tasks, approvals, GPS and claims. */
+describeDb('Phase 11 B3c — late positions, today, sources', () => {
+  let h: Harness;
+  let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  let T: string;
+  let job: InsightsFactsJob;
+  let c: pg.Client;
+
+  beforeAll(async () => {
+    h = await createHarness();
+    A = await seedTestTenant(h, 'B3C');
+    T = A.tenantId;
+    job = h.app.get(InsightsFactsJob);
+    c = new pg.Client({ connectionString: inject('ownerUrl') });
+    await c.connect();
+    await job.runTenant(T, { day: A.today, hhmm: '00:10', only: ['partitions', 'rollover', 'marks'] });
+  }, 120_000);
+  afterAll(async () => {
+    await c?.end();
+    await h?.close();
+  });
+
+  /** A batch of positions as the upload stores it: samples and the batch row (its trigger marks the days). */
+  const batch = async (db: pg.Client, userId: string, day: IsoDay, from: string, n: number) => {
+    const t0 = new Date(`${day}T${from}:00+05:30`).getTime();
+    const at = Array.from({ length: n }, (_x, k) => new Date(t0 + k * 5 * 60_000));
+    await db.query(
+      `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m)
+       SELECT gen_random_uuid(), $1, $2, t, $3::date, 18.52 + k * 0.001, 73.85, 10
+         FROM unnest($4::timestamptz[]) WITH ORDINALITY AS x(t, k)`,
+      [T, userId, day, at],
+    );
+    await db.query(
+      `INSERT INTO tracking_batches (tenant_id, user_id, batch_id, received, stored, first_sample_at, last_sample_at)
+       VALUES ($1, $2, $3, $4, $4, $5, $6)`,
+      [T, userId, randomUUID(), n, at[0], at[n - 1]],
+    );
+  };
+
+  it('late positions: a batch that commits while its day is summarized is not lost (the mark carries it)', async () => {
+    const day = addDays(A.today, -3);
+    const u = A.userId;
+    await batch(c, u, day, '09:00', 6);
+    const admin = h.app.get(TrackingAdminService);
+    const real = admin.tracksOf.bind(admin);
+    let once = true;
+    const spy = vi.spyOn(admin, 'tracksOf').mockImplementation(async (...a) => {
+      const r = await real(...a);
+      if (once) {
+        once = false;
+        // between reading the samples and deleting the summary queue row: a second batch of the same day commits
+        const other = new pg.Client({ connectionString: inject('ownerUrl') });
+        await other.connect();
+        await batch(other, u, day, '12:00', 4);
+        await other.end();
+      }
+      return r;
+    });
+    try {
+      // the Phase 9 summary job makes the day's summary from the first batch and empties the queue of the day
+      await admin.summarizeChunks((fn) => h.app.get(PrismaService).withTenant(T, fn), T, day);
+    } finally {
+      spy.mockRestore();
+    }
+    const summary = () =>
+      h.owner.locationDailySummary.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(day) } });
+    expect((await summary()).samples).toBe(6);
+    expect(await h.owner.$queryRaw`SELECT 1 FROM location_summary_dirty WHERE user_id = ${u}::uuid`).toEqual([]);
+    // the second batch's mark is still there: the facts job makes the summary again, then the fact
+    const r = await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+    expect(r.stepsFailed ?? 0).toBe(0);
+    expect((await summary()).samples).toBe(10);
+    const fact = await h.owner.kpiDailyFact.findFirstOrThrow({
+      where: { tenantId: T, userId: u, date: D(day), edition: 'LIVE' },
+    });
+    expect(Number(fact.distanceKm)).toBe(Number((await summary()).distanceKm.toFixed(3)));
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+  });
+});

@@ -52,6 +52,9 @@ export const SET_ASIDE = 'failed:';
 const orgKey = orgFactsKey;
 
 export type FactPairs = { userIds: string[]; days: IsoDay[] };
+type Gone = { user_id: string; date: string; reason: string };
+/** Reason of the marks a tracking batch writes (migration kpi_sources, trigger on tracking_batches). */
+const TRACKING_MARK = 'tracking_batches';
 export type RefreshResult = { fresh: true } | { fresh: false; asOf: Date | null };
 
 /** PostgreSQL lock_not_available (55P03): the lock was not granted within lock_timeout. */
@@ -185,12 +188,28 @@ export class FactsService implements OnModuleInit {
       picked.map((r) => r.user_id),
     );
     const pairs = { userIds: picked.map((r) => r.user_id), days: picked.map((r) => r.date) };
-    await tx.$executeRaw`
+    const gone = await tx.$queryRaw<Gone[]>`
       DELETE FROM kpi_dirty_marks m USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
-       WHERE m.user_id = x.user_id AND m.date = x.date`;
+       WHERE m.user_id = x.user_id AND m.date = x.date RETURNING m.user_id::text, m.date::text, m.reason`;
+    await this.requeueLate(tx, tenantId, today, gone);
     await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
+  }
+
+  /**
+   * Late positions (v2.3): a past day marked by a tracking batch gets its summary made again in this chunk. The mark,
+   * not the summary queue, carries the request: a batch that commits while its day is summarized leaves a new mark
+   * (append-only), while its queue row (one per person and day, ON CONFLICT DO NOTHING) may be taken with the old one.
+   */
+  private async requeueLate(tx: Tx, tenantId: string, today: IsoDay, gone: Gone[]): Promise<void> {
+    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today);
+    if (!late.length) return;
+    await tx.$executeRaw`
+      INSERT INTO location_summary_dirty (tenant_id, user_id, date)
+      SELECT ${tenantId}::uuid, x.user_id, x.date
+        FROM unnest(${late.map((g) => g.user_id)}::uuid[], ${late.map((g) => g.date)}::date[]) AS x(user_id, date)
+      ON CONFLICT DO NOTHING`;
   }
 
   /** The oldest person-day of the queue (as a chunk of one would take it): its marks become one set-aside mark. */
@@ -337,10 +356,11 @@ export class FactsService implements OnModuleInit {
         await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
         await this.lockPeople(tx, tenantId, ids);
         await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
-        const marked = await tx.$queryRaw<{ user_id: string; date: string }[]>`
+        const marked = await tx.$queryRaw<Gone[]>`
           DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
-          RETURNING user_id::text, date::text`;
+          RETURNING user_id::text, date::text, reason`;
         if (!marked.length) return;
+        await this.requeueLate(tx, tenantId, today, marked);
         const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
         const pairs = {
           userIds: [...seen.values()].map((r) => r.user_id),
