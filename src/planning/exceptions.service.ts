@@ -449,7 +449,17 @@ export class ExceptionsService implements OnModuleInit {
       where: { id: { in: moved.map((m) => m.id) } },
       data: { state: 'EXECUTED', version: { increment: 1 }, updatedAt: new Date() },
     });
-    const roots = [...new Set(moved.map((m) => m.originItemId ?? m.id))];
+    // all names of this work: a record made from a daily item (its week was cancelled) goes by the weekly item
+    const roots = [
+      ...new Set(
+        (
+          await tx.planItem.findMany({
+            where: { id: { in: ids } },
+            select: { id: true, originItemId: true, sourceItemId: true },
+          })
+        ).flatMap((i) => [i.originItemId, i.sourceItemId, i.id].filter((x): x is string => !!x)),
+      ),
+    ];
     const follow = await tx.planItem.findMany({
       where: {
         originItemId: { in: roots },

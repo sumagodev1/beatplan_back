@@ -741,6 +741,56 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await states(f, f.third)).toEqual(['PLANNED']);
     });
 
+    it.each([true, false])(
+      'begun, moved to next week, then completed (week cancelled: %s): finished work is not planned again',
+      async (cancelled) => {
+        const f = await handoverFixture(h, cancelled ? 'HCKB1' : 'HCKB2', { thisWeek: true });
+        const d = f.A.today;
+        const week = await f.plan(f.taker, 'WEEK', f.mon);
+        const { id: item } = await h.owner.planItem.create({
+          data: {
+            tenantId: f.tenantId,
+            planId: week,
+            userId: f.taker,
+            date: day(d),
+            itemType: 'VISIT',
+            state: 'PLANNED',
+            customerId: f.customers[0]!,
+          },
+        });
+        await generateDay(f, f.taker, d);
+        await publishDay(f, f.taker, d);
+        const visit = await h.owner.visit.findFirstOrThrow({ where: { tenantId: f.tenantId, deletedAt: null } });
+        const push = await phone(f);
+        await push(visit.id, 'check_in');
+        if (cancelled) await cancelWeek(f, week);
+        const daily = await h.owner.planItem.findFirstOrThrow({ where: { sourceItemId: item, deletedAt: null } });
+        const from = cancelled ? daily : await h.owner.planItem.findUniqueOrThrow({ where: { id: item } });
+        const { version } = await h.owner.plan.findUniqueOrThrow({ where: { id: from.planId } });
+        const next = shift(f.mon, 7);
+        const r = await f.post(`/plans/${from.planId}/items/move`, {
+          version,
+          action: 'RESCHEDULE',
+          itemIds: [from.id],
+          date: next,
+          reason: 'Later',
+        });
+        expect(r.status, JSON.stringify(r.body.error)).toBe(200);
+        await push(visit.id, 'complete');
+        const waits = await h.owner.carryForwardRecord.count({
+          where: { tenantId: f.tenantId, toItemId: null, closedAt: null },
+        });
+        expect(waits).toBe(0);
+        await f.plan(f.taker, 'WEEK', next);
+        await absorb(f);
+        expect(
+          await h.owner.planItem.count({
+            where: { tenantId: f.tenantId, date: day(next), state: { in: ['PLANNED', 'PENDING'] }, deletedAt: null },
+          }),
+        ).toBe(0);
+      },
+    );
+
     it('S3 given to somebody else at the moment the week takes it in: planned for nobody twice', async () => {
       const { f, today, w } = await waitingWork('HCS3');
       await f.plan(f.taker, 'WEEK', f.mon);
