@@ -7,7 +7,7 @@ import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { AttendanceFacts } from '../../src/insights/facts/sources/attendance-facts.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
-import { monthsBefore } from '../../src/insights/facts/retention.js';
+import { FactsRetention, monthsBefore } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
@@ -531,15 +531,38 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       `CREATE TABLE IF NOT EXISTS ${oldName} PARTITION OF kpi_daily_facts FOR VALUES FROM ('${old}') TO ('${monthOf(monthsBefore(old, -1))}')`,
     );
     await h.owner.tenant.update({ where: { id: T }, data: { status: 'SUSPENDED' } });
+    const retention = h.app.get(FactsRetention);
+    const counts = async () => ({
+      daily: await h.owner.kpiDailyFact.count({ where: { tenantId: T } }),
+      gpsNull: await h.owner.kpiDailyFact.count({ where: { tenantId: T, distanceKm: null } }),
+      period: await h.owner.kpiPeriodFact.count({ where: { tenantId: T } }),
+      snapNull: await h.owner.kpiSnapshot.count({ where: { tenantId: T, actualValue: null } }),
+      nodeMonths: await h.owner.kpiNodeMonth.count({ where: { tenantId: T } }),
+      partition: Number(
+        (await h.owner.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_class WHERE relname = ${oldName}`)[0]!.n,
+      ),
+    });
     let r: Record<string, number>;
+    let off: Record<string, number>;
+    const before = await counts();
     try {
       // before 02:00 nothing happens
       expect(await job.runTenant(T, { day: today, hhmm: '01:30', only: ['retention'] })).toEqual({});
-      r = await job.runTenant(T, { day: today, hhmm: '02:30', only: ['retention'] });
+      // P11-B73: by default (no node-months reader yet) only the node months are written; nothing is emptied or
+      // deleted, and the night stays open
+      expect(retention.limits.deletes).toBe(false);
+      off = await job.runTenant(T, { day: today, hhmm: '02:30', only: ['retention'] });
+      expect(await counts()).toEqual({ ...before, nodeMonths: before.nodeMonths + 2 });
+      expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: T } })).retentionDay).toBeNull();
+      retention.limits.deletes = true;
+      r = await job.runTenant(T, { day: today, hhmm: '02:40', only: ['retention'] });
     } finally {
+      retention.limits.deletes = false;
       await h.owner.tenant.update({ where: { id: T }, data: { status: 'ACTIVE' } });
     }
-    expect(r).toMatchObject({ nodeMonths: 2, factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1 });
+    expect(off).toEqual({ nodeMonths: 2 });
+    expect(r).toMatchObject({ factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1 });
+    expect(r.nodeMonths).toBeUndefined();
     expect(r.snapshotsEmptied).toBe(2);
     // node months of M: C all three; P minus C = the one person: distance and expected NULL, tracked stored
     const nm = await h.owner.kpiNodeMonth.findMany({ where: { tenantId: T }, orderBy: { people: 'asc' } });

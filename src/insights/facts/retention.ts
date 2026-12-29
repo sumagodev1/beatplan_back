@@ -26,6 +26,11 @@ export const RETENTION = {
   nodePeople: 5,
   /** a rest of 1 … this many people hides a measure of a node month (§2.6 v2.5, P11-C57) */
   smallRest: 4,
+  /**
+   * Parts 2–5 (emptying GPS figures, deleting facts and partitions) stay off until the figures read `kpi_node_months`
+   * (B4a reader, P11-B73): until then a deleted month would only be gone from every report. Part 1 runs.
+   */
+  deletes: false,
 } as const;
 
 const POLICY_PATH = 'insights.factsRetentionMonths';
@@ -74,13 +79,15 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  *   4. every fact of the days before `insights.factsRetentionMonths` deleted (daily facts and period facts through
  *      their purge functions, node months of older months);
  *   5. the monthly partitions older than the longest time any organization may keep facts (the field's maximum).
+ * Parts 2–5 run only with {@link RETENTION.deletes} on (off until the node-months reader is in, P11-B73).
  * Each part works in short transactions; when the budget runs out the next run goes on, and the night counts as done
  * only after the last part. The counts go to the job log; no audit row per value.
  */
 @Injectable()
 export class FactsRetention implements OnModuleInit {
   /** a test may narrow them */
-  readonly limits: { budgetMs: number; purgeChunk: number; snapshotChunk: number } = {
+  readonly limits: { budgetMs: number; purgeChunk: number; snapshotChunk: number; deletes: boolean } = {
+    deletes: RETENTION.deletes,
     budgetMs: RETENTION.budgetMs,
     purgeChunk: RETENTION.purgeChunk,
     snapshotChunk: RETENTION.snapshotChunk,
@@ -127,6 +134,11 @@ export class FactsRetention implements OnModuleInit {
       if (n) out[k] = (out[k] ?? 0) + n;
     };
     let complete = await this.nodeMonths(inTx, tenantId, plan.gpsCut, plan.months, plan.first, over, add);
+    // deletion switched off (RETENTION.deletes): the night stays open, so the first night with it on does every part
+    if (!this.limits.deletes) {
+      if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
+      return out;
+    }
     if (complete) complete = await this.gpsNull(inTx, plan.gpsCut, over, add);
     if (complete) complete = await this.snapshots(inTx, tenantId, plan.gpsCut, over, add);
     if (complete && plan.factsCut) complete = await this.purge(inTx, plan.factsCut, over, add);
