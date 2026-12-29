@@ -107,11 +107,16 @@ export function isDatabaseBusy(e: unknown): boolean {
   );
 }
 
-/** The transaction itself took too long. Its work would take as long again: not the same as a database that is busy. */
-export function isOverTime(e: unknown): boolean {
+/** A transaction that ran past its time limit (Prisma P2028 "expired transaction"); it was rolled back. */
+export function isTransactionOverTime(e: unknown): boolean {
   if (typeof e !== 'object' || e === null) return false;
   const { codes, text } = signsOf(e);
-  return (codes.includes('P2028') && TX_OVER_TIME.test(text)) || isStatementTimeout(e);
+  return codes.includes('P2028') && TX_OVER_TIME.test(text);
+}
+
+/** The transaction itself took too long. Its work would take as long again: not the same as a database that is busy. */
+export function isOverTime(e: unknown): boolean {
+  return isTransactionOverTime(e) || isStatementTimeout(e);
 }
 
 /**

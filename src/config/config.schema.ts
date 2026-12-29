@@ -98,11 +98,12 @@ export const ConfigSchema = z
     EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),
     /**
      * KPI facts job (Phase 11 §2.6): goal of one write transaction of the facts and period steps; the chunk (person-days,
-     * or people of a period block) adapts to it between the lower and the upper limit.
+     * or people of a period block) adapts to it between the lower and the upper limit; at most 5 000, so one chunk
+     * stays a short transaction even with a generous goal (review should).
      */
     FACTS_TX_GOAL_MS: z.coerce.number().int().min(50).max(10_000).default(500),
-    FACTS_CHUNK_MIN: z.coerce.number().int().min(1).max(100_000).default(20),
-    FACTS_CHUNK_MAX: z.coerce.number().int().min(1).max(100_000).default(2_000),
+    FACTS_CHUNK_MIN: z.coerce.number().int().min(1).max(5_000).default(20),
+    FACTS_CHUNK_MAX: z.coerce.number().int().min(1).max(5_000).default(2_000),
     /** Temporary files of running exports (private to the server, deleted after each attempt). */
     EXPORT_SPOOL_DIR: z.string().min(1).default('.local/export-spool'),
     /** Base URL of the admin web used in password-reset e-mails. */

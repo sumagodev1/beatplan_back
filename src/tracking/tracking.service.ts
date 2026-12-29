@@ -483,13 +483,20 @@ export class TrackingService {
     const mock = mockBlocked ?? [...stored].reverse().find((c) => c.mock) ?? null;
     if (mock) await this.mockAlert(tx, auth, mock, p.mockLocationAction, now);
     const a = await this.activeNow(tx, auth.tenantId, auth.userId, p, true, now);
-    // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first)
+    // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first).
+    // Its span is that of the samples really STORED (B3c comparison): its trigger marks the KPI days and asks for their
+    // summaries again, and a sample dropped as too old (positions past the retention) must reach neither; a batch that
+    // stored nothing has no span (counted by its upload time, as rows written before Phase 10).
+    const keptTimes = stored.map((c) => c.t.getTime());
+    const kept = keptTimes.length
+      ? { from: new Date(Math.min(...keptTimes)), to: new Date(Math.max(...keptTimes)) }
+      : { from: null, to: null };
     await tx.$executeRaw`
       INSERT INTO tracking_batches (tenant_id, user_id, batch_id, device_id, received, stored, dropped_on_device, provider,
                                     first_sample_at, last_sample_at)
       VALUES (${auth.tenantId}::uuid, ${auth.userId}::uuid, ${batch.batchId}::uuid, ${auth.devicePk ?? null}::uuid,
               ${batch.samples.length}, ${stored.length}, ${batch.meta?.droppedOnDevice ?? null}, ${batch.meta?.provider ?? null},
-              ${span.from}, ${span.to})
+              ${kept.from}, ${kept.to})
       ON CONFLICT (tenant_id, batch_id) DO NOTHING`;
     return {
       result: {
