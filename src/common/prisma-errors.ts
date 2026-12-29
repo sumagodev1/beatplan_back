@@ -95,6 +95,13 @@ export function isDatabaseBusy(e: unknown): boolean {
   );
 }
 
+/** A transaction that ran past its time limit (Prisma P2028 "expired transaction"); it was rolled back. */
+export function isTransactionOverTime(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const { codes, text } = signsOf(e);
+  return codes.includes('P2028') && TX_OVER_TIME.test(text);
+}
+
 /**
  * An error of COMMIT after which the transaction is certainly not saved: PostgreSQL answered with an error of its own
  * (deferred constraint, serialization), or the time was over and it was rolled back. Any other error of COMMIT leaves

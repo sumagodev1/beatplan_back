@@ -71,8 +71,12 @@ describeDb('Phase 11 B3b review — shoulds', () => {
       await h.owner.$executeRawUnsafe('DROP TRIGGER zz_rvs_bad ON kpi_daily_facts');
       await h.owner.$executeRawUnsafe('DROP FUNCTION zz_rvs_bad()');
     }
-    // the rollover of the next day gives it back; a request does not take it
-    expect((await h.app.get(FactsService).refresh(T, [bad.userId], A.today)).fresh).toBe(true);
+    // the rollover of the next day gives it back; a request does not take it, and does not say fresh while it waits
+    // (B3c security audit S3: the stored value with asOf)
+    expect(await h.app.get(FactsService).refresh(T, [bad.userId], A.today)).toMatchObject({
+      fresh: false,
+      asOf: expect.any(Date),
+    });
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: 'failed:visits' } })).toBe(1);
     await job.runTenant(T, { day: addDays(A.today, 1), hhmm: '00:10', only: ['rollover', 'marks'] });
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: { startsWith: 'failed:' } } })).toBe(0);
