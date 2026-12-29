@@ -130,7 +130,10 @@ export class MobileRouteSharingController {
   @Post()
   @HttpCode(200)
   @Idempotent({ repeatable: true })
-  @ApiOperation({ summary: 'Agree or decline; declining deletes the stored road lines and is always taken; agreeing: 400 issue STALE_VERSION, 409 NOT_AVAILABLE' })
+  @ApiOperation({
+    summary:
+      'Agree or decline; declining deletes the stored road lines and is always taken; agreeing: 400 issue STALE_VERSION, 409 NOT_AVAILABLE',
+  })
   @ApiZodBody('RouteSharingRequest')
   @ApiEnvelope('RouteSharingState')
   async answer(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {

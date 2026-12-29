@@ -121,15 +121,13 @@ describe('Google Roads adapter (no real request)', () => {
   });
   it('a 400 about the key is told from a 400 about the points', async () => {
     const reply = (message: string) =>
-      vi
-        .fn<typeof fetch>()
-        .mockImplementation(() =>
-          Promise.resolve(
-            new Response(JSON.stringify({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }), {
-              status: 400,
-            }),
-          ),
-        );
+      vi.fn<typeof fetch>().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }), {
+            status: 400,
+          }),
+        ),
+      );
     const code = async (m: string) =>
       ((await new GoogleRoadsAdapter(reply(m)).snap([pt(1)], 'K').catch((x: unknown) => x)) as RoadsError).code;
     expect(await code('The key you provided is invalid.')).toBe('KEY_REFUSED');
