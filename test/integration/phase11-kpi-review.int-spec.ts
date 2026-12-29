@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { addDays, todayIn } from '../../src/common/dates.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { FactsReader, type FactSubject } from '../../src/insights/facts/facts-reader.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
 import { buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
@@ -272,6 +273,164 @@ describeDb('Phase 11 B3b review — later changes reach every stored figure (§2
       where: { tenantId: f.tenantId, periodId: f.periods.week, userId: f.users.A, edition: 'LIVE' },
     });
     expect(rows.reduce((s, r) => s + r.coverageVisited, 0)).toBe(6);
+    // the CLOSED copy (written by the closure, B4b; here by hand) stays as it was, daily and period rows
+    const closedDays = async () =>
+      (
+        await h.owner.kpiDailyFact.findMany({
+          where: { tenantId: f.tenantId, userId: f.users.A, edition: 'CLOSED' },
+        })
+      ).reduce((n, x) => n + (x.completedVisits ?? 0), 0);
+    const closedCover = async () =>
+      (
+        await h.owner.kpiPeriodFact.findMany({
+          where: { tenantId: f.tenantId, periodId: f.periods.week, userId: f.users.A, edition: 'CLOSED' },
+        })
+      ).reduce((s, r) => [s[0]! + r.coverageDue, s[1]! + r.coverageVisited], [0, 0]);
+    const live = await h.owner.kpiDailyFact.findMany({
+      where: { tenantId: f.tenantId, userId: f.users.A, edition: 'LIVE', date: { gte: D(FIX.from), lte: D(FIX.to) } },
+    });
+    await h.owner.kpiDailyFact.createMany({
+      data: live.map((x) => ({ ...x, edition: 'CLOSED', dyn: x.dyn as never, trackingRule: undefined })),
+    });
+    await h.owner.kpiPeriodFact.createMany({
+      data: rows.map(({ id: _id, ...x }) => ({ ...x, edition: 'CLOSED' })),
+    });
+    const before = [await closedDays(), await closedCover()];
+    expect(before).toEqual([9, [7, 6]]);
+    await h.owner.visit.create({
+      data: {
+        id: randomUUID(),
+        tenantId: f.tenantId,
+        customerId: f.customers.c7!,
+        userId: f.users.A,
+        plannedDate: D('2027-01-08'),
+        ...f.visitDone,
+      },
+    });
+    await run(['marks', 'period'], '2027-01-14', '2027-01-14T05:00:00Z');
+    expect([await closedDays(), await closedCover()]).toEqual(before);
+    expect((await read(U('A'), FIX.from, FIX.to, ['completed_visits'])).completed_visits).toBe('10');
+    const liveCover = (
+      await h.owner.kpiPeriodFact.findMany({
+        where: { tenantId: f.tenantId, periodId: f.periods.week, userId: f.users.A, edition: 'LIVE' },
+      })
+    ).reduce((s, r) => [s[0]! + r.coverageDue, s[1]! + r.coverageVisited], [0, 0]);
+    expect(liveCover).toEqual([7, 7]);
+  });
+
+  const cov = async (periodId: string) =>
+    (
+      await h.owner.kpiPeriodFact.findMany({
+        where: { tenantId: f.tenantId, periodId, userId: f.users.A, edition: 'LIVE' },
+      })
+    ).reduce((s, r) => [s[0]! + r.coverageDue, s[1]! + r.coverageVisited], [0, 0]);
+  const month = async (start: string) =>
+    (
+      await h.owner.planningPeriod.findFirstOrThrow({
+        where: { tenantId: f.tenantId, kind: 'MONTH', startDate: D(start) },
+      })
+    ).id;
+
+  it('second check N5: a request that calculates an old day marks its month too', async () => {
+    await fresh();
+    await h.owner.planningPeriod.create({
+      data: { tenantId: f.tenantId, kind: 'MONTH', startDate: D('2027-02-01'), endDate: D('2027-02-28') },
+    });
+    await run(['marks', 'period'], '2027-02-05', '2027-02-05T05:00:00Z');
+    expect(await cov(await month('2026-12-01'))).toEqual([9, 7]);
+    await h.owner.visit.create({
+      data: {
+        id: randomUUID(),
+        tenantId: f.tenantId,
+        customerId: f.customers.c3!,
+        userId: f.users.A,
+        plannedDate: D('2026-12-10'),
+        ...f.visitDone,
+      },
+    });
+    expect(await h.app.get(FactsService).refresh(f.tenantId, [f.users.A], '2027-02-05')).toEqual({
+      fresh: true,
+    });
+    expect(await h.owner.kpiPeriodMark.count({ where: { tenantId: f.tenantId } })).toBeGreaterThan(0); // 6f9a88c: 0
+    await run(['marks', 'period'], '2027-02-05', '2027-02-05T06:00:00Z');
+    expect(await cov(await month('2026-12-01'))).toEqual([9, 8]);
+  });
+
+  it('second check N2: a field key longer than 63 bytes reads BUILDING, then its value', async () => {
+    await fresh();
+    const key = 'k'.repeat(64);
+    await submit('A.mon.c1', { orderValue: 1200.5, [key]: 70 }, '2027-01-04T12:00:00Z');
+    await run(['marks']);
+    const k = await h.owner.kpiDefinition.findFirstOrThrow({ where: { tenantId: f.tenantId, code: 'sales_value' } });
+    const next = {
+      ...(k.definition as Record<string, unknown>),
+      formula: { kind: 'SUM', numerator: { [`field:${key}`]: 1 }, scale: 1 },
+    };
+    await h.owner.kpiDefinition.update({
+      where: { id: k.id },
+      data: { definition: next as never, version: k.version + 1 },
+    });
+    await h.owner.kpiVersion.create({
+      data: {
+        tenantId: f.tenantId,
+        kpiId: k.id,
+        version: k.version + 1,
+        definition: next as never,
+        effectiveFrom: D('2027-01-01'),
+        changeNote: 'long key',
+      } as never,
+    });
+    const q = () => answer(U('A'), FIX.from, FIX.to, [`field:${key}`, 'completed_visits']);
+    const before = await q();
+    expect(before.building).toBeDefined(); // 6f9a88c: none, value undefined
+    expect(before.rows.get(f.users.A)).toEqual({ [`field:${key}`]: null, completed_visits: '8' });
+    await run(['marks']);
+    const after = await q();
+    expect(after.building).toBeUndefined();
+    expect(after.rows.get(f.users.A)![`field:${key}`]).toBe('70');
+  });
+
+  it('second check N1: a time zone change queues the open days, also those before a closed week', async () => {
+    await fresh();
+    await h.owner.planningPeriod.create({
+      data: { tenantId: f.tenantId, kind: 'WEEK', startDate: D('2026-12-28'), endDate: D('2027-01-03') },
+    });
+    await h.owner.planningPeriod.update({
+      where: { id: f.periods.week },
+      data: { closedAt: new Date('2027-01-11T00:00:00Z') },
+    });
+    await h.owner.tenant.update({ where: { id: f.tenantId }, data: { timezone: 'UTC' } });
+    const r = await h.owner.kpiRangeMark.findMany({
+      where: { tenantId: f.tenantId, reason: 'timezone' },
+      orderBy: { fromDay: 'asc' },
+    });
+    const span = (x: { fromDay: Date; toDay: Date }) =>
+      `${x.fromDay.toISOString().slice(0, 10)}..${x.toDay.toISOString().slice(0, 10)}`;
+    const first = (
+      await h.owner.kpiDailyFact.findFirstOrThrow({
+        where: { tenantId: f.tenantId, edition: 'LIVE' },
+        orderBy: { date: 'asc' },
+      })
+    ).date
+      .toISOString()
+      .slice(0, 10);
+    // every stored day but the closed week 4–10 January (6f9a88c: only the days after it)
+    expect(r.map(span)).toEqual([`${first}..2027-01-03`, '2027-01-11..2027-01-12']);
+    await run(['marks']);
+    expect((await read(U('A'), '2027-01-03', '2027-01-03', ['new_customers'])).new_customers).toBe('1');
+  });
+
+  it('second check N7: a deleted customer without a creator leaves its old months', async () => {
+    await fresh();
+    await h.owner.planningPeriod.create({
+      data: { tenantId: f.tenantId, kind: 'MONTH', startDate: D('2027-02-01'), endDate: D('2027-02-28') },
+    });
+    await run(['marks', 'period'], '2027-02-05', '2027-02-05T05:00:00Z');
+    expect((await h.owner.customer.findUniqueOrThrow({ where: { id: f.customers.c1! } })).createdBy).toBeNull();
+    expect(await cov(await month('2026-12-01'))).toEqual([9, 7]);
+    await h.owner.customer.update({ where: { id: f.customers.c1! }, data: { deletedAt: new Date() } });
+    await run(['marks', 'period'], '2027-02-05', '2027-02-05T06:00:00Z');
+    expect(await cov(await month('2026-12-01'))).toEqual([8, 6]); // 6f9a88c: 9,7
   });
 
   it('5. the rollover catches up the days it missed (last ran 11 Jan, next 14 Jan: 11 to 14 Jan)', async () => {
@@ -481,7 +640,9 @@ describeDb('Phase 11 B3b review — later changes reach every stored figure (§2
     });
     await h.owner.tenant.update({ where: { id: f.tenantId }, data: { timezone: 'UTC' } });
     const r = await h.owner.kpiRangeMark.findMany({ where: { tenantId: f.tenantId, reason: 'timezone' } });
-    expect(r.map((x) => x.fromDay.toISOString().slice(0, 10))).toEqual(['2027-01-11']);
+    // the open days before and after the closed week 4–10 January, never the days inside it
+    expect(r.map((x) => x.toDay.toISOString().slice(0, 10)).sort()).toEqual(['2027-01-03', '2027-01-12']);
+    expect(r.map((x) => x.fromDay.toISOString().slice(0, 10)).sort()[1]).toBe('2027-01-11');
     const stored = await h.owner.kpiDailyFact.findFirstOrThrow({
       where: { tenantId: f.tenantId, userId: f.users.A, date: D('2027-01-04') },
     });
