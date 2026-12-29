@@ -18,6 +18,7 @@ import {
   type RowsOf,
   type Scoped,
   type Sums,
+  together,
   TOTAL,
   type WhoCounts,
 } from './figure-reader.js';
@@ -50,7 +51,7 @@ export type Cell = {
   denominator?: string;
   missing?: { code: string; reason: Missing }[];
   /** Location data in this cell: the one person it comes from, a mark of the people left out (§2.8b) */
-  people?: { one?: string; left?: string };
+  people?: Omit<People, 'some'>;
   /** A closed value exists, but not for this caller (a node target on location data) */
   closedMissing?: true;
 };
@@ -246,13 +247,7 @@ export class FigureEngine {
   private peopleOf(loaded: Loaded, a: Ask, key: string): Cell['people'] {
     const mine = partsOf(a).filter((p) => p.located);
     if (!mine.length) return undefined;
-    const all = mine.map((p) => this.people(loaded, a.range, p, key));
-    const ones = new Set(all.flatMap((x) => (x?.one ? [x.one] : [])));
-    const left = all.map((x) => x?.left ?? '');
-    return {
-      ...(ones.size === 1 ? { one: [...ones][0]! } : {}),
-      ...(left.some(Boolean) ? { left: left.join(' ') } : {}),
-    };
+    return together(mine.map((p) => this.people(loaded, a.range, p, key)));
   }
 
   private missing(loaded: Loaded, r: Range, p: Part, key: string): Missing | null {

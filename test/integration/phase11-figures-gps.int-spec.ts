@@ -691,6 +691,39 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       expect(await seen('DAY', 4)).toEqual([`${TUE} 7.00`, p.B]);
     });
 
+    it('the total of targets over child nodes: one person behind it is named, also beside a node where nobody drove', async () => {
+      const { tenantId } = f;
+      const body = { treeKey: 'ORG_REPORTING', parentId: x, code: 'GX3', name: 'GX3', reason: 'test' };
+      const add = await send('post', '/admin/hierarchy/nodes', body);
+      expect(add.status, JSON.stringify(add.body)).toBeLessThan(300);
+      const x3 = add.body.data.id as string;
+      await h.owner.hierarchyClosureHistory.updateMany({
+        where: { tenantId, descendantId: x3 },
+        data: { validFrom: D('2026-11-01') },
+      });
+      const like = await h.owner.target.findFirstOrThrow({ where: { tenantId, nodeId: x2, typeCode: 'KM' } });
+      const { periodId, typeCode, status, workflowVersion } = like;
+      await h.owner.target.create({
+        data: { tenantId, periodId, typeCode, status, workflowVersion, nodeId: x3, value: 10 },
+      });
+      // GX2 without a target: its people are left out, and the total would have no value
+      await h.owner.target.update({ where: { id: like.id }, data: { deletedAt: new Date() } });
+      const ask = { codes: ['target_achievement_pct'], targetType: 'KM', period: { periodId }, by: 'CHILD_NODES' };
+      const last = async () => {
+        let page!: Parts;
+        const log = await during(async () => {
+          page = await parts(lead, { ...ask, page: 3, pageSize: 1 });
+        });
+        expect(page.rows.map((r) => r.key.name)).toEqual(['GX3']);
+        return [page.totals[0]!.numerator, ...log.flatMap((l) => l.subjectUserIds)];
+      };
+      expect(await last()).toEqual(['30.00', p.A]); // GX1: only A drove
+      await fact(p.C!, x1, THU, [3, 45, 60, 2]);
+      expect(await last()).toEqual(['33.00']); // GX1: A and C, nobody is named
+      await fact(p.C!, x1, THU, [0, 45, 60, 2]);
+      await h.owner.target.update({ where: { id: like.id }, data: { deletedAt: null } });
+    });
+
     it('no row for a team, for my own figures, for other figures and for an answer without a value', async () => {
       expect(await during(() => values(admin, { codes: [KM] }))).toEqual([]);
       expect(await during(() => values(lead, { codes, subject: { kind: 'ME' } }))).toEqual([]);

@@ -40,9 +40,24 @@ export type People = {
   some: boolean;
   /** Exactly one person besides the caller had one */
   one?: string;
+  /** More than one person besides the caller had one; neither this nor `one` = nobody else had */
+  several?: true;
   /** Mark of the people left out who had one: equal marks = the same people */
   left?: string;
 };
+/** Who is behind several cells together. One without anybody changes nothing: the sum of A and of nobody is A's. */
+export function together(cells: readonly (Omit<People, 'some'> | undefined)[]): Omit<People, 'some'> {
+  const all = cells.flatMap((x) => (x ? [x] : []));
+  const ones = new Set(all.flatMap((x) => (x.one ? [x.one] : [])));
+  const [one] = ones;
+  const several = ones.size > 1 || all.some((x) => x.several);
+  const left = all.map((x) => x.left ?? '');
+  return {
+    ...(several ? { several } : one ? { one } : {}),
+    ...(left.some(Boolean) ? { left: left.join(' ') } : {}),
+  };
+}
+
 /**
  * Rows of a breakdown; the total is the sum of exactly these rows. CHILD: the node that stood directly below `under`
  * (null = a top node) on the day of the fact, on the way to its placement: every fact is in one row (§2.8a). NODE: every
@@ -257,6 +272,7 @@ export class FigureReader {
         const [first, last, left] = [r[`a${n}`], r[`z${n}`], r[`l${n}`]] as (string | null)[];
         const people: People = { some: r[`s${n}`] === true };
         if (first && first === last) people.one = first;
+        else if (first) people.several = true;
         if (left) people.left = left;
         values[g.id] = { v: '0', people };
       });

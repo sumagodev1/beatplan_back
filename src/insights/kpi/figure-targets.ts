@@ -10,7 +10,7 @@ import type { KpiFormula } from './catalogue.js';
 import { type Cell, FigureEngine } from './figure-engine.js';
 import { calculate, type Leaf } from './figure-math.js';
 import type { Days } from './figure-period.js';
-import { type RowsOf, type Scoped, TOTAL } from './figure-reader.js';
+import { type RowsOf, type Scoped, together, TOTAL } from './figure-reader.js';
 import type { FigurePlan, Planned } from './figures.service.js';
 
 /** Whose target: a person or a node of the reporting tree. */
@@ -102,7 +102,7 @@ export class FigureTargets {
           const actual = side.frozen && !denied ? side.actual : (live?.value ?? null);
           const cell: Cell | undefined = live && {
             ...live,
-            ...(side.frozen && !denied && live.people ? { people: { one: live.people.one } } : {}),
+            ...(side.frozen && !denied && live.people ? { people: { ...live.people, left: undefined } } : {}),
             ...(denied ? { closedMissing: true } : {}),
           };
           behind.push(cell);
@@ -216,19 +216,12 @@ export class FigureTargets {
   }
 }
 
-/** Who is behind the total of several rows: one person only when all of them have the same one. */
+/** Who is behind the total of several rows. */
 function sumOf(cells: readonly (Cell | undefined)[]): Cell {
-  const all = cells.flatMap((c) => (c?.people ? [c.people] : []));
-  const ones = new Set(all.map((x) => x.one));
-  const [one] = ones;
-  const left = all.map((x) => x.left ?? '');
-  const people = {
-    ...(ones.size === 1 && one ? { one } : {}),
-    ...(left.some(Boolean) ? { left: left.join(' ') } : {}),
-  };
+  const located = cells.flatMap((c) => (c?.people ? [c.people] : []));
   return {
     value: null,
-    ...(all.length ? { people } : {}),
+    ...(located.length ? { people: together(located) } : {}),
     ...(cells.some((c) => c?.closedMissing) ? { closedMissing: true } : {}),
   };
 }
