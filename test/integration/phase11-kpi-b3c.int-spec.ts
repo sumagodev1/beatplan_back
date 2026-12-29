@@ -606,4 +606,29 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     }
     expect(await rows()).toEqual(whole);
   });
+
+  it('review should: two sessions that create the same new partitions at once both succeed', async () => {
+    // a month far ahead that no step has created: 12 sessions of the API role at the same moment
+    const clients = await Promise.all(
+      Array.from({ length: 12 }, async () => {
+        const x = new pg.Client({ connectionString: inject('appUrl') });
+        await x.connect();
+        await x.query(`SET statement_timeout = '30s'`);
+        return x;
+      }),
+    );
+    try {
+      const r = await Promise.allSettled(
+        clients.map((x) => x.query(`SELECT ensure_kpi_fact_partitions('2031-03-01'::date, 3) AS n`)),
+      );
+      expect(r.filter((x) => x.status === 'rejected').map((x) => String(x.reason))).toEqual([]);
+      const made = r.map((x) => Number((x as PromiseFulfilledResult<pg.QueryResult<{ n: number }>>).value.rows[0]!.n));
+      expect(made.reduce((a, b) => a + b, 0)).toBe(3);
+    } finally {
+      await Promise.all(clients.map((x) => x.end()));
+    }
+    const [t] = await h.owner.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM pg_class WHERE relname IN ('kpi_daily_facts_p203103', 'kpi_daily_facts_p203104', 'kpi_daily_facts_p203105')`;
+    expect(Number(t!.n)).toBe(3);
+  });
 });
