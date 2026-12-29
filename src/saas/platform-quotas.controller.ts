@@ -7,14 +7,23 @@ import {
   OverridesUpdateRequest,
   UsageQuery,
 } from '../contracts/quotas.js';
-import { DashboardQuery, QuotaAlertQuery, UsageReportQuery } from '../contracts/platform-admin.js';
+import {
+  DashboardQuery,
+  QuotaAlertQuery,
+  Rpt19ExportQuery,
+  Rpt19Query,
+  Rpt20ExportQuery,
+  Rpt20Query,
+  UsageReportQuery,
+} from '../contracts/platform-admin.js';
 import { PlatformRoles, PlatformRoute } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
-import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
+import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
 import { PlatformAuth, type PlatformAuthContext } from '../platform/platform-context.js';
 import { PlatformRead, PlatformTenantRead, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { PlatformExportService } from '../platform/platform-export.service.js';
+import { RPT19_FILE, RPT20_FILE } from './platform-report-files.js';
 import { PlatformReportsService } from './platform-reports.service.js';
 import { QuotaAlertsService } from './quota-alerts.service.js';
 import { QuotasService } from './quotas.service.js';
@@ -102,6 +111,61 @@ export class PlatformQuotasController {
       filters: { asOf: r.asOf, planKey: q.planKey, status: q.status, q: q.q },
       headers: [...headers],
       rows: r.rows.map((row) => headers.map((h) => row[h])),
+    });
+  }
+
+  @Get('reports/rpt-19')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'RPT-19 Platform Usage: one row per organization and day (default: the last 30 days)' })
+  @ApiZodQuery(Rpt19Query)
+  @ApiEnvelope('Rpt19Report')
+  rpt19(@Query() query: unknown) {
+    return this.reports.usageByDay(parseOrThrow(Rpt19Query, query));
+  }
+
+  @Get('reports/rpt-19/export')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'RPT-19 as CSV, XLSX or PDF (same filters; row cap; audited platform.export)' })
+  @ApiZodQuery(Rpt19ExportQuery)
+  async rpt19Export(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(Rpt19ExportQuery, query);
+    const r = await this.reports.usageByDay(q, { exportMax: this.exporter.maxRows });
+    const { planKey, status, industry, country, q: search } = q;
+    await this.exporter.sendReport(res, {
+      actorId: ctx.platformUserId,
+      export: 'rpt-19',
+      filters: { from: r.from, to: r.to, planKey, status, industry, country, q: search },
+      format: q.format,
+      lang: q.lang,
+      file: RPT19_FILE,
+      rows: r.rows,
+    });
+  }
+
+  @Get('reports/rpt-20')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'RPT-20 Subscription & Licence Utilisation: one row per organization' })
+  @ApiZodQuery(Rpt20Query)
+  @ApiEnvelope('Rpt20Report')
+  rpt20(@Query() query: unknown) {
+    return this.reports.licenceUse(parseOrThrow(Rpt20Query, query));
+  }
+
+  @Get('reports/rpt-20/export')
+  @PlatformTenantRead()
+  @ApiOperation({ summary: 'RPT-20 as CSV, XLSX or PDF (same filters; row cap; audited platform.export)' })
+  @ApiZodQuery(Rpt20ExportQuery)
+  async rpt20Export(@PlatformAuth() ctx: PlatformAuthContext, @Query() query: unknown, @Res() res: Response) {
+    const q = parseOrThrow(Rpt20ExportQuery, query);
+    const r = await this.reports.licenceUse(q, { exportMax: this.exporter.maxRows });
+    await this.exporter.sendReport(res, {
+      actorId: ctx.platformUserId,
+      export: 'rpt-20',
+      filters: { asOf: r.asOf, planKey: q.planKey, status: q.status, over80: q.over80, q: q.q },
+      format: q.format,
+      lang: q.lang,
+      file: RPT20_FILE,
+      rows: r.rows,
     });
   }
 

@@ -1572,6 +1572,8 @@ model UsageDaily {
   storageMb         Int      @default(0) @map("storage_mb")
   apiCalls          Int      @default(0) @map("api_calls")
   syncOperations    Int      @map("sync_operations")
+  /// Visits completed on the day (RPT-19); null = measured before Phase 11
+  completedVisits   Int?     @map("completed_visits")
   /// { "android": { "12": 3 }, "ios": { "4": 1 } } active devices by platform and app build
   deviceBuilds      Json     @default("{}") @map("device_builds")
   /// Enabled module keys on that day

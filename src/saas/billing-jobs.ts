@@ -392,18 +392,24 @@ export class UsageMeteringJob implements ScheduledJob {
            WHERE created_at >= (${from}::date::timestamp AT TIME ZONE ${tz})
              AND created_at <  (${next}::date::timestamp AT TIME ZONE ${tz})
         ) a`;
-      const [[period], [today], syncOps, totalUsers, enabledUsers, depth, existing] = await Promise.all([
-        active(periodStart),
-        active(day),
-        tx.$queryRaw<{ n: bigint }[]>`
+      const [[period], [today], syncOps, completedVisits, totalUsers, enabledUsers, depth, existing] =
+        await Promise.all([
+          active(periodStart),
+          active(day),
+          tx.$queryRaw<{ n: bigint }[]>`
           SELECT count(*)::bigint AS n FROM processed_sync_operations
            WHERE created_at >= (${day}::date::timestamp AT TIME ZONE ${tz})
              AND created_at <  (${next}::date::timestamp AT TIME ZONE ${tz})`,
-        tx.user.count(),
-        tx.user.count({ where: { status: 'ACTIVE' } }),
-        treeLevelSource.depthUsed(tx),
-        tx.usageDaily.findUnique({ where: { tenantId_date: { tenantId: tenant.id, date: dayToDate(day) } } }),
-      ]);
+          tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*)::bigint AS n FROM visits
+           WHERE deleted_at IS NULL
+             AND completed_at >= (${day}::date::timestamp AT TIME ZONE ${tz})
+             AND completed_at <  (${next}::date::timestamp AT TIME ZONE ${tz})`,
+          tx.user.count(),
+          tx.user.count({ where: { status: 'ACTIVE' } }),
+          treeLevelSource.depthUsed(tx),
+          tx.usageDaily.findUnique({ where: { tenantId_date: { tenantId: tenant.id, date: dayToDate(day) } } }),
+        ]);
       let snapshot: {
         activeSessions: number;
         activeDevices: number;
@@ -445,6 +451,7 @@ export class UsageMeteringJob implements ScheduledJob {
         // Phase 9 files service (closes GAPS "Storage metering", storage part)
         storageMb: Math.round((await storedBytes(tx)) / 1024 ** 2),
         syncOperations: Number(syncOps[0]?.n ?? 0),
+        completedVisits: Number(completedVisits[0]?.n ?? 0),
         ...snapshot,
         periodStart: dayToDate(periodStart),
         computedAt: new Date(),
