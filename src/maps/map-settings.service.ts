@@ -259,8 +259,12 @@ export class MapSettingsService {
       const after = before
         ? await tx.tenantMapSettings.update({ where: { tenantId }, data: { ...data, version: { increment: 1 } } })
         : await tx.tenantMapSettings.create({ data: { tenantId, ...data } });
-      const e = this.resolved((await this.defaults(tx)).value, after);
+      const d = (await this.defaults(tx)).value;
+      const e = this.resolved(d, after);
       this.assertDifferent(e.webKey, e.roadsKey);
+      // also against the default keys this organization does not use: every page shows the browser key
+      if (input.webKey) this.assertDifferent(input.webKey, this.open(d.roadsKeySealed));
+      if (input.roadsKey) this.assertDifferent(this.open(d.webKeySealed), input.roadsKey);
       if (input.roadsEnabled && !(e.roadsKey && e.webKey))
         throw invalid('Google Roads needs a Roads key and a browser map key', [
           { path: 'roadsEnabled', code: 'KEY_REQUIRED' },

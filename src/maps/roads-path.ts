@@ -58,8 +58,8 @@ export function pieces(all: readonly TP[], allowed: ReadonlySet<TP>): { share: b
     const broken = !prev || p.t - prev.t > GAP_MS || hop(prev, p) > GAP_M;
     if (!last || broken) out.push({ share, points: [p] });
     else if (last.share === share) {
-      // standing still sends nothing new
-      if (!share || hop(last.points.at(-1)!, p) >= MIN_STEP_M) last.points.push(p);
+      // standing still adds nothing; the same rule for both kinds, or the line would tell who did not agree
+      if (hop(last.points.at(-1)!, p) >= MIN_STEP_M) last.points.push(p);
     } else if (share) {
       last.points.push(p); // the recorded line reaches the first shared point
       out.push({ share, points: [p] });
@@ -109,7 +109,8 @@ export function stitch(chunks: readonly (readonly P[])[], answers: readonly (rea
     } else points = sent.slice(first, last + 1).map(pure);
     const prev = out.at(-1);
     const kind = ok ? 'ROAD' : 'RECORDED';
-    if (prev?.kind === kind) prev.points.push(...points);
+    // recorded parts repeat the point they were cut at
+    if (prev?.kind === kind) prev.points.push(...(ok ? points : points.slice(1)));
     else {
       if (prev && points[0]) prev.points.push(points[0]);
       out.push({ kind, points });

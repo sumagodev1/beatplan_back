@@ -28,7 +28,7 @@ import {
   stitch,
   type TP,
 } from './roads-path.js';
-import { ROUTE_SHARING_TEXT_VERSION, routeAnswers, saveRouteAnswer, takeRouteNo } from './route-no.js';
+import { phoneTime, ROUTE_SHARING_TEXT_VERSION, routeAnswers, saveRouteAnswer, takeRouteNo } from './route-no.js';
 
 /** Google service terms 18.3: 30 consecutive days at most; the purge runs every five minutes. */
 const KEEP_DAYS = 28;
@@ -102,7 +102,8 @@ export class RoadsService implements OnModuleInit {
         throw invalid('The text changed. Reload and answer again.', [{ path: 'textVersion', code: 'STALE_VERSION' }]);
       // a yes given before the last no and delivered after it changes nothing
       const last = (await routeAnswers(tx, auth.userId)).at(-1);
-      if (last && !last.accepted && input.answeredAt && Date.parse(input.answeredAt) < last.at.getTime()) return state;
+      const said = phoneTime(input.answeredAt);
+      if (last && !last.accepted && said !== null && said < last.at.getTime()) return state;
       if (!state.available)
         throw new AppError('CONFLICT', 'Your organization does not use Google Roads', { reason: 'NOT_AVAILABLE' });
       if (state.accepted) return state;
@@ -230,6 +231,9 @@ export class RoadsService implements OnModuleInit {
           n.roadsLimited++;
           return null;
         }
+        // what this run draws: with points or an answer that came after the queueing the result would match no row, and
+        // the day would be sent and paid again every time the claim ends
+        await tx.roadPath.update({ where, data: { inputHash: d.hash } });
         return { parts, need, hash: d.hash };
       });
       if (!start) continue;

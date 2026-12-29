@@ -308,6 +308,7 @@ export const ConfigSchema = z
         }
       }
       for (const key of [
+        'MAP_KEYS_SECRET',
         'EXPO_ACCESS_TOKEN',
         'FCM_SERVICE_ACCOUNT_FILE',
         'APNS_KEY_FILE',

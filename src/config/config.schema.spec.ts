@@ -58,6 +58,9 @@ describe('config validation', () => {
     it('needs its own secret for the map keys', () => {
       expect(() => loadConfig(prod)).toThrow(/MAP_KEYS_SECRET/);
       expect(() => loadConfig({ ...prod, MAP_KEYS_SECRET: 'm'.repeat(32) })).not.toThrow(/MAP_KEYS_SECRET/);
+      expect(() => loadConfig({ ...prod, MAP_KEYS_SECRET: 'replace-with-at-least-32-random-characters' })).toThrow(
+        /MAP_KEYS_SECRET/,
+      );
       expect(loadConfig(base).MAP_KEYS_SECRET).toBeUndefined(); // local development starts without it
     });
     it('the same placeholders are fine in development', () => {

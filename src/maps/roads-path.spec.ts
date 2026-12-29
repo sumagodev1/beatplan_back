@@ -66,6 +66,17 @@ describe('pieces and requests', () => {
       expect(lats).toEqual([...lats].sort((a, b) => a - b));
     },
   );
+  it.each([5, 100, 101, 250])('%i points: a line nobody agreed to looks like one Google could not place', (n) => {
+    const pts = line(n).flatMap((p) => [p, { ...p, t: p.t + 1_000 }]); // stands still at every point
+    const [no] = pieces(pts, new Set());
+    const [yes] = pieces(pts, new Set(pts));
+    const chunks = chunksOf(yes!.points);
+    const got = stitch(
+      chunks,
+      chunks.map(() => []),
+    );
+    expect(got).toEqual([{ kind: 'RECORDED', points: no!.points.map(({ lat, lng }) => ({ lat, lng })) }]);
+  });
   it('keeps the recorded line where the answer is not believable', () => {
     const sent = line(5);
     expect(believable(sent, [])).toBe(false);

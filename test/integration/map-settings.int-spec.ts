@@ -255,8 +255,21 @@ describeDb('Map keys and Google Roads', () => {
     await batch({ answeredAt: at }).expect(200);
     const rows = await answers();
     expect(rows.map((r) => [r.accepted, r.at.toISOString()]).slice(1)).toEqual([[false, at]]);
-    expect(await h.owner.roadPath.count({ where: { tenantId: A.tenantId } })).toBe(0);
-    for (const bad of [{ answeredAt: 'yesterday' }, { answeredAt: 5 }, 'no', null, []]) {
+    // the waiting day stays and ends as a recorded line: nothing is sent any more
+    const snap = vi.spyOn(h.app.get(RoadsAdapter), 'snap');
+    expect(await run()).toMatchObject({ roadsReady: 1, roadsRequests: 0 });
+    expect((await path()).segments.map((x) => x.kind)).toEqual(['RECORDED']);
+    expect(snap).not.toHaveBeenCalled();
+    for (const bad of [
+      { answeredAt: 'yesterday' },
+      { answeredAt: 5 },
+      { answeredAt: '0000-01-01T00:00:00.000Z' },
+      { answeredAt: '-100000-01-01T00:00:00.000Z' },
+      { textVersion: 'a\u0000b' },
+      'no',
+      null,
+      [],
+    ]) {
       await reset();
       await consentAt(true, 0);
       await batch(bad).expect(200);
@@ -270,7 +283,15 @@ describeDb('Map keys and Google Roads', () => {
   const lines = (tenantId = A.tenantId) => h.owner.roadPath.count({ where: { tenantId } });
   const line = (tenantId: string, user: string) =>
     h.owner.roadPath.create({
-      data: { tenantId, userId: user, date: dayToDate(day), status: 'READY', inputHash: 'h', computedAt: new Date() },
+      data: {
+        tenantId,
+        userId: user,
+        date: dayToDate(day),
+        status: 'READY',
+        inputHash: 'h',
+        segments: [{ kind: 'ROAD', points: [] }],
+        computedAt: new Date(),
+      },
     });
   const setDefault = async (body: object) =>
     patch('/platform/map-settings', { version: (await get('/platform/map-settings', sa)).body.data.version, ...body });
@@ -392,6 +413,43 @@ describeDb('Map keys and Google Roads', () => {
     await (
       await setTenant({ webKey: key('OWNB'), roadsKey: null }, B.tenantId)
     ).body;
+  });
+
+  it('the same no arriving a second time does not undo the yes given since; another no does', async () => {
+    await reset();
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await agreed();
+    await answer(false, at).expect(200);
+    await answer(true).expect(200);
+    expect((await answer(false, at).expect(200)).body.data.accepted).toBe(true);
+    expect((await answer(false, new Date().toISOString()).expect(200)).body.data.accepted).toBe(false);
+  });
+
+  it('a first no changes nothing that a manager can see', async () => {
+    await reset();
+    await path();
+    await run();
+    const seen = await path();
+    expect(seen.status).toBe('READY');
+    await answer(false, '0000-01-01T00:00:00Z').expect(200); // and a time the database cannot store is no error
+    expect(await path()).toEqual(seen);
+  });
+
+  it('points that came after the queueing: the day is sent once, not again after every claim', async () => {
+    await reset();
+    await agreed();
+    await path();
+    await h.owner.roadPath.updateMany({ where: { tenantId: A.tenantId }, data: { inputHash: 'before' } });
+    expect(await run()).toMatchObject({ roadsReady: 1, roadsRequests: 1 });
+    await h.owner.roadPath.updateMany({ where: { tenantId: A.tenantId }, data: { claimedAt: null } });
+    expect(await run()).toMatchObject({ roadsReady: 0, roadsRequests: 0 });
+    expect((await path()).status).toBe('READY');
+  });
+
+  it('a new own browser key may not be the default Roads key, also with an own Roads key', async () => {
+    const r = await setTenant({ webKey: key('ROAD'), roadsKey: key('OWN2') }, B.tenantId);
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.body)).toContain('SAME_KEY');
   });
 
   it('Google does not answer: one try in a run, not one per waiting day', async () => {
