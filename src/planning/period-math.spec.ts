@@ -67,4 +67,22 @@ describe('period math (PHASE8 §1)', () => {
     expect(r.duplicates).toEqual([v('d1', 'a')]);
     expect(loadIssues([v('d1', 'a'), v('d1', 'a')], { maxPerDay: 5, allowDuplicates: true }).duplicates).toEqual([]);
   });
+
+  it('against the load before an edit only what became worse is an issue (P11-C48)', () => {
+    const v = (date: string, customerId: string) => ({ date, customerId, userId: 'u1' });
+    const rules = { maxPerDay: 2, allowDuplicates: false };
+    const before = [v('d1', 'a'), v('d1', 'a'), v('d1', 'b')]; // over the limit, a twice
+    const none = { capacity: [], duplicates: [] };
+    expect(loadIssues(before, rules, before)).toEqual(none);
+    expect(loadIssues([...before, v('d2', 'a')], rules, before)).toEqual(none);
+    expect(loadIssues([v('d1', 'a'), v('d1', 'a'), v('d1', 'c')], rules, before)).toEqual(none);
+    const worse = loadIssues([...before, v('d1', 'a')], rules, before);
+    expect(worse.capacity).toEqual([{ userId: 'u1', date: 'd1', planned: 4, max: 2 }]);
+    expect(worse.duplicates).toEqual([v('d1', 'a')]);
+    // the same number of visits, another customer twice
+    expect(loadIssues([v('d1', 'a'), v('d1', 'b'), v('d1', 'b')], rules, before)).toEqual({
+      capacity: [],
+      duplicates: [v('d1', 'b')],
+    });
+  });
 });
