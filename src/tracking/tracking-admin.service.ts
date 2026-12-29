@@ -4,6 +4,7 @@ import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { lockFactPeople } from '../insights/facts/facts-locks.js';
 import { addDays, dateToDay, daysBetween, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { paged } from '../common/http/envelope.js';
@@ -984,9 +985,40 @@ export class TrackingAdminService implements OnModuleInit {
     );
   }
 
-  /** Summaries of `day` for these employees, made again (one transaction; the facts job calls it for late positions). */
-  async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]): Promise<number> {
-    const tracks = await this.tracksOf(tx, tenantId, tz, day, ids);
+  /**
+   * Summaries of `day` for these employees, made again (one transaction; the nightly job, the facts job for late
+   * positions, retention before positions go). The raw positions are never deleted except by retention, so a day that
+   * before the raw cut of the organization's retention (gps.rawRetentionDays, today), or that now has FEWER raw
+   * positions than its stored summary counted, has lost positions to retention (also part of a day, or after the
+   * retention period was made longer): its stored summary stays, whatever asked for it (PHASE11 §2.6 "A day whose raw
+   * positions are deleted"; B3c comparison). A day without positions gets no summary row (not a row with 0 km). The
+   * queue rows of all these people and the day go either way.
+   */
+  async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, all: string[]): Promise<number> {
+    // B3c code review C1: the facts' locks of these people before the samples are read. Without them the night job
+    // could read, a late batch commit, the facts job make the right summary and take the batch's mark, and then the
+    // night job write its old figure for good. With them the facts job waits and works the mark off afterwards. The
+    // facts job itself holds them already when it calls this (advisory locks of the same transaction nest).
+    await lockFactPeople(tx, tenantId, all);
+    if (day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
+      await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
+      return 0;
+    }
+    const tracks = await this.tracksOf(tx, tenantId, tz, day, all);
+    const stored = new Map(
+      (
+        await tx.$queryRaw<{ user_id: string; samples: number }[]>`
+          SELECT user_id::text, samples FROM location_daily_summaries
+           WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`
+      ).map((r) => [r.user_id, Number(r.samples)]),
+    );
+    const ids = all.filter((u) => {
+      const n = tracks.get(u)!.raw.length;
+      const had = stored.get(u);
+      return had === undefined ? n > 0 : n >= had;
+    });
+    await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
+    if (!ids.length) return 0;
     const computedAt = new Date();
     const values = ids.map((userId) => {
       const { raw, f } = tracks.get(userId)!;
@@ -1005,7 +1037,6 @@ export class TrackingAdminService implements OnModuleInit {
         first_at = EXCLUDED.first_at, last_at = EXCLUDED.last_at, samples = EXCLUDED.samples,
         distance_km = EXCLUDED.distance_km, stops = EXCLUDED.stops, moving_minutes = EXCLUDED.moving_minutes,
         idle_minutes = EXCLUDED.idle_minutes, mock_count = EXCLUDED.mock_count, computed_at = EXCLUDED.computed_at`;
-    await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${ids}::uuid[])`;
     return ids.length;
   }
 

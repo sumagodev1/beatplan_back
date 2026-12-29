@@ -3,6 +3,7 @@ import { addDays, type IsoDay, startOfDayIn } from '../../common/dates.js';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
 import { logger } from '../../common/logging/logger.js';
+import { isTransactionOverTime } from '../../common/prisma-errors.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
@@ -33,6 +34,12 @@ export const FACTS = {
   requestLockWaitMs: 2_000,
   /** a request calculates at most this many marked person-days itself; with more it answers `asOf` (review should) */
   requestMaxDays: 500,
+  /** … and at most this many distinct marked days (each day is a pass over the sources; B3c security audit S2) */
+  requestMaxDates: 60,
+  /** … and reads at most this many mark rows to count them (marks are append-only: many per person-day) */
+  requestMaxMarkRows: 20_000,
+  /** a request's transaction ends after this; it then answers `asOf` (the job does the work) */
+  requestTimeoutMs: 10_000,
   /** organization time of the rollover step (yesterday and today for everybody) */
   rolloverAt: '00:10',
   /** today's figures that change without data (tracking minutes, distance, due tasks) at most this often (§2.4) */
@@ -215,7 +222,9 @@ export class FactsService implements OnModuleInit {
    * (append-only), while its queue row (one per person and day, ON CONFLICT DO NOTHING) may be taken with the old one.
    */
   private async requeueLate(tx: Tx, tenantId: string, today: IsoDay, gone: Gone[]): Promise<void> {
-    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today);
+    // never a day whose raw positions retention deleted (B3c review M1: its stored summary stays)
+    const rawFrom = (await this.gps.cuts(tx, { tenantId, today })).rawFrom;
+    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today && g.date >= rawFrom);
     if (!late.length) return;
     await tx.$executeRaw`
       INSERT INTO location_summary_dirty (tenant_id, user_id, date)
@@ -390,40 +399,66 @@ export class FactsService implements OnModuleInit {
       const [r] = await this.prisma.withTenant(
         tenantId,
         (tx) => tx.$queryRaw<{ at: Date | null }[]>`
-          SELECT min(marked_at) AS at FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])`,
+          SELECT LEAST(
+                   (SELECT min(marked_at) FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])),
+                   (SELECT min(created_at) FROM kpi_range_marks
+                     WHERE user_id IS NULL OR user_id = ANY(${ids}::uuid[]))) AS at`,
       );
       return { fresh: false, asOf: r?.at ?? null };
     };
+    // review should / B3c comparison + security audit S2: a request calculates at most FACTS.requestMaxDays marked
+    // PERSON-DAYS (distinct user and date, not mark rows: marks are append-only) on at most FACTS.requestMaxDates days;
+    // more answer the stored value with asOf and the job does them. Counted before the locks (cheap answer) and again
+    // after them (marks may have arrived while the request waited).
+    const small = async (tx: Tx) => {
+      const [c] = await tx.$queryRaw<{ rows: number; pairs: number; dates: number }[]>`
+        SELECT count(*)::int AS rows, count(DISTINCT (user_id, date))::int AS pairs, count(DISTINCT date)::int AS dates
+          FROM (SELECT user_id, date FROM kpi_dirty_marks
+                 WHERE tenant_id = ${tenantId}::uuid AND user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+                 LIMIT ${FACTS.requestMaxMarkRows}) x`;
+      return (
+        !!c && c.rows < FACTS.requestMaxMarkRows && c.pairs <= FACTS.requestMaxDays && c.dates <= FACTS.requestMaxDates
+      );
+    };
     try {
-      const done = await this.prisma.withTenant(tenantId, async (tx) => {
-        // review should: a request calculates at most FACTS.requestMaxDays person-days (a range of 400 days for 200
-        // people would be a minute-long request); more answer the stored value with asOf and the job does them
-        const [c] = await tx.$queryRaw<{ n: bigint }[]>`
-          SELECT count(*) AS n FROM (SELECT 1 FROM kpi_dirty_marks
-            WHERE tenant_id = ${tenantId}::uuid AND user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
-            LIMIT ${FACTS.requestMaxDays + 1}) x`;
-        if (Number(c?.n ?? 0) > FACTS.requestMaxDays) return false;
-        await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
-        await this.lockPeople(tx, tenantId, ids);
-        await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
-        const marked = await tx.$queryRaw<Gone[]>`
-          DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
-          RETURNING user_id::text, date::text, reason`;
-        if (!marked.length) return true;
-        await this.requeueLate(tx, tenantId, today, marked);
-        const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
-        const pairs = {
-          userIds: [...seen.values()].map((r) => r.user_id),
-          days: [...seen.values()].map((r) => r.date),
-        };
-        await this.write(tx, await this.context(tx, tenantId, today), pairs);
-        // the weeks and months of these days, as the job does (§2.6 "Older periods")
-        await this.markPeriods(tx, tenantId, today, pairs.days);
-        return true;
-      });
+      const done = await this.prisma.withTenant(
+        tenantId,
+        async (tx) => {
+          if (!(await small(tx))) return false;
+          await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
+          await this.lockPeople(tx, tenantId, ids);
+          await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
+          if (!(await small(tx))) return false;
+          const marked = await tx.$queryRaw<Gone[]>`
+            DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+            RETURNING user_id::text, date::text, reason`;
+          if (marked.length) {
+            await this.requeueLate(tx, tenantId, today, marked);
+            const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
+            const pairs = {
+              userIds: [...seen.values()].map((r) => r.user_id),
+              days: [...seen.values()].map((r) => r.date),
+            };
+            await this.write(tx, await this.context(tx, tenantId, today), pairs);
+            // the weeks and months of these days, as the job does (§2.6 "Older periods")
+            await this.markPeriods(tx, tenantId, today, pairs.days);
+          }
+          // B3c security audit S3: not fresh while work of these people waits that a request does not do — a range
+          // mark not yet expanded (everybody, or one of them) or a set-aside day
+          const [w] = await tx.$queryRaw<{ waits: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM kpi_range_marks r
+                            WHERE r.tenant_id = ${tenantId}::uuid AND (r.user_id IS NULL OR r.user_id = ANY(${ids}::uuid[])))
+                OR EXISTS (SELECT 1 FROM kpi_dirty_marks m
+                            WHERE m.tenant_id = ${tenantId}::uuid AND m.user_id = ANY(${ids}::uuid[])
+                              AND m.reason LIKE 'failed:%') AS waits`;
+          return !w?.waits;
+        },
+        { timeoutMs: FACTS.requestTimeoutMs },
+      );
       return done ? { fresh: true } : await asOf();
     } catch (e) {
-      if (!isLockTimeout(e)) throw e;
+      // the locks did not come in time, or the transaction ran out of time (rolled back: the marks are still there)
+      if (!isLockTimeout(e) && !isTransactionOverTime(e)) throw e;
       return asOf();
     }
   }

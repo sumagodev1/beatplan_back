@@ -119,8 +119,9 @@ export class PeriodFactsService {
       took(ms, block?.length ?? 0);
       if (block) {
         const now = { size: block.length, ms };
-        this.block.set(key, nextBlock(this.lastBlock.get(key) ?? null, now, limits));
-        this.lastBlock.set(key, now);
+        const n = nextBlock(this.lastBlock.get(key) ?? null, now, limits);
+        this.block.set(key, n.size);
+        this.lastBlock.set(key, n.ref);
         i += block.length;
       } else break;
     }

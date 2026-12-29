@@ -102,6 +102,9 @@ export function isOverTime(e: unknown): boolean {
   return codes.includes('P2028') && TX_OVER_TIME.test(text);
 }
 
+/** The same test under the name the facts request uses (B3c round S2; both branches added it). */
+export const isTransactionOverTime = isOverTime;
+
 /**
  * An error of COMMIT after which the transaction is certainly not saved: PostgreSQL answered with an error of its own
  * (deferred constraint, serialization), or the time was over and it was rolled back. Any other error of COMMIT leaves

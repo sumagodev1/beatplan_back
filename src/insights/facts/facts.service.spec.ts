@@ -20,21 +20,32 @@ describe('KPI facts job: chunk size and lock timeout (PHASE11 §2.6)', () => {
     expect(size * 2).toBeGreaterThan(L.goalMs / 4);
   });
 
-  it('a block with a fixed cost: a shrink that did not pay is not repeated (review W1)', () => {
+  it('a block with a fixed cost: a shrink that did not pay is not repeated, for as long as the size is held (W1, C4)', () => {
     // fixed 1 s per block + 0.1 ms per person: 2 000 → 1.2 s, shrinks once; 625 takes 1.06 s (not 0.375 s): stays
     const cost = (n: number) => 1_000 + n * 0.1;
     const first = { size: 2_000, ms: cost(2_000) };
-    const second = { size: nextBlock(null, first, L), ms: 0 };
-    expect(second.size).toBeLessThan(2_000);
-    second.ms = cost(second.size);
-    expect(nextBlock(first, second, L)).toBe(second.size);
+    const s2 = nextBlock(null, first, L);
+    expect(s2.size).toBeLessThan(2_000);
+    const second = { size: s2.size, ms: cost(s2.size) };
+    expect(nextBlock(s2.ref, second, L).size).toBe(second.size);
+    // C4: over many blocks it stays there (before: held for one block, then shrank again down to the minimum)
+    let ref: { size: number; ms: number } | null = null;
+    let size = 2_000;
+    const seq: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      seq.push(size);
+      const n = nextBlock(ref, { size, ms: cost(size) }, L);
+      ref = n.ref;
+      size = n.size;
+    }
+    expect(new Set(seq.slice(1))).toEqual(new Set([second.size]));
     // a proportional cost still shrinks on (2 ms per person)
     const a = { size: 1_000, ms: 2_000 };
-    const b = { size: nextBlock(null, a, L), ms: 0 };
-    b.ms = b.size * 2;
-    expect(nextBlock(a, b, L)).toBe(nextChunk(b.size, b.ms, L));
+    const b0 = nextBlock(null, a, L);
+    const b = { size: b0.size, ms: b0.size * 2 };
+    expect(nextBlock(b0.ref, b, L).size).toBe(nextChunk(b.size, b.ms, L));
     // growing is never held back
-    expect(nextBlock({ size: 400, ms: 900 }, { size: 200, ms: 50 }, L)).toBe(300);
+    expect(nextBlock({ size: 400, ms: 900 }, { size: 200, ms: 50 }, L).size).toBe(300);
   });
 
   it('limits come from the configuration (a swapped pair is put in order)', () => {
