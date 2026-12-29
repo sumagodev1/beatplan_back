@@ -1,3 +1,5 @@
+import { PolicyService } from '../policy/policy.service.js';
+import { recheckProductive } from '../visits/visit-productive.js';
 import { assertChangedDatesInRange } from '../common/date-range.js';
 import { randomUUID } from 'node:crypto';
 import { SYSTEM_ACTOR } from '../notifications/catalogue.js';
@@ -95,6 +97,7 @@ export class TasksService implements OnModuleInit {
     private readonly field: FieldMaintenanceJob,
     private readonly generation: PlanGenerationService,
     private readonly clientRequests: ClientRequests,
+    private readonly policy: PolicyService,
     @Optional() private readonly dispatcher?: OutboxDispatcher,
   ) {}
 
@@ -1273,6 +1276,11 @@ export class TasksService implements OnModuleInit {
         operationId: h.operationId ?? null,
       },
     });
+    // B3d (§2.4, decided D15): a task of a visit that changes its state may make the visit productive or not any more
+    // (rule OUTCOME_OR_TASK / OUTCOME_OR_FORM_OR_TASK); every state change of a task writes this history row, so this
+    // is the one hook. The visit's own trigger marks its day for the KPI facts.
+    if (t.visitId && h.toState != null && h.toState !== h.fromState)
+      await recheckProductive(tx, this.policy, t.tenantId, [t.visitId], { bump: true });
   }
 
   private async notify(
