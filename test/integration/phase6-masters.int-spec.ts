@@ -290,6 +290,57 @@ describeDb('Phase 6 — masters and terminology (§1)', () => {
     expect(listInUse.body.error.details.reason).toBe('LIST_IN_USE');
   });
 
+  it('visit purpose: photos and duration stay within what a phone can do; create, change and import (P11-C56)', async () => {
+    const post = (metadata: Record<string, unknown>, code = 'DEEP_AUDIT') =>
+      send('post', '/masters/visit_purpose/values', { code, labels: { en: 'Deep audit' }, metadata, reason: 'r' });
+    for (const photoMin of [11, -1, 2.5, 'three']) {
+      const r = await post({ photoMin }).expect(400);
+      expect(r.body.error).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        details: [{ path: 'metadata.photoMin', code: 'RANGE', params: { min: 0, max: 10, integer: true } }],
+      });
+    }
+    // the minimum duration has the limits of the setting it overrides (policy_fields, data)
+    const f = await h.owner.policyField.findUniqueOrThrow({ where: { path: 'visit.minDurationMin' } });
+    const over = await post({ minDurationMin: Number(f.maxValue) + 1 }).expect(400);
+    expect(over.body.error.details).toEqual([
+      expect.objectContaining({
+        path: 'metadata.minDurationMin',
+        params: expect.objectContaining({ max: Number(f.maxValue) }),
+      }),
+    ]);
+    expect((await values('visit_purpose')).some((v) => v.code === 'DEEP_AUDIT')).toBe(false);
+    await post({ photoMin: 10, minDurationMin: Number(f.maxValue) }).expect(201);
+    const made = (await values('visit_purpose')).find((v) => v.code === 'DEEP_AUDIT')!;
+    const change = (body: object) =>
+      send('patch', `/masters/visit_purpose/values/${made.id}`, { version: made.version, reason: 'r', ...body });
+    const r = await change({ metadata: { photoMin: 12 } }).expect(400);
+    expect(r.body.error.details).toEqual([expect.objectContaining({ path: 'metadata.photoMin' })]);
+    // a value from before the rule: its other fields can still be changed
+    await h.owner.masterValue.update({ where: { id: made.id }, data: { metadata: { photoMin: 12 } } });
+    await change({ labels: { en: 'Deep audit 2' } }).expect(200);
+
+    const file = (n: number) =>
+      `code,label_en,metadata\nQUICK,Quick,"{""photoMin"":2}"\nLONG,Long,"{""photoMin"":${n}}"\n`;
+    for (const dryRun of [true, false]) {
+      const bad = await send('post', '/masters/visit_purpose/values/import', { csv: file(11), dryRun, reason: 'r' });
+      expect(bad.status).toBe(201);
+      expect(bad.body.data.errors).toEqual([
+        expect.objectContaining({ row: 3, field: 'metadata.photoMin', code: 'RANGE' }),
+      ]);
+    }
+    expect((await values('visit_purpose')).some((v) => v.code === 'QUICK')).toBe(false);
+    const ok = await send('post', '/masters/visit_purpose/values/import', { csv: file(10), reason: 'r' }).expect(201);
+    expect(ok.body.data).toMatchObject({ created: 2, errors: [] });
+    // the same numbers in another list mean nothing to the server
+    await send('post', '/masters/leave_type/values', {
+      code: 'WITH_META',
+      labels: { en: 'x' },
+      metadata: { photoMin: 99 },
+      reason: 'r',
+    }).expect(201);
+  });
+
   it('terminology: catalogue + overrides, unknown keys refused, version, reset to default, mobile dataset', async () => {
     const t = (await get('/terminology').expect(200)).body.data as {
       version: number;

@@ -9,6 +9,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, localPartsIn, startOfDayIn, todayIn } from '../common/dates.js';
+import { purposeLimits } from './purpose-limits.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { VisitActionPayload } from '../contracts/records.js';
@@ -531,7 +532,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         formSubmissionId = await this.submitForm(
           c,
           before,
-          { ...purposeRuleOf(null), formKey: ev.form ?? null },
+          { ...purposeRuleOf(null, await purposeLimits(tx)), formKey: ev.form ?? null },
           p.form,
         );
       const soft = [
@@ -551,6 +552,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     if (category === 'DONE') {
       const purpose = purposeRuleOf(
         before.purposeCode ? await this.masterMeta(tx, 'visit_purpose', before.purposeCode) : null,
+        await purposeLimits(tx),
       );
       const outcomes = this.outcomesOf(p);
       for (const o of outcomes)

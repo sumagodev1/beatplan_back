@@ -1,3 +1,4 @@
+import { VISIT_ACTION_MAX_PHOTOS } from './limits.js';
 import { z } from 'zod';
 import { IsoDate } from './common.js';
 
@@ -271,8 +272,7 @@ export const VisitUpdatePayload = z.object({
   sequence: z.number().int().min(0).max(10_000).optional(),
   status: z.string().optional(),
 });
-/** Most evidence files one visit action names. */
-export const VISIT_ACTION_MAX_PHOTOS = 10;
+export { VISIT_ACTION_MAX_PHOTOS };
 export const VISIT_ACTION_MAX_DOCUMENTS = 5;
 export const VisitActionPayload = z.object({
   /** Optional expected target state; must match the workflow transition if given. */
