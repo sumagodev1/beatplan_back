@@ -238,5 +238,5 @@ BEGIN
                     FOR EACH STATEMENT EXECUTE FUNCTION %I()', 'kpi_mark_' || t || '_del', t, 'kpi_mark_' || t);
   END LOOP;
 END $$;
-CREATE TRIGGER kpi_mark_tracking_batch_receipts_ins AFTER INSERT ON "tracking_batch_receipts"
+CREATE TRIGGER kpi_mark_tracking_batch_receipts_ins AFTER INSERT ON "tracking_batches"
   REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION kpi_mark_tracking_batch_receipts();

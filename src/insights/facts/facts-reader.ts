@@ -44,9 +44,10 @@ export class FactsReader {
         return Prisma.sql`COALESCE(sum((f.dyn ->> ${m})::numeric), 0)::text AS ${as},
                           max(f.date) FILTER (WHERE NOT (f.dyn ? ${m}))::text AS ${Prisma.raw(`"x${i}"`)}`;
       if (!COLUMN.test(m)) throw new Error(`bad measure: ${m}`);
-      // B3b columns are written for every computed person-day (0 = none); the others stay NULL until their source is
-      // calculated (B3c): not calculated is null, never 0
-      if (!(B3B_COLUMNS as readonly string[]).includes(m)) return Prisma.sql`sum(f.${Prisma.raw(m)})::text AS ${as}`;
+      // every column is written for every computed person-day (0 = none, v2.3); a source column stays NULL only where
+      // retention deleted its source: then the sum is null, never 0 — and a subject without any row reads 0
+      if (!(B3B_COLUMNS as readonly string[]).includes(m))
+        return Prisma.sql`CASE WHEN count(f.date) = 0 THEN '0' ELSE sum(f.${Prisma.raw(m)})::text END AS ${as}`;
       return Prisma.sql`COALESCE(sum(f.${Prisma.raw(m)}), 0)::text AS ${as}`;
     });
     return Prisma.join(parts, ', ');
