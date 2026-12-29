@@ -252,6 +252,10 @@ try {
     const [notice] = await query(`SELECT count(*)::int AS n FROM outbox_events
                                    WHERE aggregate_id = 'phase-11:productive_rule_option'`);
     if (!notice?.n) p11Problems.push('no productive rule notice queued');
+    const left = await query(`SELECT payload -> 'data' ->> 'roleId' AS role FROM outbox_events
+                               WHERE aggregate_id = 'phase-11:role_permissions_not_added'`);
+    if (left.length !== 1 || left[0].role !== editedAdmin.id)
+      p11Problems.push(`edited ORG_ADMIN role: want one notice with a link to it: ${JSON.stringify(left)}`);
     log(`access migration (Phase 11 B1): productive rule ${ruleNow?.rule}, channels kept, edited role listed`);
   }
   if (!kpiInBase) {
