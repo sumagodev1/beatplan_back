@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { todayIn } from '../../common/dates.js';
 import { AppError } from '../../common/errors/app-error.js';
+import { isStatementTimeout } from '../../common/prisma-errors.js';
 import { assertExportSize } from '../../common/export/csv.js';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
@@ -293,15 +294,6 @@ export class ExportQueue {
     if (r instanceof AppError) throw r;
     return { url: r.url, expiresAt: r.expiresAt.toISOString(), fileName: r.name };
   }
-}
-
-function isStatementTimeout(e: unknown): boolean {
-  const x = e as {
-    message?: string;
-    meta?: { driverAdapterError?: { cause?: { originalCode?: string; code?: string } } };
-  };
-  const c = x.meta?.driverAdapterError?.cause;
-  return c?.originalCode === '57014' || c?.code === '57014' || /statement timeout/i.test(x.message ?? '');
 }
 
 export type ExportJobView = ReturnType<typeof exportView>;
