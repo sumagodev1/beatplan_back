@@ -72,7 +72,12 @@ export function attendanceFact(
   let absent = 0;
   let leaveDays = 0;
   if (working) {
-    if (primary === 'ABSENT') absent = 1;
+    if (primary === 'ABSENT' && leave) {
+      // closed ABSENT on a day of approved leave (decided 2026-12-29, P11-B3C1): the leave counts — a half day
+      // 0.5 leave and 0.5 absent, also after a check-in with too few hours; a full day leave 1
+      leaveDays = leave.part === 'FULL' ? 1 : 0.5;
+      absent = 1 - leaveDays;
+    } else if (primary === 'ABSENT') absent = 1;
     else if (!worked && leave) {
       // approved leave not worked: a full day is leave; a half day without check-in is half leave, half absent (GAPS 8)
       leaveDays = leave.part === 'FULL' ? 1 : 0.5;
