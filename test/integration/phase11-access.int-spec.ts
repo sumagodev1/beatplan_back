@@ -498,6 +498,54 @@ describeDb('Phase 11 B1 — access, limits, policy, productive rule, texts', () 
     );
   });
 
+  it('an admin role edited before the upgrade: not changed and noted in the audit trail; its admin adds the keys', async () => {
+    const W = await seedTestTenant(h, 'P11W');
+    const admin = await webLogin(h, W.code, W.adminEmail, DEMO_PASSWORD);
+    const http = (m: 'get' | 'patch', path: string, body?: object) =>
+      h
+        .http()
+        [m](`${api}/admin${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const role = () => h.owner.role.findFirstOrThrow({ where: { tenantId: W.tenantId, key: 'ORG_ADMIN' } });
+    // Phase 10: no new keys yet; then a person edits the role over the API
+    const old = (await role()).permissionKeys.filter((k) => !NEW_KEYS.includes(k));
+    const { id } = await h.owner.role.update({ where: { id: (await role()).id }, data: { permissionKeys: old } });
+    await http('patch', `/roles/${id}`, {
+      description: 'Our admins',
+      version: (await role()).version,
+      reason: 'text',
+    }).expect(200);
+
+    await run([W.tenantId]);
+    expect((await role()).permissionKeys.filter((k) => NEW_KEYS.includes(k))).toEqual([]);
+    await http('get', '/kpi-definitions/measures').expect(403);
+    // the only place that says so: the audit trail, with the names of the keys
+    const note = (await http('get', '/audit-logs?action=role.repair_skipped').expect(200)).body.data as {
+      entityId: string;
+      reason: string;
+      metadata: object;
+    }[];
+    expect(note).toHaveLength(1);
+    expect(note[0]).toMatchObject({
+      entityId: id,
+      reason: 'Sumago release (Phase 11): role edited by the organization — new permissions of its template not added',
+      metadata: { roleKey: 'ORG_ADMIN', missingKeys: NEW_KEYS, reason: 'EDITED' },
+    });
+
+    // the admin holds none of the four and may still add them to the own role, all at once
+    const saved = await http('patch', `/roles/${id}`, {
+      permissionKeys: [...old, ...NEW_KEYS],
+      version: (await role()).version,
+      reason: 'new rights of the release',
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    // … and works with them in the same session, without a confirmation of the channel
+    expect(await role()).toMatchObject({ status: 'ACTIVE' });
+    await http('get', '/kpi-definitions/measures').expect(200);
+    expect(await nav(admin, 'WEB_ORG')).toEqual(expect.arrayContaining(['org-kpis', 'org-dashboards']));
+  });
+
   it('STANDARD template (unedited): its Org Admin role and its event list gain what is missing; an edited one keeps its roles', async () => {
     const { STANDARD_TEMPLATE_BUNDLE } = await import('../../prisma/seed-catalogue.js');
     const prior = await h.owner.tenantTemplate.findUnique({ where: { key: 'STANDARD' } });

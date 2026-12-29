@@ -99,3 +99,65 @@ export async function upgradeDemoBeatTeamAssignment(
   );
   return 'UPGRADED';
 }
+
+/** The permissions of Phase 11 for an organization admin (migration 20270207100000_phase11_access). */
+const PHASE11_ADMIN_KEYS = [
+  PERM.dashboardTemplateManage,
+  PERM.kpiDefinitionManage,
+  PERM.reportDataView,
+  PERM.reportViewShare,
+] as const;
+const PHASE11_KEYS_REASON = 'Sumago seed update (Phase 11): + ';
+
+/**
+ * DEMO only: the four new permissions for the role ORG_ADMIN. The migration leaves a role alone that a person has
+ * edited; in DEMO those edits are the cleaned-up role changes of our own live tests, so its admin could open neither
+ * the KPI definitions nor the dashboards. Real organizations decide this themselves (roles screen).
+ *
+ * Only adds, and only once: a role that already has them, or a permission somebody took away afterwards, stays as it
+ * is. A role without a web channel is skipped: its channel must never change here.
+ */
+export async function upgradeDemoAdminKeys(prisma: PrismaClient, tenantId: string): Promise<UpgradeResult> {
+  return withTenantTx(prisma, tenantId, async (tx) => {
+    const [role] = await tx.$queryRaw<{ id: string; keys: string[]; channel: string | null }[]>`
+      SELECT id::text, permission_keys AS keys, confirmed_channel AS channel FROM roles
+       WHERE tenant_id = ${tenantId}::uuid AND key = 'ORG_ADMIN' AND is_system_role AND deleted_at IS NULL FOR UPDATE`;
+    if (!role || (role.channel !== 'WEB' && role.channel !== 'BOTH')) return 'SKIPPED';
+    const missing = PHASE11_ADMIN_KEYS.filter((k) => !role.keys.includes(k));
+    const before = await tx.roleVersion.findFirst({
+      where: { roleId: role.id, reason: { startsWith: PHASE11_KEYS_REASON } },
+      select: { id: true },
+    });
+    if (!missing.length || before) return 'ALREADY_DONE';
+    const r = await tx.role.update({
+      where: { id: role.id },
+      data: { permissionKeys: [...new Set([...role.keys, ...missing])].sort(), version: { increment: 1 } },
+    });
+    await tx.roleVersion.create({
+      data: {
+        tenantId,
+        roleId: r.id,
+        version: r.version,
+        action: 'permissions_changed',
+        snapshot: {
+          key: r.key,
+          name: r.name,
+          description: r.description,
+          status: r.status,
+          dataScope: r.dataScope,
+          scopeMaxDepth: r.scopeMaxDepth,
+          permissionKeys: r.permissionKeys,
+          calculatedChannel: r.calculatedChannel,
+          confirmedChannel: r.confirmedChannel,
+          policyPriority: r.policyPriority,
+          version: r.version,
+        },
+        actorUserId: null,
+        reason: `${PHASE11_KEYS_REASON}${missing.join(', ')}`,
+      },
+    });
+    // every session reads its menu and permissions again
+    await tx.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+    return 'UPGRADED';
+  });
+}
