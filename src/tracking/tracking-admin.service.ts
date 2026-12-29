@@ -1004,7 +1004,6 @@ export class TrackingAdminService implements OnModuleInit {
     tz: string,
     day: IsoDay,
     all: string[],
-    /** retention itself, right before the positions of a day beyond the cut go: they are still all there */
     opts: { beforeRetention?: boolean } = {},
   ): Promise<number> {
     // B3c code review C1: the facts' locks of these people before the samples are read. Without them the night job
@@ -1012,6 +1011,9 @@ export class TrackingAdminService implements OnModuleInit {
     // night job write its old figure for good. With them the facts job waits and works the mark off afterwards. The
     // facts job itself holds them already when it calls this (advisory locks of the same transaction nest).
     await lockFactPeople(tx, tenantId, all);
+    // a day before the raw cut: the night job and the facts job never touch its summary (its queue rows go). Retention
+    // itself summarizes the days it is about to delete, while their positions are all still there, before it deletes
+    // them (it finds them without the queue: no summary, or fewer positions counted than there are)
     if (!opts.beforeRetention && day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
       await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
       return 0;
@@ -1063,6 +1065,7 @@ export class TrackingAdminService implements OnModuleInit {
     const { tz, cutDay, cut, sumCut, raw } = await inTx(async (tx) => {
       const p = await this.orgPolicy(tx, tenantId);
       const tz = await this.att.tz(tx, tenantId);
+      // the same cuts as the KPI facts (tracking-policy retentionCuts, B3c d185363)
       const cuts = retentionCuts(day, p);
       const cutDay = cuts.rawFrom;
       const cut = startOfDayIn(cutDay, tz);
@@ -1076,10 +1079,12 @@ export class TrackingAdminService implements OnModuleInit {
       const open = await inTx(
         (tx) => tx.$queryRaw<{ user_id: string; d: IsoDay }[]>`
           SELECT x.user_id::text, x.d::text AS d
-            FROM (SELECT DISTINCT user_id, (recorded_at AT TIME ZONE ${tz})::date AS d FROM location_samples
-                   WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}) x
+            FROM (SELECT user_id, (recorded_at AT TIME ZONE ${tz})::date AS d, count(*) AS n FROM location_samples
+                   WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut} GROUP BY 1, 2) x
+            LEFT JOIN location_daily_summaries s ON s.user_id = x.user_id AND s.date = x.d
            WHERE x.d >= ${dateToDay(sumCut)}::date
-             AND (NOT EXISTS (SELECT 1 FROM location_daily_summaries s WHERE s.user_id = x.user_id AND s.date = x.d)
+             -- no summary, positions that came after it (more than it counted), or a queue row
+             AND (s.user_id IS NULL OR x.n > s.samples
                OR EXISTS (SELECT 1 FROM location_summary_dirty m WHERE m.user_id = x.user_id AND m.date = x.d))
            ORDER BY x.d, x.user_id`,
       );
