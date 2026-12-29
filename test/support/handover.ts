@@ -1,3 +1,4 @@
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { randomUUID } from 'node:crypto';
 import { DEMO_PASSWORD, type Harness, seedTestTenant, webLogin } from './harness.js';
 
@@ -128,6 +129,15 @@ export async function handoverFixture(h: Harness, code: string, opts: { customer
       reassignments: [{ group: 'visits', mode: 'REASSIGN', toUserId: to }],
       reason: 'Moved to another area',
     });
+  /** the marks step of the facts job until nothing waits (the seed marks a year: too much for one request) */
+  const facts = async () => {
+    const job = h.app.get(InsightsFactsJob);
+    const left = async () =>
+      (await o.kpiDirtyMark.count({ where: { tenantId } })) + (await o.kpiRangeMark.count({ where: { tenantId } }));
+    for (let i = 0; i < 20 && (await left()) > 0; i++)
+      await job.runTenant(tenantId, { day: A.today, hhmm: '10:00', only: ['marks'] });
+    if (await left()) throw new Error('marks left');
+  };
   const liveVisits = () =>
     o.visit.findMany({ where: { tenantId, deletedAt: null }, select: { id: true, userId: true, planItemId: true } });
   return {
@@ -151,6 +161,7 @@ export async function handoverFixture(h: Harness, code: string, opts: { customer
     work,
     handOver,
     liveVisits,
+    facts,
   };
 }
 export type HandoverFixture = Awaited<ReturnType<typeof handoverFixture>>;

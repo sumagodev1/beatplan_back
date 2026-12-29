@@ -121,11 +121,8 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       await sample(o, older);
       await summary(o, older);
       await sample(o, dirty);
-      // computed when that position had been received, on the database's clock (both columns keep milliseconds, and
-      // Prisma's default of computed_at is the client's clock: within the same millisecond it could come out earlier)
-      const [last1] = await h.owner.$queryRaw<{ rx: Date }[]>`
-        SELECT max(received_at) AS rx FROM location_samples WHERE tenant_id = ${o.tenantId}::uuid AND recorded_on = ${dirty}::date`;
-      await summary(o, dirty, { samples: 1, computedAt: last1!.rx });
+      // computed a moment after that position was received (this clock and the database's are not the same)
+      await summary(o, dirty, { samples: 1, computedAt: new Date(Date.now() + 1000) });
       await sample(o, dirty, 1);
       // 110: marked, but its positions have gone already
       await summary(o, gone);

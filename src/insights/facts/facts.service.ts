@@ -462,7 +462,7 @@ export class FactsService implements OnModuleInit {
       );
       return done ? { fresh: true } : await asOf();
     } catch (e) {
-      // the locks did not come in time, or the transaction or a statement ran out of time (rolled back: the marks stay)
+      // the locks did not come in time, or the transaction ran out of time (rolled back: the marks are still there)
       if (!isLockTimeout(e) && !isOverTime(e)) throw e;
       return asOf();
     }

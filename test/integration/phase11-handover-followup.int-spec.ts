@@ -198,7 +198,10 @@ describeDb('Phase 11 — P11-C48: a hand-over of visits makes follow-up items fo
     // figures: the taker completes v2 — planned 1, done planned 1 (100 %, not more); A keeps the reassigned item
     await o.visit.update({ where: { id: v2 }, data: { ...visitDone, completedAt: new Date() } });
     const facts = h.app.get(FactsService);
-    await facts.refresh(tenantId, [taker, A.userId], now);
+    // the seed marks a whole year, which only the job works off: here just the day in question
+    await o.kpiRangeMark.deleteMany({ where: { tenantId } });
+    await o.kpiDirtyMark.deleteMany({ where: { tenantId, date: { not: D(shift(mon, 2)) } } });
+    expect(await facts.refresh(tenantId, [taker, A.userId], now)).toEqual({ fresh: true });
     const fact = (u: string) =>
       o.kpiDailyFact.findFirstOrThrow({ where: { tenantId, userId: u, date: D(shift(mon, 2)), edition: 'LIVE' } });
     expect(await fact(taker)).toMatchObject({
