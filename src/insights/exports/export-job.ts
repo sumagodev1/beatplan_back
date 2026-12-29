@@ -79,8 +79,13 @@ export async function dropFile(tx: Tx, j: Pick<ExportJob, 'id' | 'fileId'>, reas
     await tx.fileMetadata.updateMany({ where: { id: j.fileId }, data: { status: 'DELETED', deletedAt: now } });
 }
 
-/** Finished files the organization, or one person of it, may not have any more; the objects go with files.maintenance. */
-export async function dropFilesOf(tx: Tx, reason: string, createdBy?: string): Promise<number> {
+/**
+ * Finished files the organization, or one person of it, may not have any more; the objects go with files.maintenance.
+ * The caller has changed the person or the organization in this transaction. A job that is just being finished either
+ * has the lock first, and its file is found here, or waits for it and then reads what was changed (the runner).
+ */
+export async function dropFilesOf(tx: Tx, tenantId: string, reason: string, createdBy?: string): Promise<number> {
+  await lockExports(tx, tenantId);
   const jobs = await tx.exportJob.findMany({
     where: { status: 'READY', source: { not: Prisma.DbNull }, ...(createdBy ? { createdBy } : {}) },
     select: { id: true, fileId: true },

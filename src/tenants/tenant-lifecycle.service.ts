@@ -142,7 +142,7 @@ export class TenantLifecycleService {
       ).count;
     }
     // the files of finished exports go at once (PHASE11_CONTRACT §6.6)
-    if (!isTenantOperating(to)) await dropFilesOf(tx, 'ACCESS_LOST');
+    if (!isTenantOperating(to)) await dropFilesOf(tx, tenantId, 'ACCESS_LOST');
     const platformActorId = actor.type === 'PLATFORM_USER' ? actor.id : null;
     await tx.tenantStatusHistory.create({
       data: {

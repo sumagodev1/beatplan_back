@@ -9,7 +9,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { enabledModules } from '../../saas/entitlements.js';
 import { isTenantOperating } from '../../tenancy/tenant-access.js';
-import { dropFile, storedOf } from './export-job.js';
+import { dropFile, lockExports, storedOf } from './export-job.js';
 import { type ExportSource, ExportSources, type ExportViewer } from './source.js';
 
 export const DATA_EXPORT = 'data_export';
@@ -83,6 +83,8 @@ export class ExportAccessService {
    * that only became smaller is found at the download, which compares it with the content of the file.
    */
   async dropRefused(tx: Tx, tenantId: string, userId: string): Promise<void> {
+    // as in dropFilesOf: a file that is just being finished is not missed
+    await lockExports(tx, tenantId);
     const jobs = await tx.exportJob.findMany({
       where: { createdBy: userId, status: 'READY', source: { not: Prisma.DbNull } },
     });

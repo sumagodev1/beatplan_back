@@ -386,6 +386,11 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /** The person's scope changed under the file: made again once, then ended. */
+  private changed(j: ExportJob): StopRun {
+    return j.reason === 'SCOPE_CHANGED' ? new StopRun('FAILED', 'SCOPE_CHANGED') : new StopRun('AGAIN');
+  }
+
   private async write(j: ExportJob, run: Run, spool: SpoolFile): Promise<void> {
     const source = this.sources.get(j.kind);
     if (!source) throw new StopRun('FAILED', 'NOT_AVAILABLE');
@@ -417,6 +422,8 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
           run.tenantId,
           async (tx) => {
             if (how === 'READ') await tx.$executeRaw`SELECT set_config('transaction_read_only', 'on', true)`;
+            // before the person and the organization are read: whoever changes them drops the files under this lock
+            else await lockExports(tx, run.tenantId);
             const c = await this.access.check(tx, run.userId, run.tenantId, source, job.definition);
             if (!c.allowed) throw new StopRun('CANCELLED', 'ACCESS_LOST');
             return fn(tx, c.grant, (f) => this.access.as(c.viewer, f), c.viewer);
@@ -427,12 +434,17 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
 
     await writer.begin();
     // the scope the file begins with: a file about too many people for a list is held against its hash
-    const scope = await step('READ', (tx, grant, read, viewer) =>
-      read(async () => ({
-        type: source.access.scopeType(grant),
-        hash: await source.access.scopeHash(tx, viewer, job.definition, grant),
-      })),
-    );
+    const scopeOf = async (tx: Tx, viewer: Viewer, grant: unknown) => ({
+      type: source.access.scopeType(grant),
+      hash: await source.access.scopeHash(tx, viewer, job.definition, grant),
+    });
+    const scope = await step('READ', (tx, grant, read, viewer) => read(() => scopeOf(tx, viewer, grant)));
+    /*
+     * Rows read while the scope was a different one for a moment (a role changed and changed back) belong to nobody's
+     * list any more. A file that names its customers is checked customer by customer; one that has only the hash is made
+     * again.
+     */
+    let drifted = false;
     const subjects = new SubjectSet(this.config.EXPORT_JOB_MAX_SUBJECTS);
     let hashed = false;
     let rows = 0;
@@ -440,12 +452,17 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       if (this.stopping) throw new StopRun('SHUTDOWN');
       if (Date.now() > deadline) throw new StopRun('FAILED', 'TIME_LIMIT');
       const from: Prisma.JsonValue | null = after;
-      const b: ExportBatch<Prisma.JsonValue> = await step('READ', (tx, grant, read) =>
-        read(() => source.batch(tx, { grant, job, after: from, limit: EXPORT_BATCH, order: stored.orderApplied })),
+      const b: ExportBatch<Prisma.JsonValue> = await step('READ', (tx, grant, read, viewer) =>
+        read(async () => {
+          const now = await scopeOf(tx, viewer, grant);
+          drifted ||= now.type !== scope.type || now.hash !== scope.hash;
+          return source.batch(tx, { grant, job, after: from, limit: EXPORT_BATCH, order: stored.orderApplied });
+        }),
       );
       rows += b.rows.length;
       if (rows > maxRows) throw new StopRun('FAILED', 'TOO_MANY_ROWS');
       hashed = !subjects.add(b.subjects);
+      if (hashed && drifted) throw this.changed(j);
       if (b.rows.length) await writer.rows(b.rows);
       await this.patient(run, () => this.save(run, { progressRows: rows, busyUntil: null }));
       after = b.next;
@@ -463,7 +480,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         return source.access.stillValid(tx, viewer, { ...job, ...made }, grant);
       }),
     );
-    if (!valid) throw j.reason === 'SCOPE_CHANGED' ? new StopRun('FAILED', 'SCOPE_CHANGED') : new StopRun('AGAIN');
+    if (!valid) throw this.changed(j);
 
     // the row of the file exists before its object does: an upload that is cut off is found and deleted
     const purpose = (await this.files.purpose(EXPORT_PURPOSE))!;
@@ -496,7 +513,6 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     await this.patient(run, () => this.prisma.withTenant(run.tenantId, file));
 
     const ready = async (tx: Tx) => {
-      await lockExports(tx, run.tenantId);
       const quota = await exportQuota(tx, this.entitlements, run.tenantId, run.jobId);
       if (quota.limit !== null && quota.used + rows > quota.limit) throw new StopRun('FAILED', 'QUOTA_EXCEEDED');
       await this.own(tx, run, {

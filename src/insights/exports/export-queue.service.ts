@@ -99,6 +99,10 @@ export class ExportQueue {
       orderApplied: rows > DEFAULT_ORDER_ROWS ? 'DEFAULT' : 'REQUESTED',
     };
     const job = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      // The new row refers to both. Whoever deactivates the person or suspends the organization holds that row and then
+      // waits for the lock (dropFilesOf): in the other order the two would wait for each other.
+      await tx.$queryRaw`SELECT 1 FROM tenants WHERE id = ${auth.tenantId}::uuid FOR KEY SHARE`;
+      await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${auth.userId}::uuid FOR KEY SHARE`;
       await lockExports(tx, auth.tenantId);
       const waiting = await tx.exportJob.count({
         where: { createdBy: auth.userId, status: 'QUEUED', source: { not: Prisma.DbNull } },

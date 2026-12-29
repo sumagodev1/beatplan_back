@@ -121,6 +121,9 @@ function setup(opts: { modules?: string[]; managers?: { total: number; actor: bo
           if (where.roleId.in.includes(h.roleId)) counts.set(h.roleId, (counts.get(h.roleId) ?? 0) + 1);
         return Promise.resolve([...counts].map(([roleId, _count]) => ({ roleId, _count })));
       }),
+      findMany: vi.fn(({ where }: { where: { roleId: string } }) =>
+        Promise.resolve(holders.filter((h) => h.roleId === where.roleId)),
+      ),
       deleteMany: vi.fn(({ where }: { where: { roleId: string } }) => {
         for (let i = holders.length - 1; i >= 0; i--) if (holders[i]!.roleId === where.roleId) holders.splice(i, 1);
         return Promise.resolve({ count: 0 });
