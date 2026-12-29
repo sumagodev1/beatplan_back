@@ -1618,7 +1618,8 @@ export class ExceptionsService implements OnModuleInit {
   }
 
   /**
-   * The person's plans in force (not cancelled / done) of these periods, the oldest per period start, locked.
+   * The person's plans in force (not cancelled / done) of these periods, the oldest per period start, locked. A plan
+   * can end while this waits for its lock, so the choice is made again under the locks until it stands.
    */
   private async plansInForce(
     tx: Tx,
@@ -1626,7 +1627,8 @@ export class ExceptionsService implements OnModuleInit {
     kind: 'WEEK' | 'DAY',
     starts: IsoDay[],
   ): Promise<Map<IsoDay, PlanWithPeriod>> {
-    {
+    const locked = new Set<string>();
+    for (;;) {
       const rows = await tx.$queryRaw<{ id: string; start: string }[]>`
         SELECT DISTINCT ON (pp.start_date) p.id::text, pp.start_date::text AS start
           FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
@@ -1636,15 +1638,16 @@ export class ExceptionsService implements OnModuleInit {
                             WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
                               AND s ->> 'category' IN ('CANCELLED', 'DONE'))
          ORDER BY pp.start_date, p.created_at`;
-      if (rows.length)
-        await tx.$queryRaw`SELECT 1 FROM plans WHERE id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY id FOR UPDATE`;
-      {
+      const next = rows.map((r) => r.id).filter((id) => !locked.has(id));
+      if (!next.length) {
         const plans = await tx.plan.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
         const periods = await tx.planningPeriod.findMany({ where: { id: { in: plans.map((p) => p.periodId) } } });
         const periodById = new Map(periods.map((x) => [x.id, x]));
         const byId = new Map(plans.map((p) => [p.id, { ...p, period: periodById.get(p.periodId)! }]));
         return new Map(rows.map((r) => [r.start, byId.get(r.id)!]));
       }
+      await tx.$queryRaw`SELECT 1 FROM plans WHERE id = ANY(${next}::uuid[]) ORDER BY id FOR UPDATE`;
+      for (const id of next) locked.add(id);
     }
   }
 

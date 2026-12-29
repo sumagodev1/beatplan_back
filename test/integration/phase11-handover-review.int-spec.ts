@@ -1,3 +1,5 @@
+import pg from 'pg';
+import { inject } from 'vitest';
 import { PlanChangesService } from '../../src/planning/plan-changes.service.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PlansService } from '../../src/planning/plans.service.js';
@@ -239,5 +241,30 @@ describeDb('Phase 11 — P11-C48 review: hand-over of visits', () => {
       });
       expect(applied.status).toBe('APPROVED');
     });
+  });
+
+  it('A4 the plan of the new person ends while the hand-over waits for it: the work waits', async () => {
+    const f = await handoverFixture(h, 'HOA4');
+    const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, shift(f.mon, 1), f.customers[0]!);
+    const week = await f.plan(f.taker, 'WEEK', f.mon);
+    const other = new pg.Client({ connectionString: inject('ownerUrl') });
+    await other.connect();
+    await other.query('BEGIN');
+    await other.query('UPDATE plans SET status = $2 WHERE id = $1', [week, f.planEnded.status]);
+    const pending = f.handOver(f.first, f.taker).then((r) => r);
+    for (let k = 0; k < 100; k++) {
+      const { rows } = await other.query(
+        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      if (rows.length) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await other.query('COMMIT');
+    await other.end();
+    expect((await pending).status).toBe(200);
+    expect(await h.owner.planItem.count({ where: { planId: week } })).toBe(0);
+    expect(await f.liveVisits()).toEqual([{ id: w.visitId, userId: f.taker, planItemId: null }]);
+    const recs = await h.owner.carryForwardRecord.findMany({ where: { tenantId: f.tenantId } });
+    expect(recs).toMatchObject([{ newUserId: f.taker, toItemId: null, closedAt: null }]);
   });
 });
