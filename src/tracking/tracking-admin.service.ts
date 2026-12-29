@@ -4,6 +4,7 @@ import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { lockFactPeople } from '../insights/facts/facts-locks.js';
 import { addDays, dateToDay, daysBetween, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { paged } from '../common/http/envelope.js';
@@ -205,6 +206,17 @@ export class TrackingAdminService implements OnModuleInit {
        WHERE user_id = ${userId}::uuid AND recorded_on BETWEEN ${dateToDay(addDays2(from, -1))}::date AND ${dateToDay(addDays2(to, 1))}::date
          AND recorded_at >= ${from} AND recorded_at < ${to}
        ORDER BY recorded_at`;
+  }
+
+  /** The one accuracy limit that ingest applied to all positions of the window; null when unknown or not the same. */
+  private async accuracyLimit(tx: Tx, userId: string, from: Date, to: Date): Promise<number | null> {
+    const limits = await tx.$queryRaw<{ m: number | null }[]>`
+      SELECT DISTINCT b.accuracy_limit_m AS m
+        FROM (SELECT DISTINCT batch_id FROM location_samples
+               WHERE user_id = ${userId}::uuid AND recorded_on BETWEEN ${dateToDay(addDays2(from, -1))}::date AND ${dateToDay(addDays2(to, 1))}::date
+                 AND recorded_at >= ${from} AND recorded_at < ${to}) s
+        LEFT JOIN tracking_batches b ON b.user_id = ${userId}::uuid AND b.batch_id::text = s.batch_id`;
+    return limits.length === 1 ? limits[0]!.m : null;
   }
 
   private points(rows: SampleRow[]): TrackPoint[] {
@@ -518,6 +530,8 @@ export class TrackingAdminService implements OnModuleInit {
         distanceKm: f.distanceKm,
         rawCount: raw.length,
         filteredCount: f.kept.length,
+        dropped: f.dropped,
+        accuracyLimitM: await this.accuracyLimit(tx, q.userId, from, to),
         gaps,
       };
     });
@@ -991,7 +1005,8 @@ export class TrackingAdminService implements OnModuleInit {
     const to = startOfDayIn(addDays(day, 1), tz);
     const policies = await this.tracking.policiesOf(tx, tenantId, ids);
     const rows = await tx.$queryRaw<(SampleRow & { user_id: string })[]>`
-      SELECT user_id::text, recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low
+      SELECT user_id::text, recorded_at AS t, lat, lng, accuracy_m AS acc, is_mock AS mock, low_accuracy AS low,
+             received_at AS rx
         FROM location_samples
        WHERE user_id = ANY(${ids}::uuid[])
          AND recorded_on BETWEEN ${addDays(day, -1)}::date AND ${addDays(day, 1)}::date
@@ -1007,10 +1022,53 @@ export class TrackingAdminService implements OnModuleInit {
     );
   }
 
-  /** Summaries of `day` for these employees, made again (one transaction; the facts job calls it for late positions). */
-  async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, ids: string[]): Promise<number> {
-    const tracks = await this.tracksOf(tx, tenantId, tz, day, ids);
-    const computedAt = new Date();
+  /**
+   * Summaries of `day` for these employees, made again (one transaction; the nightly job, the facts job for late
+   * positions, retention before positions go). The raw positions are never deleted except by retention, so a day that
+   * before the raw cut of the organization's retention (gps.rawRetentionDays, today), or that now has FEWER of the raw
+   * positions its stored summary counted (received up to its computed_at, both on the database's clock), has lost
+   * positions to retention (also part of a day, or after the retention period was made longer): its stored summary
+   * stays, whatever asked for it (PHASE11 §2.6 "A day whose raw positions are deleted"; B3c comparison). A day without
+   * positions gets no summary row (not a row with 0 km). The queue rows of all these people and the day go either way.
+   */
+  async summarizeIn(
+    tx: Tx,
+    tenantId: string,
+    tz: string,
+    day: IsoDay,
+    all: string[],
+    opts: { beforeRetention?: boolean } = {},
+  ): Promise<number> {
+    // B3c code review C1: the facts' locks of these people before the samples are read. Without them the night job
+    // could read, a late batch commit, the facts job make the right summary and take the batch's mark, and then the
+    // night job write its old figure for good. With them the facts job waits and works the mark off afterwards. The
+    // facts job itself holds them already when it calls this (advisory locks of the same transaction nest).
+    await lockFactPeople(tx, tenantId, all);
+    // a day before the raw cut: the night job and the facts job never touch its summary (its queue rows go). Retention
+    // itself summarizes the days it is about to delete, while their positions are all still there, before it deletes
+    // them (it finds them without the queue: no summary, or fewer positions counted than there are)
+    if (!opts.beforeRetention && day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
+      await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
+      return 0;
+    }
+    const tracks = await this.tracksOf(tx, tenantId, tz, day, all);
+    const stored = new Map(
+      (
+        await tx.$queryRaw<{ user_id: string; samples: number; computed_at: Date }[]>`
+          SELECT user_id::text, samples, computed_at FROM location_daily_summaries
+           WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`
+      ).map((r) => [r.user_id, r]),
+    );
+    const ids = all.filter((u) => {
+      const { raw } = tracks.get(u)!;
+      const had = stored.get(u);
+      if (!had) return raw.length > 0;
+      // whatever the summary counted had been received by then: fewer of those left = positions were deleted. Late
+      // ones do not make up for them, however many come
+      return raw.filter((r) => r.rx.getTime() <= had.computed_at.getTime()).length >= had.samples;
+    });
+    await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
+    if (!ids.length) return 0;
     const values = ids.map((userId) => {
       const { raw, f } = tracks.get(userId)!;
       return Prisma.sql`(gen_random_uuid(), ${tenantId}::uuid, ${userId}::uuid, ${day}::date, ${raw[0]?.t ?? null}::timestamptz,
@@ -1018,7 +1076,7 @@ export class TrackingAdminService implements OnModuleInit {
         ${JSON.stringify(
           f.stops.map((st) => ({ ...st, from: new Date(st.from).toISOString(), to: new Date(st.to).toISOString() })),
         )}::jsonb, ${f.movingMinutes}::int, ${f.idleMinutes}::int, ${raw.filter((r) => r.mock).length}::int,
-        ${computedAt}::timestamptz)`;
+        clock_timestamp())`;
     });
     await tx.$executeRaw`
       INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
@@ -1028,7 +1086,6 @@ export class TrackingAdminService implements OnModuleInit {
         first_at = EXCLUDED.first_at, last_at = EXCLUDED.last_at, samples = EXCLUDED.samples,
         distance_km = EXCLUDED.distance_km, stops = EXCLUDED.stops, moving_minutes = EXCLUDED.moving_minutes,
         idle_minutes = EXCLUDED.idle_minutes, mock_count = EXCLUDED.mock_count, computed_at = EXCLUDED.computed_at`;
-    await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${ids}::uuid[])`;
     return ids.length;
   }
 
@@ -1043,6 +1100,7 @@ export class TrackingAdminService implements OnModuleInit {
     const { tz, cutDay, cut, sumCut, raw } = await inTx(async (tx) => {
       const p = await this.orgPolicy(tx, tenantId);
       const tz = await this.att.tz(tx, tenantId);
+      // the same cuts as the KPI facts (tracking-policy retentionCuts)
       const { rawFrom: cutDay, summaryFrom } = retentionCuts(day, p);
       const cut = startOfDayIn(cutDay, tz);
       const sumCut = dayToDate(summaryFrom);
@@ -1055,17 +1113,21 @@ export class TrackingAdminService implements OnModuleInit {
       const open = await inTx(
         (tx) => tx.$queryRaw<{ user_id: string; d: IsoDay }[]>`
           SELECT x.user_id::text, x.d::text AS d
-            FROM (SELECT DISTINCT user_id, (recorded_at AT TIME ZONE ${tz})::date AS d FROM location_samples
-                   WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}) x
+            FROM (SELECT user_id, (recorded_at AT TIME ZONE ${tz})::date AS d, count(*) AS n FROM location_samples
+                   WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut} GROUP BY 1, 2) x
+            LEFT JOIN location_daily_summaries s ON s.user_id = x.user_id AND s.date = x.d
            WHERE x.d >= ${dateToDay(sumCut)}::date
-             AND (NOT EXISTS (SELECT 1 FROM location_daily_summaries s WHERE s.user_id = x.user_id AND s.date = x.d)
+             -- no summary, positions that came after it (more than it counted), or a queue row
+             AND (s.user_id IS NULL OR x.n > s.samples
                OR EXISTS (SELECT 1 FROM location_summary_dirty m WHERE m.user_id = x.user_id AND m.date = x.d))
            ORDER BY x.d, x.user_id`,
       );
       for (const d of new Set(open.map((o) => o.d))) {
         const ids = open.filter((o) => o.d === d).map((o) => o.user_id);
         for (let i = 0; i < ids.length; i += STEP_CHUNK)
-          await inTx((tx) => this.summarizeIn(tx, tenantId, tz, d, ids.slice(i, i + STEP_CHUNK)));
+          await inTx((tx) =>
+            this.summarizeIn(tx, tenantId, tz, d, ids.slice(i, i + STEP_CHUNK), { beforeRetention: true }),
+          );
       }
     }
     let purgedSamples = 0;

@@ -8,7 +8,8 @@ import { PlanningModule } from '../planning/planning.module.js';
 import { TasksModule } from '../tasks/tasks.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { VisitExecutionService } from './visit-execution.service.js';
-import { VisitsAdminController } from './visits.controller.js';
+import { VisitHandoverService } from './visit-handover.service.js';
+import { MobileVisitsController, VisitsAdminController } from './visits.controller.js';
 import { VisitsAdminService } from './visits-admin.service.js';
 
 /** Phase 9 module 6: visit execution rules (sync push hooks) + web reads (PHASE9_CONTRACT §6). */
@@ -23,8 +24,8 @@ import { VisitsAdminService } from './visits-admin.service.js';
     TasksModule,
     TrackingModule,
   ],
-  controllers: [VisitsAdminController],
-  providers: [VisitExecutionService, VisitsAdminService],
+  controllers: [VisitsAdminController, MobileVisitsController],
+  providers: [VisitExecutionService, VisitHandoverService, VisitsAdminService],
   exports: [VisitExecutionService],
 })
 export class VisitsModule {}

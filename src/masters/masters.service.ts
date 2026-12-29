@@ -16,6 +16,8 @@ import type {
 } from '../contracts/masters.js';
 import type { MasterList, MasterValue, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { purposeLimits } from '../visits/purpose-limits.js';
+import { purposeErrors } from '../visits/visit-rules.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -25,6 +27,10 @@ const conflict = (what: string, current: number) =>
     reason: 'VERSION_CONFLICT',
     currentVersion: current,
   });
+
+const VISIT_PURPOSE = 'visit_purpose';
+const purposeText = (w: ReturnType<typeof purposeErrors>[number]) =>
+  `${w.path.replace('metadata.', '')}: a whole number from ${w.params.min} to ${w.params.max}`;
 
 export const MASTER_CSV_HEADER = [
   'code',
@@ -370,10 +376,18 @@ export class MastersService {
     }
   }
 
+  /** P11-C56: the numbers of a visit purpose stay within what a phone can do. */
+  private async checkMetadata(tx: Tx, l: MasterList, metadata: Record<string, unknown> | undefined) {
+    if (l.key !== VISIT_PURPOSE || !metadata) return;
+    const wrong = purposeErrors(metadata, await purposeLimits(tx));
+    if (wrong.length) throw new AppError('VALIDATION_FAILED', wrong.map((w) => purposeText(w)).join('; '), wrong);
+  }
+
   async createValue(auth: AuthContext, key: string, input: In<typeof MasterValueCreateRequest>) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const l = await this.requireList(tx, key, true);
       await this.checkParent(tx, l, input.parentValueId);
+      await this.checkMetadata(tx, l, input.metadata);
       const existing = await tx.masterValue.findFirst({ where: { listId: l.id, code: input.code } });
       if (existing && !existing.deletedAt)
         throw new AppError('DUPLICATE', 'A value with this code already exists', { code: input.code });
@@ -424,6 +438,7 @@ export class MastersService {
       const v = await this.requireValue(tx, l, id);
       if (v.version !== input.version) throw conflict('value', v.version);
       if (input.parentValueId !== undefined) await this.checkParent(tx, l, input.parentValueId);
+      await this.checkMetadata(tx, l, input.metadata);
       const data: Prisma.MasterValueUpdateInput = { version: { increment: 1 }, updatedAt: new Date() };
       if (input.labels) data.labels = input.labels;
       if (input.color !== undefined) data.color = input.color;
@@ -590,6 +605,7 @@ export class MastersService {
         const seen = new Set<string>();
         type Plan = { code: string; data: Record<string, unknown>; existing: MasterValue | undefined };
         const plans: Plan[] = [];
+        const limits = l.key === VISIT_PURPOSE ? await purposeLimits(tx) : null;
         rows.forEach((r, i) => {
           const row = i + 2;
           const err = (field: string, code: string, message: string) => errors.push({ row, field, code, message });
@@ -616,6 +632,8 @@ export class MastersService {
             } catch {
               return err('metadata', 'INVALID', 'expected a JSON object');
             }
+            const [wrong] = limits ? purposeErrors(metadata, limits) : [];
+            if (wrong) return err(wrong.path, wrong.code, purposeText(wrong));
           }
           let parentValueId: string | null | undefined;
           const parentCode = (r.parent_code ?? '').trim();

@@ -16,7 +16,7 @@ import {
 import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
 import { logger } from '../common/logging/logger.js';
 import { ClientRequests } from '../common/idempotency/client-requests.js';
-import { isUniqueViolation } from '../common/prisma-errors.js';
+import { isUniqueViolation, isUnstorableValue } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
@@ -28,6 +28,7 @@ import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, ProcessedOp, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
 import { blocked, OpOutcome, reject } from './sync-outcome.js';
+import { HandedOverOutcome, type VisitHookCtx } from './visit-hooks.js';
 
 /**
  * `authz` = the caller's effective permissions + location-disclosure state (set by the controller from the request;
@@ -312,6 +313,8 @@ export class SyncPushService {
     const seen = await store.findProcessed(op.operationId);
     if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
     if (seen) return this.duplicate(store, seen, { op, actor, policy });
+    const kept = await this.keptConflict(store, actor, op);
+    if (kept) return kept;
     // 2. Subscription / module (nothing written, nothing recorded).
     const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
     if (blocked) return blocked;
@@ -321,8 +324,41 @@ export class SyncPushService {
     const prior = await store.findProcessed(op.operationId);
     if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
     if (prior) return this.duplicate(store, prior, { op, actor, policy });
+    const keptNow = await this.keptConflict(store, actor, op);
+    if (keptNow) return keptNow;
+    if (op.entity === 'visit' && op.op !== 'CREATE') {
+      const hc = this.visitCtx(store, actor, op, now, skewMs);
+      if (hc) await store.visitRules?.()?.rules.serialize?.(hc);
+    }
     // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
     await store.savepoint?.();
+    const first = await this.attempt(store, actor, op, now, skewMs);
+    // P11-C49: the visit was handed over while this operation waited for it: decided again as work of the first person
+    if (first.status === 'CONFLICT' && op.entity === 'visit' && store.visitRules?.()?.rules.handedOver) {
+      const v = await store.getVisit(op.entityId);
+      if (v && !v.deletedAt && v.userId !== actor.userId && !first.error?.details?.reason)
+        return this.attempt(store, actor, op, now, skewMs);
+    }
+    return first;
+  }
+
+  /** P11-C49: an operation already kept as a conflict record gets the same answer again (nobody else's). */
+  private async keptConflict(store: SyncStore, actor: Actor, op: SyncOperation): Promise<SyncPushResult | null> {
+    if (op.entity !== 'visit') return null;
+    const bound = store.visitRules?.();
+    const c = await bound?.rules.storedConflict?.(bound.tx, op.operationId);
+    if (!c) return null;
+    return c.submittedBy === actor.userId ? c.result : foreignDuplicate(op.operationId);
+  }
+
+  /** Applies the operation; a business outcome rolls its writes back to the savepoint and is answered. */
+  private async attempt(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null,
+  ): Promise<SyncPushResult> {
     try {
       const row = await this.apply(store, actor, op, now, skewMs);
       await store.insertProcessed({
@@ -344,6 +380,11 @@ export class SyncPushService {
         serverRecord: toClientRecord(row),
       };
     } catch (e) {
+      if (e instanceof HandedOverOutcome) {
+        await store.rollbackToSavepoint?.();
+        const bound = store.visitRules!()!;
+        return bound.rules.keepConflict!(this.visitCtx(store, actor, op, now, skewMs)!, e);
+      }
       if (e instanceof OpOutcome || (e instanceof AppError && e.code !== 'INTERNAL_ERROR')) {
         await store.rollbackToSavepoint?.();
         const r = e instanceof OpOutcome ? e.result : rejectFrom(e).result;
@@ -633,17 +674,16 @@ export class SyncPushService {
   }
 
   // ───────────────────────── visit ─────────────────────────
-  private async applyVisit(
+  /** Phase 9 (§6.2): context of the visit execution rules, bound to this transaction (null = rules not wired). */
+  private visitCtx(
     store: SyncStore,
     actor: Actor,
     op: SyncOperation,
     now: Date,
-    skewMs: number | null = null,
-  ): Promise<VisitRow> {
-    const owner = (r: VisitRow) => r.userId === actor.userId;
-    // Phase 9 (§6.2): visit execution rules of the visits module, bound to this transaction
+    skewMs: number | null,
+  ): VisitHookCtx | null {
     const bound = store.visitRules?.() ?? null;
-    const hc = bound
+    return bound
       ? {
           tx: bound.tx,
           tenantId: bound.tenantId,
@@ -653,6 +693,61 @@ export class SyncPushService {
           skewMs,
         }
       : null;
+  }
+
+  /**
+   * P11-C49: an edit or action on a visit that was handed over to someone else since. Work done before the hand-over on
+   * a visit nobody has started since takes it back and is applied as usual; everything else, also what the visit rules
+   * refuse, is kept as a conflict record. Blocks that can be lifted stay blocks (the phone sends again).
+   */
+  private async applyVisit(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null = null,
+  ): Promise<VisitRow> {
+    const own = (o: SyncOperation) => this.applyOwnVisit(store, actor, o, now, skewMs);
+    const hc = this.visitCtx(store, actor, op, now, skewMs);
+    const rules = store.visitRules?.()?.rules;
+    if (!hc || !rules?.handedOver || !rules.takeBack || (op.op !== 'UPDATE' && op.op !== 'ACTION')) return own(op);
+    const v = await store.getVisit(op.entityId);
+    if (!v || v.deletedAt || v.userId === actor.userId) return own(op);
+    const h = await rules.handedOver(hc, v);
+    const wf = h && (await store.loadWorkflow('visit'));
+    if (!h || !wf) return own(op);
+    const { row, workedAt } = await rules.takeBack(hc, h, wf.definition);
+    try {
+      return await own({ ...op, baseVersion: row.version });
+    } catch (e) {
+      const r: Pick<SyncPushResult, 'status' | 'error'> | null =
+        e instanceof OpOutcome
+          ? e.result
+          : e instanceof AppError && e.code !== 'INTERNAL_ERROR'
+            ? rejectFrom(e).result
+            : // it would fail the same way for ever
+              isUnstorableValue(e)
+              ? { status: 'REJECTED', error: { code: 'VALIDATION_FAILED', message: 'Unreadable value' } }
+              : null;
+      if (!r?.error || (r.status !== 'REJECTED' && r.status !== 'CONFLICT')) throw e;
+      const reason = r.error.details?.reason;
+      throw new HandedOverOutcome(h, 'NOT_ACCEPTED', workedAt, {
+        code: r.error.code,
+        reason: typeof reason === 'string' ? reason : null,
+      });
+    }
+  }
+
+  private async applyOwnVisit(
+    store: SyncStore,
+    actor: Actor,
+    op: SyncOperation,
+    now: Date,
+    skewMs: number | null = null,
+  ): Promise<VisitRow> {
+    const owner = (r: VisitRow) => r.userId === actor.userId;
+    const bound = store.visitRules?.() ?? null;
+    const hc = this.visitCtx(store, actor, op, now, skewMs);
     const raw = op.payload ?? {};
     const wf = await store.loadWorkflow('visit');
     if (!wf)

@@ -96,7 +96,16 @@ export async function handoverFixture(h: Harness, code: string, opts: { customer
   const work = async (planId: string, userId: string, date: string, customerId: string, item: object = {}) => {
     const visitId = randomUUID();
     await o.visit.create({
-      data: { id: visitId, tenantId, customerId, userId, plannedDate: day(date), ...visitOpen },
+      // planned some days ago: offline work of today was done on a visit the person already had
+      data: {
+        id: visitId,
+        tenantId,
+        customerId,
+        userId,
+        plannedDate: day(date),
+        createdAt: new Date(Date.now() - 3 * 86_400_000),
+        ...visitOpen,
+      },
     });
     const { id: itemId } = await o.planItem.create({
       data: {

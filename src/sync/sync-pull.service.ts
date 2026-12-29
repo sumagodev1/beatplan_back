@@ -41,8 +41,10 @@ const labels = (j: unknown): Record<string, string> =>
  */
 const SCOPED_DATASETS: ReadonlySet<PullDataset> = new Set(['customers', 'visits', 'attendance']);
 
-/** Record-shape revision per pull dataset (P10-BF64: visits gained `customerName`). Raise it to resend a dataset. */
-export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '2' };
+/** Record-shape revision per pull dataset (P10-BF64: visits gained `customerName`). Raise it to resend a dataset.
+ * visits 3: phones that still hold a visit handed over before its tombstone existed (or before HANDED_OVER events).
+ */
+export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '3' };
 
 @Injectable()
 export class SyncPullService {
@@ -152,6 +154,14 @@ export class SyncPullService {
               WHERE vp.visit_id = t.id AND vp.user_id = ${visible.actorId}::uuid AND vp.role = 'JOINT'
                 AND vp.left_at IS NOT NULL)`
         : Prisma.empty;
+    // P11-C49: a visit that went to somebody else (hand-over, or given back) leaves the phones of everybody who saw it
+    // with its last person and does not see it now. "Was visible" = a hand-over event away from a visible user.
+    const handedOver =
+      table === 'visits' && pos
+        ? Prisma.sql`OR EXISTS (SELECT 1 FROM visit_events ve
+              WHERE ve.tenant_id = t.tenant_id AND ve.visit_id = t.id AND ve.kind IN ('HANDED_OVER', 'HANDED_BACK')
+                AND ${this.scope.sqlText(visible, Prisma.sql`ve.data ->> 'fromUserId'`)})`
+        : Prisma.empty;
     const after = afterSql('t', pos);
     // Review H1: on an incremental pull a customer that LEFT the caller's scope (reassigned away, transferred, moved to
     // another territory, restructured) is also selected — the caller gets its tombstone. "Was visible" = a closed
@@ -164,7 +174,7 @@ export class SyncPullService {
         : Prisma.empty;
     const rows = await tx.$queryRaw<{ id: string; x: string; visible: boolean }[]>`
       SELECT t.id::text AS id, t.sync_xid::text AS x, (${scope} ${joint}) AS visible FROM ${t} t
-      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${joint} ${left} ${leftJoint})
+      WHERE t.sync_xid < ${COMMITTED} ${after} AND (${scope} ${joint} ${left} ${leftJoint} ${handedOver})
       ORDER BY t.sync_xid ASC, t.id ASC
       LIMIT ${take}`;
     return {
@@ -249,7 +259,7 @@ export class SyncPullService {
       case 'visits': {
         const { ids, xs, gone } = await this.scopedIds(tx, 'visits', 'user_id', visible!, pos, take);
         const rows = this.inOrder(ids, ids.length ? await tx.visit.findMany({ where: { id: { in: ids } } }) : []);
-        // a visit out of the caller's sight (a joint visit they left) goes out as a tombstone, like a deleted one
+        // a visit out of the caller's sight (a joint visit they left, one handed over) goes out as a tombstone, like a deleted one
         const isGone = (r: { id: string; deletedAt: Date | null }) => !!r.deletedAt || gone.has(r.id);
         const live = rows.filter((r) => !isGone(r)).map(visitRow);
         const rich = new Map(

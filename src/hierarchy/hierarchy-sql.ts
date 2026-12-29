@@ -370,7 +370,10 @@ export async function lockHierarchy(db: Db, tenantId: string): Promise<void> {
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`hierarchy:${tenantId}`}, 0))`;
 }
 
-/** Do the users of `userIds` (a SELECT of ids) own scoped records (customers, visits, attendance)? */
+/**
+ * Do the users of `userIds` (a SELECT of ids) own scoped records (customers, visits, attendance) — or did they, until
+ * the records were handed over (possibly in this very step)? Phones above them may still hold those.
+ */
 export async function ownScopedRecords(db: Db, userIds: Prisma.Sql): Promise<boolean> {
   const [r] = await db.$queryRaw<{ ok: boolean }[]>`
     WITH ids AS (${userIds})
@@ -378,6 +381,9 @@ export async function ownScopedRecords(db: Db, userIds: Prisma.Sql): Promise<boo
       EXISTS (SELECT 1 FROM customers c WHERE c.assigned_user_id IN (SELECT * FROM ids))
       OR EXISTS (SELECT 1 FROM visits v WHERE v.user_id IN (SELECT * FROM ids))
       OR EXISTS (SELECT 1 FROM attendance_days a WHERE a.user_id IN (SELECT * FROM ids))
+      OR EXISTS (SELECT 1 FROM customer_assignments ca WHERE ca.user_id IN (SELECT * FROM ids))
+      OR EXISTS (SELECT 1 FROM visit_events e WHERE e.kind IN ('HANDED_OVER', 'HANDED_BACK')
+                    AND e.data ->> 'fromUserId' IN (SELECT i.id::text FROM ids i(id)))
     ) AS ok`;
   return r?.ok === true;
 }

@@ -451,6 +451,97 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     ).toBe(0);
   });
 
+  it('timeline: why positions are left out, and the accuracy limit that was applied when they arrived', async () => {
+    await setGps(A.tenantId, {
+      trackingDays: 'ALL_DAYS',
+      trackingStart: '00:00',
+      trackingEnd: '23:59',
+      mockLocationAction: 'FLAG',
+      accuracyThresholdM: 50,
+    });
+    await consent();
+    const worked = async (back: number) => {
+      const day = addDays(A.today, -back);
+      const at = (hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
+      const date = new Date(`${day}T00:00:00Z`);
+      await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId, userId: A.userId, date } });
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: A.userId,
+          date,
+          checkInAt: at('09:00'),
+          checkOutAt: at('18:00'),
+          source: 'SYNC',
+        },
+      });
+      /** `n`-th step of a walk of 111 m every 5 minutes from 10:00 */
+      const step = (n: number, extra: object = {}) => ({
+        recordedAt: new Date(at('10:00').getTime() + n * 300_000).toISOString(),
+        lat: LAT + n * 0.001,
+        lng: LNG,
+        accuracyM: 10,
+        ...extra,
+      });
+      const seen = async () => {
+        const t = (await get(`/admin/tracking/timeline?userId=${A.userId}&date=${day}`, mgr).expect(200)).body.data;
+        expect(t.rawCount).toBe(t.filteredCount + t.dropped.lowAccuracy + t.dropped.mock + t.dropped.jump);
+        return t as { rawCount: number; filteredCount: number; dropped: object; accuracyLimitM: number | null };
+      };
+      return { step, seen };
+    };
+    const far = { lat: LAT + 2 };
+    for (const [k, [extra, dropped]] of (
+      [
+        [{ accuracyM: 51 }, { lowAccuracy: 1, mock: 0, jump: 0 }],
+        [{ isMock: true }, { lowAccuracy: 0, mock: 1, jump: 0 }],
+        [far, { lowAccuracy: 0, mock: 0, jump: 1 }],
+      ] as const
+    ).entries()) {
+      const d = await worked(20 + k);
+      await batch([...[0, 1, 2, 4, 5].map((n) => d.step(n)), d.step(3, extra)]);
+      expect(await d.seen()).toMatchObject({ rawCount: 6, filteredCount: 5, dropped, accuracyLimitM: 50 });
+    }
+    // several at once: each position under one reason
+    const mixed = await worked(23);
+    await batch([
+      ...[0, 1, 2, 3, 4].map((n) => mixed.step(n)),
+      mixed.step(5, { ...far, isMock: true, accuracyM: 90 }),
+      mixed.step(6, { ...far, accuracyM: 90 }),
+      mixed.step(7, far),
+      mixed.step(8, { accuracyM: 50 }), // the limit itself is good enough
+    ]);
+    expect(await mixed.seen()).toMatchObject({
+      rawCount: 9,
+      filteredCount: 6,
+      dropped: { lowAccuracy: 1, mock: 1, jump: 1 },
+      accuracyLimitM: 50,
+    });
+
+    // the setting changes: this day keeps its limit, a day with both has none, a new day has the new one
+    const both = await worked(24);
+    await batch([both.step(0), both.step(1)]);
+    await setGps(A.tenantId, { accuracyThresholdM: 100 });
+    try {
+      expect((await mixed.seen()).accuracyLimitM).toBe(50);
+      await batch([both.step(2, { accuracyM: 90 })]);
+      expect(await both.seen()).toMatchObject({ rawCount: 3, filteredCount: 3, accuracyLimitM: null });
+      const later = await worked(25);
+      expect(await later.seen()).toMatchObject({ rawCount: 0, accuracyLimitM: null });
+      await batch([later.step(0, { accuracyM: 90 })]);
+      expect(await later.seen()).toMatchObject({ rawCount: 1, filteredCount: 1, accuracyLimitM: 100 });
+      // received before the limit was stored: not known, never today's
+      await h.owner.trackingBatchReceipt.updateMany({
+        where: { tenantId: A.tenantId },
+        data: { accuracyLimitM: null },
+      });
+      expect((await later.seen()).accuracyLimitM).toBeNull();
+    } finally {
+      await setGps(A.tenantId, { accuracyThresholdM: 50 });
+    }
+  });
+
   it('WebSocket: tracking.subscribe → tracking.position for employees in scope only', async () => {
     await h.app.listen(0);
     const port = (h.app.getHttpServer().address() as AddressInfo).port;

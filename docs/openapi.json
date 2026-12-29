@@ -37325,6 +37325,68 @@
         ]
       }
     },
+    "/api/v1/admin/visits/handover-conflicts": {
+      "get": {
+        "operationId": "VisitsAdminController_conflicts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/VisitHandoverConflict"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Work refused because the visit had been handed over, scope as for the visit (location access audited)",
+        "tags": [
+          "visits"
+        ]
+      }
+    },
     "/api/v1/admin/visits/{id}": {
       "get": {
         "operationId": "VisitsAdminController_detail",
@@ -37387,6 +37449,68 @@
         "summary": "Visit detail: trail, outcomes, form, evidence, participants, follow-ups, plan history (location access audited)",
         "tags": [
           "visits"
+        ]
+      }
+    },
+    "/api/v1/mobile/visits/handover-conflicts": {
+      "get": {
+        "operationId": "MobileVisitsController_mine",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/VisitHandoverConflict"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Refused work after a hand-over that I sent or that concerns my visit",
+        "tags": [
+          "mobile"
         ]
       }
     },
@@ -51691,6 +51815,37 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "dropped": {
+            "type": "object",
+            "properties": {
+              "lowAccuracy": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "mock": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "jump": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "lowAccuracy",
+              "mock",
+              "jump"
+            ],
+            "description": "Positions left out of the distance, each counted once: a mock position as mock, else one beyond the accuracy limit as lowAccuracy, else an impossible jump as jump. rawCount = filteredCount + the sum."
+          },
+          "accuracyLimitM": {
+            "nullable": true,
+            "description": "The accuracy limit in metres that was applied when the positions of this day arrived. Null when it is not known (received before the limit was stored, no positions) or when different limits were applied that day.",
+            "type": "number"
+          },
           "gaps": {
             "type": "array",
             "items": {
@@ -51731,6 +51886,8 @@
           "distanceKm",
           "rawCount",
           "filteredCount",
+          "dropped",
+          "accuracyLimitM",
           "gaps"
         ]
       },
@@ -69783,7 +69940,8 @@
               "customer",
               "form_submission",
               "entity_record",
-              "export_job"
+              "export_job",
+              "visit_handover_conflict"
             ]
           },
           "id": {
@@ -80673,6 +80831,7 @@
           "RECORD_LOCKED",
           "FIELD_WORK_NOT_STARTED",
           "NOT_FROM_STATE",
+          "HANDED_OVER",
           "OPERATION_ID_REUSED"
         ]
       },
@@ -80768,6 +80927,19 @@
                     "type": "string"
                   },
                   "date": {
+                    "type": "string"
+                  },
+                  "toUserId": {
+                    "type": "string"
+                  },
+                  "toUserName": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "handedOverAt": {
+                    "type": "string"
+                  },
+                  "conflictId": {
                     "type": "string"
                   },
                   "recordedDate": {
@@ -89937,6 +90109,249 @@
           "exception",
           "unplannedApproval",
           "customData"
+        ]
+      },
+      "VisitHandoverConflictsQuery": {
+        "type": "object",
+        "properties": {
+          "visitId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "page": {
+            "default": 1,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "default": 25,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "MobileVisitHandoverConflictsQuery": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "default": 1,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "default": 25,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "VisitHandoverConflict": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "visitId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "plannedDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "submittedBy": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "heldBy": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "handedOverBy": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "handedOverAt": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string",
+            "enum": [
+              "STARTED",
+              "AFTER_HANDOVER",
+              "TIME_REFUSED",
+              "NOT_ACCEPTED"
+            ]
+          },
+          "refusal": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "reason"
+            ]
+          },
+          "op": {
+            "type": "string"
+          },
+          "action": {
+            "nullable": true,
+            "type": "string"
+          },
+          "clientTime": {
+            "type": "string"
+          },
+          "workedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "receivedAt": {
+            "type": "string"
+          },
+          "payload": {
+            "nullable": true,
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "payloadHidden": {
+            "type": "boolean"
+          },
+          "positionsRemoved": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileMeta"
+            }
+          },
+          "otherFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "fileId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "conflictId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": [
+                "fileId",
+                "conflictId"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "visitId",
+          "customerId",
+          "customerName",
+          "plannedDate",
+          "submittedBy",
+          "heldBy",
+          "handedOverBy",
+          "handedOverAt",
+          "cause",
+          "refusal",
+          "op",
+          "action",
+          "clientTime",
+          "workedAt",
+          "receivedAt",
+          "payload",
+          "payloadHidden",
+          "positionsRemoved",
+          "files",
+          "otherFiles"
         ]
       },
       "ExpenseViolation": {
