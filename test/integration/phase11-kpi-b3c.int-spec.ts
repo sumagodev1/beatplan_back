@@ -537,4 +537,33 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(await svc.refresh(T, [u], A.today)).toEqual({ fresh: true });
     expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
   });
+
+  it('review should: a time zone change marks the stored days also when the functions belong to an owner without BYPASSRLS', async () => {
+    // everything in one transaction that is rolled back: a role like a managed database's owner (no superuser, no
+    // BYPASSRLS) owns kpi_mark_all_stored; the platform changes the time zone without an organization setting
+    await c.query('BEGIN');
+    try {
+      await c.query(`SET LOCAL statement_timeout = '30s'`);
+      await c.query('CREATE ROLE kpi_owner_nobypass NOLOGIN NOSUPERUSER NOBYPASSRLS');
+      await c.query('GRANT USAGE ON SCHEMA public TO kpi_owner_nobypass');
+      await c.query('GRANT SELECT ON kpi_daily_facts, planning_periods, tenants TO kpi_owner_nobypass');
+      await c.query('GRANT INSERT ON kpi_range_marks TO kpi_owner_nobypass');
+      await c.query('ALTER FUNCTION kpi_mark_all_stored(UUID, TEXT) OWNER TO kpi_owner_nobypass');
+      await c.query(`SELECT set_config('app.current_tenant_id', '', true)`);
+      const before = Number(
+        (await c.query(`SELECT count(*) AS n FROM kpi_range_marks WHERE tenant_id = $1 AND reason = 'timezone'`, [T]))
+          .rows[0].n,
+      );
+      await c.query(`UPDATE tenants SET timezone = 'Asia/Dubai' WHERE id = $1`, [T]);
+      const after = Number(
+        (await c.query(`SELECT count(*) AS n FROM kpi_range_marks WHERE tenant_id = $1 AND reason = 'timezone'`, [T]))
+          .rows[0].n,
+      );
+      expect(after).toBeGreaterThan(before);
+      // the caller's (empty) setting is back
+      expect((await c.query(`SELECT current_setting('app.current_tenant_id', true) AS s`)).rows[0].s).toBe('');
+    } finally {
+      await c.query('ROLLBACK');
+    }
+  });
 });
