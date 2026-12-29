@@ -35,6 +35,7 @@ import {
   inHours,
   localParts,
   policyHash,
+  retentionCuts,
   trackPolicyOf,
   type TrackPolicy,
 } from './tracking-policy.js';
@@ -1013,15 +1014,15 @@ export class TrackingAdminService implements OnModuleInit {
   async retention(tx: Tx, tenantId: string, day: IsoDay): Promise<Record<string, number>> {
     const p = await this.orgPolicy(tx, tenantId);
     const tz = await this.att.tz(tx, tenantId);
-    const cutDay = addDays(day, -p.rawRetentionDays);
+    const cuts = retentionCuts(day, p);
+    const cutDay = cuts.rawFrom;
     const cut = startOfDayIn(cutDay, tz);
     const samples =
       await tx.$executeRaw`DELETE FROM location_samples WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut}`;
     const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });
     // Phase 10: batch receipts follow the raw samples
     const batches = await tx.trackingBatchReceipt.deleteMany({ where: { receivedAt: { lt: cut } } });
-    const sumCut = new Date(`${day}T00:00:00Z`);
-    sumCut.setUTCMonth(sumCut.getUTCMonth() - p.summaryRetentionMonths);
+    const sumCut = new Date(`${cuts.summaryFrom}T00:00:00Z`);
     const summaries = await tx.locationDailySummary.deleteMany({ where: { date: { lt: sumCut } } });
     return {
       purgedSamples: samples,

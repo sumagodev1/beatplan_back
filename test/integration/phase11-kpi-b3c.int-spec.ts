@@ -162,4 +162,47 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     const nobody = randomUUID();
     expect(await read(nobody, d1, d2, ['expected_minutes'])).toEqual({ expected_minutes: '0' });
   });
+
+  const checkIn = (userId: string, day: IsoDay, from = '09:00', to = '17:00') =>
+    h.owner.attendanceDay.create({
+      data: {
+        id: randomUUID(),
+        tenantId: T,
+        userId,
+        date: D(day),
+        checkInAt: new Date(`${day}T${from}:00+05:30`),
+        checkOutAt: new Date(`${day}T${to}:00+05:30`),
+        source: 'SYNC',
+      },
+    });
+  const factOf = (userId: string, day: IsoDay) =>
+    h.owner.kpiDailyFact.findFirstOrThrow({ where: { tenantId: T, userId, date: D(day), edition: 'LIVE' } });
+
+  it('200 days ago without a summary: distance 0 (from the summaries), minutes NULL (raw positions deleted)', async () => {
+    const day = addDays(A.today, -200);
+    await checkIn(A.userId, day);
+    await factsOf(A.userId, [day]);
+    const f = await factOf(A.userId, day);
+    expect([f.distanceKm === null ? null : Number(f.distanceKm), f.expectedMinutes, f.trackedMinutes]).toEqual([
+      0,
+      null,
+      null,
+    ]);
+  });
+
+  it('day = today - 90 with positions is calculated (the retention job keeps it); today - 91 is not', async () => {
+    const keep = addDays(A.today, -90);
+    const gone = addDays(A.today, -91);
+    await h.owner.$executeRaw`SELECT ensure_location_partitions(${addDays(gone, -31)}::date, 4)`;
+    for (const d of [keep, gone]) {
+      await checkIn(A.userId, d);
+      await batch(c, A.userId, d, '09:00', 6);
+    }
+    await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+    const k = await factOf(A.userId, keep);
+    expect(k.expectedMinutes).toBe(480);
+    expect(k.trackedMinutes).toBeGreaterThan(0);
+    const g = await factOf(A.userId, gone);
+    expect([g.expectedMinutes, g.trackedMinutes]).toEqual([null, null]);
+  });
 });

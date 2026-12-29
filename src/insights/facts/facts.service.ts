@@ -140,10 +140,10 @@ export class FactsService implements OnModuleInit {
     await this.gps.summarizeLate(tx, c, pairs.userIds, pairs.days);
     const n = await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
     // B3c: the other sources into the rows just written (same transaction)
-    const rawCut = await this.gps.rawCut(tx, c);
-    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days, rawCut));
+    const cuts = await this.gps.cuts(tx, c);
+    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days, cuts));
     await this.attendance.write(tx, c, pairs.userIds, pairs.days);
-    await this.gps.write(tx, c, pairs.userIds, pairs.days, rawCut);
+    await this.gps.write(tx, c, pairs.userIds, pairs.days, cuts.rawFrom);
     await tx.$executeRaw(zeroFutureSql(c, pairs.userIds, pairs.days));
     return n;
   }

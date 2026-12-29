@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { addDays, type IsoDay } from '../../../common/dates.js';
+import type { IsoDay } from '../../../common/dates.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { type ComplianceRule, complianceMany, complianceRuleOf } from '../../../tracking/compliance.js';
 import { TrackingAdminService } from '../../../tracking/tracking-admin.service.js';
-import type { TrackPolicy } from '../../../tracking/tracking-policy.js';
+import { type RetentionCuts, retentionCuts, type TrackPolicy } from '../../../tracking/tracking-policy.js';
 import { TrackingService } from '../../../tracking/tracking.service.js';
 import type { FactContext } from '../facts-sql.js';
 
@@ -25,10 +25,12 @@ export class TrackingFacts {
     private readonly tracking: TrackingService,
   ) {}
 
-  /** The first day whose raw positions are still kept (`gps.rawRetentionDays` of the organization). */
-  async rawCut(tx: Tx, c: FactContext): Promise<IsoDay> {
-    const p = await this.admin.orgPolicy(tx, c.tenantId);
-    return addDays(c.today, -p.rawRetentionDays + 1);
+  /**
+   * The first days whose raw positions (`rawFrom`) and daily summaries (`summaryFrom`) the retention job keeps — the
+   * same function as the job's (`retentionCuts`), never a second number.
+   */
+  async cuts(tx: Tx, c: FactContext): Promise<RetentionCuts> {
+    return retentionCuts(c.today, await this.admin.orgPolicy(tx, c.tenantId));
   }
 
   /**
