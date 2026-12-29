@@ -21,7 +21,7 @@ import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
-import { upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
+import { upgradeDemoAdminKeys, upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { seedDemoField } from './seed-demo-field.js';
 import { seedDemoEntities, seedDemoTeamDay } from './seed-demo-phase10.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
@@ -1095,6 +1095,8 @@ export async function seedDemo(prisma: PrismaClient) {
     beatId: seedUuid(`${DEMO.orgCode}:beat:NSK-B3`),
     teamCode: 'NSK-FIELD-1',
   });
+  // DEMO only: its admin role counts as edited (our live tests), so the Phase 11 migration did not add the new keys
+  const adminKeys = await upgradeDemoAdminKeys(prisma, demo.tenantId);
   // Phase 8: month targets down the tree, Rahul's weekly + daily plans, a carry-forward chain, open exceptions
   const planning = await seedDemoPlanning(prisma, demo, (s) => seedUuid(`${DEMO.orgCode}:${s}`));
   // Phase 9: Rahul's field day — attendance + GPS trail, visits with evidence, tasks, a claim two levels up, leave
@@ -1104,5 +1106,11 @@ export async function seedDemo(prisma: PrismaClient) {
   const ctx10 = { ...demo, password: DEMO.password };
   const entities = await seedDemoEntities(prisma, ctx10, k10);
   const team = await seedDemoTeamDay(prisma, ctx10, k10);
-  return { ...demo, upgrades: { nskB3TeamAssignment: nskB3 }, planning, field, phase10: { ...entities, ...team } };
+  return {
+    ...demo,
+    upgrades: { nskB3TeamAssignment: nskB3, phase11AdminKeys: adminKeys },
+    planning,
+    field,
+    phase10: { ...entities, ...team },
+  };
 }
