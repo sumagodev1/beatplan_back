@@ -4,6 +4,8 @@ import type { FILTER_FOR, FilterKind } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { derive, kpiAccess, type Viewer } from '../kpi/catalogue.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
+import { refuseReport, reportSets } from '../reports/report-access.js';
+import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 
 export type FilterFor = (typeof FILTER_FOR)[number];
@@ -14,6 +16,7 @@ export type SurfaceContext = {
   /** Surface keys of the figures that the caller holds */
   surfaces: readonly string[];
   definitions: KpiDefinitionsService;
+  reports: ReportDefinitions;
 };
 /**
  * A screen with filters (PHASE11_CONTRACT §8.2b): which keys open its options. Every set holds only keys the caller has,
@@ -21,7 +24,7 @@ export type SurfaceContext = {
  * `sets` throws the same error.
  */
 export type FigureSurface = {
-  kinds: readonly FilterKind[];
+  kinds: (c: SurfaceContext, key: string | undefined) => Promise<readonly FilterKind[]>;
   sets: (c: SurfaceContext, key: string | undefined) => Promise<string[][]>;
 };
 /** The kinds that figures can be filtered by; a customer is no filter of a KPI. */
@@ -62,7 +65,21 @@ async function kpiSets(c: SurfaceContext, key: string | undefined): Promise<stri
   throw new AppError('FORBIDDEN', 'You do not have access to this function');
 }
 
-/** B5 adds DASHBOARD, B6a REPORT, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
+/** The report whose filters these are; hidden or unknown is 404, as for its run. */
+async function reportOf(c: SurfaceContext, key: string | undefined) {
+  if (!key) throw invalid('Name the report', [{ path: 'key', code: 'REQUIRED' }]);
+  const [r] = await c.reports.load(c.tx, key);
+  if (!r || r.hidden) throw new AppError('NOT_FOUND', 'Report not found');
+  return r;
+}
+async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  if (refusal) throw refuseReport(refusal);
+  return sets;
+}
+
+/** B5 adds DASHBOARD, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
-  KPI: { kinds: FIGURE_KINDS, sets: kpiSets },
+  KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
+  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
 };

@@ -1,0 +1,184 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { attendanceEmployeeSql } from '../../../attendance/attendance-context.js';
+import type { StatusKind } from '../../../attendance/attendance-rules.js';
+import { addDays } from '../../../common/dates.js';
+import { Prisma } from '../../../generated/prisma/client.js';
+import { FigureEngine } from '../../kpi/figure-engine.js';
+import { ReportDatasets } from '../report-datasets.js';
+import type { ReportDataset, ReportRun } from '../report-types.js';
+
+/** Codes of the organization's attendance statuses of one kind (master data, kinds in its metadata). */
+const codesOf = (
+  ...kinds: StatusKind[]
+) => Prisma.sql`(SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
+   WHERE l.key = 'attendance_status' AND l.deleted_at IS NULL AND v.deleted_at IS NULL AND v.metadata ->> 'kind' = ANY(${kinds}::text[]))`;
+const inDays = (run: ReportRun, day: Prisma.Sql) =>
+  Prisma.sql`${day} BETWEEN ${run.days.from}::date AND ${run.days.to}::date`;
+const codes = (run: ReportRun, key: string): string[] | null => (run.own[key] as string[] | undefined) ?? null;
+const pending = (user: Prisma.Sql, day: Prisma.Sql) => Prisma.sql`EXISTS (SELECT 1 FROM attendance_corrections ac
+   WHERE ac.user_id = ${user} AND ac.date = ${day} AND ac.status = 'PENDING')`;
+
+/** RPT-01: one row per person and day of the attendance register. */
+export const attendanceDays: ReportDataset = {
+  key: 'attendance.days',
+  columns: [
+    'shift',
+    'status',
+    'statuses',
+    'check_in',
+    'check_out',
+    'worked',
+    'late',
+    'early',
+    'work_type',
+    'geofence',
+    'selfie',
+    'source',
+    'flags',
+    'correction',
+  ],
+  filters: ['status', 'flag', 'work_type'],
+  source(run) {
+    const [status, flag, work] = ['status', 'flag', 'work_type'].map((k) => codes(run, k));
+    return Prisma.sql`
+      SELECT a.id::text AS key, a.user_id, a.date AS day,
+             (SELECT sh.name FROM shifts sh WHERE sh.id = a.shift_id) AS shift,
+             a.status_code AS status, array_remove(a.status_codes, a.status_code) AS statuses,
+             a.check_in_at AS check_in, a.check_out_at AS check_out, a.worked_minutes AS worked,
+             a.late_minutes AS late, a.early_exit_minutes AS early, a.work_type_code AS work_type,
+             a.check_in_geofence ->> 'result' AS geofence, (a.selfie_file_id IS NOT NULL) AS selfie, a.source, a.flags,
+             ${pending(Prisma.sql`a.user_id`, Prisma.sql`a.date`)} AS correction
+        FROM attendance_days a
+       WHERE a.deleted_at IS NULL AND ${inDays(run, Prisma.sql`a.date`)}
+         ${status ? Prisma.sql`AND (a.status_code = ANY(${status}::text[]) OR a.status_codes && ${status}::text[])` : Prisma.empty}
+         ${flag ? Prisma.sql`AND a.flags && ${flag}::text[]` : Prisma.empty}
+         ${work ? Prisma.sql`AND a.work_type_code = ANY(${work}::text[])` : Prisma.empty}`;
+  },
+};
+
+const MONTH_FACTS = {
+  working_days: 'working_day',
+  attended: 'attended_days',
+  half_days: 'half_days',
+  absent: 'absent_days',
+  leave: 'leave_days',
+  worked_off: 'worked_off_days',
+  late_days: 'late_days',
+  early_days: 'early_exit_days',
+  worked: 'worked_minutes',
+} as const;
+
+/** RPT-02: one row per person and month. The figures are the stored daily facts, the percentage is the KPI itself. */
+const attendanceMonths = (engine: FigureEngine): ReportDataset => {
+  const facts = Object.entries(MONTH_FACTS);
+  const last = (run: ReportRun) => (run.days.to < run.c.today ? run.days.to : run.c.today);
+  return {
+    key: 'attendance.months',
+    columns: ['month', ...Object.keys(MONTH_FACTS), 'no_record', 'weekly_off', 'holidays'],
+    reasons: [...Object.keys(MONTH_FACTS), 'no_record', 'weekly_off', 'holidays'],
+    extra: ['__to'],
+    filters: [],
+    figures: true,
+    gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
+    source(run) {
+      const months: { from: string; to: string; why: string | null }[] = [];
+      for (let from = run.days.from; from <= last(run);) {
+        const next = `${addDays(`${from.slice(0, 7)}-28`, 4).slice(0, 7)}-01`;
+        const to = addDays(next, -1) < last(run) ? addDays(next, -1) : last(run);
+        months.push({ from, to, why: engine.gap(run.c.since, { from, to }, run.c.today) });
+        from = next;
+      }
+      const sums = facts.map(([k, m]) => {
+        const c = Prisma.raw(`f."${m}"`);
+        // one day whose source is gone makes the sum unknown, never smaller (§2.6)
+        return Prisma.sql`CASE WHEN count(${c}) < count(*) THEN NULL ELSE sum(${c}) END AS ${Prisma.raw(`"${k}"`)}`;
+      });
+      const why = (k: string) =>
+        Prisma.sql`COALESCE(g.why, CASE WHEN g.${Prisma.raw(`"${k}"`)} IS NULL THEN 'RETENTION' END)`;
+      const whys = [
+        ...facts.map(([k]) => Prisma.sql`${why(k)} AS ${Prisma.raw(`"${k}__r"`)}`),
+        Prisma.sql`${why('working_days')} AS "no_record__r"`,
+        Prisma.sql`g.why AS "weekly_off__r"`,
+        Prisma.sql`g.why AS "holidays__r"`,
+      ];
+      return Prisma.sql`
+        SELECT g.*, GREATEST(g.working_days - g.attended - g.absent - g.leave, 0) AS no_record,
+               ${Prisma.join(whys, ', ')}
+          FROM (
+            SELECT f.user_id::text || '|' || m.d0 AS key, f.user_id, m.d0 AS day, m.d0 AS month, m.d1 AS "__to", m.why,
+                   ${Prisma.join(sums, ', ')},
+                   count(*) FILTER (WHERE a.kind = 'WEEKLY_OFF') AS weekly_off,
+                   count(*) FILTER (WHERE a.kind = 'HOLIDAY') AS holidays
+              FROM unnest(${months.map((m) => m.from)}::date[], ${months.map((m) => m.to)}::date[],
+                          ${months.map((m) => m.why)}::text[]) AS m(d0, d1, why)
+              JOIN kpi_daily_facts f ON f.date BETWEEN m.d0 AND m.d1 AND f.edition = ${run.edition}
+              LEFT JOIN LATERAL (
+                SELECT CASE WHEN d.status_code IN ${codesOf('WEEKLY_OFF')} THEN 'WEEKLY_OFF'
+                            WHEN d.status_code IN ${codesOf('HOLIDAY')} THEN 'HOLIDAY' END AS kind
+                  FROM attendance_days d WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL
+                   AND d.check_in_at IS NULL AND d.source <> 'CORRECTION') a ON TRUE
+             WHERE ${attendanceEmployeeSql(Prisma.sql`f.user_id`)}
+             GROUP BY f.user_id, m.d0, m.d1, m.why) g`;
+    },
+    daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),
+  };
+};
+
+/**
+ * RPT-03: one row per person, day and exception. "No check-in" holds the closed ABSENT days without a check-in and the
+ * working days before today without any record (decided 2026-12-29); these have no actual time and no minutes.
+ */
+export const attendanceExceptions: ReportDataset = {
+  key: 'attendance.exceptions',
+  columns: ['exception', 'planned', 'actual', 'minutes', 'grace', 'correction'],
+  filters: ['exception', 'min_minutes'],
+  figures: true,
+  source(run) {
+    const kinds = codes(run, 'exception');
+    const least = run.own.min_minutes as number | undefined;
+    const has = (...k: StatusKind[]) =>
+      Prisma.sql`(d.status_code IN ${codesOf(...k)} OR d.status_codes && ARRAY${codesOf(...k)})`;
+    const today = run.c.today;
+    return Prisma.sql`
+      SELECT x.user_id::text || '|' || x.day || '|' || x.exception AS key, x.user_id, x.day, x.exception, x.planned, x.actual,
+             x.minutes, x.grace,
+             (SELECT ac.status FROM attendance_corrections ac WHERE ac.user_id = x.user_id AND ac.date = x.day
+               ORDER BY ac.created_at DESC, ac.id DESC LIMIT 1) AS correction
+        FROM (
+          SELECT d.user_id, d.date AS day, e.exception, e.planned, e.actual, e.minutes, sh.grace_minutes AS grace
+            FROM attendance_days d LEFT JOIN shifts sh ON sh.id = d.shift_id
+           CROSS JOIN LATERAL (VALUES
+             ('LATE', d.expected_start, d.check_in_at, d.late_minutes, d.check_in_at IS NOT NULL AND ${has('LATE')}),
+             ('EARLY_EXIT', d.expected_end, d.check_out_at, d.early_exit_minutes, d.check_out_at IS NOT NULL AND ${has('EARLY_EXIT')}),
+             ('NO_CHECK_OUT', d.expected_end, NULL, NULL, d.check_in_at IS NOT NULL AND d.date < ${today}::date
+                AND (d.check_out_at IS NULL OR d.auto_checked_out)),
+             ('SHORT_HOURS', NULL, NULL,
+                GREATEST(round(extract(epoch FROM d.expected_end - d.expected_start) / 60)::int - COALESCE(sh.break_minutes, 0)
+                         - d.worked_minutes, 0),
+                d.check_in_at IS NOT NULL AND d.worked_minutes IS NOT NULL AND ${has('HALF_DAY', 'ABSENT')}),
+             ('NO_CHECK_IN', d.expected_start, NULL, NULL, d.check_in_at IS NULL AND d.source <> 'CORRECTION'
+                AND d.status_code IN ${codesOf('ABSENT')})
+           ) AS e(exception, planned, actual, minutes, applies)
+           WHERE d.deleted_at IS NULL AND ${inDays(run, Prisma.sql`d.date`)} AND e.applies
+          UNION ALL
+          SELECT f.user_id, f.date, 'NO_CHECK_IN', NULL, NULL, NULL, NULL
+            FROM kpi_daily_facts f
+           WHERE f.edition = ${run.edition} AND f.working_day = 1 AND f.date < ${today}::date AND ${inDays(run, Prisma.sql`f.date`)}
+             AND NOT EXISTS (SELECT 1 FROM attendance_days d
+                              WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL)) x
+       WHERE TRUE ${kinds ? Prisma.sql`AND x.exception = ANY(${kinds}::text[])` : Prisma.empty}
+         ${least === undefined ? Prisma.empty : Prisma.sql`AND x.minutes >= ${least}`}`;
+  },
+};
+
+@Injectable()
+export class AttendanceReports implements OnModuleInit {
+  constructor(
+    private readonly datasets: ReportDatasets,
+    private readonly engine: FigureEngine,
+  ) {}
+
+  onModuleInit(): void {
+    for (const d of [attendanceDays, attendanceMonths(this.engine), attendanceExceptions]) this.datasets.register(d);
+  }
+}

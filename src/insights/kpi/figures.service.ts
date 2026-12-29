@@ -105,6 +105,8 @@ export type PlanOptions = {
   noPeriods?: string;
   /** … and in a breakdown a target has none either */
   byDay?: string;
+  /** The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject */
+  opening?: Opening;
 };
 
 const spotKey = (d: Days) => `${d.from}|${d.to}`;
@@ -134,12 +136,12 @@ export class FiguresService {
    * between, the answer has neither its new numbers nor their time. A week that was closed since the plan changes versions
    * and rights, so the plan is made again in that state.
    */
-  async answer<T>(
+  async answer<T, P extends FigurePlan = FigurePlan>(
     auth: AuthContext,
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
-    make: (tx: Tx, c: FigureContext) => Promise<FigurePlan>,
-    work: (tx: Tx, p: FigurePlan) => Promise<T>,
+    make: (tx: Tx, c: FigureContext) => Promise<P>,
+    work: (tx: Tx, p: P) => Promise<T>,
   ): Promise<T> {
     const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now));
     const plan = await this.prisma.withTenant(auth.tenantId, (tx) => open(tx, new Date()));
@@ -156,6 +158,12 @@ export class FiguresService {
     );
   }
 
+  /** Language of the texts of an answer: the person's own, else that of the organization. */
+  async languageOf(tx: Tx, auth: AuthContext): Promise<string> {
+    const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
+    return u?.language ?? (await this.org.settingsOf(tx, auth.tenantId)).defaultLanguage;
+  }
+
   async context(
     tx: Tx,
     auth: AuthContext,
@@ -164,7 +172,6 @@ export class FiguresService {
     now: Date,
   ): Promise<FigureContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
-    const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
     const clock: FigureClock = {
       tenantId: auth.tenantId,
       actorId: auth.userId,
@@ -178,7 +185,7 @@ export class FiguresService {
       now,
       weekStart: s.weekStart,
       currency: s.currency,
-      language: u?.language ?? s.defaultLanguage,
+      language: await this.languageOf(tx, auth),
       kpis,
       since: await this.engine.since(tx, clock, kpis),
       viewer: { permissions: authz.permissions, modules },
@@ -197,7 +204,7 @@ export class FiguresService {
   }
 
   /** Closed weeks among these ranges, and whether the closure kept a copy of their facts. */
-  private async closedWeeks(tx: Tx, ranges: readonly Days[]): Promise<Map<string, ClosedWeek>> {
+  async closedWeeks(tx: Tx, ranges: readonly Days[]): Promise<Map<string, ClosedWeek>> {
     const out = new Map<string, ClosedWeek>();
     if (!ranges.length) return out;
     const rows = await tx.$queryRaw<
@@ -212,6 +219,11 @@ export class FiguresService {
        WHERE p.kind = 'WEEK' AND p.status = 'CLOSED'`;
     for (const r of rows) out.set(spotKey(r), { periodId: r.id, closedAt: r.closed_at, copied: r.copied });
     return out;
+  }
+
+  /** The closed week that these days are exactly, if any. */
+  async closedWeek(tx: Tx, d: Days): Promise<ClosedWeek | null> {
+    return (await this.closedWeeks(tx, [d])).get(spotKey(d)) ?? null;
   }
 
   /**
@@ -361,7 +373,7 @@ export class FiguresService {
       const key = requires.join(' ');
       let opening = openings.get(key);
       if (opening === undefined) {
-        opening = await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today);
+        opening = o.opening ?? (await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today));
         openings.set(key, opening);
       }
       if (!opening) {

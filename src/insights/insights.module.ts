@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AttendanceModule } from '../attendance/attendance.module.js';
+import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
@@ -19,15 +20,29 @@ import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B7a: export frame. */
+import { ActivityReports } from './reports/datasets/activity.js';
+import { AttendanceReports } from './reports/datasets/attendance.js';
+import { LeaveReports } from './reports/datasets/leave.js';
+import { TrackingReports } from './reports/datasets/tracking.js';
+import { ReportAccess } from './reports/report-access.js';
+import { ReportDatasets } from './reports/report-datasets.js';
+import { ReportDefinitions } from './reports/report-definitions.js';
+import { ReportReader } from './reports/report-reader.js';
+import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
+import { ReportSettingsService } from './reports/report-settings.service.js';
+import { ReportsService } from './reports/reports.service.js';
+
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B6a: standard reports; B7a: export frame. */
 @Module({
-  imports: [ExportsModule, AttendanceModule, TrackingModule],
+  imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule],
   controllers: [
     KpiDefinitionsController,
     KpisController,
     MobileKpisController,
     FilterOptionsController,
     MobileFilterOptionsController,
+    ReportsController,
+    ReportSettingsController,
   ],
   providers: [
     KpiDefinitionsService,
@@ -44,6 +59,16 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
     KpiValuesService,
     KpiBreakdownService,
     FilterOptionsService,
+    ReportDatasets,
+    ReportDefinitions,
+    ReportAccess,
+    ReportReader,
+    ReportsService,
+    ReportSettingsService,
+    AttendanceReports,
+    LeaveReports,
+    ActivityReports,
+    TrackingReports,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })
