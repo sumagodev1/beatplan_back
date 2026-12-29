@@ -362,6 +362,9 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     'expected_minutes',
     'tracked_minutes',
     'expense_approved',
+    'late_minutes',
+    'worked_minutes',
+    'early_exit_days',
   ] as const;
   const b3c = async (s: FactSubject) => {
     const r = await withTenantTx(app, f.tenantId, (tx) =>
@@ -373,19 +376,19 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
   it('attendance, tasks, approvals, distance, tracking and claims by person, team of the day and Root (§2.10 v2.3)', async () => {
     const { A, B, C } = f.users;
     // working, attended, half, absent, leave, late, worked off | tasks due, closed, on time | approvals, minutes |
-    // km | expected, tracked | expense
+    // km | expected, tracked | expense | late minutes, worked minutes (stay on an ABSENT day and a day off), early exits
     const row = (...v: number[]) => Object.fromEntries(B3C.map((k, i) => [k, v[i]]));
-    expect(await b3c(USER(A))).toEqual(row(5, 4, 1, 1, 0, 1, 1, 5, 3, 2, 3, 360, 40, 2000, 1800, 550.5));
-    expect(await b3c(USER(B))).toEqual(row(5, 3, 1, 0.5, 1.5, 0, 0, 2, 2, 2, 1, 60, 26.5, 1200, 900, 120));
-    expect(await b3c(USER(C))).toEqual(row(5, 4, 0, 1, 0, 0, 0, 3, 1, 1, 1, 600, 25.125, 2100, 1350, 300));
+    expect(await b3c(USER(A))).toEqual(row(5, 4, 1, 1, 0, 1, 1, 5, 3, 2, 3, 360, 40, 2000, 1800, 550.5, 40, 2000, 0));
+    expect(await b3c(USER(B))).toEqual(row(5, 3, 1, 0.5, 1.5, 0, 0, 2, 2, 2, 1, 60, 26.5, 1200, 900, 120, 0, 1200, 0));
+    expect(await b3c(USER(C))).toEqual(row(5, 4, 0, 1, 0, 0, 0, 3, 1, 1, 1, 600, 25.125, 2100, 1350, 300, 0, 2100, 1));
     expect(await b3c(NODE('ORG_REPORTING', f.nodes.north))).toEqual(
-      row(13, 10, 2, 1.5, 1.5, 1, 1, 8, 5, 4, 4, 420, 86.5, 4700, 3900, 880.5),
+      row(13, 10, 2, 1.5, 1.5, 1, 1, 8, 5, 4, 4, 420, 86.5, 4700, 3900, 880.5, 40, 4700, 0),
     );
     expect(await b3c(NODE('ORG_REPORTING', f.nodes.south))).toEqual(
-      row(2, 1, 0, 1, 0, 0, 0, 2, 1, 1, 1, 600, 5.125, 600, 150, 90),
+      row(2, 1, 0, 1, 0, 0, 0, 2, 1, 1, 1, 600, 5.125, 600, 150, 90, 0, 600, 1),
     );
     expect(await b3c(NODE('ORG_REPORTING', f.nodes.root))).toEqual(
-      row(15, 11, 2, 2.5, 1.5, 1, 1, 10, 6, 5, 5, 1020, 91.625, 5300, 4050, 970.5),
+      row(15, 11, 2, 2.5, 1.5, 1, 1, 10, 6, 5, 5, 1020, 91.625, 5300, 4050, 970.5, 40, 5300, 1),
     );
     // §2.10 percentages from these sums: Attendance A 80.00, B 60.00, C 80.00, North 76.92, South 50.00, Root 73.33;
     // Task completion A 60.00, B 100.00, C 33.33, North 62.50, South 50.00, Root 60.00; Approval turnaround A 120.00,

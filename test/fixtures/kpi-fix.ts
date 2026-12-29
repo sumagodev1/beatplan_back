@@ -867,7 +867,7 @@ export async function addKpiFixB3c(h: Harness, f: KpiFix) {
     day: string,
     kind: string,
     inOut: [string, string] | null,
-    x: { late?: number; checkOut?: boolean } = {},
+    x: { late?: number; checkOut?: boolean; source?: string; note?: string; also?: string[] } = {},
   ) =>
     o.attendanceDay.create({
       data: {
@@ -876,16 +876,23 @@ export async function addKpiFixB3c(h: Harness, f: KpiFix) {
         userId,
         date: D(day),
         statusCode: code(kind),
-        statusCodes: [code(kind)],
+        statusCodes: [code(kind), ...(x.also ?? []).map(code)],
         checkInAt: inOut ? ist(day, inOut[0]) : null,
         checkOutAt: inOut && x.checkOut !== false ? ist(day, inOut[1]) : null,
         lateMinutes: x.late ?? null,
         workedMinutes: inOut
           ? Math.round((ist(day, inOut[1]).getTime() - ist(day, inOut[0]).getTime()) / 60_000)
           : null,
-        source: 'SYNC',
+        source: x.source ?? 'SYNC',
+        note: x.note ?? null,
       },
     });
+  // the rows the app writes on days off: HOLIDAY / WEEKLY_OFF by the day close (source CALENDAR), LEAVE by the
+  // approval (leave.service markDays: source LEAVE, note HALF_DAY for a half day) — B's full leave on Tuesday has no
+  // row on purpose (approved leave without a register row counts as leave, P11-B3C1 c)
+  for (const u of [B, C]) await att(u, '2027-01-08', 'HOLIDAY', null, { source: 'CALENDAR' });
+  for (const u of [A, B, C]) await att(u, '2027-01-10', 'WEEKLY_OFF', null, { source: 'CALENDAR' });
+  await att(B, '2027-01-09', 'LEAVE', null, { source: 'LEAVE', note: 'HALF_DAY' });
   // A: present, late, half day, absent, worked the holiday, present
   await att(A, '2027-01-04', 'PRESENT', ['09:00', '18:00']);
   await att(A, '2027-01-05', 'LATE', ['09:40', '18:00'], { late: 40 });
@@ -897,11 +904,11 @@ export async function addKpiFixB3c(h: Harness, f: KpiFix) {
   await att(B, '2027-01-04', 'PRESENT', ['09:00', '17:00']);
   await att(B, '2027-01-06', 'PRESENT', ['13:30', '17:30']);
   await att(B, '2027-01-07', 'PRESENT', ['09:00', '17:00']);
-  // C: present Mon–Thu, Saturday checked in and closed ABSENT
+  // C: present Mon–Thu (left early on Thursday), Saturday checked in and closed ABSENT
   await att(C, '2027-01-04', 'PRESENT', ['09:00', '17:20']);
   await att(C, '2027-01-05', 'PRESENT', ['09:00', '17:20']);
   await att(C, '2027-01-06', 'PRESENT', ['09:00', '17:20']);
-  await att(C, '2027-01-07', 'PRESENT', ['09:00', '14:00']);
+  await att(C, '2027-01-07', 'PRESENT', ['09:00', '14:00'], { also: ['EARLY_EXIT'] });
   await att(C, '2027-01-09', 'ABSENT', ['09:00', '14:00']);
   const leaveType = (
     await o.$queryRaw<{ code: string }[]>`
