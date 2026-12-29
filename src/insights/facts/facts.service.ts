@@ -41,7 +41,12 @@ export const FACTS = {
   rangeBacklog: 40_000,
   /** days a rollover that missed days catches up at most (the backfill covers older days) */
   rolloverCatchUpDays: 400,
+  /** person-days a run of `marks` sets aside at most (one that cannot be written) before the step fails (review S1) */
+  setAsideMax: 10,
 } as const;
+
+/** A mark set aside (review S1): its person-day failed alone; the rollover gives it back once a day. */
+export const SET_ASIDE = 'failed:';
 
 /** Advisory lock keys (one namespace per organization; persons inside it). */
 const orgKey = orgFactsKey;
@@ -164,7 +169,8 @@ export class FactsService implements OnModuleInit {
     const oldest = (range: boolean, n: number) => tx.$queryRaw<{ user_id: string; date: string }[]>`
       SELECT DISTINCT x.user_id::text, x.date::text FROM (
         SELECT user_id, date FROM kpi_dirty_marks
-         WHERE tenant_id = ${tenantId}::uuid AND ${range ? Prisma.sql`reason LIKE 'range:%'` : Prisma.sql`reason NOT LIKE 'range:%'`}
+         WHERE tenant_id = ${tenantId}::uuid
+           AND ${range ? Prisma.sql`reason LIKE 'range:%'` : Prisma.sql`reason NOT LIKE 'range:%' AND reason NOT LIKE 'failed:%'`}
          ORDER BY id LIMIT ${n}) x`;
     const picked = await oldest(false, limit);
     if (picked.length < limit) {
@@ -185,6 +191,25 @@ export class FactsService implements OnModuleInit {
     await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
+  }
+
+  /** The oldest person-day of the queue (as a chunk of one would take it): its marks become one set-aside mark. */
+  async setAsideOldest(tx: Tx, tenantId: string): Promise<{ userId: string; date: IsoDay } | null> {
+    const [r] = await tx.$queryRaw<{ user_id: string; date: string }[]>`
+      SELECT user_id::text, date::text FROM (
+        (SELECT user_id, date, 0 AS k, id FROM kpi_dirty_marks
+          WHERE tenant_id = ${tenantId}::uuid AND reason NOT LIKE 'range:%' AND reason NOT LIKE 'failed:%' ORDER BY id LIMIT 1)
+        UNION ALL
+        (SELECT user_id, date, 1, id FROM kpi_dirty_marks
+          WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' ORDER BY id LIMIT 1)) x
+       ORDER BY k LIMIT 1`;
+    if (!r) return null;
+    await tx.$executeRaw`
+      WITH d AS (DELETE FROM kpi_dirty_marks WHERE user_id = ${r.user_id}::uuid AND date = ${r.date}::date
+                  AND reason NOT LIKE 'failed:%' RETURNING reason)
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${tenantId}::uuid, ${r.user_id}::uuid, ${r.date}::date, ${SET_ASIDE} || min(reason) FROM d`;
+    return { userId: r.user_id, date: r.date };
   }
 
   /**
@@ -211,19 +236,38 @@ export class FactsService implements OnModuleInit {
     const ranges = await this.runRanges(inTx, tenantId, started);
     let days = 0;
     let chunks = 0;
+    let setAside = 0;
+    // review S1: a chunk that fails is repeated at half the size; a single person-day that still fails is set aside
+    // (logged, given back by the next rollover), so one bad row never stops the organization
+    let probe: number | null = null;
     for (;;) {
-      const size = this.chunkSizeOf(tenantId);
+      const size = probe ?? this.chunkSizeOf(tenantId);
       const t0 = Date.now();
-      const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size, now));
+      let n: number;
+      try {
+        n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size, now));
+      } catch (e) {
+        if (size > 1) {
+          probe = Math.floor(size / 2);
+          continue;
+        }
+        if (setAside >= FACTS.setAsideMax) throw e;
+        const pair = await inTx((tx) => this.setAsideOldest(tx, tenantId));
+        if (!pair) throw e;
+        setAside++;
+        probe = null;
+        logger.error({ tenantId, ...pair, err: e }, 'insights.facts a person-day could not be written: set aside');
+        continue;
+      }
       const ms = Date.now() - t0;
       if (!n) break;
       this.took('marks', ms, n);
-      this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
+      if (probe == null) this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
       days += n;
       chunks++;
       if (Date.now() - started > FACTS.runBudgetMs) break;
     }
-    return { factDays: days, factChunks: chunks, ...ranges };
+    return { factDays: days, factChunks: chunks, ...(setAside ? { setAside } : {}), ...ranges };
   }
 
   /** New own measures, then range marks → marks, newest day first, about {@link FACTS.rangeChunk} person-days a transaction. */
@@ -294,7 +338,8 @@ export class FactsService implements OnModuleInit {
         await this.lockPeople(tx, tenantId, ids);
         await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
         const marked = await tx.$queryRaw<{ user_id: string; date: string }[]>`
-          DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) RETURNING user_id::text, date::text`;
+          DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+          RETURNING user_id::text, date::text`;
         if (!marked.length) return;
         const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
         const pairs = {
@@ -356,6 +401,12 @@ export class FactsService implements OnModuleInit {
       const ran = s?.rollover_day && s.rollover_day < addDays(day, -1) ? s.rollover_day : addDays(day, -1);
       const from = ran < floor ? floor : ran;
       const n = await this.markRange(tx, tenantId, 'ALL', addDays(day, -1), day, 'rollover');
+      // review S1: the person-days set aside are tried again once a day
+      await tx.$executeRaw`
+        WITH d AS (DELETE FROM kpi_dirty_marks WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'failed:%'
+                    RETURNING user_id, date, reason)
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT ${tenantId}::uuid, user_id, date, substr(reason, ${SET_ASIDE.length + 1}) FROM d`;
       // older days through a range mark (short transactions)
       if (from < addDays(day, -1))
         await tx.$executeRaw`
