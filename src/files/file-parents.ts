@@ -18,6 +18,11 @@ export type FileParentResolver = {
   visible(tx: Tx, auth: AuthContext, ids: string[]): Promise<Set<string>>;
   /** May the caller attach evidence to the record (owner / assignee)? Default: the record is visible. */
   canAttach?(tx: Tx, auth: AuthContext, id: string): Promise<boolean>;
+  /**
+   * P11-C49: the record keeps files that were taken for `target` (refused work of a visit): their owner still uploads
+   * them with that record as parent, although it is not theirs any more.
+   */
+  keptFor?(tx: Tx, parentId: string, target: { type: string; id: string }): Promise<boolean>;
   /** Position of the record (EXIF location comparison), e.g. the customer of a visit. */
   position?(tx: Tx, id: string): Promise<{ lat: number; lng: number } | null>;
   /** A referenced file became READY (clear EVIDENCE_PENDING_UPLOAD when nothing else is pending). */

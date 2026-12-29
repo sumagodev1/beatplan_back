@@ -114,12 +114,15 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     const yesterday = addDays(today, -1);
     const [older, gone, dirty] = [addDays(today, -120), addDays(today, -110), addDays(today, -100)];
     for (const o of Object.values(orgs)) {
-      // 120: its summary is right. 100: late points came after its summary. 91: never summarized.
+      // 120: its summary is right. 100: a late point came after its summary (made from the 1 position there was; a
+      // summary that counts more positions than are left has lost some to retention and stays, B3c M1). 91: never
+      // summarized.
       await sample(o, older);
       await summary(o, older);
       await sample(o, dirty);
+      // computed a moment after that position was received (this clock and the database's are not the same)
+      await summary(o, dirty, { samples: 1, computedAt: new Date(Date.now() + 1000) });
       await sample(o, dirty, 1);
-      await summary(o, dirty);
       // 110: marked, but its positions have gone already
       await summary(o, gone);
       for (const d of [dirty, gone])
@@ -364,7 +367,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
         .sort(),
     });
     expect(groups(h.app.get(TrackingMaintenanceJob))).toEqual({
-      retention: ['retention'],
+      retention: ['handoverConflicts', 'retention'],
       work: ['partitions', 'summaries'],
     });
     expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({

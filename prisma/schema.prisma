@@ -4217,6 +4217,8 @@ model TrackingBatchReceipt {
   /// Phase 10 review M7: time span of the batch's samples (null on rows written before)
   firstSampleAt   DateTime? @map("first_sample_at") @db.Timestamptz(3)
   lastSampleAt    DateTime? @map("last_sample_at") @db.Timestamptz(3)
+  /// the accuracy limit ingest applied to this batch (null on rows written before)
+  accuracyLimitM  Float?    @map("accuracy_limit_m")
 
   @@unique([tenantId, batchId])
   @@index([tenantId, userId, receivedAt])
@@ -4265,6 +4267,45 @@ model VisitEvent {
 
   @@index([tenantId, visitId, at])
   @@map("visit_events")
+}
+
+/// P11-C49: work of one person that was refused because the visit had been handed over (or was given back). Nothing of
+/// the visit changes; the payload stays here. Written by the sync push; only the positions are removed later
+/// (retention), rows go with the erasure of a person (owner role).
+model VisitHandoverConflict {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  visitId            String    @map("visit_id") @db.Uuid
+  operationId        String    @map("operation_id") @db.Uuid
+  /// who sent the refused work
+  submittedBy        String    @map("submitted_by") @db.Uuid
+  /// who had the visit at that moment
+  heldBy             String    @map("held_by") @db.Uuid
+  handedOverBy       String?   @map("handed_over_by") @db.Uuid
+  handedOverAt       DateTime  @map("handed_over_at") @db.Timestamptz(3)
+  /// the day it was planned for whoever sent the work
+  plannedDate        DateTime  @map("planned_date") @db.Date
+  /// STARTED | AFTER_HANDOVER | TIME_REFUSED | NOT_ACCEPTED
+  cause              String
+  /// NOT_ACCEPTED: { code, reason } of the visit rules' refusal
+  refusal            Json?
+  op                 String
+  action             String?
+  clientTime         DateTime  @map("client_time") @db.Timestamptz(3)
+  /// recorded time after the clock correction; null = refused
+  workedAt           DateTime? @map("worked_at") @db.Timestamptz(3)
+  payload            Json      @default("{}")
+  /// [{ fileId, conflictId }]: files this work names that an earlier record keeps
+  otherFiles         Json      @default("[]") @map("other_files")
+  positionsRemovedAt DateTime? @map("positions_removed_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, operationId])
+  @@index([tenantId, visitId, createdAt])
+  @@index([tenantId, submittedBy, createdAt])
+  @@index([tenantId, heldBy, createdAt])
+  @@map("visit_handover_conflicts")
 }
 
 model VisitOutcome {
@@ -4588,7 +4629,6 @@ model KpiDirtyMark {
   reason   String
   markedAt DateTime @default(now()) @map("marked_at") @db.Timestamptz(3)
 
-  @@index([tenantId, id], map: "kpi_dirty_marks_tenant_id_idx")
   @@index([tenantId, userId, date], map: "kpi_dirty_marks_tenant_user_date_idx")
   @@map("kpi_dirty_marks")
 }
@@ -4631,7 +4671,7 @@ model KpiDailyFact {
   tasksClosed            Int?     @map("tasks_closed")
   tasksOnTime            Int?     @map("tasks_on_time")
   approvalsDecided       Int?     @map("approvals_decided")
-  approvalMinutes        Int?     @map("approval_minutes")
+  approvalMinutes        Decimal? @map("approval_minutes") @db.Decimal(14, 3)
   distanceKm             Decimal? @map("distance_km") @db.Decimal(14, 3)
   expectedMinutes        Int?     @map("expected_minutes")
   trackedMinutes         Int?     @map("tracked_minutes")
@@ -4675,6 +4715,8 @@ model KpiFactState {
   tenantId    String    @id @map("tenant_id") @db.Uuid
   rolloverDay DateTime? @map("rollover_day") @db.Date
   periodAt    DateTime? @map("period_at") @db.Timestamptz(3)
+  /// last run of the step `today` (tracking, distance and due tasks of today, every 15 minutes)
+  todayAt     DateTime? @map("today_at") @db.Timestamptz(3)
   /// own measures (`field:` / `outcome:`) the stored facts hold; a new one queues every stored day
   dynKeys     String[]  @default([]) @map("dyn_keys")
   updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)

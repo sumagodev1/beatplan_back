@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { addDays } from '../../src/common/dates.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import {
@@ -569,5 +569,64 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     const adj = ev.find((e) => (e.data as { flags?: string[] }).flags?.includes('FOLLOW_UP_DATE_ADJUSTED'));
     expect(adj?.data).toMatchObject({ requestedDate: addDays(A.today, -2), date: A.today });
     await policy(A.tenantId, { evidenceMissingAction: 'BLOCK', shortDurationAction: 'BLOCK' });
+  });
+
+  it('a purpose that asks for 12 photos since before the limit: 10 are enough, earlier photos of the visit count (P11-C56)', async () => {
+    const where = { tenantId: A.tenantId, code: 'ORDER', list: { key: 'visit_purpose' } };
+    const old = await h.owner.masterValue.findFirstOrThrow({ where });
+    const meta = (metadata: unknown) =>
+      h.owner.masterValue.update({ where: { id: old.id }, data: { metadata: metadata as never } });
+    await meta({ photoMin: 12 });
+    try {
+      const boot = await h.http().get(`${api}/mobile/bootstrap`).set(field.headers).expect(200);
+      expect(boot.body.data.visitRules.purposes.find((p: { code: string }) => p.code === 'ORDER')).toMatchObject({
+        photoMin: 10,
+      });
+      const id = randomUUID();
+      const [made] = await push([
+        syncOp({
+          entity: 'visit',
+          entityId: id,
+          op: 'CREATE',
+          payload: { customerId: A.customerIds[2], plannedDate: A.today, status: 'UNPLANNED', purposeCode: 'ORDER' },
+        }),
+      ]);
+      expect(made!.status).toBe('ACCEPTED');
+      const photos = Array.from({ length: 10 }, () => randomUUID());
+      const at = { lat: 20.0055, lng: 73.7958 };
+      // ids named in a step whose workflow asks for no photo are not attached to the visit: they do not count …
+      const cin = await act(id, 'check_in', { ...at, photoFileIds: photos.slice(0, 4) }, field, ago(8));
+      expect(cin.status).toBe('ACCEPTED');
+      expect(await h.owner.fileMetadata.count({ where: { parentType: 'visit', parentId: id } })).toBe(0);
+      // … photos taken earlier and uploaded for this visit do
+      for (const fileId of photos.slice(0, 4))
+        await h
+          .http()
+          .post(`${api}/files/presign-upload`)
+          .set({ ...field.headers, 'Idempotency-Key': randomUUID() })
+          .send({
+            fileId,
+            purpose: 'VISIT_PHOTO',
+            mime: 'image/jpeg',
+            sizeBytes: 1000,
+            sha256: createHash('sha256').update(fileId).digest('hex'),
+            parent: { type: 'visit', id },
+          })
+          .expect(200);
+      // 4 before + 5 = 9: one is missing
+      const nine = await act(id, 'complete', { outcome: 'ORDER', photoFileIds: photos.slice(4, 9) });
+      expect(nine).toMatchObject({
+        status: 'REJECTED',
+        error: { code: 'EVIDENCE_REQUIRED', details: { missing: ['photo'] } },
+      });
+      // 4 + 6 = 10: all photos attached to the visit count, not only those of the last action
+      const ten = await act(id, 'complete', { outcome: 'ORDER', photoFileIds: photos.slice(4) });
+      expect(ten, JSON.stringify(ten.error)).toMatchObject({
+        status: 'ACCEPTED',
+        serverRecord: { status: 'COMPLETED' },
+      });
+    } finally {
+      await meta(old.metadata ?? {});
+    }
   });
 });

@@ -12,6 +12,8 @@ import { visitPlannedSql } from '../../visits/visit-counts.js';
 export type FactContext = {
   tenantId: string;
   today: IsoDay;
+  /** the moment of the run (tasks of today whose due_at has passed, the window of today's tracking) */
+  now: Date;
   timezone: string;
   /** `version:code` of the plan states in force (IN_PROGRESS / DONE category) */
   liveKeys: string[];

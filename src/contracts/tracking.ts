@@ -237,6 +237,14 @@ export const TrackingTimeline = z
     distanceKm: z.number(),
     rawCount: z.number().int(),
     filteredCount: z.number().int(),
+    dropped: z.object({ lowAccuracy: z.number().int(), mock: z.number().int(), jump: z.number().int() }).meta({
+      description:
+        'Positions left out of the distance, each counted once: a mock position as mock, else one beyond the accuracy limit as lowAccuracy, else an impossible jump as jump. rawCount = filteredCount + the sum.',
+    }),
+    accuracyLimitM: z.number().nullable().meta({
+      description:
+        'The accuracy limit in metres that was applied when the positions of this day arrived. Null when it is not known (received before the limit was stored, no positions) or when different limits were applied that day.',
+    }),
     gaps: z.array(z.object({ from: z.string(), to: z.string(), reason: z.enum(['NO_DATA', 'OFFLINE', 'GPS_OFF']) })),
   })
   .meta({ id: 'TrackingTimeline' });

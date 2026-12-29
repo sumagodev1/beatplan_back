@@ -1,8 +1,9 @@
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, type IsoDay } from '../../common/dates.js';
+import { addDays, type IsoDay, startOfDayIn } from '../../common/dates.js';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
 import { logger } from '../../common/logging/logger.js';
+import { isOverTime } from '../../common/prisma-errors.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
@@ -12,6 +13,9 @@ import { dynMeasuresOf } from '../kpi/definitions.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { type ChunkLimits, chunkLimitsOf, nextChunk } from './chunk-size.js';
 import { queueNewDynKeys } from './dyn-keys.js';
+import { AttendanceFacts } from './sources/attendance-facts.js';
+import { TrackingFacts } from './sources/tracking-facts.js';
+import { writeWorkSql, zeroFutureSql } from './sources/work-sql.js';
 import { lockFactPeople, orgFactsKey, sortIds } from './facts-locks.js';
 import { type FactContext, writeFactsSql } from './facts-sql.js';
 import { PeriodFactsService } from './period-facts.service.js';
@@ -28,8 +32,18 @@ export const FACTS = {
   runBudgetMs: 60_000,
   /** a request waits this long for its locks, then answers the stored value (`asOf`) */
   requestLockWaitMs: 2_000,
+  /** a request calculates at most this many marked person-days itself; with more it answers `asOf` (review should) */
+  requestMaxDays: 500,
+  /** … and at most this many distinct marked days (each day is a pass over the sources; B3c security audit S2) */
+  requestMaxDates: 60,
+  /** … and reads at most this many mark rows to count them (marks are append-only: many per person-day) */
+  requestMaxMarkRows: 20_000,
+  /** a request's transaction ends after this; it then answers `asOf` (the job does the work) */
+  requestTimeoutMs: 10_000,
   /** organization time of the rollover step (yesterday and today for everybody) */
   rolloverAt: '00:10',
+  /** today's figures that change without data (tracking minutes, distance, due tasks) at most this often (§2.4) */
+  todayEveryMinutes: 15,
   /** months of partitions kept ahead of today */
   partitionsAhead: 3,
   /** person-days one transaction of the range expansion writes into the marks (about a second) */
@@ -38,12 +52,20 @@ export const FACTS = {
   rangeBacklog: 40_000,
   /** days a rollover that missed days catches up at most (the backfill covers older days) */
   rolloverCatchUpDays: 400,
+  /** person-days a run of `marks` sets aside at most (one that cannot be written) before the step fails (review S1) */
+  setAsideMax: 10,
 } as const;
+
+/** A mark set aside (review S1): its person-day failed alone; the rollover gives it back once a day. */
+export const SET_ASIDE = 'failed:';
 
 /** Advisory lock keys (one namespace per organization; persons inside it). */
 const orgKey = orgFactsKey;
 
 export type FactPairs = { userIds: string[]; days: IsoDay[] };
+type Gone = { user_id: string; date: string; reason: string };
+/** Reason of the marks a tracking batch writes (migration kpi_sources, trigger on tracking_batches). */
+const TRACKING_MARK = 'tracking_batches';
 export type RefreshResult = { fresh: true } | { fresh: false; asOf: Date | null };
 
 /** PostgreSQL lock_not_available (55P03): the lock was not granted within lock_timeout. */
@@ -61,6 +83,8 @@ export class FactsService implements OnModuleInit {
   readonly longestTxSize = new Map<string, number>();
   /** from the configuration (FACTS_TX_GOAL_MS, FACTS_CHUNK_MIN/MAX); a test may narrow them */
   readonly limits: ChunkLimits;
+  /** slice and backlog of the range expansion ({@link FACTS}); a test may narrow them */
+  readonly ranges: { chunk: number; backlog: number } = { chunk: FACTS.rangeChunk, backlog: FACTS.rangeBacklog };
 
   constructor(
     @Inject(APP_CONFIG) config: AppConfig,
@@ -68,6 +92,8 @@ export class FactsService implements OnModuleInit {
     private readonly job: InsightsFactsJob,
     private readonly kpis: KpiDefinitionsService,
     private readonly periods: PeriodFactsService,
+    private readonly attendance: AttendanceFacts,
+    private readonly gps: TrackingFacts,
   ) {
     this.limits = chunkLimitsOf(config);
   }
@@ -80,9 +106,15 @@ export class FactsService implements OnModuleInit {
       runChunked: (inTx, tenantId, day, hhmm) => this.rollover(inTx, tenantId, day, hhmm),
     });
     this.job.addStep({
+      key: 'today',
+      order: 15,
+      everyMinutes: FACTS.todayEveryMinutes,
+      runChunked: (inTx, tenantId, day, _h, now) => this.today(inTx, tenantId, day, now),
+    });
+    this.job.addStep({
       key: 'marks',
       order: 20,
-      runChunked: (inTx, tenantId, day) => this.runMarks(inTx, tenantId, day),
+      runChunked: (inTx, tenantId, day, _h, now) => this.runMarks(inTx, tenantId, day, now),
     });
     this.job.addStep({
       key: 'period',
@@ -108,11 +140,12 @@ export class FactsService implements OnModuleInit {
   // ───────────────────────────── context ─────────────────────────────
 
   /** What a chunk needs besides its pairs (read in the chunk's own transaction). */
-  async context(tx: Tx, tenantId: string, today: IsoDay): Promise<FactContext> {
+  async context(tx: Tx, tenantId: string, today: IsoDay, now: Date = new Date()): Promise<FactContext> {
     const [t] = await tx.$queryRaw<{ timezone: string }[]>`SELECT timezone FROM tenants WHERE id = ${tenantId}::uuid`;
     return {
       tenantId,
       today,
+      now,
       timezone: t?.timezone ?? 'UTC',
       liveKeys: await livePlanKeys(tx),
       dynKeys: dynMeasuresOf(await this.kpis.load(tx)),
@@ -122,7 +155,16 @@ export class FactsService implements OnModuleInit {
   /** Writes the LIVE facts of these (person, day) pairs from the sources (caller holds the locks). */
   async write(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
     if (!pairs.userIds.length) return 0;
-    return tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // late positions: the summary of a marked past day is made again first (v2.3)
+    await this.gps.summarizeLate(tx, c, pairs.userIds, pairs.days);
+    const n = await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // B3c: the other sources into the rows just written (same transaction)
+    const cuts = await this.gps.cuts(tx, c);
+    await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days, cuts));
+    await this.attendance.write(tx, c, pairs.userIds, pairs.days);
+    await this.gps.write(tx, c, pairs.userIds, pairs.days, cuts.rawFrom);
+    await tx.$executeRaw(zeroFutureSql(c, pairs.userIds, pairs.days));
+    return n;
   }
 
   // ───────────────────────────── locks ─────────────────────────────
@@ -143,13 +185,14 @@ export class FactsService implements OnModuleInit {
    * One chunk of the job: the (person, day) pairs of the oldest marks, locked, their marks deleted, then the facts
    * written from the sources — one transaction. A change that commits later leaves its own mark.
    */
-  async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, limit: number): Promise<number> {
+  async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, limit: number, now: Date = new Date()): Promise<number> {
     // the oldest marks through the index, never the whole backlog (review P11-B44); fresh marks (a change, the
     // rollover) before the marks of range expansions, so today's work never waits behind a re-calculation
     const oldest = (range: boolean, n: number) => tx.$queryRaw<{ user_id: string; date: string }[]>`
       SELECT DISTINCT x.user_id::text, x.date::text FROM (
         SELECT user_id, date FROM kpi_dirty_marks
-         WHERE tenant_id = ${tenantId}::uuid AND ${range ? Prisma.sql`reason LIKE 'range:%'` : Prisma.sql`reason NOT LIKE 'range:%'`}
+         WHERE tenant_id = ${tenantId}::uuid
+           AND ${range ? Prisma.sql`reason LIKE 'range:%'` : Prisma.sql`reason NOT LIKE 'range:%' AND reason NOT LIKE 'failed:%'`}
          ORDER BY id LIMIT ${n}) x`;
     const picked = await oldest(false, limit);
     if (picked.length < limit) {
@@ -164,12 +207,49 @@ export class FactsService implements OnModuleInit {
       picked.map((r) => r.user_id),
     );
     const pairs = { userIds: picked.map((r) => r.user_id), days: picked.map((r) => r.date) };
-    await tx.$executeRaw`
+    const gone = await tx.$queryRaw<Gone[]>`
       DELETE FROM kpi_dirty_marks m USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
-       WHERE m.user_id = x.user_id AND m.date = x.date`;
-    await this.write(tx, await this.context(tx, tenantId, today), pairs);
+       WHERE m.user_id = x.user_id AND m.date = x.date RETURNING m.user_id::text, m.date::text, m.reason`;
+    await this.requeueLate(tx, tenantId, today, gone);
+    await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
+  }
+
+  /**
+   * Late positions (v2.3): a past day marked by a tracking batch gets its summary made again in this chunk. The mark,
+   * not the summary queue, carries the request: a batch that commits while its day is summarized leaves a new mark
+   * (append-only), while its queue row (one per person and day, ON CONFLICT DO NOTHING) may be taken with the old one.
+   */
+  private async requeueLate(tx: Tx, tenantId: string, today: IsoDay, gone: Gone[]): Promise<void> {
+    // never a day whose raw positions retention deleted (B3c review M1: its stored summary stays)
+    const rawFrom = (await this.gps.cuts(tx, { tenantId, today })).rawFrom;
+    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today && g.date >= rawFrom);
+    if (!late.length) return;
+    await tx.$executeRaw`
+      INSERT INTO location_summary_dirty (tenant_id, user_id, date)
+      SELECT ${tenantId}::uuid, x.user_id, x.date
+        FROM unnest(${late.map((g) => g.user_id)}::uuid[], ${late.map((g) => g.date)}::date[]) AS x(user_id, date)
+      ON CONFLICT DO NOTHING`;
+  }
+
+  /** The oldest person-day of the queue (as a chunk of one would take it): its marks become one set-aside mark. */
+  async setAsideOldest(tx: Tx, tenantId: string): Promise<{ userId: string; date: IsoDay } | null> {
+    const [r] = await tx.$queryRaw<{ user_id: string; date: string }[]>`
+      SELECT user_id::text, date::text FROM (
+        (SELECT user_id, date, 0 AS k, id FROM kpi_dirty_marks
+          WHERE tenant_id = ${tenantId}::uuid AND reason NOT LIKE 'range:%' AND reason NOT LIKE 'failed:%' ORDER BY id LIMIT 1)
+        UNION ALL
+        (SELECT user_id, date, 1, id FROM kpi_dirty_marks
+          WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' ORDER BY id LIMIT 1)) x
+       ORDER BY k LIMIT 1`;
+    if (!r) return null;
+    await tx.$executeRaw`
+      WITH d AS (DELETE FROM kpi_dirty_marks WHERE user_id = ${r.user_id}::uuid AND date = ${r.date}::date
+                  AND reason NOT LIKE 'failed:%' RETURNING reason)
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${tenantId}::uuid, ${r.user_id}::uuid, ${r.date}::date, ${SET_ASIDE} || min(reason) FROM d`;
+    return { userId: r.user_id, date: r.date };
   }
 
   /**
@@ -186,46 +266,93 @@ export class FactsService implements OnModuleInit {
   }
 
   /** Step `marks`: chunks until no mark is left or the run budget is spent; no transaction outlives its chunk. */
-  async runMarks(inTx: StepTx, tenantId: string, today: IsoDay): Promise<Record<string, number>> {
-    const started = Date.now();
+  async runMarks(
+    inTx: StepTx,
+    tenantId: string,
+    today: IsoDay,
+    now: Date = new Date(),
+  ): Promise<Record<string, number>> {
+    const started = performance.now(); // monotonic: a clock set back or forward does not stretch the budget
     const ranges = await this.runRanges(inTx, tenantId, started);
+    let rangeMarks = ranges.rangeMarks ?? 0;
     let days = 0;
     let chunks = 0;
+    let setAside = 0;
+    // review S1: a chunk that fails is repeated at half the size; a single person-day that still fails is set aside
+    // (logged, given back by the next rollover), so one bad row never stops the organization
+    let probe: number | null = null;
     for (;;) {
-      const size = this.chunkSizeOf(tenantId);
-      const t0 = Date.now();
-      const n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size));
-      const ms = Date.now() - t0;
-      if (!n) break;
+      const size = probe ?? this.chunkSizeOf(tenantId);
+      const t0 = performance.now();
+      let n: number;
+      try {
+        n = await inTx((tx) => this.chunkOnce(tx, tenantId, today, size, now));
+      } catch (e) {
+        if (size > 1) {
+          probe = Math.floor(size / 2);
+          continue;
+        }
+        if (setAside >= FACTS.setAsideMax) throw e;
+        const pair = await inTx((tx) => this.setAsideOldest(tx, tenantId));
+        if (!pair) throw e;
+        setAside++;
+        probe = null;
+        logger.error({ tenantId, ...pair, err: e }, 'insights.facts a person-day could not be written: set aside');
+        continue;
+      }
+      const ms = performance.now() - t0;
+      if (!n) {
+        // review W2: the marks are done but range work and budget are left — expand the next slices and go on
+        if (performance.now() - started > FACTS.runBudgetMs) break;
+        const more = (await this.runRanges(inTx, tenantId, started, false)).rangeMarks ?? 0;
+        if (!more) break;
+        rangeMarks += more;
+        continue;
+      }
       this.took('marks', ms, n);
-      this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
+      if (probe == null) this.chunk.set(tenantId, nextChunk(n, ms, this.limits));
       days += n;
       chunks++;
-      if (Date.now() - started > FACTS.runBudgetMs) break;
+      if (performance.now() - started > FACTS.runBudgetMs) break;
     }
-    return { factDays: days, factChunks: chunks, ...ranges };
+    return {
+      factDays: days,
+      factChunks: chunks,
+      ...(setAside ? { setAside } : {}),
+      ...ranges,
+      ...(rangeMarks ? { rangeMarks } : {}),
+    };
   }
 
   /** New own measures, then range marks → marks, newest day first, about {@link FACTS.rangeChunk} person-days a transaction. */
-  async runRanges(inTx: StepTx, tenantId: string, started = Date.now()): Promise<Record<string, number>> {
-    const newKeys = await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))));
+  async runRanges(
+    inTx: StepTx,
+    tenantId: string,
+    started = performance.now(),
+    keys = true,
+  ): Promise<Record<string, number>> {
+    const newKeys = keys
+      ? await inTx(async (tx) => queueNewDynKeys(tx, tenantId, dynMeasuresOf(await this.kpis.load(tx))))
+      : 0;
     let marked = 0;
     for (;;) {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const open = await inTx(
         async (tx) =>
           (
             await tx.$queryRaw<{ n: bigint }[]>`
               SELECT count(*) AS n FROM (SELECT 1 FROM kpi_dirty_marks
-                WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' LIMIT ${FACTS.rangeBacklog}) x`
+                WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' LIMIT ${this.ranges.backlog}) x`
           )[0]!.n,
       );
-      if (open >= BigInt(FACTS.rangeBacklog)) break;
+      // checked BEFORE a slice of about FACTS.rangeChunk (20 000) person-days: the open range marks can reach the
+      // backlog plus one slice (45 027 seen in the review, W2), never more
+      if (open >= BigInt(this.ranges.backlog)) break;
       const n = await inTx((tx) => this.expandOnce(tx, tenantId));
       if (n < 0) break;
-      this.took('ranges', Date.now() - t0);
+      this.took('ranges', performance.now() - t0);
       marked += n;
-      if (Date.now() - started > FACTS.runBudgetMs) break;
+      if (performance.now() - started > FACTS.runBudgetMs) break;
     }
     return newKeys || marked ? { newMeasures: newKeys, rangeMarks: marked } : {};
   }
@@ -241,7 +368,7 @@ export class FactsService implements OnModuleInit {
     const [c] = r.user_id
       ? [{ n: 1n }]
       : await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM users WHERE tenant_id = ${tenantId}::uuid`;
-    const k = Math.max(1, Math.floor(FACTS.rangeChunk / Math.max(1, Number(c?.n ?? 1))));
+    const k = Math.max(1, Math.floor(this.ranges.chunk / Math.max(1, Number(c?.n ?? 1))));
     const to = r.to_day;
     const lo = addDays(to, 1 - k) > r.from_day ? addDays(to, 1 - k) : r.from_day;
     const who = r.user_id
@@ -268,32 +395,71 @@ export class FactsService implements OnModuleInit {
   async refresh(tenantId: string, userIds: string[], today: IsoDay): Promise<RefreshResult> {
     const ids = sortIds(userIds);
     if (!ids.length) return { fresh: true };
-    try {
-      await this.prisma.withTenant(tenantId, async (tx) => {
-        await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
-        await this.lockPeople(tx, tenantId, ids);
-        await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
-        const marked = await tx.$queryRaw<{ user_id: string; date: string }[]>`
-          DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) RETURNING user_id::text, date::text`;
-        if (!marked.length) return;
-        const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
-        const pairs = {
-          userIds: [...seen.values()].map((r) => r.user_id),
-          days: [...seen.values()].map((r) => r.date),
-        };
-        await this.write(tx, await this.context(tx, tenantId, today), pairs);
-        // the weeks and months of these days, as the job does (§2.6 "Older periods")
-        await this.markPeriods(tx, tenantId, today, pairs.days);
-      });
-      return { fresh: true };
-    } catch (e) {
-      if (!isLockTimeout(e)) throw e;
+    const asOf = async (): Promise<RefreshResult> => {
       const [r] = await this.prisma.withTenant(
         tenantId,
         (tx) => tx.$queryRaw<{ at: Date | null }[]>`
-          SELECT min(marked_at) AS at FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])`,
+          SELECT LEAST(
+                   (SELECT min(marked_at) FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[])),
+                   (SELECT min(created_at) FROM kpi_range_marks
+                     WHERE user_id IS NULL OR user_id = ANY(${ids}::uuid[]))) AS at`,
       );
       return { fresh: false, asOf: r?.at ?? null };
+    };
+    // review should / B3c comparison + security audit S2: a request calculates at most FACTS.requestMaxDays marked
+    // PERSON-DAYS (distinct user and date, not mark rows: marks are append-only) on at most FACTS.requestMaxDates days;
+    // more answer the stored value with asOf and the job does them. Counted before the locks (cheap answer) and again
+    // after them (marks may have arrived while the request waited).
+    const small = async (tx: Tx) => {
+      const [c] = await tx.$queryRaw<{ rows: number; pairs: number; dates: number }[]>`
+        SELECT count(*)::int AS rows, count(DISTINCT (user_id, date))::int AS pairs, count(DISTINCT date)::int AS dates
+          FROM (SELECT user_id, date FROM kpi_dirty_marks
+                 WHERE tenant_id = ${tenantId}::uuid AND user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+                 LIMIT ${FACTS.requestMaxMarkRows}) x`;
+      return (
+        !!c && c.rows < FACTS.requestMaxMarkRows && c.pairs <= FACTS.requestMaxDays && c.dates <= FACTS.requestMaxDates
+      );
+    };
+    try {
+      const done = await this.prisma.withTenant(
+        tenantId,
+        async (tx) => {
+          if (!(await small(tx))) return false;
+          await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${FACTS.requestLockWaitMs}ms`}, true)`;
+          await this.lockPeople(tx, tenantId, ids);
+          await tx.$executeRaw`SELECT set_config('lock_timeout', '0', true)`;
+          if (!(await small(tx))) return false;
+          const marked = await tx.$queryRaw<Gone[]>`
+            DELETE FROM kpi_dirty_marks WHERE user_id = ANY(${ids}::uuid[]) AND reason NOT LIKE 'failed:%'
+            RETURNING user_id::text, date::text, reason`;
+          if (marked.length) {
+            await this.requeueLate(tx, tenantId, today, marked);
+            const seen = new Map(marked.map((r) => [`${r.user_id}|${r.date}`, r]));
+            const pairs = {
+              userIds: [...seen.values()].map((r) => r.user_id),
+              days: [...seen.values()].map((r) => r.date),
+            };
+            await this.write(tx, await this.context(tx, tenantId, today), pairs);
+            // the weeks and months of these days, as the job does (§2.6 "Older periods")
+            await this.markPeriods(tx, tenantId, today, pairs.days);
+          }
+          // B3c security audit S3: not fresh while work of these people waits that a request does not do — a range
+          // mark not yet expanded (everybody, or one of them) or a set-aside day
+          const [w] = await tx.$queryRaw<{ waits: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM kpi_range_marks r
+                            WHERE r.tenant_id = ${tenantId}::uuid AND (r.user_id IS NULL OR r.user_id = ANY(${ids}::uuid[])))
+                OR EXISTS (SELECT 1 FROM kpi_dirty_marks m
+                            WHERE m.tenant_id = ${tenantId}::uuid AND m.user_id = ANY(${ids}::uuid[])
+                              AND m.reason LIKE 'failed:%') AS waits`;
+          return !w?.waits;
+        },
+        { timeoutMs: FACTS.requestTimeoutMs },
+      );
+      return done ? { fresh: true } : await asOf();
+    } catch (e) {
+      // the locks did not come in time, or the transaction ran out of time (rolled back: the marks are still there)
+      if (!isLockTimeout(e) && !isOverTime(e)) throw e;
+      return asOf();
     }
   }
 
@@ -336,6 +502,12 @@ export class FactsService implements OnModuleInit {
       const ran = s?.rollover_day && s.rollover_day < addDays(day, -1) ? s.rollover_day : addDays(day, -1);
       const from = ran < floor ? floor : ran;
       const n = await this.markRange(tx, tenantId, 'ALL', addDays(day, -1), day, 'rollover');
+      // review S1: the person-days set aside are tried again once a day
+      await tx.$executeRaw`
+        WITH d AS (DELETE FROM kpi_dirty_marks WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'failed:%'
+                    RETURNING user_id, date, reason)
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT ${tenantId}::uuid, user_id, date, substr(reason, ${SET_ASIDE.length + 1}) FROM d`;
       // older days through a range mark (short transactions)
       if (from < addDays(day, -1))
         await tx.$executeRaw`
@@ -347,6 +519,41 @@ export class FactsService implements OnModuleInit {
     });
     if (marked) logger.info({ tenantId, day, marked }, 'insights.facts rollover marked yesterday and today');
     return { rolloverMarks: marked };
+  }
+
+  /**
+   * Step `today` (every 15 minutes, §2.4 / §2.6 v2.3): marks today for the people whose figures of today change with
+   * time alone — whoever has positions today (distance and tracked minutes), is checked in or checked out since the
+   * last run (expected minutes), or has an open task whose `due_at` passed since the last run (`kpi_fact_state.today_at`).
+   * The `marks` step of the same run calculates them. Nothing here is deleted and the positions are read anew each
+   * time, so a batch that commits while today is calculated is in the next run; a batch of a day that is no longer
+   * today carries its own mark (trigger on tracking_batches), and the night summary (01:30) reads after every upload
+   * transaction begun before midnight has ended.
+   */
+  async today(inTx: StepTx, tenantId: string, day: IsoDay, now: Date): Promise<Record<string, number>> {
+    const marked = await inTx(async (tx) => {
+      const [t] = await tx.$queryRaw<{ timezone: string }[]>`SELECT timezone FROM tenants WHERE id = ${tenantId}::uuid`;
+      const start = startOfDayIn(day, t?.timezone ?? 'UTC');
+      const [s] = await tx.$queryRaw<{ prev: Date | null }[]>`
+        INSERT INTO kpi_fact_state AS k (tenant_id, today_at) VALUES (${tenantId}::uuid, ${now})
+        ON CONFLICT (tenant_id) DO UPDATE SET today_at = EXCLUDED.today_at, updated_at = now()
+        RETURNING (SELECT today_at FROM kpi_fact_state o WHERE o.tenant_id = k.tenant_id) AS prev`;
+      const from = s?.prev && s.prev > start ? s.prev : start;
+      return tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT ${tenantId}::uuid, w.user_id, ${day}::date, 'today' FROM (
+          SELECT l.user_id FROM location_latest l
+           WHERE l.tenant_id = ${tenantId}::uuid AND l.recorded_at >= ${start}
+          UNION
+          SELECT a.user_id FROM attendance_days a
+           WHERE a.tenant_id = ${tenantId}::uuid AND a.date = ${day}::date AND a.check_in_at IS NOT NULL
+             AND (a.check_out_at IS NULL OR a.check_out_at >= ${from})
+          UNION
+          SELECT k.assignee_user_id FROM tasks k
+           WHERE k.tenant_id = ${tenantId}::uuid AND k.closed_at IS NULL AND k.deleted_at IS NULL
+             AND k.due_at > ${from} AND k.due_at <= ${now}) w`;
+    });
+    return { todayMarks: marked };
   }
 
   /** Step `partitions`: monthly partitions of kpi_daily_facts ahead of today. */

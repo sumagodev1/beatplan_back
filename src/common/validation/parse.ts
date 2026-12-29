@@ -19,5 +19,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function uuidParam(value: string, name = 'id'): string {
   if (!UUID_RE.test(value))
     throw new AppError('VALIDATION_FAILED', `${name} must be a UUID`, [{ path: name, message: 'invalid' }]);
-  return value;
+  // one spelling, as PostgreSQL writes it: ids are also compared as text (event data, audit, sets in memory)
+  return value.toLowerCase();
 }

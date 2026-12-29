@@ -55,6 +55,24 @@ describe('distance filter (§5.3)', () => {
     const r = filterTrack([0, 1, 2, 3, 4, 5].map((k) => p(k * 3, 20 + k * 0.001)));
     expect(r.distanceKm).toBe(0.556);
   });
+  it('dropped: every point left out has one reason; the sum with the kept ones is the input', () => {
+    const walk = [0, 1, 2, 3, 4].map((k) => p(k * 5, 20 + k * 0.001));
+    const count = (...extra: TrackPoint[]) => {
+      const r = filterTrack([...walk, ...extra]);
+      expect(r.kept.length + r.dropped.mock + r.dropped.lowAccuracy + r.dropped.jump).toBe(walk.length + extra.length);
+      return r.dropped;
+    };
+    expect(count()).toEqual({ lowAccuracy: 0, mock: 0, jump: 0 });
+    expect(count(p(3, 20.001, 73.79, { mock: true }))).toEqual({ lowAccuracy: 0, mock: 1, jump: 0 });
+    expect(count(p(3, 20.001, 73.79, { lowAccuracy: true }))).toEqual({ lowAccuracy: 1, mock: 0, jump: 0 });
+    expect(count(p(3, 21))).toEqual({ lowAccuracy: 0, mock: 0, jump: 1 });
+    // two reasons at once: mock, then accuracy, then jump
+    const both = p(3, 21, 73.79, { mock: true, lowAccuracy: true });
+    expect(count(both, p(4, 21, 73.79, { lowAccuracy: true }), p(6, 21))).toEqual({ lowAccuracy: 1, mock: 1, jump: 1 });
+    // the bad first point a track re-anchored from is a jump too
+    expect(filterTrack([p(0, 20.5), p(1, 20.0), p(5, 20.01), p(10, 20.02), p(15, 20.02)]).dropped.jump).toBe(1);
+    expect(filterTrack([]).dropped).toEqual({ lowAccuracy: 0, mock: 0, jump: 0 });
+  });
   it('downsample keeps first and last', () => {
     const d = downsample([...Array(10).keys()], 4);
     expect(d).toEqual([0, 3, 6, 9]);

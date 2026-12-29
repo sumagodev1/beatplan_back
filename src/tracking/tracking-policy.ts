@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { localPartsIn, type IsoDay } from '../common/dates.js';
+import { addDays, localPartsIn, type IsoDay } from '../common/dates.js';
 import { TRACKING_MODES } from '../contracts/tracking.js';
 
 export type TrackingMode = (typeof TRACKING_MODES)[number];
@@ -125,4 +125,19 @@ export function consentIssues(
   if (input.policyHash !== state.policyHash)
     issues.push({ path: 'policyHash', code: 'STALE_VERSION', params: { current: state.policyHash } });
   return issues;
+}
+
+export type RetentionCuts = { rawFrom: IsoDay; summaryFrom: IsoDay };
+/**
+ * What the retention job keeps on `day` (§5.3), the one place for both cuts: raw positions of the days from `rawFrom`
+ * (it deletes the days before `day - gps.rawRetentionDays`), daily summaries from `summaryFrom`. The KPI facts use the
+ * same cuts (PHASE11_CONTRACT §2.6), so a day is never treated as deleted while its positions are still there.
+ */
+export function retentionCuts(
+  day: IsoDay,
+  p: Pick<TrackPolicy, 'rawRetentionDays' | 'summaryRetentionMonths'>,
+): RetentionCuts {
+  const s = new Date(`${day}T00:00:00Z`);
+  s.setUTCMonth(s.getUTCMonth() - p.summaryRetentionMonths);
+  return { rawFrom: addDays(day, -p.rawRetentionDays), summaryFrom: s.toISOString().slice(0, 10) };
 }

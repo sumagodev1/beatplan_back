@@ -25,3 +25,22 @@ export function nextChunk(size: number, ms: number, l: ChunkLimits): number {
   const next = ms > l.goalMs ? Math.floor(l.goalMs / per / 1.2) : ms < l.goalMs / 2 ? Math.floor(size * 1.5) : size;
   return Math.min(l.max, Math.max(l.min, next));
 }
+
+/**
+ * Next block size when a block has a fixed cost besides its per-row cost (review W1): like {@link nextChunk}, but a
+ * block that was made smaller and did not become proportionally faster (it took more than 1.5 × its share of the
+ * reference block's time) is not made smaller again — a smaller block would only add more fixed costs. The reference
+ * is the last larger block that was measured: it is kept while the size is held, so the hold lasts until a larger block
+ * has been tried (B3c code review C4: before, it lasted for one block only).
+ */
+export type BlockMeasure = { size: number; ms: number };
+export function nextBlock(
+  ref: BlockMeasure | null,
+  cur: BlockMeasure,
+  l: ChunkLimits,
+): { size: number; ref: BlockMeasure } {
+  const next = nextChunk(cur.size, cur.ms, l);
+  if (!ref || next >= cur.size || cur.size >= ref.size) return { size: next, ref: cur };
+  const share = ref.ms * (cur.size / Math.max(ref.size, 1));
+  return cur.ms > 1.5 * share ? { size: cur.size, ref } : { size: next, ref: cur };
+}
