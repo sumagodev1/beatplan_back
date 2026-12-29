@@ -21,6 +21,7 @@ import { DEMO_ROLES, demoRoleChannel } from './seed-rbac.js';
 import { seedHierarchy, type SeedHierarchyShape } from './seed-hierarchy.js';
 import { DEFAULT_WORKFLOWS } from './seed-workflows.js';
 import { applyPlanningDefaults } from '../src/planning/planning-defaults.js';
+import { applyDashboardDefaults } from '../src/insights/dashboards/defaults.js';
 import { upgradeDemoAdminKeys, upgradeDemoBeatTeamAssignment } from './seed-demo-upgrades.js';
 import { seedDemoField } from './seed-demo-field.js';
 import { seedDemoEntities, seedDemoTeamDay } from './seed-demo-phase10.js';
@@ -401,6 +402,8 @@ export async function seedTenant(prisma: PrismaClient, input: SeedTenantInput) {
   await applyOrgSetup(prisma, tenantId, undefined);
   // Phase 8: default approval rules of plans / plan changes
   await applyPlanningDefaults(prisma, tenantId);
+  // Phase 11 B5: the default dashboards
+  await applyDashboardDefaults(prisma, tenantId);
   await seedPeople(prisma, tenantId, k, userIds, nodeIds.TERRITORY ?? {});
   await seedBoundaries(prisma, tenantId, k);
 
