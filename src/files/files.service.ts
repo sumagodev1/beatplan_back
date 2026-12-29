@@ -162,6 +162,15 @@ export class FilesService {
     return parent.type === 'visit' ? s.entityKey === 'visit' : s.entityKey !== 'visit';
   }
 
+  /** P11-C49: my own file, named by my refused work on `parent` and kept with it: I may still upload it. */
+  private async keptFor(tx: Tx, auth: AuthContext, f: FileMetadata, parent: FileParentRef): Promise<boolean> {
+    if (f.ownerUserId !== auth.userId || !f.parentType || !f.parentId) return false;
+    const r = this.parents.get(f.parentType);
+    if (!r?.keptFor || !(await r.keptFor(tx, f.parentId, parent))) return false;
+    await this.assertModule(auth.tenantId, r.module);
+    return true;
+  }
+
   // ───────────────────────────── upload ─────────────────────────────
 
   async presignUpload(auth: AuthContext, input: FilePresignUploadRequest) {
@@ -171,9 +180,10 @@ export class FilesService {
       throw invalid('mime', 'NOT_ALLOWED', { allowed: purpose.allowedMime });
     if (input.sizeBytes > purpose.maxBytes) throw invalid('sizeBytes', 'TOO_LARGE', { max: purpose.maxBytes });
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      if (input.parent) await this.parentAccess(tx, auth, input.parent, purpose);
       const id = input.fileId ?? randomUUID();
       let f = await tx.fileMetadata.findUnique({ where: { id } });
+      const kept = !!f && !!input.parent && (await this.keptFor(tx, auth, f, input.parent));
+      if (input.parent && !kept) await this.parentAccess(tx, auth, input.parent, purpose);
       if (f) {
         if (f.ownerUserId !== auth.userId)
           throw new AppError('FORBIDDEN', 'This file belongs to someone else', { reason: 'FILE_NOT_OWNED' });
@@ -192,6 +202,7 @@ export class FilesService {
           input.parent &&
           f.parentId &&
           (f.parentType !== input.parent.type || f.parentId !== input.parent.id) &&
+          !kept &&
           !(await this.submissionOf(tx, auth.userId, f, input.parent))
         )
           throw invalid('parent', 'MISMATCH');
@@ -614,6 +625,39 @@ export class FilesService {
       },
       data: { parentType: parent.type, parentId: parent.id },
     });
+  }
+
+  /**
+   * P11-C49: the files named by refused work go with the record that keeps it (never refuses): the owner's own files
+   * that belong to nothing yet or to `from`, and a reference for each file still on the phone.
+   */
+  async keepWith(
+    tx: Tx,
+    tenantId: string,
+    ownerId: string,
+    refs: readonly { ids: readonly string[]; purposeKey: string }[],
+    parent: FileParentRef,
+    from: FileParentRef,
+  ): Promise<void> {
+    for (const { ids: named, purposeKey } of refs) {
+      const ids = [...new Set(named)];
+      if (!ids.length) continue;
+      await tx.$executeRaw`
+        INSERT INTO file_metadata (id, tenant_id, purpose, owner_user_id, parent_type, parent_id, storage_key, status)
+        SELECT x.id, ${tenantId}::uuid, ${purposeKey}, ${ownerId}::uuid, ${parent.type}, ${parent.id}::uuid, x.key,
+               'PENDING_UPLOAD'
+          FROM unnest(${ids}::uuid[], ${ids.map((id) => FilesService.storageKey(tenantId, id))}::text[]) AS x(id, key)
+        ON CONFLICT DO NOTHING`;
+      await tx.fileMetadata.updateMany({
+        where: {
+          id: { in: ids },
+          ownerUserId: ownerId,
+          deletedAt: null,
+          OR: [{ parentId: null }, { parentType: from.type, parentId: from.id }],
+        },
+        data: { parentType: parent.type, parentId: parent.id, detachedAt: null },
+      });
+    }
   }
 
   /** Any referenced file of the parent still waiting for its upload? */

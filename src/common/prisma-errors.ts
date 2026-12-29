@@ -107,15 +107,17 @@ export function isDatabaseBusy(e: unknown): boolean {
   );
 }
 
-/** The transaction itself took too long. Its work would take as long again: not the same as a database that is busy. */
-export function isOverTime(e: unknown): boolean {
+/** A transaction that ran past its time limit (Prisma P2028 "expired transaction"); it was rolled back. */
+export function isTransactionOverTime(e: unknown): boolean {
   if (typeof e !== 'object' || e === null) return false;
   const { codes, text } = signsOf(e);
-  return (codes.includes('P2028') && TX_OVER_TIME.test(text)) || isStatementTimeout(e);
+  return codes.includes('P2028') && TX_OVER_TIME.test(text);
 }
 
-/** The same test under the name the facts request uses (B3c round S2; both branches added it). */
-export const isTransactionOverTime = isOverTime;
+/** The transaction itself took too long. Its work would take as long again: not the same as a database that is busy. */
+export function isOverTime(e: unknown): boolean {
+  return isTransactionOverTime(e) || isStatementTimeout(e);
+}
 
 /**
  * An error of COMMIT after which the transaction is certainly not saved: PostgreSQL answered with an error of its own
@@ -148,6 +150,16 @@ export async function retryOnSerializationFailure<T>(fn: () => Promise<T>, retri
       if (attempt >= retries || !isSerializationFailure(e)) throw e;
     }
   }
+}
+
+/**
+ * The database cannot store a value as it was sent (SQLSTATE class 22: a NUL character, a number out of range), or the
+ * value is nested too deep to be read. Sending the same again does not help.
+ */
+export function isUnstorableValue(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  if (e instanceof RangeError) return true;
+  return signsOf(e).codes.some((c) => /^22[0-9A-Z]{3}$/.test(c) || c === 'P2000' || c === 'P2023');
 }
 
 /**

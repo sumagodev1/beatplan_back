@@ -66,14 +66,34 @@ export function visitPolicyOf(effective: Record<string, unknown>): VisitPolicy {
   };
 }
 
-export function purposeRuleOf(md: Record<string, unknown> | null | undefined): PurposeRule {
+/** The numbers a visit purpose may ask for, and how far (P11-C56). */
+export type PurposeLimits = Record<'photoMin' | 'minDurationMin', { min: number; max: number }>;
+
+/** What is wrong with the numbers of a purpose that is being saved (none given or null: the policy decides). */
+export function purposeErrors(md: Record<string, unknown> | null | undefined, limits: PurposeLimits) {
+  return (Object.keys(limits) as (keyof PurposeLimits)[]).flatMap((key) => {
+    const value = md?.[key];
+    const { min, max } = limits[key];
+    if (value === undefined || value === null) return [];
+    if (Number.isInteger(value) && (value as number) >= min && (value as number) <= max) return [];
+    return [{ path: `metadata.${key}`, code: 'RANGE', params: { min, max, integer: true } }];
+  });
+}
+
+/** Values saved before the limits: capped, never refused: nobody is stuck in a visit that cannot be completed. */
+export function purposeRuleOf(md: Record<string, unknown> | null | undefined, limits: PurposeLimits): PurposeRule {
   const m = md ?? {};
+  const within = (key: keyof PurposeLimits) => {
+    const value = m[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    return Math.min(limits[key].max, Math.max(limits[key].min, Math.ceil(value)));
+  };
   return {
     formKey: typeof m.formKey === 'string' && m.formKey ? m.formKey : null,
     formRequired: m.formRequired === true,
-    photoMin: typeof m.photoMin === 'number' ? m.photoMin : null,
+    photoMin: within('photoMin'),
     signatureRequired: typeof m.signatureRequired === 'boolean' ? m.signatureRequired : null,
-    minDurationMin: typeof m.minDurationMin === 'number' ? m.minDurationMin : null,
+    minDurationMin: within('minDurationMin'),
     outcomeRequired: m.outcomeRequired === true,
   };
 }

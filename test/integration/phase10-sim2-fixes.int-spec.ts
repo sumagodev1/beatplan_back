@@ -501,9 +501,9 @@ describeDb('Phase 10 — simulator run 2 server fixes', () => {
       // the same cursor without the record-shape revision = the cursor a phase-09 / earlier server handed out
       const [body] = cursor.split('.');
       const payload = JSON.parse(Buffer.from(body!, 'base64url').toString('utf8')) as { d: string };
-      expect(payload.d).toMatch(/\|shape:2$/);
+      expect(payload.d).toMatch(/\|shape:3$/);
       const old = encodeCursor(
-        { ...payload, d: payload.d.replace(/\|shape:2$/, '') } as Parameters<typeof encodeCursor>[0],
+        { ...payload, d: payload.d.replace(/\|shape:3$/, '') } as Parameters<typeof encodeCursor>[0],
         h.app.get<AppConfig>(APP_CONFIG).SYNC_CURSOR_SECRET,
       );
       expect((await pullAll(mgrPhone, old)).reset).toBe(true);

@@ -1,4 +1,4 @@
-import { WorkflowSideEffect } from '../contracts/bootstrap.js';
+import { type WorkflowDefinition, WorkflowSideEffect } from '../contracts/bootstrap.js';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -9,6 +9,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { type AuthContext, systemActor } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, localPartsIn, startOfDayIn, todayIn } from '../common/dates.js';
+import { purposeLimits } from './purpose-limits.js';
 import { AppError } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { VisitActionPayload } from '../contracts/records.js';
@@ -28,10 +29,17 @@ import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { visitRow } from '../sync/prisma-sync.store.js';
 import { blocked, reject } from '../sync/sync-outcome.js';
 import type { VisitPatch, VisitRow } from '../sync/sync.types.js';
-import type { VisitHookCtx, VisitRules, VisitTransitionRef } from '../sync/visit-hooks.js';
+import type {
+  HandedOverOutcome,
+  VisitHandOver,
+  VisitHookCtx,
+  VisitRules,
+  VisitTransitionRef,
+} from '../sync/visit-hooks.js';
 import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { doneTaskStates, productiveBy } from './visit-productive.js';
+import { VisitHandoverService } from './visit-handover.service.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -106,6 +114,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
     private readonly tasks: TasksService,
+    private readonly handover: VisitHandoverService,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
   ) {}
 
@@ -340,6 +349,41 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     return this.scope.isVisible(tx, v, ownerId);
   }
 
+  // ───────────────────────────── after a hand-over (P11-C49) ─────────────────────────────
+
+  async handedOver(c: VisitHookCtx, visit: VisitRow): Promise<VisitHandOver | null> {
+    if (c.op.op === 'ACTION' && TECHNICAL.has(c.op.action ?? '')) return null;
+    return this.handover.latest(c.tx, visit, c.actor.userId);
+  }
+
+  async takeBack(c: VisitHookCtx, h: VisitHandOver, workflow: WorkflowDefinition) {
+    const pol = await this.policyOf(c.tx, c.tenantId, c.actor.userId);
+    const rt = recordedTime(
+      c.op.clientTime,
+      c.now,
+      c.skewMs,
+      pol.clockSkewToleranceMin,
+      null,
+      this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000,
+    );
+    // a time the server does not trust proves nothing about before or after the hand-over
+    const trusted = !rt.flags.includes('CLOCK_SKEW') && !rt.flags.includes('NO_DEVICE_TIME');
+    await this.handover.takeBack(c, h, workflow, trusted ? rt.at : null, pol.clockSkewToleranceMin * 60_000);
+    return { row: visitRow(await c.tx.visit.findUniqueOrThrow({ where: { id: c.op.entityId } })), workedAt: rt.at };
+  }
+
+  serialize(c: VisitHookCtx) {
+    return this.handover.serialize(c);
+  }
+
+  keepConflict(c: VisitHookCtx, o: HandedOverOutcome) {
+    return this.handover.keep(c, o);
+  }
+
+  storedConflict(tx: Tx, operationId: string) {
+    return this.handover.stored(tx, operationId);
+  }
+
   // ───────────────────────────── transitions ─────────────────────────────
 
   async beforeTransition(
@@ -491,7 +535,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         formSubmissionId = await this.submitForm(
           c,
           before,
-          { ...purposeRuleOf(null), formKey: ev.form ?? null },
+          { ...purposeRuleOf(null, await purposeLimits(tx)), formKey: ev.form ?? null },
           p.form,
         );
       const soft = [
@@ -511,6 +555,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     if (category === 'DONE') {
       const purpose = purposeRuleOf(
         before.purposeCode ? await this.masterMeta(tx, 'visit_purpose', before.purposeCode) : null,
+        await purposeLimits(tx),
       );
       const outcomes = this.outcomesOf(p);
       for (const o of outcomes)

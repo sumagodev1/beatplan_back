@@ -366,7 +366,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
         .sort(),
     });
     expect(groups(h.app.get(TrackingMaintenanceJob))).toEqual({
-      retention: ['retention'],
+      retention: ['handoverConflicts', 'retention'],
       work: ['partitions', 'summaries'],
     });
     expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({
