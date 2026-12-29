@@ -374,6 +374,11 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       work: ['orphans'],
     });
     expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
+    // B3d: the KPI facts' retention runs for every organization; the backfill is work
+    expect(groups(h.app.get(InsightsFactsJob))).toEqual({
+      retention: ['retention'],
+      work: ['backfill', 'marks', 'partitions', 'period', 'rollover', 'today'],
+    });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
     ).toThrow(/module/);

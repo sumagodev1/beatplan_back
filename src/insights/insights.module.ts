@@ -5,7 +5,9 @@ import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
+import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { KpiDefinitionsController, KpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
@@ -14,7 +16,16 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule],
   controllers: [KpiDefinitionsController, KpisController],
-  providers: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader, AttendanceFacts, TrackingFacts],
+  providers: [
+    KpiDefinitionsService,
+    FactsService,
+    PeriodFactsService,
+    FactsReader,
+    AttendanceFacts,
+    TrackingFacts,
+    FactsBackfill,
+    FactsRetention,
+  ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })
 export class InsightsModule {}
