@@ -1011,7 +1011,7 @@ export class ExceptionsService implements OnModuleInit {
           id: r.fromVisitId,
           userId: r.newUserId,
           deletedAt: null,
-          status: { in: await this.openVisitStates(tx) },
+          status: { in: await this.store.openVisitStates(tx) },
         },
         data: {
           userId,
@@ -1584,19 +1584,13 @@ export class ExceptionsService implements OnModuleInit {
     return { weekItemId: wi!.id, dayItemId, visitId };
   }
 
-  /** Codes of the OPEN-category states of the published visit workflow. */
-  private async openVisitStates(tx: Tx): Promise<string[]> {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    return (wf?.definition.states ?? []).filter((s) => s.category === 'OPEN').map((s) => s.code);
-  }
-
   /**
    * P11-C48: the planned work of the open visits a hand-over is about to move (read before the move), per visit: the
    * live planned item itself (weekly item, or item of an own daily plan), or the record it still waits as (handed over
    * before to a person without a weekly plan). In the order of the stops: day, stop number, time.
    */
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
-    const open = await this.openVisitStates(tx);
+    const open = await this.store.openVisitStates(tx);
     if (!open.length) return [];
     // records before visits: the order of a plan that takes waiting work in (linkInputs)
     const waiting = await tx.$queryRaw<
@@ -2169,7 +2163,7 @@ export class ExceptionsService implements OnModuleInit {
         JOIN carry_forward_records r ON r.id = x.rec_id AND r.to_item_id = x.item_id
         JOIN plan_items i ON i.id = x.item_id
         JOIN visits v ON v.id = r.from_visit_id AND v.user_id = i.user_id AND v.deleted_at IS NULL
-                     AND v.status = ANY(${await this.openVisitStates(tx)}::text[])`;
+                     AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])`;
     if (!visits.length) return;
     const vs = visits.map((x) => x.v);
     const is = visits.map((x) => x.i);
