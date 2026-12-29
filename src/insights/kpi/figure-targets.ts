@@ -4,7 +4,7 @@ import { KpiUnit } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { MasterEntry } from '../../planning/planning-masters.js';
-import { targetInForceSql } from '../../planning/target-workflow.js';
+import { targetValuesSql } from '../../planning/target-workflow.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { KpiFormula } from './catalogue.js';
 import { type Cell, FigureEngine } from './figure-engine.js';
@@ -18,17 +18,28 @@ export type TargetOwner = { kind: 'NODE' | 'USER'; id: string };
 /** Rows of a breakdown that can have a target: every row that matches, the page and the total are parts of it. */
 export type TargetRows = { kind: 'NODE' | 'USER'; treeKey: string | null; ids: string[] };
 /** A value of the master list `target_type`: the KPI it is measured with, and its unit. */
-export type TargetType = { code: string; kpiKey: string; unit: z.output<typeof KpiUnit> };
+export type TargetType = {
+  code: string;
+  kpiKey: string;
+  unit: z.output<typeof KpiUnit>;
+  /** Values of several owners can be added (aggregation SUM; percentages cannot) */
+  additive: boolean;
+  /** The only type measured with this KPI: `kpi_snapshots` has one row per KPI, so only then its target is this type's */
+  alone: boolean;
+};
 /** The list is typed by the organization: a unit it does not know is read as the unit of the KPI. */
-export const targetTypeOf = (m: MasterEntry, unitOf: (kpi: string) => string | undefined): TargetType => ({
+export const targetTypeOf = (
+  m: MasterEntry,
+  all: Iterable<MasterEntry>,
+  unitOf: (kpi: string) => string | undefined,
+): TargetType => ({
   code: m.code,
   kpiKey: typeof m.metadata.kpiKey === 'string' ? m.metadata.kpiKey : '',
   unit: KpiUnit.safeParse(m.metadata.unit).data ?? KpiUnit.catch('COUNT').parse(unitOf(String(m.metadata.kpiKey))),
+  additive: m.metadata.aggregation !== 'AVG',
+  alone: [...all].filter((x) => x.metadata.kpiKey === m.metadata.kpiKey).length === 1,
 });
 type Side = { target: string; actual: string | null; frozen: boolean };
-
-/** Unit of a target type whose values cannot be added. */
-const PERCENT = 'PERCENT';
 
 /**
  * KPIs of kind TARGET (PHASE11_CONTRACT §2.5, §8.2a "Targets"): the target of the type in force for exactly this week or
@@ -79,7 +90,7 @@ export class FigureTargets {
         const kind = rows?.kind ?? (s0.kind === 'ORG' ? null : s0.kind);
         if (!kind) continue;
         const ids = rows?.ids ?? (s0.kind === 'ORG' ? [] : [s0.id]);
-        const sides = await this.sides(tx, period, type.code, type.kpiKey, kind, ids);
+        const sides = await this.sides(tx, period, type, kind, ids);
         if (!sides.size) continue;
         const actuals = rows
           ? await this.actuals(tx, p, item, id, rows, [...sides.keys()])
@@ -126,10 +137,10 @@ export class FigureTargets {
           if (next.has(key)) add(key, [side.target], [actual], cell, partial);
         }
         if (!rows || !next.has(TOTAL)) continue;
-        // the parts of the rows that have a target; percentages cannot be added, an unknown part makes the sum unknown
+        // the parts of the rows that have a target; averages cannot be added, an unknown part makes the sum unknown
         const reason = (['RETENTION', 'BUILDING', 'SCOPE'] as const).find((x) => reasons.has(x));
         if (reason) next.set(TOTAL, { ...sumOf(behind), reason });
-        else if (known.length && type.unit !== PERCENT)
+        else if (known.length && type.additive)
           add(
             TOTAL,
             known.map((x) => x.target),
@@ -183,36 +194,27 @@ export class FigureTargets {
     return r?.id ?? null;
   }
 
-  /** Targets in force of these owners: a node's own target, else the shares it got; a person's shares are added. */
+  /**
+   * Targets in force of these owners. What the closure froze counts first: always the actual, and the target where it kept
+   * one (it keeps targets of visits only until B4b, the others are today's).
+   */
   private async sides(
     tx: Tx,
     periodId: string,
-    type: string,
-    kpiKey: string,
+    type: TargetType,
     kind: 'NODE' | 'USER',
     ids: string[],
   ): Promise<Map<string, Side>> {
-    const live = await tx.$queryRaw<{ id: string; target: string }[]>`
-      WITH t AS (
-        SELECT t.id, t.node_id, t.value FROM targets t
-         WHERE t.period_id = ${periodId}::uuid AND t.type_code = ${type} AND t.deleted_at IS NULL
-           AND ${targetInForceSql(Prisma.sql`t`)}),
-      share AS (
-        SELECT ${kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`} AS id, sum(x.value) AS v
-          FROM t JOIN target_allocations x ON x.target_id = t.id AND x.deleted_at IS NULL GROUP BY 1),
-      own AS (SELECT node_id AS id, sum(value) AS v FROM t GROUP BY 1)
-      SELECT o.id::text, round(${
-        kind === 'NODE' ? Prisma.sql`COALESCE(own.v, share.v)` : Prisma.sql`share.v`
-      }, 2)::text AS target
-        FROM unnest(${ids}::uuid[]) o(id) LEFT JOIN share ON share.id = o.id
-        ${kind === 'NODE' ? Prisma.sql`LEFT JOIN own ON own.id = o.id WHERE COALESCE(own.v, share.v) IS NOT NULL` : Prisma.sql`WHERE share.v IS NOT NULL`}`;
-    const out = new Map<string, Side>(live.map((r) => [r.id, { target: r.target, actual: null, frozen: false }]));
-    const kept = await tx.$queryRaw<{ id: string; target: string; actual: string | null }[]>`
-      SELECT subject_id::text AS id, round(target_value, 2)::text AS target, round(actual_value, 2)::text AS actual
-        FROM kpi_snapshots WHERE period_id = ${periodId}::uuid AND subject_kind = ${kind} AND kpi_code = ${kpiKey}
-         AND frozen AND target_value IS NOT NULL AND subject_id = ANY(${ids}::uuid[])`;
-    for (const r of kept) out.set(r.id, { target: r.target, actual: r.actual, frozen: true });
-    return out;
+    const of = Prisma.sql`t.period_id = ${periodId}::uuid AND t.type_code = ${type.code}`;
+    const rows = await tx.$queryRaw<{ id: string; target: string; actual: string | null; frozen: boolean }[]>`
+      SELECT id::text, round(COALESCE(k.target, live.v), 2)::text AS target, round(k.actual, 2)::text AS actual,
+             k.frozen IS NOT NULL AS frozen
+        FROM (${targetValuesSql(kind, ids, of)}) live
+        FULL JOIN (SELECT subject_id AS id, CASE WHEN ${type.alone} THEN target_value END AS target, actual_value AS actual, frozen FROM kpi_snapshots
+                    WHERE period_id = ${periodId}::uuid AND subject_kind = ${kind} AND kpi_code = ${type.kpiKey}
+                      AND frozen AND subject_id = ANY(${ids}::uuid[])) k USING (id)
+       WHERE COALESCE(k.target, live.v) IS NOT NULL`;
+    return new Map(rows.map(({ id, ...side }) => [id, side]));
   }
 }
 

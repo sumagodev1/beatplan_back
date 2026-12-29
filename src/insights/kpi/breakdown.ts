@@ -24,6 +24,7 @@ import {
   WHOLE_PERIOD,
 } from './figure-reader.js';
 import {
+  type FigureContext,
   type FigurePlan,
   FiguresService,
   type KpiValueView,
@@ -65,16 +66,14 @@ export class KpiBreakdownService {
   ): Promise<Answer> {
     const f = this.figures;
     this.combination(input);
-    const plan = await f.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await f.context(tx, auth, authz, modules);
+    const make = async (tx: Tx, c: FigureContext) => {
       const p = await f.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
       const { kind } = p.subject.subject;
       if (kind === 'USER' && input.by !== 'DAY') refuse('by');
       if (kind !== 'ORG' && input.tree) refuse('tree');
       return p;
-    });
-    await f.refresh(plan);
-    return f.prisma.withTenant(auth.tenantId, async (tx) => {
+    };
+    return f.answer(auth, authz, modules, make, async (tx, plan) => {
       const rows = await this.rows(tx, plan, input);
       const e = await f.evaluate(tx, plan, rows.of, rows.first);
       const ids = rows.list.map((r) => r.id);
