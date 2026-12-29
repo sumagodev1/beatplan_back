@@ -880,9 +880,10 @@ export class PlansService implements OnModuleInit {
 
   private async editIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, input: In<typeof PlanEditRequest>) {
     {
+      const before = await this.loadOf(tx, plan);
       if (input.remove.length) await this.removeItemsIn(tx, c, plan, input.remove);
-      if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update);
-      const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL') : [];
+      if (input.update.length) await this.updateItemsIn(tx, c, plan, input.update, before);
+      const added = input.add.length ? await this.addItemsIn(tx, c, plan, input.add, 'MANUAL', { before }) : [];
       for (const [n, sq] of input.sequences.entries()) {
         const ids = sq.itemIds.map((x) => {
           if (!x.startsWith('add:')) return x;
@@ -924,14 +925,15 @@ export class PlansService implements OnModuleInit {
 
   /**
    * Validates items against the plan (shape, period, masters, customers active + reachable for the owner) and the
-   * resulting load (capacity per day, duplicates). `existing` = items that stay. Throws 400 with item paths.
+   * resulting load (capacity per day, duplicates) against `before`, the load before the edit. Throws 400 with item
+   * paths.
    */
   async checkItems(
     tx: Tx,
     c: PlanCtx,
     plan: PlanWithPeriod,
     items: { input: ItemIn & { id?: string }; path: string }[],
-    opts: { skipLoad?: boolean } = {},
+    opts: { skipLoad?: boolean; before?: readonly DayLoad[] } = {},
   ): Promise<void> {
     const kind = plan.kind as PeriodKind;
     const start = dateToDay(plan.period.startDate);
@@ -984,7 +986,7 @@ export class PlansService implements OnModuleInit {
     if (kind === 'MONTH') issues.push(...(await this.targetRefIssues(tx, plan, items)));
     if (issues.length) throw invalid('Some plan items are invalid', issues);
     if (opts.skipLoad || kind === 'MONTH') return;
-    await this.checkLoad(tx, c, plan);
+    await this.checkLoad(tx, c, plan, opts.before);
   }
 
   /**
@@ -1019,16 +1021,26 @@ export class PlansService implements OnModuleInit {
     return out;
   }
 
-  /** Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction). */
-  async checkLoad(tx: Tx, c: PlanCtx, plan: Plan): Promise<void> {
-    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
+  /** The plan's live VISIT items as day load (what the capacity and duplicate rules look at). */
+  async loadOf(tx: Tx, plan: Pick<Plan, 'id'>): Promise<DayLoad[]> {
     const visits = await tx.$queryRaw<{ date: Date; customer_id: string; user_id: string | null }[]>`
       SELECT date, customer_id::text, user_id::text FROM plan_items
        WHERE plan_id = ${plan.id}::uuid AND deleted_at IS NULL AND item_type = 'VISIT'
          AND state = ANY(${LIVE_ITEM_STATES}::text[]) AND customer_id IS NOT NULL AND date IS NOT NULL`;
+    return visits.map((v) => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id }));
+  }
+
+  /**
+   * Capacity + duplicate rules over the plan's live VISIT items (after the change, inside the transaction). An edit
+   * gives the load `before` it: only what it made worse is refused (P11-C48: handed-over work may leave a duplicate or
+   * a day over the limit in the plan). Without `before` (submit) the whole plan must keep the rules.
+   */
+  async checkLoad(tx: Tx, c: PlanCtx, plan: Plan, before?: readonly DayLoad[]): Promise<void> {
+    const pol = await this.store.policyOf(tx, c.tenantId, plan.ownerUserId);
     const load = loadIssues(
-      visits.map((v): DayLoad => ({ date: dateToDay(v.date), customerId: v.customer_id, userId: v.user_id })),
+      await this.loadOf(tx, plan),
       { maxPerDay: capacityOf(pol), allowDuplicates: !!pol.allowDuplicateVisits },
+      before,
     );
     const issues: FieldIssue[] = [
       ...load.capacity.map((x) => ({
@@ -1052,8 +1064,9 @@ export class PlansService implements OnModuleInit {
     plan: PlanWithPeriod,
     items: (ItemIn & { originItemId?: string | null; sourceItemId?: string | null; userId?: string | null })[],
     source: string,
-    opts: { skipCheck?: boolean } = {},
+    opts: { skipCheck?: boolean; before?: readonly DayLoad[] } = {},
   ): Promise<PlanItem[]> {
+    const before = opts.skipCheck ? [] : (opts.before ?? (await this.loadOf(tx, plan)));
     // sequences appended per day in memory (one query for the current maxima), one insert
     const days = [
       ...new Set(items.filter((i) => i.itemType === 'VISIT' && i.sequence == null && i.date).map((i) => i.date!)),
@@ -1114,6 +1127,7 @@ export class PlansService implements OnModuleInit {
         c,
         plan,
         items.map((input, i) => ({ input, path: `items.${i}` })),
+        { before },
       );
     return created;
   }
@@ -1169,7 +1183,14 @@ export class PlansService implements OnModuleInit {
     if (issues.length) throw invalid('Unknown customers or beats', issues);
   }
 
-  async updateItemsIn(tx: Tx, c: PlanCtx, plan: PlanWithPeriod, updates: { id: string; patch: ItemPatch }[]) {
+  async updateItemsIn(
+    tx: Tx,
+    c: PlanCtx,
+    plan: PlanWithPeriod,
+    updates: { id: string; patch: ItemPatch }[],
+    loadBefore?: readonly DayLoad[],
+  ) {
+    const before = loadBefore ?? (await this.loadOf(tx, plan));
     const ids = updates.map((u) => u.id);
     const rows = await tx.planItem.findMany({ where: { id: { in: ids }, planId: plan.id, deletedAt: null } });
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -1212,7 +1233,7 @@ export class PlansService implements OnModuleInit {
         },
       });
     }
-    await this.checkItems(tx, c, plan, merged);
+    await this.checkItems(tx, c, plan, merged, { before });
   }
 
   async removeItemsIn(tx: Tx, _c: PlanCtx, plan: PlanWithPeriod, itemIds: string[]) {

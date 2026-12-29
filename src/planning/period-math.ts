@@ -136,24 +136,33 @@ export type DayLoad = { date: IsoDay; customerId: string; userId: string | null 
 
 /**
  * Capacity + duplicate rules over the full resulting set of VISIT items of a plan (pure): per (user, day) at most
- * `maxPerDay` visits; one customer at most once a day per user unless `allowDuplicates`.
+ * `maxPerDay` visits; one customer at most once a day per user unless `allowDuplicates`. With `before` (the set before
+ * an edit) only what the edit made worse is an issue: a day over the limit that did not grow, or a duplicate that was
+ * there already (work handed over is never refused, so a plan may hold both), does not block other edits.
  */
 export function loadIssues(
   visits: readonly DayLoad[],
   rules: { maxPerDay: number; allowDuplicates: boolean },
+  before: readonly DayLoad[] = [],
 ): { capacity: { userId: string | null; date: IsoDay; planned: number; max: number }[]; duplicates: DayLoad[] } {
-  const perDay = new Map<string, number>();
-  const seen = new Set<string>();
-  const duplicates: DayLoad[] = [];
-  for (const v of visits) {
-    const k = `${v.userId ?? ''}|${v.date}`;
-    perDay.set(k, (perDay.get(k) ?? 0) + 1);
-    const dk = `${k}|${v.customerId}`;
-    if (seen.has(dk)) duplicates.push(v);
-    seen.add(dk);
-  }
-  const capacity = [...perDay.entries()]
-    .filter(([, n]) => n > rules.maxPerDay)
+  const dayKey = (v: DayLoad) => `${v.userId ?? ''}|${v.date}`;
+  const visitKey = (v: DayLoad) => `${dayKey(v)}|${v.customerId}`;
+  const count = (list: readonly DayLoad[], key: (v: DayLoad) => string) => {
+    const m = new Map<string, number>();
+    for (const v of list) m.set(key(v), (m.get(key(v)) ?? 0) + 1);
+    return m;
+  };
+  // the first visit of a customer on a day is none, nor are those that were there already
+  const had = count(before, visitKey);
+  const seen = new Map<string, number>();
+  const duplicates = visits.filter((v) => {
+    const n = (seen.get(visitKey(v)) ?? 0) + 1;
+    seen.set(visitKey(v), n);
+    return n > Math.max(had.get(visitKey(v)) ?? 0, 1);
+  });
+  const hadPerDay = count(before, dayKey);
+  const capacity = [...count(visits, dayKey).entries()]
+    .filter(([k, n]) => n > rules.maxPerDay && n > (hadPerDay.get(k) ?? 0))
     .map(([k, n]) => {
       const [u, d] = k.split('|') as [string, string];
       return { userId: u || null, date: d, planned: n, max: rules.maxPerDay };

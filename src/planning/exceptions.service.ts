@@ -1517,8 +1517,9 @@ export class ExceptionsService implements OnModuleInit {
     };
     const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
     const src = move === 'FOLLOW_UP' ? 'FOLLOW_UP' : MOVE_SOURCE[move];
+    const before = await this.plans.loadOf(tx, weekP);
     const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], src, { skipCheck: true });
-    await this.plans.checkLoad(tx, c, weekP);
+    await this.plans.checkLoad(tx, c, weekP, before);
     const wsaved = await tx.plan.update({
       where: { id: week.id },
       data: { version: { increment: 1 }, updatedAt: new Date() },
