@@ -214,7 +214,8 @@ export class KpiBreakdownService {
           FROM users u
          WHERE ${ids ? Prisma.sql`u.id = ANY(${ids}::uuid[])` : open}
            ${p.filters.userId ? Prisma.sql`AND u.id = ${p.filters.userId}::uuid` : Prisma.empty}
-           ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}) x
+           ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}
+        OFFSET 0) x
        ${work ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
        ORDER BY x.name, x.id`;
     // coverage there without a place there: the days of the period are the person's own
@@ -253,13 +254,24 @@ export class KpiBreakdownService {
            WHERE t.d BETWEEN ${from}::date AND ${to}::date AND ${childOn(treeKey, null, Prisma.sql`n.id`, Prisma.sql`t.d`)}
              AND EXISTS (SELECT 1 FROM hierarchy_closure_history me WHERE me.tree_key = ${treeKey} AND me.depth = 0
                             AND me.descendant_id = n.id AND me.valid_from <= t.d AND (me.valid_to IS NULL OR me.valid_to > t.d)))`;
+    // only nodes that can be a row, before their first day is looked up one by one: a tree has up to 50 000 nodes. At the
+    // top: a node without a parent today, a removed one, or one that was put below another after the first day
+    const candidates = under
+      ? Prisma.sql`SELECT h.descendant_id FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${under}::uuid AND h.depth = 1`
+      : Prisma.sql`SELECT t.id FROM hierarchy_nodes t
+           WHERE t.tree_key = ${treeKey} AND (t.parent_id IS NULL OR t.deleted_at IS NOT NULL)
+          UNION SELECT h.descendant_id FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.depth = 1 AND h.valid_from > ${from}::date`;
     return tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
       SELECT * FROM (
         SELECT n.id::text AS id, n.code, n.name, n.deleted_at IS NOT NULL AS inactive, (${first})::text AS first
           FROM hierarchy_nodes n
-         WHERE n.tree_key = ${treeKey} AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : open}
+         WHERE n.tree_key = ${treeKey}
+           AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : Prisma.sql`n.id IN (${candidates}) AND ${open}`}
            ${all ? Prisma.empty : Prisma.sql`AND n.deleted_at IS NULL`}
-           ${like ? Prisma.sql`AND (n.name ILIKE ${like} OR n.code ILIKE ${like})` : Prisma.empty}) x
+           ${like ? Prisma.sql`AND (n.name ILIKE ${like} OR n.code ILIKE ${like})` : Prisma.empty}
+        OFFSET 0) x
        ${ids ? Prisma.empty : Prisma.sql`WHERE x.first IS NOT NULL`}
        ORDER BY x.name, x.id`;
   }

@@ -61,6 +61,8 @@ describeDb('Phase 11 B4a — rows of a breakdown over a changed structure (§2.8
     await node('L', 'Root');
     await node('X', 'Root');
     await node('W', 'Root');
+    await node('V', 'Root');
+    await node('Y', 'Root');
     const [begin, end] = ['2026-11-01', null];
     const self = (node: string, from = begin, to: string | null = end): [string, number, string, string | null] => [
       node,
@@ -269,6 +271,33 @@ describeDb('Phase 11 B4a — rows of a breakdown over a changed structure (§2.8
     };
     expect(await names('DESC')).toEqual(['One 66.67', 'Two 66.67', 'Three 50.00']);
     expect(await names('ASC')).toEqual(['Three 50.00', 'One 66.67', 'Two 66.67']);
+  });
+
+  it('top nodes of the organization: also one that was put below another in the period, and one that was removed', async () => {
+    const top = async (): Promise<Record<string, string | null>> => {
+      const r = await o.parts(admin, { subject: { kind: 'ORG' }, by: 'CHILD_NODES', codes: [PLANNED] });
+      return { ...column(r), total: r.totals[0]!.value };
+    };
+    const before = await top();
+    expect(Object.keys(before)).toEqual(['Root', 'total']);
+    // V stood beside Root on Mon and Tue and is below it from Wed on; Y stood beside Root until it was removed
+    await history('V', [
+      ['V', 0, '2026-11-01', null],
+      ['Root', 1, WED, null],
+    ]);
+    await history('Y', [['Y', 0, '2026-11-01', WED]]);
+    await h.owner.hierarchyNode.update({ where: { id: n.Y! }, data: { deletedAt: new Date() } });
+    await h.owner.$executeRaw`DELETE FROM hierarchy_closure WHERE descendant_id = ${n.Y!}::uuid`;
+    await o.person('tv', 'V');
+    await o.person('ty', 'Y', { to: TUE });
+    for (const day of [MON, TUE, WED]) await o.fact('tv', 'V', day, { plannedVisits: 5, plannedToDate: 5 });
+    await o.fact('ty', 'Y', MON, { plannedVisits: 7, plannedToDate: 7 });
+    expect(await top()).toEqual({
+      Root: (Number(before.Root) + 5).toFixed(2),
+      V: '10.00',
+      'Y (inactive)': '7.00',
+      total: (Number(before.Root) + 22).toFixed(2),
+    });
   });
 
   it('coverage while the first run of the job has stored only a part: the whole figure, never the part', async () => {

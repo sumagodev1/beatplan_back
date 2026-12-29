@@ -194,6 +194,14 @@ export class FigureReader {
   ): Promise<Sums> {
     const out: Sums = new Map();
     for (const r of ranges) out.set(rangeKey(r), new Map());
+    // what lies in a child of the subject on a day lies in the subject on that day: not asked twice for every fact
+    if (
+      rows?.by === 'CHILD' &&
+      s.subject.kind === 'NODE' &&
+      rows.under === s.subject.id &&
+      rows.treeKey === s.subject.treeKey
+    )
+      s = { ...s, subject: { kind: 'ORG' } };
     const day = measures.filter((m) => measureOf(m)?.grain === 'DAY');
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
     if ((day.length || located.length) && ranges.length) await this.daily(tx, c, s, ranges, day, rows, located, out);
@@ -254,12 +262,18 @@ export class FigureReader {
     const { key, join, only } = this.rowKey(rows);
     const min = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
     const max = ranges.map((r) => r.to).reduce((a, b) => (a > b ? a : b));
+    // One range as constants: from a list PostgreSQL expects a ninth of the rows, and then looks up the structure for
+    // every single fact.
+    const facts =
+      ranges.length === 1
+        ? Prisma.sql`(SELECT 0 AS i) b JOIN kpi_daily_facts f ON f.edition = ${ranges[0]!.edition}`
+        : Prisma.sql`unnest(${ranges.map((_, i) => i)}::int[], ${ranges.map((r) => r.from)}::date[],
+              ${ranges.map((r) => r.to)}::date[], ${ranges.map((r) => r.edition)}::text[]) AS b(i, d0, d1, ed)
+            JOIN kpi_daily_facts f ON f.edition = b.ed AND f.date BETWEEN b.d0 AND b.d1`;
     const list = await tx.$queryRaw<Record<string, string | number | boolean | null>[]>`
       SELECT b.i::int AS i, ${key ? Prisma.sql`${key}::text` : Prisma.sql`NULL::text`} AS k,
              ${key ? Prisma.sql`GROUPING(${key})::int` : Prisma.sql`1`} AS whole, ${Prisma.join(cols, ', ')}
-        FROM unnest(${ranges.map((_, i) => i)}::int[], ${ranges.map((r) => r.from)}::date[],
-                    ${ranges.map((r) => r.to)}::date[], ${ranges.map((r) => r.edition)}::text[]) AS b(i, d0, d1, ed)
-        JOIN kpi_daily_facts f ON f.edition = b.ed AND f.date BETWEEN b.d0 AND b.d1 ${join}
+        FROM ${facts} ${join}
        WHERE f.date BETWEEN ${min}::date AND ${max}::date AND ${this.dailyWithin(s, c.today)} AND ${only}
        GROUP BY ${key ? Prisma.sql`GROUPING SETS ((b.i, ${key}), (b.i))` : Prisma.sql`b.i`}`;
     for (const r of list) {
