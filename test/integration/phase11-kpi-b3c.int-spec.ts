@@ -285,4 +285,49 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(next.trackedMinutes!).toBeGreaterThan(first.trackedMinutes!);
     expect(next.expectedMinutes).toBe(75);
   });
+
+  it('(decided e) the first working day is the later of joining date and creation day (organization time)', async () => {
+    const u = A.userId;
+    const d = addDays(A.today, -50);
+    const days = Array.from({ length: 7 }, (_x, i) => addDays(d, i - 1));
+    const wd = async () => {
+      await factsOf(u, days);
+      const rows = await h.owner.kpiDailyFact.findMany({
+        where: { tenantId: T, userId: u, edition: 'LIVE', date: { in: days.map(D) } },
+        orderBy: { date: 'asc' },
+      });
+      return rows.map((r) => Number(r.workingDay));
+    };
+    const setPerson = async (createdAt: Date, joining: IsoDay | null) => {
+      await h.owner.user.update({ where: { id: u }, data: { createdAt } });
+      await h.owner.employeeProfile.updateMany({
+        where: { userId: u },
+        data: { joiningDate: joining ? D(joining) : null },
+      });
+    };
+    const before = await h.owner.user.findUniqueOrThrow({ where: { id: u } });
+    const profile = await h.owner.employeeProfile.findFirst({ where: { userId: u } });
+    try {
+      await setPerson(new Date('2020-01-01T00:00:00Z'), null);
+      const all = await wd();
+      expect(all.some((x) => x === 1)).toBe(true);
+      const from = (first: IsoDay) => all.map((x, i) => (days[i]! >= first ? x : 0));
+      // created 20:00 UTC on d = 01:30 on d + 1 in Asia/Kolkata (near midnight in UTC); joined five days earlier
+      await setPerson(new Date(`${d}T20:00:00Z`), addDays(d, -5));
+      expect(await wd()).toEqual(from(addDays(d, 1)));
+      // joined after the creation day: the joining date
+      await setPerson(new Date(`${d}T20:00:00Z`), addDays(d, 3));
+      expect(await wd()).toEqual(from(addDays(d, 3)));
+      // without a joining date: the creation day
+      if (profile) {
+        await setPerson(new Date(`${d}T20:00:00Z`), null);
+        expect(await wd()).toEqual(from(addDays(d, 1)));
+      }
+    } finally {
+      await setPerson(
+        before.createdAt,
+        profile?.joiningDate ? (profile.joiningDate.toISOString().slice(0, 10) as IsoDay) : null,
+      );
+    }
+  });
 });

@@ -114,6 +114,8 @@ export async function buildKpiFix(
         employeeCode: `KFX-${name}`,
         name: `Person ${name}`,
         mobile: `90000000${n}0`,
+        // created long before the week (the first working day is the later of joining and creation day, P11-B3C1)
+        createdAt: new Date('2026-01-01T06:00:00Z'),
       },
     });
     return u.id;
@@ -548,6 +550,7 @@ export async function buildKpiFixP(
           employeeCode: `KFP-${name}`,
           name: `Person ${name}`,
           mobile: `91000000${n}0`,
+          createdAt: new Date('2026-01-01T06:00:00Z'),
         },
       })
     ).id;

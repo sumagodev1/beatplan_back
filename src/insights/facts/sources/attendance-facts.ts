@@ -119,7 +119,9 @@ export class AttendanceFacts {
       SELECT p.user_id::text, p.date::text, ${attendanceEmployeeSql(Prisma.sql`p.user_id`)} AS employee,
              -- status on D (v2.3): the latest history row on or before D; an EXITED row counts from the day after
              -- (it is dated on the last working day); before the first row its from_status; without rows today's
+             -- the first day is the later of joining date and creation day, both in organization time (P11-B3C1)
              (COALESCE(pr.joining_date, p.date) <= p.date
+              AND (u.created_at AT TIME ZONE ${c.timezone})::date <= p.date
               AND COALESCE(sh.to_status, nx.from_status, u.status::text) = 'ACTIVE') AS active,
              (a.check_in_at IS NOT NULL) AS check_in, a.source, a.status_code, a.status_codes, a.note,
              a.late_minutes, a.worked_minutes
