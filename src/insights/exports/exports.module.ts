@@ -33,7 +33,7 @@ export class ExportsModule implements OnModuleInit {
     this.maintenance.addStep({
       key: 'exports',
       order: 20,
-      run: async (tx, _t, _d, _h, now) => ({ exportsExpired: await expireExports(tx, now) }),
+      run: async (tx, tenantId, _d, _h, now) => ({ exportsExpired: await expireExports(tx, tenantId, now) }),
     });
     this.sources.onClosed((tx, job) => this.events.closed(tx, job));
     // a deactivated person loses the files at once, somebody with other roles those the new roles do not allow (§6.6)

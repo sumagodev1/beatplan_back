@@ -33,6 +33,7 @@ import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { PERM, TREE_ACTION_BASE, type TreeAction, treeGate } from '../rbac/permission-keys.js';
+import { escalation } from '../rbac/scope.js';
 import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { assertLevelCount, guardQuotas, quotaUsage, treeViolations } from './hierarchy-quotas.js';
@@ -1554,7 +1555,8 @@ export class HierarchyService {
    *  - the actor never places THEMSELF (a secondary assignment below their node would widen their own subtree);
    *  - for every permission the assignee holds with a subtree scope of the node's tree, the assignee's reach from
    *    the actor's anchor (distance to the node + the assignee's scopeMaxDepth, unlimited = ∞) must not exceed the
-   *    actor's own scopeMaxDepth for that permission (when the actor's grant for it is depth-limited in that tree).
+   *    actor's own scopeMaxDepth for that permission; and the actor's own scope for it is of the same kind (or ORG):
+   *    the reporting line is not inside the territory, nor the other way round.
    * → 403 FORBIDDEN details.reason SCOPE_ESCALATION (+ scopedPermission). Applies to assign, transfer and the
    * POST /admin/users placement.
    */
@@ -1587,16 +1589,16 @@ export class HierarchyService {
     for (const [k, eg] of [...target.scopes.entries()].sort(([x], [y]) => x.localeCompare(y))) {
       if (eg.scope !== subtreeOfTree) continue;
       const ag = this.scope.grantOf(k);
-      if (ag.scope !== subtreeOfTree || ag.maxDepth == null) continue;
-      if (dist + (eg.maxDepth ?? Number.POSITIVE_INFINITY) > ag.maxDepth) {
-        throw new AppError('FORBIDDEN', 'This placement would let the person see further than you can', {
-          reason: 'SCOPE_ESCALATION',
-          permission: PERM.hierarchyAssign,
-          scopedPermission: k,
-          dataScope: eg.scope,
-          scopeMaxDepth: eg.maxDepth,
-        });
+      if (ag.scope === 'ORG') continue;
+      // the other tree, or only themself: nothing the actor sees contains a part of this tree
+      if (ag.scope === subtreeOfTree) {
+        if (ag.maxDepth === null ? Number.isFinite(dist) : dist + (eg.maxDepth ?? Infinity) <= ag.maxDepth) continue;
       }
+      const e = escalation(k, eg, ag);
+      throw new AppError('FORBIDDEN', `This placement would let the person see further than you can: ${e.why}`, {
+        ...e.details,
+        permission: PERM.hierarchyAssign,
+      });
     }
   }
 

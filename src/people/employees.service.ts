@@ -571,6 +571,13 @@ export class EmployeesService {
     return this.hierarchy.run(auth, async (ctx) => {
       if (!(await ctx.tx.user.findUnique({ where: { id }, select: { id: true } })))
         throw new AppError('NOT_FOUND', 'Employee not found');
+      // the action needs both permissions, so both must cover the person (DATA_SCOPE_RULES §2)
+      await this.scope.assertVisible(
+        ctx.tx,
+        this.scope.visible(auth, [PERM.employeeEdit, PERM.hierarchyAssign]),
+        id,
+        'Employee',
+      );
       await this.setTerritoriesIn(ctx, id, input, input.effectiveFrom ?? ctx.today, input.reason, false);
       return { userId: id, current: await this.territoriesOf(ctx.tx, id, ctx.today), history: [] };
     });
