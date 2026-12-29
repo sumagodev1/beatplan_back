@@ -175,9 +175,7 @@ export class VisitHandoverService implements OnModuleInit {
   ): Promise<void> {
     const { tx, op } = c;
     const visitId = op.entityId;
-    // visit, then its records: the order of a hand-over
-    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${visitId}::uuid FOR UPDATE`;
-    await this.exceptions.lockHandOvers(tx, visitId);
+    await this.exceptions.lockWork(tx, visitId);
     // as it is under the lock: whoever checked in at the same moment has won
     const v = await tx.visit.findUniqueOrThrow({ where: { id: visitId } });
     const held = { ...h, holderId: v.userId };

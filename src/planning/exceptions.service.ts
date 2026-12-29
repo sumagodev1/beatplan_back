@@ -1428,6 +1428,7 @@ export class ExceptionsService implements OnModuleInit {
       auth.tenantId,
       async (tx) => {
         const c = await this.store.ctx(tx, auth, PERM.planReassign);
+        await this.lockMove(tx, c, planId, input);
         const plan = await this.store.load(tx, c, planId, true);
         if (plan.version !== input.version) throw versionConflict(plan.version);
         if (input.action === 'RESCHEDULE' && !input.date)
@@ -1453,10 +1454,6 @@ export class ExceptionsService implements OnModuleInit {
             missing.map((id) => ({ path: `itemIds.${input.itemIds!.indexOf(id)}`, code: 'NOT_MOVABLE' })),
           );
         if (!items.length) throw invalid('Nothing planned to move', [{ path: 'itemIds', code: 'NOTHING_TO_MOVE' }]);
-        // all of them at once, in the order of a hand-over: each move then finds its locks taken
-        const works = [...new Set(items.map((i) => i.sourceItemId ?? i.id))];
-        await this.lockOpen(tx, works);
-        await this.lockVisits(tx, works);
         const moved: ExceptionEvent[] = [];
         for (const it of items) {
           // the canonical work is the weekly item (a daily copy points at it)
@@ -1505,6 +1502,47 @@ export class ExceptionsService implements OnModuleInit {
       },
       { timeoutMs: 120_000 },
     );
+  }
+
+  /**
+   * The locks of a move of several visits, all at the start and in the order of a hand-over: the plan's own approval
+   * request, what is open on the visits, the visits, then the plan and the plans that receive work, by id. Two moves
+   * between the same plans in opposite directions then wait for each other. What is read here without a lock is read
+   * again by the caller.
+   */
+  private async lockMove(
+    tx: Tx,
+    c: PlanCtx,
+    planId: string,
+    input: Pick<In<typeof PlanItemsMoveRequest>, 'itemIds' | 'userId' | 'date'>,
+  ): Promise<void> {
+    const plan = await this.store.load(tx, c, planId);
+    if (plan.approvalRequestId)
+      await tx.$queryRaw`SELECT 1 FROM approval_requests WHERE id = ${plan.approvalRequestId}::uuid FOR UPDATE`;
+    const items = await tx.planItem.findMany({
+      where: {
+        planId,
+        deletedAt: null,
+        itemType: 'VISIT',
+        state: 'PLANNED',
+        date: { gte: dayToDate(c.today) },
+        ...(input.itemIds ? { id: { in: input.itemIds } } : {}),
+      },
+      select: { id: true, sourceItemId: true, date: true },
+    });
+    const works = [...new Set(items.map((i) => i.sourceItemId ?? i.id))];
+    await this.lockOpen(tx, works);
+    await this.lockVisits(tx, works);
+    const owner = input.userId ?? plan.ownerUserId;
+    const days = input.date ? [input.date] : [...new Set(items.flatMap((i) => (i.date ? [dateToDay(i.date)] : [])))];
+    const weeks = [...new Set(days.map((d) => periodBounds('WEEK', d, c.settings.weekStart).start))];
+    await tx.$queryRaw`
+      SELECT 1 FROM plans WHERE id = ${planId}::uuid OR id IN (
+        SELECT p.id FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.owner_user_id = ${owner}::uuid AND p.deleted_at IS NULL
+           AND ((p.kind = 'WEEK' AND pp.start_date = ANY(${weeks}::date[]))
+             OR (p.kind = 'DAY' AND pp.start_date = ANY(${days}::date[]))))
+       ORDER BY id FOR UPDATE`;
   }
 
   /** Bulk actions (absence replanning, exception lists): each item in its own transaction, one result per item. */
@@ -2232,10 +2270,25 @@ export class ExceptionsService implements OnModuleInit {
   }
 
   /**
-   * P11-C49: the records of this visit's hand-overs, locked. Called before the visit itself is locked: records, visit,
-   * items, plans is the order of a hand-over.
+   * A visit and everything open on its work, locked before the visit changes: the approval requests of its waiting
+   * records and of its open exceptions, those exceptions, the visit, its records. The order of a decision and of a
+   * hand-over; a visit that ends would otherwise take its requests last and could stop a decision for good.
    */
-  async lockHandOvers(tx: Tx, visitId: string): Promise<void> {
+  async lockWork(tx: Tx, visitId: string): Promise<void> {
+    const items = (
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT COALESCE(source_item_id, id)::text AS id FROM plan_items
+         WHERE visit_id = ${visitId}::uuid AND deleted_at IS NULL`
+    ).map((r) => r.id);
+    await tx.$queryRaw`
+      SELECT 1 FROM approval_requests WHERE id IN (
+        SELECT pending_request_id FROM carry_forward_records
+         WHERE from_visit_id = ${visitId}::uuid AND closed_at IS NULL AND pending_request_id IS NOT NULL
+        UNION SELECT approval_request_id FROM exception_events
+         WHERE plan_item_id = ANY(${items}::uuid[]) AND status = 'OPEN' AND approval_request_id IS NOT NULL)
+       ORDER BY id FOR UPDATE`;
+    await this.lockOpen(tx, items);
+    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${visitId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT 1 FROM carry_forward_records
                         WHERE from_visit_id = ${visitId}::uuid AND closed_at IS NULL ORDER BY id FOR UPDATE`;
   }
