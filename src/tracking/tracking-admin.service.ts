@@ -4,6 +4,7 @@ import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { lockFactPeople } from '../insights/facts/facts-locks.js';
 import { addDays, dateToDay, daysBetween, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { paged } from '../common/http/envelope.js';
@@ -995,6 +996,11 @@ export class TrackingAdminService implements OnModuleInit {
    * queue rows of all these people and the day go either way.
    */
   async summarizeIn(tx: Tx, tenantId: string, tz: string, day: IsoDay, all: string[]): Promise<number> {
+    // B3c code review C1: the facts' locks of these people before the samples are read. Without them the night job
+    // could read, a late batch commit, the facts job make the right summary and take the batch's mark, and then the
+    // night job write its old figure for good. With them the facts job waits and works the mark off afterwards. The
+    // facts job itself holds them already when it calls this (advisory locks of the same transaction nest).
+    await lockFactPeople(tx, tenantId, all);
     if (day < retentionCuts(todayIn(tz), await this.orgPolicy(tx, tenantId)).rawFrom) {
       await tx.$executeRaw`DELETE FROM location_summary_dirty WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`;
       return 0;
