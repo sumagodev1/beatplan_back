@@ -67,8 +67,13 @@ export class TrackingFacts {
         FROM kpi_daily_facts f
         JOIN unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date) ON x.user_id = f.user_id AND x.date = f.date
         LEFT JOIN location_daily_summaries l ON l.tenant_id = f.tenant_id AND l.user_id = f.user_id AND l.date = f.date
+        -- the positions of the day's window in the organization's zone now, as the summary reads them (tracksOf;
+        -- recorded_on is the day in the zone of the upload: after a change of the zone it differs, B3c security L1)
         CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM location_samples s
-                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id AND s.recorded_on = f.date) raw
+                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id
+                               AND s.recorded_on BETWEEN f.date - 1 AND f.date + 1
+                               AND s.recorded_at >= (f.date::timestamp AT TIME ZONE ${c.timezone})
+                               AND s.recorded_at < ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone})) raw
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE'
          AND f.date <= ${c.today}::date AND f.date >= ${rawCut}::date`;
     const rows = all.filter((r) => !r.lost);
