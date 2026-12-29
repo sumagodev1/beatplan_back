@@ -876,6 +876,11 @@ model Device {
   revokedAt          DateTime?    @map("revoked_at") @db.Timestamptz(3)
   revokedBy          String?      @map("revoked_by") @db.Uuid
   revokeReason       String?      @map("revoke_reason")
+  /// P11-C51: what the phone says it has not sent yet; reported_at null = never reported (not known, not 0)
+  unsentOperations   Int?         @map("unsent_operations")
+  unsentFiles        Int?         @map("unsent_files")
+  unsentOldestAt     DateTime?    @map("unsent_oldest_at") @db.Timestamptz(3)
+  unsentReportedAt   DateTime?    @map("unsent_reported_at") @db.Timestamptz(3)
   /// Set by an admin revoke: the app must wipe its local data
   wipeRequested      Boolean      @default(false) @map("wipe_requested")
   createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -1034,6 +1039,7 @@ model ProcessedSyncOperation {
 
   @@unique([tenantId, operationId])
   @@index([tenantId, createdAt])
+  @@index([tenantId, userId, createdAt])
   @@map("processed_sync_operations")
 }
 

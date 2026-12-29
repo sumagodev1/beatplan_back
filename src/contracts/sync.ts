@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UnsentWork } from './unsent.js';
 
 export const SYNC_MAX_OPERATIONS = 100;
 export const SYNC_ENTITIES = [
@@ -70,6 +71,8 @@ export const SyncPushRequest = z
       .max(SYNC_MAX_OPERATIONS),
     /** Phase 9 (§3.2, optional): the phone's clock when it sent the batch — skew correction of late offline times */
     deviceTime: z.iso.datetime({ offset: true }).optional(),
+    /** P11-C51: what stays on the phone besides these operations */
+    unsent: UnsentWork.optional().catch(undefined),
   })
   .meta({ id: 'SyncPushRequest', description: 'operations: SyncOperation[] (max 100)' });
 

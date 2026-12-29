@@ -43633,6 +43633,32 @@
       }
     },
     "schemas": {
+      "UnsentWork": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "oldestAt": {
+            "nullable": true,
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          }
+        },
+        "required": [
+          "operations",
+          "files",
+          "oldestAt"
+        ]
+      },
       "LanguageLabels": {
         "type": "object",
         "properties": {
@@ -45481,6 +45507,102 @@
         ],
         "additionalProperties": false
       },
+      "PhoneContact": {
+        "type": "object",
+        "properties": {
+          "lastContactAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastWorkReceivedAt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastWorkingDay": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "model": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lastSeenAt": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "unsent": {
+                  "nullable": true,
+                  "type": "object",
+                  "properties": {
+                    "operations": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "files": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "oldestAt": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "reportedAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operations",
+                    "files",
+                    "oldestAt",
+                    "reportedAt"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "platform",
+                "model",
+                "status",
+                "lastSeenAt",
+                "unsent"
+              ]
+            }
+          },
+          "unsentAfter": {
+            "type": "string",
+            "enum": [
+              "CANNOT_BE_SENT",
+              "STILL_ACCEPTED"
+            ]
+          }
+        },
+        "required": [
+          "lastContactAt",
+          "lastWorkReceivedAt",
+          "lastWorkingDay",
+          "devices",
+          "unsentAfter"
+        ]
+      },
       "EmployeeMoveResult": {
         "type": "object",
         "properties": {
@@ -45746,6 +45868,13 @@
                 "params"
               ]
             }
+          },
+          "contact": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PhoneContact"
+              }
+            ]
           },
           "historyId": {
             "nullable": true,
@@ -49933,6 +50062,13 @@
           "locationPermission": {
             "type": "string",
             "maxLength": 32
+          },
+          "unsent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnsentWork"
+              }
+            ]
           }
         },
         "required": [
@@ -72428,7 +72564,8 @@
             "type": "string",
             "enum": [
               "CAPACITY_EXCEEDED",
-              "DUPLICATE_VISIT"
+              "DUPLICATE_VISIT",
+              "EXCEEDS_PARENT"
             ]
           },
           "date": {
@@ -80162,6 +80299,13 @@
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "unsent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnsentWork"
+              }
+            ]
           }
         },
         "required": [
@@ -88543,6 +88687,12 @@
           "payloadHidden": {
             "type": "boolean"
           },
+          "notStored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "positionsRemoved": {
             "type": "boolean"
           },
@@ -88594,6 +88744,7 @@
           "receivedAt",
           "payload",
           "payloadHidden",
+          "notStored",
           "positionsRemoved",
           "files",
           "otherFiles"

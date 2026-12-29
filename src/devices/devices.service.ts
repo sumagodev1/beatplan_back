@@ -17,6 +17,8 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
+import { logger } from '../common/logging/logger.js';
+import type { UnsentWork } from '../contracts/unsent.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService, type TenantRef } from '../saas/entitlement.service.js';
 import type { DeviceLimit } from '../contracts/people.js';
@@ -75,6 +77,17 @@ import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 export async function lockUserForDeviceBinding(tx: Tx, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
 }
+
+/** P11-C51: what a phone reported; a time after now is a wrong clock. */
+export const unsentData = (u: UnsentWork, now: Date) => {
+  const oldest = u.oldestAt && u.operations + u.files > 0 ? new Date(u.oldestAt) : null;
+  return {
+    unsentOperations: u.operations,
+    unsentFiles: u.files,
+    unsentOldestAt: oldest && oldest > now ? now : oldest,
+    unsentReportedAt: now,
+  };
+};
 
 @Injectable()
 export class DevicesService {
@@ -179,6 +192,19 @@ export class DevicesService {
   }
 
   /** Heartbeat on launch / resume: refreshes device facts and tells the app the current configurationVersion. */
+  /** P11-C51: the number that came with a push. Never a reason to fail the push, which is saved already. */
+  async reportUnsent(auth: AuthContext, unsent: UnsentWork): Promise<void> {
+    if (!auth.devicePk) return;
+    const id = auth.devicePk;
+    try {
+      await this.prisma.withTenant(auth.tenantId, (tx) =>
+        tx.device.updateMany({ where: { id, userId: auth.userId }, data: unsentData(unsent, new Date()) }),
+      );
+    } catch (err) {
+      logger.warn({ err, tenantId: auth.tenantId }, 'the unsent count of a push could not be saved');
+    }
+  }
+
   async heartbeat(auth: AuthContext, input: DeviceHeartbeatRequest) {
     if (!auth.devicePk) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered');
     const devicePk = auth.devicePk;
@@ -199,6 +225,7 @@ export class DevicesService {
             ...(input.pushToken !== undefined ? { pushToken: input.pushToken } : {}),
             ...(input.batteryLevel !== undefined ? { batteryLevel: input.batteryLevel } : {}),
             ...(input.locationPermission !== undefined ? { locationPermission: input.locationPermission } : {}),
+            ...(input.unsent ? unsentData(input.unsent, new Date()) : {}),
             lastSeenAt: new Date(),
           },
         }),

@@ -215,6 +215,11 @@ export class ExceptionsService implements OnModuleInit {
         return n;
       },
     });
+    // P11-C51: the person's last working day, for the contact of their phone before an exit or transfer
+    this.transfer.useWorkingDays(async (tx, tenantId, userId, from, to) => {
+      const { working } = await this.generation.calendarOf(tx, tenantId, userId, from, to);
+      return working;
+    });
     // review M12: a deactivated customer's future planned work ends with it (plan items in step with the visits the
     // customer module cancels); history kept, plans versioned
     this.customers.registerStatusListener((tx, ids, active) =>

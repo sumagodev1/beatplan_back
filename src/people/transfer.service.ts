@@ -23,6 +23,7 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { TeamsService } from './teams.service.js';
+import { contactWarnings, phoneContact, unsentAfter, type WorkingDaysProvider } from './phone-contact.js';
 import { endRoleGrants, roleHistoryOf, rolesBetween } from './role-history.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -75,6 +76,8 @@ const PREVIEW = 'employee_move_preview';
 export class TransferService {
   private readonly groups = new Map<string, DependentGroupDef>();
 
+  private workingDays: WorkingDaysProvider | null = null;
+
   constructor(
     private readonly hierarchy: HierarchyService,
     private readonly employees: EmployeesService,
@@ -88,6 +91,11 @@ export class TransferService {
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
   ) {
     for (const g of BUILT_IN_GROUPS) this.register(g);
+  }
+
+  /** Working days by calendar, holidays and leave (P11-C51). */
+  useWorkingDays(p: WorkingDaysProvider): void {
+    this.workingDays = p;
   }
 
   /** Adds (or replaces, same key) a dependent group. */
@@ -489,7 +497,8 @@ export class TransferService {
           const before = await this.snapshot(tx, userId, from < ctx.today ? from : ctx.today);
           const mgrBefore = (await this.snapshotOn(tx, userId, from < ctx.today ? from : ctx.today)).managerUserId;
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: MoveWarning[] = [...planWarnings];
+          const contact = await this.contact(ctx, userId);
+          const warnings: MoveWarning[] = [...planWarnings, ...contactWarnings(contact, ctx.tenant.timezone)];
           if (input.reporting) {
             const open = await tx.nodeUserAssignment.findFirst({
               where: { userId, treeKey: REPORTING_TREE, isPrimary: true, effectiveTo: null },
@@ -619,12 +628,23 @@ export class TransferService {
             revokedSessions: 0,
             revokedDevices: 0,
             warnings,
+            contact: { ...contact, unsentAfter: unsentAfter(after.status) },
             historyId: preview ? null : hist.id,
           };
         });
       },
       120_000,
     );
+  }
+
+  private contact(ctx: Ctx, userId: string, lastDay?: IsoDay) {
+    return phoneContact(ctx.tx, {
+      tenantId: ctx.auth.tenantId,
+      userId,
+      today: ctx.today,
+      ...(lastDay ? { lastDay } : {}),
+      workingDays: this.workingDays,
+    });
   }
 
   // ───────────────────────────── deactivate / exit ─────────────────────────────
@@ -688,7 +708,8 @@ export class TransferService {
         return this.dryRun(ctx, preview, async () => {
           const before = await this.snapshot(tx, userId, ctx.today);
           const stepsBefore = await this.pendingSteps(tx, userId);
-          const warnings: MoveWarning[] = [...planWarnings];
+          const contact = await this.contact(ctx, userId, input.lastWorkingDay);
+          const warnings: MoveWarning[] = [...planWarnings, ...contactWarnings(contact, ctx.tenant.timezone)];
           for (const p of plan)
             if (p.mode === 'KEEP' && p.count > 0)
               warnings.push({ code: 'WORK_LEFT_WITH_PERSON', params: { group: p.def.key, count: p.count } });
@@ -828,6 +849,7 @@ export class TransferService {
             revokedSessions: ids.length,
             revokedDevices,
             warnings,
+            contact: { ...contact, unsentAfter: unsentAfter(after.status) },
             historyId: preview ? null : hist.id,
           };
         });
