@@ -371,9 +371,14 @@ export class FactsService implements OnModuleInit {
     const k = Math.max(1, Math.floor(this.ranges.chunk / Math.max(1, Number(c?.n ?? 1))));
     const to = r.to_day;
     const lo = addDays(to, 1 - k) > r.from_day ? addDays(to, 1 - k) : r.from_day;
+    // only_stored: the stored LIVE days of the range, for one person as for everybody (B3c security check L2)
     const who = r.user_id
-      ? Prisma.sql`SELECT ${r.user_id}::uuid AS user_id, d::date AS date
-                     FROM generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d`
+      ? r.only_stored
+        ? Prisma.sql`SELECT f.user_id, f.date FROM kpi_daily_facts f
+                      WHERE f.tenant_id = ${tenantId}::uuid AND f.user_id = ${r.user_id}::uuid AND f.edition = 'LIVE'
+                        AND f.date BETWEEN ${lo}::date AND ${to}::date`
+        : Prisma.sql`SELECT ${r.user_id}::uuid AS user_id, d::date AS date
+                       FROM generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d`
       : r.only_stored
         ? Prisma.sql`SELECT f.user_id, f.date FROM kpi_daily_facts f
                       WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${lo}::date AND ${to}::date`
