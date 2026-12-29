@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { IsoDay } from '../common/dates.js';
+import { type IsoDay, todayIn } from '../common/dates.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { visitPlannedSql } from '../visits/visit-counts.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -20,31 +20,34 @@ export type Measures = Record<string, number>;
 const n = (v: unknown): number => (v == null ? 0 : Number(v));
 const ratio = (a: number, b: number): number | null => (b > 0 ? Math.round((a / b) * 10000) / 100 : null);
 
-/** SQL "users of the subject during [from, to]" (people placed in the node subtree of the reporting tree, or one person). */
-export function subjectUsersSql(s: Subject, from: IsoDay, to: IsoDay): Prisma.Sql {
-  if (s.kind === 'USER') return Prisma.sql`SELECT ${s.id}::uuid AS id`;
-  return Prisma.sql`SELECT DISTINCT a.user_id AS id FROM node_user_assignments a
-     JOIN hierarchy_closure h ON h.descendant_id = a.node_id AND h.ancestor_id = ${s.id}::uuid
-    WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary
-      AND a.effective_to IS DISTINCT FROM a.effective_from - 1
-      AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`;
-}
-
 export const subjectKey = (s: Subject): string => `${s.kind}:${s.id}`;
 
-/** (k = subjectKey, user_id) of many subjects during [from, to] (one statement). */
-export function subjectUsersManySql(subjects: Subject[], from: IsoDay, to: IsoDay): Prisma.Sql {
+/**
+ * (k = subjectKey, user_id, d0, d1): the days of [from, to] on which the work of a person counts for the subject (one
+ * statement for many subjects). A person: every day. A node: the days of the primary place in its subtree, by the
+ * structure OF THAT DAY (PHASE11_CONTRACT X3): whoever changes team counts each day once, in the team of that day.
+ * `history` = the closure history of the reporting tree is filled; until then (the first minutes after an upgrade)
+ * today's tree answers, as before.
+ */
+export function subjectDaysSql(subjects: Subject[], from: IsoDay, to: IsoDay, history: boolean): Prisma.Sql {
   const users = subjects.filter((s) => s.kind === 'USER');
   const nodes = subjects.filter((s) => s.kind === 'NODE');
+  const tree = history
+    ? Prisma.sql`SELECT descendant_id, ancestor_id, valid_from AS d0, COALESCE(valid_to - 1, ${to}::date) AS d1
+                   FROM hierarchy_closure_history WHERE tree_key = ${REPORTING_TREE}`
+    : Prisma.sql`SELECT descendant_id, ancestor_id, ${from}::date AS d0, ${to}::date AS d1 FROM hierarchy_closure`;
   return Prisma.sql`
-    SELECT x.k, x.id AS user_id FROM unnest(${users.map(subjectKey)}::text[], ${users.map((s) => s.id)}::uuid[]) AS x(k, id)
-    UNION
-    SELECT x.k, a.user_id FROM unnest(${nodes.map(subjectKey)}::text[], ${nodes.map((s) => s.id)}::uuid[]) AS x(k, id)
-      JOIN hierarchy_closure h ON h.ancestor_id = x.id
-      JOIN node_user_assignments a ON a.node_id = h.descendant_id
-     WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary
-       AND a.effective_to IS DISTINCT FROM a.effective_from - 1
-       AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)`;
+    SELECT x.k, x.id AS user_id, ${from}::date AS d0, ${to}::date AS d1
+      FROM unnest(${users.map(subjectKey)}::text[], ${users.map((s) => s.id)}::uuid[]) AS x(k, id)
+    UNION ALL
+    SELECT * FROM (
+      SELECT x.k, a.user_id, GREATEST(h.d0, a.effective_from, ${from}::date) AS d0,
+             LEAST(h.d1, COALESCE(a.effective_to, ${to}::date), ${to}::date) AS d1
+        FROM unnest(${nodes.map(subjectKey)}::text[], ${nodes.map((s) => s.id)}::uuid[]) AS x(k, id)
+        JOIN (${tree}) h ON h.ancestor_id = x.id
+        JOIN node_user_assignments a ON a.node_id = h.descendant_id
+       WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary) z
+     WHERE z.d0 <= z.d1`;
 }
 
 /**
@@ -122,8 +125,8 @@ export class KpiEngine {
   }
 
   /**
-   * Base measures of many subjects in one pass per source (review H7): subjects → their users once, every aggregate
-   * grouped by subject. Same definitions as the week closure (review H3 / M6): DONE-category visits, one form value
+   * Base measures of many subjects in one pass per source (review H7): subjects → the days of their users once, every
+   * aggregate grouped by subject. Same definitions as the week closure (review H3 / M6): DONE-category visits, one form value
    * per visit (latest submission carrying the field), planned work counted once (moved work counts once).
    */
   async measuresMany(
@@ -132,11 +135,18 @@ export class KpiEngine {
     from: IsoDay,
     to: IsoDay,
     defs: KpiDef[],
+    /** the organization's day (X15); tests give the day of their fixture */
+    now?: IsoDay,
   ): Promise<Map<string, Measures>> {
     const out = new Map<string, Measures>();
     if (!subjects.length) return out;
     for (const s of subjects) out.set(subjectKey(s), {});
-    const su = subjectUsersManySql(subjects, from, to);
+    const [org] = await tx.$queryRaw<{ timezone: string; history: boolean }[]>`
+      SELECT t.timezone, NOT EXISTS (SELECT 1 FROM hierarchy_closure_history_fill f
+                                      WHERE f.tree_key = ${REPORTING_TREE} AND f.done_at IS NULL) AS history
+        FROM tenants t WHERE t.id = current_setting('app.current_tenant_id')::uuid`;
+    const today = now ?? todayIn(org!.timezone);
+    const su = subjectDaysSql(subjects, from, to, org!.history);
     const productive = [...(await masterValues(tx, 'visit_outcome')).values()]
       .filter((v) => v.metadata.productive === true)
       .map((v) => v.code);
@@ -161,7 +171,7 @@ export class KpiEngine {
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
       vv AS (
-        SELECT v.id, v.user_id, v.customer_id, v.outcome, v.productive,
+        SELECT v.id, v.user_id, v.planned_date AS date, v.customer_id, v.outcome, v.productive,
                EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) AS is_done,
                ${visitPlannedSql(Prisma.sql`v`)} AS planned
           FROM visits v
@@ -175,13 +185,16 @@ export class KpiEngine {
              count(*) FILTER (WHERE is_done AND NOT planned) AS unplanned_visits,
              count(*) FILTER (WHERE is_done AND (productive OR outcome = ANY(${productive}::text[]))) AS productive_visits,
              count(DISTINCT customer_id) FILTER (WHERE is_done) AS customers_visited
-        FROM su JOIN vv ON vv.user_id = su.user_id GROUP BY su.k`,
+        FROM su JOIN vv ON vv.user_id = su.user_id AND vv.date BETWEEN su.d0 AND su.d1 GROUP BY su.k`,
     );
     add(
       await tx.$queryRaw<Record<string, unknown>[]>`
       WITH su AS (${su}),
       ii AS (
-        SELECT i.user_id, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, await livePlanKeys(tx))} AS once
+        SELECT i.user_id, i.date, i.item_type, i.state, i.customer_id, ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, await livePlanKeys(tx))} AS once,
+               -- X16: marked missed stays missed, also when it was carried forward (state CARRIED_FORWARD)
+               EXISTS (SELECT 1 FROM exception_events e
+                        WHERE e.plan_item_id IN (i.id, i.source_item_id) AND e.kind = 'MISSED') AS was_missed
           FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                -- SEC10-2 M2 / P10-T1: weekly items + items of own daily plans (never the daily copies of weekly items)
                AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
@@ -193,41 +206,62 @@ export class KpiEngine {
       SELECT su.k,
              count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.once) AS planned_visits,
              count(DISTINCT ii.customer_id) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state <> 'CANCELLED') AS customers_planned,
-             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'MISSED') AS missed_visits,
-             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'PENDING') AS pending_visits,
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.once AND (ii.state = 'MISSED'
+                                OR (ii.was_missed AND ii.state NOT IN ('EXECUTED', 'CANCELLED')))) AS missed_visits,
+             -- X15: also a visit still PLANNED whose day has passed (the job that sets PENDING has not run yet)
+             count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.once AND (ii.state = 'PENDING'
+                                OR (ii.state = 'PLANNED' AND ii.date < ${today}::date))) AS pending_visits,
              count(*) FILTER (WHERE ii.item_type = 'VISIT' AND ii.state = 'CARRIED_FORWARD') AS carry_forward_count,
              count(*) FILTER (WHERE ii.item_type = 'ACTIVITY' AND ii.state <> 'CANCELLED') AS planned_activities,
              count(*) FILTER (WHERE ii.item_type = 'ACTIVITY' AND ii.state = 'EXECUTED') AS activities_done
-        FROM su JOIN ii ON ii.user_id = su.user_id GROUP BY su.k`,
+        FROM su JOIN ii ON ii.user_id = su.user_id AND ii.date BETWEEN su.d0 AND su.d1 GROUP BY su.k`,
     );
+    add(
+      await tx.$queryRaw<Record<string, unknown>[]>`
+      WITH su AS (${su}),
+      active AS (
+        SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+         WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
+           AND (mv.metadata ->> 'active')::boolean IS TRUE)
+      SELECT su.k, count(*) AS customers_in_scope
+        FROM (SELECT DISTINCT k, user_id FROM su) su
+        JOIN customers c ON c.deleted_at IS NULL AND c.assigned_user_id = su.user_id
+                        AND c.status IN (SELECT code FROM active)
+       GROUP BY su.k`,
+    );
+    // X5, X17: a new customer counts once, on the day it became valid: the first verification, or its creation when no
+    // verification was asked (no state) or it was created verified; the organization's day, not UTC (review M11)
     add(
       await tx.$queryRaw<Record<string, unknown>[]>`
       WITH su AS (${su}),
       vdone AS (
         SELECT s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'customer_verification' AND s ->> 'category' = 'DONE'),
-      active AS (
-        SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
-         WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
-           AND (mv.metadata ->> 'active')::boolean IS TRUE)
-      SELECT su.k,
-             count(*) FILTER (WHERE c.assigned_user_id = su.user_id AND c.status IN (SELECT code FROM active)) AS customers_in_scope,
-             -- the organization's day, not UTC (review M11)
-             count(*) FILTER (WHERE c.created_by = su.user_id
-                                AND (c.created_at AT TIME ZONE (SELECT t.timezone FROM tenants t
-                                       WHERE t.id = current_setting('app.current_tenant_id')::uuid))::date
-                                    BETWEEN ${from}::date AND ${to}::date
-                                AND c.verification_status IN (SELECT code FROM vdone)) AS new_customers
-        FROM su JOIN customers c ON c.deleted_at IS NULL
-                                AND (c.assigned_user_id = su.user_id OR c.created_by = su.user_id)
+      nc AS (
+        SELECT c.created_by AS user_id, (x.at AT TIME ZONE ${org!.timezone})::date AS date
+          FROM customers c
+         CROSS JOIN LATERAL (SELECT COALESCE(
+                 (SELECT min(ch.created_at) FROM customer_history ch
+                   WHERE ch.customer_id = c.id AND ch.action = 'VERIFIED'),
+                 CASE WHEN c.verification_status IS NULL OR c.verification_status IN (SELECT code FROM vdone)
+                      THEN c.created_at END) AS at) x
+         WHERE c.deleted_at IS NULL AND x.at IS NOT NULL AND c.created_by IN (SELECT user_id FROM su))
+      SELECT su.k, count(*) AS new_customers
+        FROM su JOIN nc ON nc.user_id = su.user_id AND nc.date BETWEEN su.d0 AND su.d1
        GROUP BY su.k`,
     );
     if (outcomeCodes.length) {
       const rows = await tx.$queryRaw<{ k: string; outcome: string; n: bigint }[]>`
-        WITH su AS (${su})
-        SELECT su.k, v.outcome, count(*) AS n FROM su JOIN visits v ON v.user_id = su.user_id
-         WHERE v.deleted_at IS NULL AND v.completed_at IS NOT NULL
-           AND v.planned_date BETWEEN ${from}::date AND ${to}::date AND v.outcome = ANY(${outcomeCodes}::text[])
+        WITH su AS (${su}),
+        done AS (
+          SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+           WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE')
+        SELECT su.k, v.outcome, count(*) AS n
+          FROM su JOIN visits v ON v.user_id = su.user_id AND v.planned_date BETWEEN su.d0 AND su.d1
+         -- X7: a completed visit is one in a state of the category DONE, as in every other figure of visits
+         WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
+           AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
+           AND v.outcome = ANY(${outcomeCodes}::text[])
          GROUP BY su.k, v.outcome`;
       for (const r of rows) out.get(r.k)![`outcome:${r.outcome}`] = Number(r.n);
     }
@@ -246,14 +280,15 @@ export class KpiEngine {
           SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
            WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
         fv AS (
-          SELECT DISTINCT ON (fs.record_id) v.user_id, (fs.data ->> ${f})::numeric AS x
+          SELECT DISTINCT ON (fs.record_id) v.user_id, v.planned_date AS date, (fs.data ->> ${f})::numeric AS x
             FROM form_submissions fs JOIN visits v ON v.id = fs.record_id
-           WHERE fs.entity_key = 'visit' AND v.deleted_at IS NULL AND v.user_id IN (SELECT user_id FROM su)
+           WHERE fs.entity_key = 'visit' AND v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags)) AND v.user_id IN (SELECT user_id FROM su)
              AND v.planned_date BETWEEN ${from}::date AND ${to}::date
              AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
              AND (fs.data ->> ${f}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
            ORDER BY fs.record_id, fs.created_at DESC, fs.id DESC)
-        SELECT su.k, COALESCE(sum(fv.x), 0) AS s FROM su JOIN fv ON fv.user_id = su.user_id GROUP BY su.k`;
+        SELECT su.k, COALESCE(sum(fv.x), 0) AS s FROM su JOIN fv ON fv.user_id = su.user_id
+               AND fv.date BETWEEN su.d0 AND su.d1 GROUP BY su.k`;
       for (const m of out.values()) m[`field:${f}`] = 0;
       for (const r of rows) out.get(r.k)![`field:${f}`] = n(r.s);
     }

@@ -549,7 +549,7 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
 
   // ───────────────────────────── the old engine ─────────────────────────────
 
-  it('facts = KpiEngine.measuresMany for every person of the demo organization (rules that did not change)', async () => {
+  it('facts = KpiEngine.measuresMany for every person of the demo organization', async () => {
     await seedDemo(h.owner);
     const t = await h.owner.tenant.findFirstOrThrow({ where: { code: DEMO.orgCode } });
     const today = todayIn(t.timezone);
@@ -569,7 +569,12 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
         'unplanned_visits',
         'planned_activities',
         'activities_done',
-        ...c.dynKeys.filter((k) => k.startsWith('field:')),
+        // §2.9: the engine has the rules of the facts (X5, X7, X15 to X17)
+        'missed_visits',
+        'pending_visits',
+        'carry_forward_count',
+        'new_customers',
+        ...c.dynKeys,
       ];
       const r = await h.app.get(FactsReader).daily(tx, { kind: 'USER', ids: users }, from, to, keys);
       const m = await engine.measuresMany(
