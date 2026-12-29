@@ -3,7 +3,7 @@ import { addDays, type IsoDay, startOfDayIn } from '../../common/dates.js';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
 import { logger } from '../../common/logging/logger.js';
-import { isTransactionOverTime } from '../../common/prisma-errors.js';
+import { isOverTime } from '../../common/prisma-errors.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
 import type { StepTx } from '../../jobs/tenant-steps.job.js';
@@ -458,7 +458,7 @@ export class FactsService implements OnModuleInit {
       return done ? { fresh: true } : await asOf();
     } catch (e) {
       // the locks did not come in time, or the transaction ran out of time (rolled back: the marks are still there)
-      if (!isLockTimeout(e) && !isTransactionOverTime(e)) throw e;
+      if (!isLockTimeout(e) && !isOverTime(e)) throw e;
       return asOf();
     }
   }
