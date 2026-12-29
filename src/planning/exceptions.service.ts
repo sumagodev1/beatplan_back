@@ -1487,8 +1487,6 @@ export class ExceptionsService implements OnModuleInit {
     move: MoveAction | 'FOLLOW_UP',
     date: IsoDay,
     userId: string,
-    /** an existing visit the follow-up takes over (a hand-over moves the visit itself; nothing is generated) */
-    keepVisitId: string | null = null,
   ): Promise<{ weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
     const b = periodBounds('WEEK', date, c.settings.weekStart);
     const findPlan = async (kind: 'WEEK' | 'DAY', start: IsoDay) => {
@@ -1520,8 +1518,6 @@ export class ExceptionsService implements OnModuleInit {
     const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
     const src = move === 'FOLLOW_UP' ? 'FOLLOW_UP' : MOVE_SOURCE[move];
     const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], src, { skipCheck: true });
-    if (keepVisitId && !(await findPlan('DAY', date)))
-      await tx.planItem.update({ where: { id: wi!.id }, data: { visitId: keepVisitId } });
     await this.plans.checkLoad(tx, c, weekP);
     const wsaved = await tx.plan.update({
       where: { id: week.id },
@@ -1537,18 +1533,17 @@ export class ExceptionsService implements OnModuleInit {
         skipCheck: true,
       });
       dayItemId = di!.id;
-      if (keepVisitId) await tx.planItem.update({ where: { id: di!.id }, data: { visitId: keepVisitId } });
       const dsaved = await tx.plan.update({
         where: { id: day.id },
         data: { version: { increment: 1 }, updatedAt: new Date() },
       });
       await this.store.trail(tx, c.actorId, dsaved, 'EXCEPTION_ACTION', move, null, { itemId: di!.id });
-      if (day.publishedAt && !keepVisitId) {
+      if (day.publishedAt) {
         await this.generation.createVisitsFor(tx, c.tenantId, [day.id], c.actorId);
         visitId = (await tx.planItem.findUnique({ where: { id: di!.id }, select: { visitId: true } }))?.visitId ?? null;
       }
     }
-    return { weekItemId: wi!.id, dayItemId, visitId: keepVisitId ?? visitId };
+    return { weekItemId: wi!.id, dayItemId, visitId };
   }
 
   /**
@@ -1576,7 +1571,8 @@ export class ExceptionsService implements OnModuleInit {
    * person in that week's weekly plan (and the daily plan of the day), linked to the same visit — origin chain and a
    * REASSIGN carry-forward record as every other reassignment. Without a weekly plan the record waits as input of that
    * week; the visit then joins the generated item when the day is published (same person, customer and day).
-   * The old items keep their state and history but no longer point at the visit.
+   * The old items keep their state and history but no longer point at the visit. Set-based: one insert per plan, the
+   * links and the records in a few statements (an exit hands over hundreds of visits in one transaction).
    */
   private async handOverFollowUps(
     tx: Tx,
@@ -1585,43 +1581,139 @@ export class ExceptionsService implements OnModuleInit {
     moved: HandOverItem[],
     toUserId: string,
   ): Promise<void> {
+    const olds = await tx.planItem.findMany({ where: { id: { in: moved.map((m) => m.itemId) }, state: 'REASSIGNED' } });
+    const old = new Map(olds.map((i) => [i.id, i]));
+    const list = moved.filter((m) => old.has(m.itemId)); // the move reached these
+    if (!list.length) return;
     const c = await this.plans.systemCtx(tx, ctx.tenantId, ctx.actorUserId);
-    for (const m of moved) {
-      const item = await tx.planItem.findUniqueOrThrow({ where: { id: m.itemId } });
-      if (item.state !== 'REASSIGNED') continue; // the move did not reach it
-      const root = item.originItemId ?? item.id;
-      const fromPlan = await tx.plan.findUniqueOrThrow({ where: { id: item.planId } });
-      await tx.planItem.updateMany({
-        where: { OR: [{ id: item.id }, { sourceItemId: item.id }], visitId: m.visitId },
-        data: { visitId: null, version: { increment: 1 }, updatedAt: new Date() },
+    const itemIds = list.map((m) => m.itemId);
+    const visitIds = list.map((m) => m.visitId);
+    await tx.$executeRaw`
+      UPDATE plan_items SET visit_id = NULL, version = version + 1, updated_at = now()
+       WHERE visit_id = ANY(${visitIds}::uuid[]) AND (id = ANY(${itemIds}::uuid[]) OR source_item_id = ANY(${itemIds}::uuid[]))`;
+    const weekOf = (d: IsoDay) => periodBounds('WEEK', d, c.settings.weekStart).start;
+    // the new person's plans in force (not cancelled / done), the oldest per period start, locked
+    const plansOf = async (kind: 'WEEK' | 'DAY', starts: IsoDay[]) => {
+      const rows = await tx.$queryRaw<{ id: string; start: string }[]>`
+        SELECT DISTINCT ON (pp.start_date) p.id::text, pp.start_date::text AS start
+          FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.kind = ${kind} AND p.owner_user_id = ${toUserId}::uuid AND p.deleted_at IS NULL
+           AND pp.start_date = ANY(${starts}::date[])
+           AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                            WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND s ->> 'code' = p.status
+                              AND s ->> 'category' IN ('CANCELLED', 'DONE'))
+         ORDER BY pp.start_date, p.created_at`;
+      if (rows.length)
+        await tx.$queryRaw`SELECT 1 FROM plans WHERE id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY id FOR UPDATE`;
+      const plans = await tx.plan.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
+      const periods = new Map(
+        (await tx.planningPeriod.findMany({ where: { id: { in: plans.map((p) => p.periodId) } } })).map((x) => [
+          x.id,
+          x,
+        ]),
+      );
+      const byId = new Map(plans.map((p) => [p.id, { ...p, period: periods.get(p.periodId)! }]));
+      return new Map(rows.map((r) => [r.start, byId.get(r.id)!]));
+    };
+    const weeks = await plansOf('WEEK', [...new Set(list.map((m) => weekOf(m.date)))]);
+    const days = await plansOf('DAY', [...new Set(list.map((m) => m.date))]);
+    const base = (m: HandOverItem) => {
+      const i = old.get(m.itemId)!;
+      return {
+        itemType: 'VISIT' as const,
+        customerId: i.customerId,
+        beatId: i.beatId,
+        date: m.date,
+        sequence: null,
+        purposeCode: i.purpose,
+        priorityCode: i.priority,
+        timeFrom: i.timeFrom,
+        timeTo: i.timeTo,
+        expectedOutcome: i.expectedOutcome,
+        originItemId: i.originItemId ?? i.id,
+        userId: toUserId,
+      };
+    };
+    const bump = async (p: { id: string }, n: number) => {
+      const saved = await tx.plan.update({
+        where: { id: p.id },
+        data: { version: { increment: 1 }, updatedAt: new Date() },
       });
-      const placed = await this.placeFollowUp(tx, c, item, root, 'REASSIGN', m.date, toUserId, m.visitId);
-      await tx.visit.update({
-        where: { id: m.visitId },
-        data: { planItemId: placed.dayItemId ?? placed.weekItemId, version: { increment: 1 }, updatedAt: new Date() },
-      });
-      const week = await this.periods.ensure(tx, c.tenantId, 'WEEK', m.date, c.settings.weekStart);
-      const prior = await tx.carryForwardRecord.count({ where: { originItemId: root } });
-      await tx.carryForwardRecord.create({
-        data: {
+      await this.store.trail(tx, c.actorId, saved, 'EXCEPTION_ACTION', 'REASSIGN', null, { handedOver: n });
+    };
+    const weekItem = new Map<string, string>();
+    for (const [start, plan] of weeks) {
+      const ms = list.filter((m) => weekOf(m.date) === start);
+      const made = await this.plans.addItemsIn(tx, c, plan, ms.map(base), 'REASSIGNED', { skipCheck: true });
+      made.forEach((it, k) => weekItem.set(ms[k]!.visitId, it.id));
+      await bump(plan, ms.length);
+    }
+    const dayItem = new Map<string, string>();
+    for (const [date, plan] of days) {
+      const ms = list.filter((m) => m.date === date && weekItem.has(m.visitId));
+      if (!ms.length) continue;
+      const made = await this.plans.addItemsIn(
+        tx,
+        c,
+        plan,
+        ms.map((m) => ({ ...base(m), sourceItemId: weekItem.get(m.visitId)! })),
+        'REASSIGNED',
+        { skipCheck: true },
+      );
+      made.forEach((it, k) => dayItem.set(ms[k]!.visitId, it.id));
+      await bump(plan, ms.length);
+    }
+    // the visit follows its new item (the daily copy when there is one); a visit whose work waits has none yet
+    const target = list.map((m) => dayItem.get(m.visitId) ?? weekItem.get(m.visitId) ?? null);
+    await tx.$executeRaw`
+      UPDATE plan_items i SET visit_id = x.v, updated_at = now()
+        FROM unnest(${target}::uuid[], ${visitIds}::uuid[]) AS x(i, v) WHERE i.id = x.i`;
+    await tx.$executeRaw`
+      UPDATE visits v SET plan_item_id = x.i, version = v.version + 1, updated_at = now()
+        FROM unnest(${target}::uuid[], ${visitIds}::uuid[]) AS x(i, v) WHERE v.id = x.v`;
+    // one REASSIGN record per visit, chained after the records of the same origin
+    const roots = list.map((m) => old.get(m.itemId)!.originItemId ?? m.itemId);
+    const fromPeriod = new Map(
+      (await tx.plan.findMany({ where: { id: { in: [...new Set(olds.map((i) => i.planId))] } } })).map((p) => [
+        p.id,
+        p.periodId,
+      ]),
+    );
+    const prior = new Map(
+      (
+        await tx.$queryRaw<{ o: string; n: number }[]>`
+          SELECT origin_item_id::text AS o, count(*)::int AS n FROM carry_forward_records
+           WHERE origin_item_id = ANY(${roots}::uuid[]) GROUP BY 1`
+      ).map((r) => [r.o, r.n]),
+    );
+    const periodOf = new Map<IsoDay, string>();
+    for (const start of new Set(list.map((m) => weekOf(m.date))))
+      periodOf.set(start, (await this.periods.ensure(tx, c.tenantId, 'WEEK', start, c.settings.weekStart)).id);
+    await tx.carryForwardRecord.createMany({
+      data: list.map((m, k) => {
+        const i = old.get(m.itemId)!;
+        const root = roots[k]!;
+        const n = (prior.get(root) ?? 0) + 1;
+        prior.set(root, n);
+        return {
           tenantId: c.tenantId,
           originItemId: root,
-          fromItemId: item.id,
-          toItemId: placed.weekItemId,
+          fromItemId: i.id,
+          toItemId: weekItem.get(m.visitId) ?? null,
           decision: 'REASSIGN',
-          customerId: item.customerId,
-          originalUserId: item.userId ?? fromUserId,
-          originalDate: item.date ?? dayToDate(m.date),
-          originalPeriodId: fromPlan.periodId,
+          customerId: i.customerId,
+          originalUserId: i.userId ?? fromUserId,
+          originalDate: i.date ?? dayToDate(m.date),
+          originalPeriodId: fromPeriod.get(i.planId)!,
           newUserId: toUserId,
           newDate: dayToDate(m.date),
-          newPeriodId: week.id,
+          newPeriodId: periodOf.get(weekOf(m.date))!,
           remark: ctx.reason,
-          chainCount: prior + 1,
+          chainCount: n,
           actorUserId: ctx.actorUserId,
-        },
-      });
-    }
+        };
+      }),
+    });
   }
 
   /**
