@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
-import { dateToDay, type IsoDay, todayIn } from '../../common/dates.js';
+import { addDays, dateToDay, type IsoDay, todayIn } from '../../common/dates.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { AppError, invalid } from '../../common/errors/app-error.js';
 import type { KpiBreakdownRequest, KpiValues, KpiValuesRequest } from '../../contracts/insights.js';
@@ -420,7 +420,8 @@ export class FiguresService {
 
   /**
    * Until when the figures are complete (§8.2a v2.5): the oldest of the times that concern this answer — open marks of the
-   * subject's days, the last run of the job for stored coverage and for today's positions and tasks, missed nights.
+   * subject's days, the last run of the job for stored coverage and for today's positions and tasks, missed nights: the
+   * first day without a nightly run, or the first complete day of the organization when there was none yet (P11-K67).
    */
   private async asOf(tx: Tx, p: FigurePlan, loaded: readonly Loaded[]): Promise<Date> {
     const { c, days } = p;
@@ -439,10 +440,11 @@ export class FiguresService {
         (SELECT LEAST(
                   CASE WHEN ${stored && days.running} THEN s.period_at END,
                   CASE WHEN ${today} THEN s.today_at END,
-                  CASE WHEN s.rollover_day + 1 BETWEEN ${days.from}::date AND ${days.to}::date
-                             AND s.rollover_day + 1 < ${c.today}::date
-                       THEN (s.rollover_day + 1)::timestamp AT TIME ZONE ${c.timezone} END)
-           FROM kpi_fact_state s WHERE s.tenant_id = ${c.tenantId}::uuid)) AS at`;
+                  CASE WHEN GREATEST(m.missed, ${days.from}::date) <= LEAST(${days.to}::date, ${addDays(c.today, -1)}::date)
+                       THEN GREATEST(m.missed, ${days.from}::date)::timestamp AT TIME ZONE ${c.timezone} END)
+           FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed
+                   FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) m
+           LEFT JOIN kpi_fact_state s ON s.tenant_id = ${c.tenantId}::uuid)) AS at`;
     return r?.at && r.at < c.now ? r.at : c.now;
   }
 

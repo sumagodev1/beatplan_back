@@ -444,6 +444,18 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       await state({ todayAt: new Date(FIX.now), rolloverDay: D('2027-01-07') });
       expect(await at([DONE], north)).toBe('2027-01-07T18:30:00.000Z');
       expect(await at([DONE], north, { from: MON, to: THU })).toBe('now');
+      // the last run lies before the period: nothing of it was calculated, so it ends where it begins
+      await state({ rolloverDay: D('2026-12-31') });
+      expect(await at([DONE], north)).toBe('2027-01-03T18:30:00.000Z');
+      // today alone misses nothing: the nightly run of a day comes after it
+      expect(await at([DONE], north, { preset: 'TODAY' })).toBe('now');
+      // no nightly run yet at all, also without a row of the state: from the first day of the organization
+      await state({ rolloverDay: null });
+      expect(await at([DONE], north)).toBe('2027-01-03T18:30:00.000Z');
+      const row = await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: o.tenantId } });
+      await h.owner.kpiFactState.delete({ where: { tenantId: o.tenantId } });
+      expect(await at([DONE], north)).toBe('2027-01-03T18:30:00.000Z');
+      await h.owner.kpiFactState.create({ data: row });
       await state({ rolloverDay: D('2027-01-10') });
     });
   });
