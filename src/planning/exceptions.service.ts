@@ -111,6 +111,8 @@ function loadWarnings(toUserId: string, load: ReturnType<typeof loadIssues>): Mo
  * informational exception. Repeated carry-forward escalates at policy `planning.carryForwardEscalateAfter`.
  * Carry-forward goes through the approval engine when a rule on entity `carry_forward` matches.
  */
+/** P11-C49: why planned work ended or closed when a visit went back to its first person (plan history, records) */
+const HANDOVER_CONFLICT = 'HANDOVER_CONFLICT';
 const MOVE_OR_CANCEL = new Set(['RESCHEDULE', 'REASSIGN', 'CARRY_FORWARD', 'CANCEL']);
 
 export type ExceptionActionOption = {
@@ -1005,22 +1007,34 @@ export class ExceptionsService implements OnModuleInit {
     });
     // P11-C48: handed-over work waits with its visit; the visit goes along, else it stays behind without planned work
     // and the new person's plan makes a second one
-    if (r.fromVisitId)
-      await tx.visit.updateMany({
-        where: {
-          id: r.fromVisitId,
-          userId: r.newUserId,
-          deletedAt: null,
-          status: { in: await this.store.openVisitStates(tx) },
-        },
-        data: {
-          userId,
-          plannedDate: dayToDate(date),
-          planItemId: null,
-          version: { increment: 1 },
-          updatedAt: new Date(),
-        },
-      });
+    if (r.fromVisitId) {
+      const [moved] = await tx.$queryRaw<{ version: number; day: string; item: string | null }[]>`
+        UPDATE visits v SET user_id = ${userId}::uuid, planned_date = ${date}::date, plan_item_id = NULL,
+               version = v.version + 1, updated_at = now()
+          FROM (SELECT id, version, planned_date, plan_item_id FROM visits WHERE id = ${r.fromVisitId}::uuid FOR UPDATE) b
+         WHERE v.id = b.id AND v.user_id = ${r.newUserId}::uuid AND v.deleted_at IS NULL
+           AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])
+        RETURNING b.version, b.planned_date::text AS day, b.plan_item_id::text AS item`;
+      // P11-C49: the moment the visit left the first person, for their offline work that arrives later
+      if (moved)
+        await tx.visitEvent.create({
+          data: {
+            tenantId: r.tenantId,
+            visitId: r.fromVisitId,
+            kind: 'HANDED_OVER',
+            at: new Date(),
+            actorUserId: actor,
+            source: 'WEB',
+            data: {
+              fromUserId: r.newUserId,
+              toUserId: userId,
+              version: moved.version,
+              plannedDate: moved.day,
+              planItemId: moved.item,
+            },
+          },
+        });
+    }
     const cust = r.customerId
       ? await tx.customer.findUnique({ where: { id: r.customerId }, select: { name: true } })
       : null;
@@ -1847,6 +1861,73 @@ export class ExceptionsService implements OnModuleInit {
       ...loadWarnings(toUserId, loadIssues(await this.waitingLoad(tx, toUserId, waitingDates), rules, waitingBefore)),
     );
     return warnings.sort((a, b) => String(a.params.date).localeCompare(String(b.params.date)));
+  }
+
+  /**
+   * P11-C49: the records of this visit's hand-overs, locked. Called before the visit itself is locked: records, visit,
+   * items, plans is the order of a hand-over.
+   */
+  async lockHandOvers(tx: Tx, visitId: string): Promise<void> {
+    await tx.$queryRaw`SELECT 1 FROM carry_forward_records
+                        WHERE from_visit_id = ${visitId}::uuid AND closed_at IS NULL ORDER BY id FOR UPDATE`;
+  }
+
+  /**
+   * P11-C49: a hand-over is undone for one visit, because the first person had done the work before it: the planned
+   * work of whoever has the visit now ends CANCELLED, the records of the hand-overs since then close, and the first
+   * person's own item (weekly item and daily copy) is planned again and carries the visit. Every plan it touches gets
+   * a new version with the reason. Returns the item the visit belongs to (null: it never had one).
+   */
+  async returnHandedOver(
+    tx: Tx,
+    ctx: { tenantId: string; actorUserId: string },
+    v: { visitId: string; toUserId: string; planItemId: string | null },
+  ): Promise<{ planItemId: string | null; cancelledItems: string[] }> {
+    const touched = new Set<string>();
+    const cancelled = await tx.$queryRaw<{ id: string; plan: string }[]>`
+      UPDATE plan_items i SET state = 'CANCELLED', visit_id = NULL, version = i.version + 1, updated_at = now()
+       WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
+         AND i.id IN (SELECT x.id FROM plan_items l
+                       CROSS JOIN LATERAL (VALUES (l.id), (l.source_item_id)) AS x(id)
+                       WHERE l.visit_id = ${v.visitId}::uuid)
+      RETURNING i.id::text, i.plan_id::text AS plan`;
+    for (const i of cancelled) touched.add(i.plan);
+    if (cancelled.length)
+      await tx.exceptionEvent.updateMany({
+        where: { planItemId: { in: cancelled.map((i) => i.id) }, status: 'OPEN' },
+        data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
+      });
+    // only what followed the first person's own turn: a record that brought them the visit stays
+    await tx.$executeRaw`
+      UPDATE carry_forward_records r SET closed_at = now(), reason_code = COALESCE(r.reason_code, ${HANDOVER_CONFLICT})
+       WHERE r.from_visit_id = ${v.visitId}::uuid AND r.closed_at IS NULL AND r.decision = 'REASSIGN'
+         AND r.chain_count > COALESCE((SELECT max(m.chain_count) FROM carry_forward_records m
+                                        WHERE m.from_visit_id = r.from_visit_id AND m.new_user_id = ${v.toUserId}::uuid), 0)`;
+    const own = v.planItemId
+      ? await tx.$queryRaw<{ id: string; plan: string }[]>`
+          UPDATE plan_items i SET state = 'PLANNED', version = i.version + 1, updated_at = now(),
+                 visit_id = CASE WHEN i.id = ${v.planItemId}::uuid THEN ${v.visitId}::uuid ELSE i.visit_id END
+           WHERE i.deleted_at IS NULL AND i.state = 'REASSIGNED' AND i.user_id = ${v.toUserId}::uuid
+             AND i.id IN (SELECT x.id FROM plan_items l
+                           CROSS JOIN LATERAL (VALUES (l.id), (l.source_item_id)) AS x(id)
+                           WHERE l.id = ${v.planItemId}::uuid)
+          RETURNING i.id::text, i.plan_id::text AS plan`
+      : [];
+    for (const i of own) touched.add(i.plan);
+    for (const id of [...touched].sort()) {
+      const saved = await tx.plan.update({
+        where: { id },
+        data: { version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.store.trail(tx, ctx.actorUserId, saved, 'EXCEPTION_ACTION', HANDOVER_CONFLICT, null, {
+        visitId: v.visitId,
+        returnedTo: v.toUserId,
+      });
+    }
+    return {
+      planItemId: own.some((i) => i.id === v.planItemId) ? v.planItemId : null,
+      cancelledItems: cancelled.map((i) => i.id),
+    };
   }
 
   /**

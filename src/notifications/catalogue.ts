@@ -491,6 +491,36 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
     ),
     { link: apLink, hint: 'approver' },
   ),
+  // P11-C49: offline work of the first person arrives after the visit was handed over
+  e(
+    'visit.handover_returned',
+    'REASSIGNMENT',
+    ['userName', 'customerName', 'date'],
+    ['date'],
+    L('{{term.visit}} already done', '{{term.visit}} पहले ही हो चुकी थी', '{{term.visit}} आधीच झाली होती'),
+    L(
+      '{{userName}} had worked on the {{term.visit}} to {{customerName}} on {{date}} before it was handed over. It counts for {{userName}} and is no longer planned for anyone else.',
+      '{{userName}} ने {{date}} की {{customerName}} की {{term.visit}} पर सौंपे जाने से पहले ही काम कर लिया था। यह {{userName}} के नाम गिनी जाएगी और अब किसी और की योजना में नहीं है।',
+      '{{userName}} यांनी {{date}} ची {{customerName}} येथील {{term.visit}} सोपवण्यापूर्वीच सुरू केली होती. ती {{userName}} यांच्या नावावर मोजली जाईल आणि आता इतर कोणाच्याही नियोजनात नाही.',
+    ),
+    {
+      link: { route: 'visit', params: { id: 'visitId' } },
+      hint: 'first person, new person, who handed the visit over',
+    },
+  ),
+  e(
+    'visit.handover_conflict',
+    'REASSIGNMENT',
+    ['userName', 'customerName', 'date'],
+    ['date'],
+    L('{{term.visit}}: two people worked on it', '{{term.visit}}: दो लोगों का काम', '{{term.visit}}: दोन व्यक्तींचे काम'),
+    L(
+      '{{userName}} also sent work for the {{term.visit}} to {{customerName}} on {{date}}, which had been handed over. The {{term.visit}} was not changed; the work sent is kept for the manager.',
+      '{{userName}} ने {{date}} की {{customerName}} की {{term.visit}} के लिए भी काम भेजा, जो सौंपी जा चुकी थी। {{term.visit}} नहीं बदली गई; भेजा गया काम मैनेजर के लिए सुरक्षित है।',
+      '{{userName}} यांनीही {{date}} च्या {{customerName}} येथील {{term.visit}} साठी काम पाठवले, जी आधीच सोपवली होती. {{term.visit}} बदललेली नाही; पाठवलेले काम व्यवस्थापकासाठी जतन केले आहे.',
+    ),
+    { link: { route: 'visit', params: { id: 'visitId' } }, hint: 'the two people, once per hand-over' },
+  ),
   // ── tasks ──
   e(
     'task.assigned',

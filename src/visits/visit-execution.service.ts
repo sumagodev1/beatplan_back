@@ -1,4 +1,4 @@
-import { WorkflowSideEffect } from '../contracts/bootstrap.js';
+import { type WorkflowDefinition, WorkflowSideEffect } from '../contracts/bootstrap.js';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -28,9 +28,16 @@ import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { visitRow } from '../sync/prisma-sync.store.js';
 import { blocked, reject } from '../sync/sync-outcome.js';
 import type { VisitPatch, VisitRow } from '../sync/sync.types.js';
-import type { VisitHookCtx, VisitRules, VisitTransitionRef } from '../sync/visit-hooks.js';
+import type {
+  HandedOverOutcome,
+  VisitHandOver,
+  VisitHookCtx,
+  VisitRules,
+  VisitTransitionRef,
+} from '../sync/visit-hooks.js';
 import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
+import { VisitHandoverService } from './visit-handover.service.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -103,6 +110,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
     private readonly tasks: TasksService,
+    private readonly handover: VisitHandoverService,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
   ) {}
 
@@ -336,6 +344,36 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     const g = grantFor(RequestContext.get()?.scopes, [PERM.visitJoint], 'any');
     const v: Visible = { scope: g.scope, actorId, maxDepth: g.maxDepth };
     return this.scope.isVisible(tx, v, ownerId);
+  }
+
+  // ───────────────────────────── after a hand-over (P11-C49) ─────────────────────────────
+
+  async handedOver(c: VisitHookCtx, visit: VisitRow): Promise<VisitHandOver | null> {
+    if (c.op.op === 'ACTION' && TECHNICAL.has(c.op.action ?? '')) return null;
+    return this.handover.latest(c.tx, visit, c.actor.userId);
+  }
+
+  async takeBack(c: VisitHookCtx, h: VisitHandOver, workflow: WorkflowDefinition) {
+    const pol = await this.policyOf(c.tx, c.tenantId, c.actor.userId);
+    const rt = recordedTime(
+      c.op.clientTime,
+      c.now,
+      c.skewMs,
+      pol.clockSkewToleranceMin,
+      null,
+      this.config.SYNC_OFFLINE_THRESHOLD_SECONDS * 1000,
+    );
+    // a time the server does not trust proves nothing about before or after the hand-over
+    await this.handover.takeBack(c, h, workflow, rt.flags.includes('CLOCK_SKEW') ? null : rt.at);
+    return { row: visitRow(await c.tx.visit.findUniqueOrThrow({ where: { id: c.op.entityId } })), workedAt: rt.at };
+  }
+
+  keepConflict(c: VisitHookCtx, o: HandedOverOutcome) {
+    return this.handover.keep(c, o);
+  }
+
+  storedConflict(tx: Tx, operationId: string) {
+    return this.handover.stored(tx, operationId);
   }
 
   // ───────────────────────────── transitions ─────────────────────────────

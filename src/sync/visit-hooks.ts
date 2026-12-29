@@ -1,4 +1,5 @@
-import type { SyncOperation } from '../contracts/sync.js';
+import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import type { SyncOperation, SyncPushResult } from '../contracts/sync.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import type { VisitPatch, VisitRow } from './sync.types.js';
 
@@ -20,6 +21,31 @@ export type VisitTransitionRef = {
   /** P9-B4: onExit → transition side effects → onEnter of this move (workflow-spec orderedEffects), unvalidated */
   effects?: { trigger: 'EXIT' | 'TRANSITION' | 'ENTER'; state: string | null; raw: unknown }[];
 };
+
+/** P11-C49: how a visit left the caller (a hand-over, or its return to the first person) and who has it now. */
+export type VisitHandOver = {
+  /** the moment it was recorded on the server */
+  at: Date;
+  byUserId: string | null;
+  holderId: string;
+  /** the visit as the caller had it */
+  version: number;
+  plannedDate: string;
+  planItemId: string | null;
+};
+export type HandOverCause = 'STARTED' | 'AFTER_HANDOVER' | 'TIME_REFUSED' | 'NOT_ACCEPTED';
+/** P11-C49: work on a visit that belongs to someone else by now and stays there; kept as a conflict record. */
+export class HandedOverOutcome extends Error {
+  constructor(
+    readonly handOver: VisitHandOver,
+    readonly reason: HandOverCause,
+    /** recorded time of the work; null = the time was refused */
+    readonly workedAt: Date | null,
+    readonly refusal: { code: string; reason: string | null } | null = null,
+  ) {
+    super(reason);
+  }
+}
 
 /**
  * Phase 9 visit execution rules (PHASE9_CONTRACT §6.2), plugged into the generic visit path of the push engine by the
@@ -48,6 +74,21 @@ export type VisitRules = {
     category: string | null,
     payload: Record<string, unknown>,
   ): Promise<VisitRow>;
+  /** P11-C49: the hand-over that took this visit from the caller; null = none (it never was theirs), or a joint action */
+  handedOver?(c: VisitHookCtx, visit: VisitRow): Promise<VisitHandOver | null>;
+  /**
+   * P11-C49: work done before the hand-over on a visit nobody has started since: the visit goes back to the caller
+   * (planned work, records, trail, notices). Otherwise HandedOverOutcome.
+   */
+  takeBack?(
+    c: VisitHookCtx,
+    h: VisitHandOver,
+    workflow: WorkflowDefinition,
+  ): Promise<{ row: VisitRow; workedAt: Date }>;
+  /** P11-C49: keeps the refused work (record, files, trail, notices) and gives the answer to the phone */
+  keepConflict?(c: VisitHookCtx, o: HandedOverOutcome): Promise<SyncPushResult>;
+  /** P11-C49: the answer already given to this operation */
+  storedConflict?(tx: Tx, operationId: string): Promise<{ submittedBy: string; result: SyncPushResult } | null>;
   /** phone view of visits: outcomes, evidence file ids, participants, my role */
   enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]>;
 };
