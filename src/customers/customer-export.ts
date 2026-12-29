@@ -50,8 +50,8 @@ export const CUSTOMER_EXPORT_COLUMNS: readonly CustomerExportColumn[] = [
   { key: 'customer_code', labels: L('Customer code', 'ग्राहक कोड', 'ग्राहक कोड'), of: (r) => r.code },
   { key: 'name', labels: L('Name', 'नाम', 'नाव'), of: (r) => r.name },
   { key: 'type', labels: L('Type', 'प्रकार', 'प्रकार'), of: (r) => r.type },
-  { key: 'category', labels: L('Category', 'श्रेणी', 'वर्ग'), of: (r) => r.category },
-  { key: 'class', labels: L('Class', 'वर्ग', 'दर्जा'), of: (r) => r.customerClass },
+  { key: 'category', labels: L('Category', 'श्रेणी', 'श्रेणी'), of: (r) => r.category },
+  { key: 'class', labels: L('Class', 'वर्ग', 'वर्ग'), of: (r) => r.customerClass },
   { key: 'priority', labels: L('Priority', 'प्राथमिकता', 'प्राधान्य'), of: (r) => r.priority },
   {
     key: 'visit_frequency',
