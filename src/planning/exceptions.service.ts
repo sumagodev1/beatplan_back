@@ -25,7 +25,7 @@ import {
   type PlanItem,
 } from '../generated/prisma/client.js';
 import { logger } from '../common/logging/logger.js';
-import { CommitOutcomeUnknownError } from '../common/prisma-errors.js';
+import { CommitOutcomeUnknownError, retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
@@ -1556,16 +1556,19 @@ export class ExceptionsService implements OnModuleInit {
     const { items, ...action } = input;
     for (const it of items) {
       try {
-        const ex = await this.prisma.withTenant(
-          auth.tenantId,
-          async (tx) => {
-            const c = await this.store.ctx(tx, auth, PERM.planReassign);
-            const e = await this.load(tx, c, it.id, true);
-            if (e.version !== it.version) throw versionConflict(e.version, 'exception');
-            const saved = await this.actIn(tx, c, e, action);
-            return (await this.rows(tx, [saved]))[0]!;
-          },
-          { timeoutMs: 60_000 },
+        // each item is its own transaction: one that lost a deadlock runs again, the others stand
+        const ex = await retryOnSerializationFailure(() =>
+          this.prisma.withTenant(
+            auth.tenantId,
+            async (tx) => {
+              const c = await this.store.ctx(tx, auth, PERM.planReassign);
+              const e = await this.load(tx, c, it.id, true);
+              if (e.version !== it.version) throw versionConflict(e.version, 'exception');
+              const saved = await this.actIn(tx, c, e, action);
+              return (await this.rows(tx, [saved]))[0]!;
+            },
+            { timeoutMs: 60_000 },
+          ),
         );
         out.push({ id: it.id, ok: true, exception: ex, error: null });
       } catch (err) {
