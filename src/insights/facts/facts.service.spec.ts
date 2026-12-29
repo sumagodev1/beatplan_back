@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type { AppConfig } from '../../config/config.schema.js';
-import { type ChunkLimits, chunkLimitsOf, nextChunk } from './chunk-size.js';
+import { type ChunkLimits, chunkLimitsOf, nextBlock, nextChunk } from './chunk-size.js';
 import { FactsService, isLockTimeout } from './facts.service.js';
 
 const L: ChunkLimits = { goalMs: 500, min: 20, max: 2_000, first: 200 };
@@ -18,6 +18,23 @@ describe('KPI facts job: chunk size and lock timeout (PHASE11 §2.6)', () => {
     for (let i = 0; i < 20; i++) size = nextChunk(size, size * 2, L);
     expect(size * 2).toBeLessThanOrEqual(L.goalMs);
     expect(size * 2).toBeGreaterThan(L.goalMs / 4);
+  });
+
+  it('a block with a fixed cost: a shrink that did not pay is not repeated (review W1)', () => {
+    // fixed 1 s per block + 0.1 ms per person: 2 000 → 1.2 s, shrinks once; 625 takes 1.06 s (not 0.375 s): stays
+    const cost = (n: number) => 1_000 + n * 0.1;
+    const first = { size: 2_000, ms: cost(2_000) };
+    const second = { size: nextBlock(null, first, L), ms: 0 };
+    expect(second.size).toBeLessThan(2_000);
+    second.ms = cost(second.size);
+    expect(nextBlock(first, second, L)).toBe(second.size);
+    // a proportional cost still shrinks on (2 ms per person)
+    const a = { size: 1_000, ms: 2_000 };
+    const b = { size: nextBlock(null, a, L), ms: 0 };
+    b.ms = b.size * 2;
+    expect(nextBlock(a, b, L)).toBe(nextChunk(b.size, b.ms, L));
+    // growing is never held back
+    expect(nextBlock({ size: 400, ms: 900 }, { size: 200, ms: 50 }, L)).toBe(300);
   });
 
   it('limits come from the configuration (a swapped pair is put in order)', () => {

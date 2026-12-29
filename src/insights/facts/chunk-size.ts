@@ -25,3 +25,19 @@ export function nextChunk(size: number, ms: number, l: ChunkLimits): number {
   const next = ms > l.goalMs ? Math.floor(l.goalMs / per / 1.2) : ms < l.goalMs / 2 ? Math.floor(size * 1.5) : size;
   return Math.min(l.max, Math.max(l.min, next));
 }
+
+/**
+ * Next block size when a block has a fixed cost besides its per-row cost (review W1): like {@link nextChunk}, but a
+ * block that was made smaller and did not become proportionally faster (it took more than 1.5 × its share of the
+ * previous block's time) is not made smaller again — a smaller block would only add more fixed costs.
+ */
+export function nextBlock(
+  prev: { size: number; ms: number } | null,
+  cur: { size: number; ms: number },
+  l: ChunkLimits,
+): number {
+  const next = nextChunk(cur.size, cur.ms, l);
+  if (!prev || next >= cur.size || cur.size >= prev.size) return next;
+  const share = prev.ms * (cur.size / Math.max(prev.size, 1));
+  return cur.ms > 1.5 * share ? cur.size : next;
+}
