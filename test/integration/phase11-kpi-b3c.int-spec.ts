@@ -25,6 +25,8 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     job = h.app.get(InsightsFactsJob);
     c = new pg.Client({ connectionString: inject('ownerUrl') });
     await c.connect();
+    // the person counts from long ago (first working day = the later of joining and creation day, P11-B3C1)
+    await h.owner.user.update({ where: { id: A.userId }, data: { createdAt: new Date('2020-01-01T00:00:00Z') } });
     await job.runTenant(T, { day: A.today, hhmm: '00:10', only: ['partitions', 'rollover', 'marks'] });
   }, 120_000);
   afterAll(async () => {
@@ -326,8 +328,67 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     } finally {
       await setPerson(
         before.createdAt,
-        profile?.joiningDate ? (profile.joiningDate.toISOString().slice(0, 10) as IsoDay) : null,
+        profile?.joiningDate ? (profile.joiningDate.toISOString().slice(0, 10)) : null,
       );
     }
+  });
+
+  /** A past day on which the person counts as working (so a change of the calendar can make it 0). */
+  const workingDayOf = async (u: string, back: number[]) => {
+    const days = back.map((b) => addDays(A.today, b));
+    await factsOf(u, days);
+    for (const d of days) if (Number((await factOf(u, d)).workingDay) === 1) return d;
+    throw new Error('no working day');
+  };
+  const wd = async (u: string, d: IsoDay) => Number((await factOf(u, d)).workingDay);
+  const runAll = async () => {
+    for (let i = 0; i < 3; i++) await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+  };
+
+  it('a holiday entered for a past day: one range mark (not one per person), the day becomes 0 without a change in the register; deleted: 1 again', async () => {
+    const u = A.userId;
+    const d = await workingDayOf(u, [-33, -32, -31]);
+    const ranges = await h.owner.kpiRangeMark.count({ where: { tenantId: T } });
+    const fresh = await h.owner.kpiDirtyMark.count({ where: { tenantId: T } });
+    const hol = await h.owner.holiday.create({
+      data: { tenantId: T, date: D(d), name: 'late holiday', typeCode: 'NATIONAL' },
+    });
+    expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(ranges + 1);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(fresh);
+    await runAll();
+    expect(await wd(u, d)).toBe(0);
+    await h.owner.holiday.update({ where: { id: hol.id }, data: { deletedAt: new Date() } });
+    await runAll();
+    expect(await wd(u, d)).toBe(1);
+  });
+
+  it('a weekly off and a new default calendar for past days change the figures; the marks come to rest', async () => {
+    const u = A.userId;
+    const d = await workingDayOf(u, [-26, -25, -24]);
+    const cal = await h.owner.calendar.findFirstOrThrow({ where: { tenantId: T, isDefault: true, deletedAt: null } });
+    const dow = new Date(`${d}T00:00:00Z`).getUTCDay() || 7;
+    const wo = await h.owner.weeklyOff.create({
+      data: { tenantId: T, calendarId: cal.id, weekday: dow, effectiveFrom: D(addDays(d, -3)) },
+    });
+    await runAll();
+    expect(await wd(u, d)).toBe(0);
+    await h.owner.weeklyOff.delete({ where: { id: wo.id } });
+    await runAll();
+    expect(await wd(u, d)).toBe(1);
+    // a new default calendar from a past day: its weekly offs count from that day
+    const other = await h.owner.calendar.create({ data: { tenantId: T, code: `KPI-${dow}`, name: 'other' } });
+    await h.owner.weeklyOff.create({ data: { tenantId: T, calendarId: other.id, weekday: dow } });
+    await runAll();
+    expect(await wd(u, d)).toBe(1);
+    const period = await h.owner.defaultCalendarPeriod.create({
+      data: { tenantId: T, calendarId: other.id, effectiveFrom: D(addDays(d, -1)) },
+    });
+    await runAll();
+    expect(await wd(u, d)).toBe(0);
+    await h.owner.defaultCalendarPeriod.delete({ where: { id: period.id } });
+    await runAll();
+    expect(await wd(u, d)).toBe(1);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+    expect(await h.owner.kpiRangeMark.count({ where: { tenantId: T } })).toBe(0);
   });
 });
