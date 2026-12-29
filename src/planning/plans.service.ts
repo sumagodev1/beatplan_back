@@ -396,7 +396,8 @@ export class PlansService implements OnModuleInit {
         LEFT JOIN users u ON u.id = i.user_id
         LEFT JOIN customers cu ON cu.id = i.customer_id
         LEFT JOIN beats b ON b.id = i.beat_id
-        LEFT JOIN visits v ON v.id = i.visit_id
+        -- P11-C49: how the visit goes on belongs to whoever has it now, not to the plan it was handed over from
+        LEFT JOIN visits v ON v.id = i.visit_id AND v.user_id = i.user_id
        WHERE i.plan_id = ANY(${planIds}::uuid[]) AND i.deleted_at IS NULL ${where}
        ORDER BY i.item_type <> 'COMMITMENT', i.item_type = 'VISIT', i.date NULLS FIRST, i.sequence NULLS LAST, i.created_at, i.id`;
     const origins = this.origin ? await this.origin(tx, rows) : new Map<string, unknown>();

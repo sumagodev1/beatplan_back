@@ -153,6 +153,16 @@ export async function retryOnSerializationFailure<T>(fn: () => Promise<T>, retri
 }
 
 /**
+ * The database cannot store a value as it was sent (SQLSTATE class 22: a NUL character, a number out of range), or the
+ * value is nested too deep to be read. Sending the same again does not help.
+ */
+export function isUnstorableValue(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  if (e instanceof RangeError) return true;
+  return signsOf(e).codes.some((c) => /^22[0-9A-Z]{3}$/.test(c) || c === 'P2000' || c === 'P2023');
+}
+
+/**
  * Exclusion-constraint violation (PostgreSQL SQLSTATE 23P01, e.g. two overlapping primary assignments of one person
  * that a concurrent write slipped past the service checks), also surfaced as a nested driver-adapter error.
  */

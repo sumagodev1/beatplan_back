@@ -202,3 +202,67 @@ export const VisitDetail = VisitRow.extend({
   unplannedApproval: z.object({ status: z.string(), requestId: z.uuid() }).nullable(),
   customData: z.record(z.string(), z.unknown()),
 }).meta({ id: 'VisitDetail' });
+
+// ───────────────────────────── Phase 11, P11-C49: work refused after a hand-over ─────────────────────────────
+
+const PagePart = {
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+};
+export const VisitHandoverConflictsQuery = z
+  .object({
+    visitId: z.uuid().optional(),
+    /** one of the two people */
+    userId: z.uuid().optional(),
+    /** the day it was planned for whoever sent the work */
+    from: IsoDate.optional(),
+    to: IsoDate.optional(),
+    ...PagePart,
+  })
+  .meta({ id: 'VisitHandoverConflictsQuery' });
+export const MobileVisitHandoverConflictsQuery = z.object(PagePart).meta({ id: 'MobileVisitHandoverConflictsQuery' });
+
+const Person = z.object({ id: z.uuid(), name: z.string().nullable() });
+/**
+ * Work that was sent for a visit after it belonged to someone else; the visit was not changed. What was sent is for the
+ * sender and for whoever has the sender in scope, never for the one who had the visit; everyone else who sees the visit
+ * learns that the record exists (`payloadHidden`, no `files`).
+ */
+export const VisitHandoverConflict = z
+  .object({
+    id: z.uuid(),
+    visitId: z.uuid(),
+    customerId: z.uuid(),
+    customerName: z.string().nullable(),
+    /** the day it was planned for whoever sent the work, not where it was moved since */
+    plannedDate: IsoDate,
+    submittedBy: Person,
+    /** who had the visit when the work arrived */
+    heldBy: Person,
+    handedOverBy: Person.nullable(),
+    handedOverAt: z.string(),
+    /**
+     * STARTED: the other person had started or finished it; AFTER_HANDOVER: done after the hand-over; TIME_REFUSED: the
+     * phone's clock was too far off or could not be checked, or the time lies before the person had the visit;
+     * NOT_ACCEPTED: see `refusal`
+     */
+    cause: z.enum(['STARTED', 'AFTER_HANDOVER', 'TIME_REFUSED', 'NOT_ACCEPTED']),
+    /** code / reason as the visit rules refuse work; reason NO_WORK_STARTED: notes, missed or a cancellation only */
+    refusal: z.object({ code: z.string(), reason: z.string().nullable() }).nullable(),
+    op: z.string(),
+    action: z.string().nullable(),
+    /** the phone's clock */
+    clientTime: z.string(),
+    /** after the clock correction; null when the time was refused */
+    workedAt: z.string().nullable(),
+    receivedAt: z.string(),
+    payload: z.record(z.string(), z.unknown()).nullable(),
+    payloadHidden: z.boolean(),
+    /** the positions in `payload` and in the data of `files` were removed (gps.rawRetentionDays) */
+    positionsRemoved: z.boolean(),
+    /** photos, signature, documents and form files of the sent work */
+    files: z.array(FileMeta),
+    /** files this work names that an earlier record keeps */
+    otherFiles: z.array(z.object({ fileId: z.uuid(), conflictId: z.uuid() })),
+  })
+  .meta({ id: 'VisitHandoverConflict' });

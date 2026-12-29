@@ -4,6 +4,7 @@ import { TeamLiveService } from '../monitoring/team-live.service.js';
 import { scopesView } from '../rbac/scope.js';
 import { type BootstrapResponse, SERVER_CAPABILITIES } from '../contracts/bootstrap.js';
 import type { Tx } from '../prisma/prisma.service.js';
+import { purposeLimits } from '../visits/purpose-limits.js';
 import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
@@ -159,6 +160,7 @@ export class BootstrapService {
     const rows = await tx.$queryRaw<{ code: string; metadata: unknown }[]>`
       SELECT mv.code, mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
        WHERE ml.key = 'visit_purpose' AND mv.active ORDER BY mv.sort_order, mv.code`;
+    const limits = await purposeLimits(tx);
     return {
       minDurationMin: pol.minDurationMin,
       shortDurationAction: pol.shortDurationAction,
@@ -167,7 +169,10 @@ export class BootstrapService {
       evidenceMissingAction: pol.evidenceMissingAction,
       purposes: rows.map((r) => ({
         code: r.code,
-        ...purposeRuleOf(r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {}),
+        ...purposeRuleOf(
+          r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {},
+          limits,
+        ),
       })),
     };
   }

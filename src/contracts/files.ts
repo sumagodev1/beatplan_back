@@ -20,6 +20,8 @@ export const FILE_PARENT_TYPES = [
   'form_submission',
   'entity_record',
   'export_job',
+  // Phase 11 (P11-C49), set by the server only: files of work that was refused because the visit was handed over
+  'visit_handover_conflict',
 ] as const;
 export const FileParentType = z.enum(FILE_PARENT_TYPES);
 export type FileParentType = z.infer<typeof FileParentType>;

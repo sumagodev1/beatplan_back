@@ -38,7 +38,8 @@ export class VisitsAdminService {
   ) {}
 
   /** Owner or a participant in the caller's scope (own visits always). */
-  private visibleSql(v: Visible, alias = 'vi'): Prisma.Sql {
+  /** The visit is mine, I am on it, or its owner / a participant is in my scope. */
+  visibleSql(v: Visible, alias = 'vi'): Prisma.Sql {
     const a = Prisma.raw(alias);
     return Prisma.sql`(${this.scope.sql(v, Prisma.sql`${a}.user_id`)}
       OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = ${a}.id AND vp.left_at IS NULL
