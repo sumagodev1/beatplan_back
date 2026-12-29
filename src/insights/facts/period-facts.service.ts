@@ -44,21 +44,26 @@ export class PeriodFactsService {
     took: (ms: number, n: number) => void,
     limits: ChunkLimits = PERIOD_FACTS,
   ): Promise<Record<string, number>> {
-    const periods = await inTx(async (tx) => {
+    // §2.6 "Older periods" (v2.2): the periods a mark reached, however old. Marks are append-only (review P11-B42):
+    // the ids read here are deleted after their period is calculated; a mark written meanwhile stays for the next run
+    const { periods, marks } = await inTx(async (tx) => {
       const on = await this.periodsOn(tx, today);
-      // §2.6 "Older periods" (v2.2): the periods a mark reached, however old
-      const marked = await tx.$queryRaw<PeriodRow[]>`
-        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+      const rows = await tx.$queryRaw<(PeriodRow & { ids: bigint[] })[]>`
+        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end", array_agg(m.id) AS ids
           FROM kpi_period_marks m JOIN planning_periods pp ON pp.id = m.period_id
-         ORDER BY pp.start_date DESC, pp.kind`;
+         GROUP BY pp.id ORDER BY pp.start_date DESC, pp.kind`;
       const seen = new Set(on.map((p) => p.id));
-      return [...on, ...marked.filter((p) => !seen.has(p.id))];
+      return {
+        periods: [...on, ...rows.filter((p) => !seen.has(p.id)).map(({ ids: _i, ...p }) => p)],
+        marks: new Map(rows.map((r) => [r.id, r.ids])),
+      };
     });
     let rows = 0;
     for (const p of periods) {
-      // the mark goes first: a change that commits while the period is calculated leaves a new one
-      await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE period_id = ${p.id}::uuid`);
       rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      const ids = marks.get(p.id);
+      if (ids?.length)
+        await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE id = ANY(${ids}::bigint[])`);
     }
     return { periodFacts: rows, periods: periods.length };
   }

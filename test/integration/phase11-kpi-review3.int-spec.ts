@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
+import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
 
 const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Technical review of B3b (03f5a89): five must-fixes, each proved by a case here that failed before (P11-B42 … B46).
@@ -61,8 +63,6 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
     await step(['rollover', 'marks', 'period'], '00:10');
   }, 120_000);
   afterAll(async () => h?.close());
-  // helpers of the cases that follow in the next commits of this review
-  afterAll(() => void [f, p, visit, cover, pmarks]);
 
   it('must 1: a customer created after the end of a period, and one whose status "then" is unknown, never stop the period step', async () => {
     const id = await week(addDays(A.today, -2));
@@ -117,5 +117,55 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
         data: { deletedAt: new Date() },
       });
     }
+  });
+
+  it('must 3a: the process stops inside an old period — its mark stays and the next run calculates it', async () => {
+    const id = await week(addDays(A.today, -60));
+    await step(['marks', 'period']);
+    await visit(addDays(A.today, -63));
+    await step(['marks']);
+    expect(await pmarks(id)).toBeGreaterThan(0);
+    const svc = h.app.get(PeriodFactsService);
+    const real = svc.writeBlock.bind(svc);
+    const spy = vi
+      .spyOn(svc, 'writeBlock')
+      .mockImplementation((tx, t, per, ...rest) =>
+        per.id === id ? Promise.reject(new Error('process killed')) : real(tx, t, per, ...rest),
+      );
+    expect((await step(['period'])).stepsFailed).toBe(1);
+    spy.mockRestore();
+    expect(await pmarks(id)).toBeGreaterThan(0);
+    expect((await step(['period'])).stepsFailed ?? 0).toBe(0);
+    expect((await cover(id)).visited).toBe(1);
+    expect(await pmarks(id)).toBe(0);
+  });
+
+  it('must 3b: a customer deletion that commits while its period is being calculated is not lost', async () => {
+    const id = await week(addDays(A.today, -80));
+    await p.withTenant(T, (tx) => f.markPeriods(tx, T, A.today, [addDays(A.today, -83)]));
+    await step(['period']);
+    const before = await cover(id);
+    expect(before.due).toBeGreaterThan(0);
+    // a mark of the period exists and is being worked off while the deletion is open
+    await p.withTenant(T, (tx) => f.markPeriods(tx, T, A.today, [addDays(A.today, -83)]));
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    const del = p.withTenant(
+      T,
+      async (tx) => {
+        await tx.customer.updateMany({ where: { id: { in: A.customerIds } }, data: { deletedAt: new Date() } });
+        await gate;
+      },
+      { timeoutMs: 60_000 },
+    );
+    await sleep(300);
+    await step(['period']); // does not see the open deletion
+    go();
+    await del;
+    await step(['period']);
+    expect((await cover(id)).due).toBe(0);
+    await h.owner.customer.updateMany({ where: { id: { in: A.customerIds } }, data: { deletedAt: null } });
+    await step(['marks', 'period']);
+    expect(await cover(id)).toEqual(before);
   });
 });

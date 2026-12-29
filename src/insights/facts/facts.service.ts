@@ -169,8 +169,7 @@ export class FactsService implements OnModuleInit {
     await tx.$executeRaw`
       INSERT INTO kpi_period_marks (tenant_id, period_id)
       SELECT ${tenantId}::uuid, pp.id FROM planning_periods pp
-       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.end_date >= ${first}::date AND pp.start_date <= ${today}::date
-      ON CONFLICT DO NOTHING`;
+       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.end_date >= ${first}::date AND pp.start_date <= ${today}::date`;
   }
 
   /** Step `marks`: chunks until no mark is left or the run budget is spent; no transaction outlives its chunk. */
