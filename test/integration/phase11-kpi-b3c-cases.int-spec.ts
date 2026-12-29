@@ -415,9 +415,16 @@ describeDb('Phase 11 B3c — the cases of §2.4', () => {
   });
 
   // ── an organization in America/New_York over the end of summer time (25 hours on 1 November 2026) ──
+  // the change of the time zone marks every stored day of the organization again (a range over years here): that work
+  // is not what this case checks and took the run past 30 s under load, so its range marks are removed
+  const zone = async (z: string) => {
+    await h.owner.tenant.update({ where: { id: T }, data: { timezone: z } });
+    await h.owner.kpiRangeMark.deleteMany({ where: { tenantId: T, reason: 'timezone' } });
+    tz = z;
+  };
+
   it('America/New_York over a clock change: the day has 25 hours of window and positions', async () => {
-    await h.owner.tenant.update({ where: { id: T }, data: { timezone: 'America/New_York' } });
-    tz = 'America/New_York';
+    await zone('America/New_York');
     try {
       const u = await person();
       const d = '2026-11-01' as IsoDay;
@@ -446,8 +453,7 @@ describeDb('Phase 11 B3c — the cases of §2.4', () => {
       const f = await fact(u, d);
       expect([f.expectedMinutes, f.trackedMinutes]).toEqual([1440, 1440]);
     } finally {
-      await h.owner.tenant.update({ where: { id: T }, data: { timezone: 'Asia/Kolkata' } });
-      tz = 'Asia/Kolkata';
+      await zone('Asia/Kolkata');
     }
   });
 });

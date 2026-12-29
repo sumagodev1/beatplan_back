@@ -526,10 +526,16 @@ describeDb('Phase 11 B3b — marks, locks and facts (§2.6)', () => {
     await h.owner.tenant.update({ where: { id: ny.tenantId }, data: { timezone: 'America/New_York' } });
     const at = new Date('2027-01-11T04:50:00Z'); // 23:50 on the 10th in New York, 10:20 on the 11th in Kolkata
     for (const t of [ny, T]) {
+      // the marks of a fresh organization (a year of hierarchy assignments) are not this case: without them one run of
+      // the step does it whatever the load; then run until none is left
+      await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t.tenantId } });
+      await h.owner.kpiRangeMark.deleteMany({ where: { tenantId: t.tenantId } });
       await h.owner.customer.create({
         data: { id: randomUUID(), tenantId: t.tenantId, name: 'late', createdBy: t.userId, createdAt: at },
       });
-      await h.app.get(InsightsFactsJob).runTenant(t.tenantId, { day: '2027-01-11', hhmm: '10:00', only: ['marks'] });
+      for (let i = 0; i < 10 && (await h.owner.kpiDirtyMark.count({ where: { tenantId: t.tenantId } })) > 0; i++)
+        await h.app.get(InsightsFactsJob).runTenant(t.tenantId, { day: '2027-01-11', hhmm: '10:00', only: ['marks'] });
+      expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: t.tenantId } })).toBe(0);
     }
     const day = async (tid: string, user: string, d: string) =>
       (
