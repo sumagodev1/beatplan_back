@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
+import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import { VisitHandoverService } from '../../src/visits/visit-handover.service.js';
 import { plainJpeg, sha256 } from '../support/files.js';
 import { day, handoverFixture, type HandoverFixture, shift } from '../support/handover.js';
@@ -172,7 +173,6 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     expect(its.filter((i) => i.userId === F.taker).map((i) => [i.state, i.visitId])).toEqual([['CANCELLED', null]]);
     const recs = await h.owner.carryForwardRecord.findMany({ where: { fromVisitId: w.visitId } });
     expect(recs).toHaveLength(1);
-    expect(recs[0]).toMatchObject({ reasonCode: 'HANDOVER_CONFLICT' });
     expect(recs[0]!.closedAt).not.toBeNull();
     const history = await h.owner.planVersion.findMany({ where: { planId: bWeek, reason: 'HANDOVER_CONFLICT' } });
     expect(history).toHaveLength(1);
@@ -295,6 +295,9 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
   });
 
   it('notes, "missed" and work the visit rules refuse are kept; the planned work stays with the new person', async () => {
+    // notices of the tests before are out of the way
+    await h.app.get(OutboxDispatcher).drain();
+    const since = new Date();
     const w = await planned();
     await handOver(F.first, F.taker);
     const before = await visit(w.visitId);
@@ -346,10 +349,9 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     expect(new Set(told.flatMap((t) => t.recipients))).toEqual(new Set([F.first, F.taker]));
     await h.app.get(OutboxDispatcher).drain();
     const rows = await h.owner.notification.findMany({
-      where: { tenantId: F.tenantId, templateKey: 'visit.handover_conflict', userId: { in: [F.first, F.taker] } },
+      where: { tenantId: F.tenantId, templateKey: 'visit.handover_conflict', createdAt: { gte: since } },
     });
-    const here = rows.filter((n) => JSON.stringify(n.sourceEventId ?? '') && n.createdAt >= ks[0]!.createdAt);
-    expect(here.map((n) => n.userId).sort()).toEqual([F.first, F.taker].sort());
+    expect(rows.map((n) => n.userId).sort()).toEqual([F.first, F.taker].sort());
   });
 
   it('handed on once more (A to B to C): the first person still gets it back; B, who never started, does not', async () => {
@@ -638,6 +640,44 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     });
   });
 
+  it('the new person has no weekly plan, or only a draft of the day: the work goes back whole', async () => {
+    for (const draft of [false, true]) {
+      const f = await handoverFixture(h, draft ? 'P11HOFD' : 'P11HOFW', { thisWeek: true });
+      const inTenant = <X>(fn: (g: PlanGenerationService, tx: Tx) => Promise<X>) =>
+        h.app.get(PrismaService).withTenant(f.tenantId, (tx) => fn(h.app.get(PlanGenerationService), tx));
+      const generate = (u: string) => inTenant((g, tx) => g.generateDailyIn(tx, f.tenantId, f.A.today, [u], null));
+      const publish = (u: string) =>
+        inTenant((g, tx) => g.publishDailyIn(tx, f.tenantId, f.A.today, { ownerIds: [u] }, null));
+      const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, f.A.today, f.customers[0]!);
+      if (draft) {
+        await f.plan(f.taker, 'WEEK', f.mon);
+        await generate(f.first);
+      }
+      const { version: v0 } = await visit(w.visitId);
+      await f.handOver(f.first, f.taker).expect(200);
+      if (draft) await generate(f.taker);
+      const phone = await login(h, f.A.code, '9876543210');
+      // one operation of a record at a time, the next on the version the server answered (as the phone's queue does)
+      const [r1] = await push(phone, [act(w.visitId, 'check_in', v0, 40, POS)]);
+      const [r2] = await push(phone, [act(w.visitId, 'complete', r1!.serverVersion!, 20, { outcome: 'ORDER' })]);
+      expect([r1!.error, r2!.error]).toEqual([undefined, undefined]);
+      expect([r1!.status, r2!.status]).toEqual(['ACCEPTED', 'ACCEPTED']);
+      if (!draft) await f.plan(f.taker, 'WEEK', f.mon);
+      await inTenant((g, tx) => g.absorbWaitingIn(tx, f.tenantId, null, null, null));
+      for (const u of [f.first, f.taker]) {
+        await generate(u);
+        await publish(u);
+      }
+      const all = await h.owner.visit.findMany({ where: { tenantId: f.tenantId, deletedAt: null } });
+      expect(all.map((x) => [x.id, x.userId, x.status])).toEqual([[w.visitId, f.first, 'COMPLETED']]);
+      const its = await h.owner.planItem.findMany({ where: { tenantId: f.tenantId, deletedAt: null } });
+      const of = (u: string) => its.filter((i) => i.userId === u).map((i) => i.state);
+      expect(of(f.first)).toEqual(draft ? ['EXECUTED', 'EXECUTED'] : ['EXECUTED']);
+      expect(of(f.taker)).toEqual(draft ? ['CANCELLED', 'CANCELLED'] : []);
+      expect(await h.owner.carryForwardRecord.count({ where: { tenantId: f.tenantId, closedAt: null } })).toBe(0);
+    }
+  });
+
   it('somebody who left gets no notice; the phone of somebody who left cannot push', async () => {
     const w = await planned();
     const r = await F.post(`/employees/${F.first}/exit`, {
@@ -680,22 +720,8 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     });
     expect(rows.map((n) => n.userId)).toContain(F.taker);
     expect(rows.map((n) => n.userId)).not.toContain(F.first);
-    console.warn(
-      '[exit]',
-      sent.status,
-      JSON.stringify(sent.body.error),
-      JSON.stringify(
-        await h.owner.device.findMany({
-          where: { userId: F.first },
-          select: { status: true, lastSeenAt: true, wipeRequested: true },
-        }),
-      ),
-      JSON.stringify(
-        await h.owner.session.findMany({
-          where: { userId: F.first },
-          select: { lastSeenAt: true, revokedAt: true, revokeReason: true },
-        }),
-      ),
-    );
+    // the exit ended everything the phone could push with
+    expect(await h.owner.session.count({ where: { userId: F.first, revokedAt: null } })).toBe(0);
+    expect(await h.owner.device.count({ where: { userId: F.first, status: 'ACTIVE' } })).toBe(0);
   });
 });

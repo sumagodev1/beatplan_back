@@ -2161,33 +2161,39 @@ export class ExceptionsService implements OnModuleInit {
     v: { visitId: string; toUserId: string; planItemId: string | null },
   ): Promise<{ planItemId: string | null; cancelledItems: string[] }> {
     const touched = new Set<string>();
+    // an item, the weekly item it copies and that item's other daily copies are the same work
+    const sameWork = (linked: Prisma.Sql) => Prisma.sql`i.id IN (
+      SELECT x.id FROM plan_items l JOIN plan_items x
+          ON x.id IN (l.id, l.source_item_id) OR x.source_item_id = COALESCE(l.source_item_id, l.id) WHERE ${linked})`;
     const cancelled = await tx.$queryRaw<{ id: string; plan: string }[]>`
       UPDATE plan_items i SET state = 'CANCELLED', visit_id = NULL, version = i.version + 1, updated_at = now()
        WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
-         AND i.id IN (SELECT x.id FROM plan_items l
-                       CROSS JOIN LATERAL (VALUES (l.id), (l.source_item_id)) AS x(id)
-                       WHERE l.visit_id = ${v.visitId}::uuid)
+         AND ${sameWork(Prisma.sql`l.visit_id = ${v.visitId}::uuid`)}
       RETURNING i.id::text, i.plan_id::text AS plan`;
     for (const i of cancelled) touched.add(i.plan);
-    if (cancelled.length)
-      await tx.exceptionEvent.updateMany({
-        where: { planItemId: { in: cancelled.map((i) => i.id) }, status: 'OPEN' },
-        data: { status: 'CLOSED', version: { increment: 1 }, updatedAt: new Date() },
-      });
+    await this.settleOpen(
+      tx,
+      ctx.tenantId,
+      cancelled.map((i) => ({ itemId: i.id, userId: v.toUserId, visitId: v.visitId })),
+      { reason: HANDOVER_CONFLICT, actorId: ctx.actorUserId },
+    );
     // only what followed the first person's own turn: a record that brought them the visit stays
-    await tx.$executeRaw`
-      UPDATE carry_forward_records r SET closed_at = now(), reason_code = COALESCE(r.reason_code, ${HANDOVER_CONFLICT})
+    const records = await tx.$queryRaw<{ id: string; request: string | null }[]>`
+      SELECT r.id::text, r.pending_request_id::text AS request FROM carry_forward_records r
        WHERE r.from_visit_id = ${v.visitId}::uuid AND r.closed_at IS NULL AND r.decision = 'REASSIGN'
          AND r.chain_count > COALESCE((SELECT max(m.chain_count) FROM carry_forward_records m
                                         WHERE m.from_visit_id = r.from_visit_id AND m.new_user_id = ${v.toUserId}::uuid), 0)`;
+    for (const r of records) if (r.request) await this.approvals.cancelCore(tx, r.request, ctx.actorUserId, null);
+    await tx.carryForwardRecord.updateMany({
+      where: { id: { in: records.map((r) => r.id) } },
+      data: { closedAt: new Date(), pendingRequestId: null, pendingAction: Prisma.DbNull },
+    });
     const own = v.planItemId
       ? await tx.$queryRaw<{ id: string; plan: string }[]>`
           UPDATE plan_items i SET state = 'PLANNED', version = i.version + 1, updated_at = now(),
                  visit_id = CASE WHEN i.id = ${v.planItemId}::uuid THEN ${v.visitId}::uuid ELSE i.visit_id END
            WHERE i.deleted_at IS NULL AND i.state = 'REASSIGNED' AND i.user_id = ${v.toUserId}::uuid
-             AND i.id IN (SELECT x.id FROM plan_items l
-                           CROSS JOIN LATERAL (VALUES (l.id), (l.source_item_id)) AS x(id)
-                           WHERE l.id = ${v.planItemId}::uuid)
+             AND ${sameWork(Prisma.sql`l.id = ${v.planItemId}::uuid`)}
           RETURNING i.id::text, i.plan_id::text AS plan`
       : [];
     for (const i of own) touched.add(i.plan);
