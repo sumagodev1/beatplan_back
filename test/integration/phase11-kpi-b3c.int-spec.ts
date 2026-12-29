@@ -49,45 +49,51 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     );
   };
 
-  it('late positions: a batch that commits while its day is summarized is not lost (the mark carries it)', async () => {
-    const day = addDays(A.today, -3);
-    const u = A.userId;
-    await batch(c, u, day, '09:00', 6);
-    const admin = h.app.get(TrackingAdminService);
-    const real = admin.tracksOf.bind(admin);
-    let once = true;
-    const spy = vi.spyOn(admin, 'tracksOf').mockImplementation(async (...a) => {
-      const r = await real(...a);
-      if (once) {
-        once = false;
-        // between reading the samples and deleting the summary queue row: a second batch of the same day commits
-        const other = new pg.Client({ connectionString: inject('ownerUrl') });
-        await other.connect();
-        await batch(other, u, day, '12:00', 4);
-        await other.end();
+  it.each([
+    ['yesterday (the night summary of its own day)', -1],
+    ['3 days ago (a late upload queued for the summary)', -3],
+  ])(
+    'late positions, %s: a batch that commits while its day is summarized is not lost (the mark carries it)',
+    async (_n, back) => {
+      const day = addDays(A.today, back);
+      const u = A.userId;
+      await batch(c, u, day, '09:00', 6);
+      const admin = h.app.get(TrackingAdminService);
+      const real = admin.tracksOf.bind(admin);
+      let once = true;
+      const spy = vi.spyOn(admin, 'tracksOf').mockImplementation(async (...a) => {
+        const r = await real(...a);
+        if (once) {
+          once = false;
+          // between reading the samples and deleting the summary queue row: a second batch of the same day commits
+          const other = new pg.Client({ connectionString: inject('ownerUrl') });
+          await other.connect();
+          await batch(other, u, day, '12:00', 4);
+          await other.end();
+        }
+        return r;
+      });
+      try {
+        // the Phase 9 summary job makes the day's summary from the first batch and empties the queue of the day
+        await admin.summarizeChunks((fn) => h.app.get(PrismaService).withTenant(T, fn), T, day);
+      } finally {
+        spy.mockRestore();
       }
-      return r;
-    });
-    try {
-      // the Phase 9 summary job makes the day's summary from the first batch and empties the queue of the day
-      await admin.summarizeChunks((fn) => h.app.get(PrismaService).withTenant(T, fn), T, day);
-    } finally {
-      spy.mockRestore();
-    }
-    const summary = () =>
-      h.owner.locationDailySummary.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(day) } });
-    expect((await summary()).samples).toBe(6);
-    expect(await h.owner.$queryRaw`SELECT 1 FROM location_summary_dirty WHERE user_id = ${u}::uuid`).toEqual([]);
-    // the second batch's mark is still there: the facts job makes the summary again, then the fact
-    const r = await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
-    expect(r.stepsFailed ?? 0).toBe(0);
-    expect((await summary()).samples).toBe(10);
-    const fact = await h.owner.kpiDailyFact.findFirstOrThrow({
-      where: { tenantId: T, userId: u, date: D(day), edition: 'LIVE' },
-    });
-    expect(Number(fact.distanceKm)).toBe(Number((await summary()).distanceKm.toFixed(3)));
-    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
-  });
+      const summary = () =>
+        h.owner.locationDailySummary.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(day) } });
+      expect((await summary()).samples).toBe(6);
+      expect(await h.owner.$queryRaw`SELECT 1 FROM location_summary_dirty WHERE user_id = ${u}::uuid`).toEqual([]);
+      // the second batch's mark is still there: the facts job makes the summary again, then the fact
+      const r = await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['marks'] });
+      expect(r.stepsFailed ?? 0).toBe(0);
+      expect((await summary()).samples).toBe(10);
+      const fact = await h.owner.kpiDailyFact.findFirstOrThrow({
+        where: { tenantId: T, userId: u, date: D(day), edition: 'LIVE' },
+      });
+      expect(Number(fact.distanceKm)).toBe(Number((await summary()).distanceKm.toFixed(3)));
+      expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+    },
+  );
 
   it('positions that arrive 6 days late change distance and minutes; the summary is made by the job; the marks rest', async () => {
     const day = addDays(A.today, -6);
@@ -204,5 +210,79 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(k.trackedMinutes).toBeGreaterThan(0);
     const g = await factOf(A.userId, gone);
     expect([g.expectedMinutes, g.trackedMinutes]).toEqual([null, null]);
+  });
+
+  const ist = (day: IsoDay, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
+  const at = (hhmm: string, only = ['today', 'marks']) =>
+    job.runTenant(T, { day: A.today, hhmm, now: ist(A.today, hhmm), only });
+
+  it('today: an open task due 18:00 counts 0 at 10:00 and 1 at 18:05 without any data change (the 15-minute step)', async () => {
+    const u = A.userId;
+    const w = await h.owner.workflowDefinition.findFirstOrThrow({
+      where: { tenantId: T, key: 'task', isPublished: true },
+    });
+    const states = (w.definition as { states: { code: string; category: string }[] }).states;
+    await h.owner.task.create({
+      data: {
+        tenantId: T,
+        id: randomUUID(),
+        batchId: randomUUID(),
+        title: 'due at six',
+        categoryCode: 'GENERAL',
+        dueAt: ist(A.today, '18:00'),
+        assigneeUserId: u,
+        status: states.find((x) => x.category === 'OPEN')!.code,
+        workflowVersion: w.version,
+      },
+    });
+    await at('10:00');
+    expect((await factOf(u, A.today)).tasksDue).toBe(0);
+    // nothing changes in the data; the step marks the assignee once due_at has passed
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T } })).toBe(0);
+    const r = await at('18:05');
+    expect(r.todayMarks).toBeGreaterThanOrEqual(1);
+    expect((await factOf(u, A.today)).tasksDue).toBe(1);
+  });
+
+  it('today: a batch that commits while today is calculated is in the next run (nothing is deleted)', async () => {
+    const u = A.userId;
+    await h.owner.attendanceDay.deleteMany({ where: { tenantId: T, userId: u, date: D(A.today) } });
+    await h.owner.attendanceDay.create({
+      data: {
+        id: randomUUID(),
+        tenantId: T,
+        userId: u,
+        date: D(A.today),
+        checkInAt: ist(A.today, '09:00'),
+        source: 'SYNC',
+      },
+    });
+    await batch(c, u, A.today, '09:00', 6);
+    const admin = h.app.get(TrackingAdminService);
+    const real = admin.tracksOf.bind(admin);
+    let once = true;
+    const spy = vi.spyOn(admin, 'tracksOf').mockImplementation(async (...a) => {
+      const r = await real(...a);
+      if (once) {
+        once = false;
+        const other = new pg.Client({ connectionString: inject('ownerUrl') });
+        await other.connect();
+        await batch(other, u, A.today, '09:35', 4);
+        await other.end();
+      }
+      return r;
+    });
+    try {
+      await at('10:00');
+    } finally {
+      spy.mockRestore();
+    }
+    const first = await factOf(u, A.today);
+    expect(first.trackedMinutes).toBeGreaterThan(0);
+    await at('10:15');
+    const next = await factOf(u, A.today);
+    expect(Number(next.distanceKm)).toBeGreaterThan(Number(first.distanceKm));
+    expect(next.trackedMinutes!).toBeGreaterThan(first.trackedMinutes!);
+    expect(next.expectedMinutes).toBe(75);
   });
 });

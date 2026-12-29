@@ -1,5 +1,5 @@
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, type IsoDay } from '../../common/dates.js';
+import { addDays, type IsoDay, startOfDayIn } from '../../common/dates.js';
 import { APP_CONFIG } from '../../config/config.module.js';
 import type { AppConfig } from '../../config/config.schema.js';
 import { logger } from '../../common/logging/logger.js';
@@ -33,6 +33,8 @@ export const FACTS = {
   requestLockWaitMs: 2_000,
   /** organization time of the rollover step (yesterday and today for everybody) */
   rolloverAt: '00:10',
+  /** today's figures that change without data (tracking minutes, distance, due tasks) at most this often (§2.4) */
+  todayEveryMinutes: 15,
   /** months of partitions kept ahead of today */
   partitionsAhead: 3,
   /** person-days one transaction of the range expansion writes into the marks (about a second) */
@@ -91,6 +93,12 @@ export class FactsService implements OnModuleInit {
       key: 'rollover',
       order: 10,
       runChunked: (inTx, tenantId, day, hhmm) => this.rollover(inTx, tenantId, day, hhmm),
+    });
+    this.job.addStep({
+      key: 'today',
+      order: 15,
+      everyMinutes: FACTS.todayEveryMinutes,
+      runChunked: (inTx, tenantId, day, _h, now) => this.today(inTx, tenantId, day, now),
     });
     this.job.addStep({
       key: 'marks',
@@ -438,6 +446,41 @@ export class FactsService implements OnModuleInit {
     });
     if (marked) logger.info({ tenantId, day, marked }, 'insights.facts rollover marked yesterday and today');
     return { rolloverMarks: marked };
+  }
+
+  /**
+   * Step `today` (every 15 minutes, §2.4 / §2.6 v2.3): marks today for the people whose figures of today change with
+   * time alone — whoever has positions today (distance and tracked minutes), is checked in or checked out since the
+   * last run (expected minutes), or has an open task whose `due_at` passed since the last run (`kpi_fact_state.today_at`).
+   * The `marks` step of the same run calculates them. Nothing here is deleted and the positions are read anew each
+   * time, so a batch that commits while today is calculated is in the next run; a batch of a day that is no longer
+   * today carries its own mark (trigger on tracking_batches), and the night summary (01:30) reads after every upload
+   * transaction begun before midnight has ended.
+   */
+  async today(inTx: StepTx, tenantId: string, day: IsoDay, now: Date): Promise<Record<string, number>> {
+    const marked = await inTx(async (tx) => {
+      const [t] = await tx.$queryRaw<{ timezone: string }[]>`SELECT timezone FROM tenants WHERE id = ${tenantId}::uuid`;
+      const start = startOfDayIn(day, t?.timezone ?? 'UTC');
+      const [s] = await tx.$queryRaw<{ prev: Date | null }[]>`
+        INSERT INTO kpi_fact_state AS k (tenant_id, today_at) VALUES (${tenantId}::uuid, ${now})
+        ON CONFLICT (tenant_id) DO UPDATE SET today_at = EXCLUDED.today_at, updated_at = now()
+        RETURNING (SELECT today_at FROM kpi_fact_state o WHERE o.tenant_id = k.tenant_id) AS prev`;
+      const from = s?.prev && s.prev > start ? s.prev : start;
+      return tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT ${tenantId}::uuid, w.user_id, ${day}::date, 'today' FROM (
+          SELECT l.user_id FROM location_latest l
+           WHERE l.tenant_id = ${tenantId}::uuid AND l.recorded_at >= ${start}
+          UNION
+          SELECT a.user_id FROM attendance_days a
+           WHERE a.tenant_id = ${tenantId}::uuid AND a.date = ${day}::date AND a.check_in_at IS NOT NULL
+             AND (a.check_out_at IS NULL OR a.check_out_at >= ${from})
+          UNION
+          SELECT k.assignee_user_id FROM tasks k
+           WHERE k.tenant_id = ${tenantId}::uuid AND k.closed_at IS NULL AND k.deleted_at IS NULL
+             AND k.due_at > ${from} AND k.due_at <= ${now}) w`;
+    });
+    return { todayMarks: marked };
   }
 
   /** Step `partitions`: monthly partitions of kpi_daily_facts ahead of today. */
