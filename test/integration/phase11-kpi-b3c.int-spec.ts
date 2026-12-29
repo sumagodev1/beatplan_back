@@ -6,6 +6,7 @@ import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import type { StepTx } from '../../src/jobs/tenant-steps.job.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
@@ -565,5 +566,44 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     } finally {
       await c.query('ROLLBACK');
     }
+  });
+
+  it('review should: the customers without a person are read in slices of customer ids, with the same counts', async () => {
+    const end = addDays(A.today, -3);
+    const pp = await h.owner.planningPeriod.create({
+      data: { tenantId: T, kind: 'WEEK', startDate: D(addDays(end, -6)), endDate: D(end) },
+    });
+    for (let i = 0; i < 4; i++)
+      await h.owner.customer.create({
+        data: {
+          id: randomUUID(),
+          tenantId: T,
+          name: `Nobody ${i}`,
+          status: 'ACTIVE',
+          visitEveryDays: i === 3 ? null : 7,
+          createdAt: D('2026-01-01'),
+        },
+      });
+    const svc = h.app.get(PeriodFactsService);
+    const period = { id: pp.id, kind: 'WEEK', start: addDays(end, -6), end };
+    const inTx: StepTx = (fn) => h.app.get(PrismaService).withTenant(T, fn);
+    const rows = async () =>
+      (
+        await h.owner.kpiPeriodFact.findMany({
+          where: { periodId: pp.id, userId: null, edition: 'LIVE' },
+          orderBy: { customerTerritoryNodeId: 'asc' },
+        })
+      ).map((r) => [r.customerTerritoryNodeId, r.coverageDue, r.coverageVisited, r.coveragePlanned, r.noFrequency]);
+    await svc.writeNobody(inTx, T, period, end, false);
+    const whole = await rows();
+    expect(whole.reduce((a, r) => a + Number(r[1]), 0)).toBeGreaterThanOrEqual(3);
+    const keep = svc.nobodySlice;
+    svc.nobodySlice = 1;
+    try {
+      await svc.writeNobody(inTx, T, period, end, false);
+    } finally {
+      svc.nobodySlice = keep;
+    }
+    expect(await rows()).toEqual(whole);
   });
 });
