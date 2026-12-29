@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
@@ -303,7 +302,7 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     expect(await push(first, [op])).toEqual([r]);
     // figures: refused work counts nowhere, it does not even ask for new figures
     const facts = async () => {
-      await h.app.get(FactsService).refresh(F.tenantId, [F.first, F.taker], F.A.today);
+      await F.facts();
       const rows = await h.owner.kpiDailyFact.findMany({
         where: { tenantId: F.tenantId, date: day(F.A.today), edition: 'LIVE' },
         orderBy: { userId: 'asc' },
