@@ -98,7 +98,7 @@ export type FigurePlan = {
 type Spots = { main: Spot; part: Spot | null; whole: Spot | null; trend: Spot[] };
 export type PlanOptions = {
   trend?: (d: FigureDays) => Days[];
-  /** Path of the field that splits by day: coverage (and a score with it) has no days … */
+  /** Set when the request splits by day, to the path of that field: coverage (and a score with it) has no days … */
   noPeriods?: string;
   /** … and in a breakdown a target has none either */
   byDay?: string;
@@ -216,7 +216,12 @@ export class FiguresService {
       main: spot(days),
       part: before && spot(before.part),
       whole: before && spot(before.whole),
-      trend: points.map(spot),
+      // the days of exactly one closed week are its frozen days, so they add up to its closed figure (§2.7)
+      trend: points.map((d) => {
+        const own = spot(d);
+        const week = o.noPeriods ? closed.get(spotKey(days)) : undefined;
+        return week?.copied ? { ...own, closed: week } : own;
+      }),
     };
     const types = await masterValues(tx, 'target_type');
     const filtered = Object.values(input.filters ?? {}).some((x) => x !== undefined);

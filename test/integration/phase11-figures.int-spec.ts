@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import { addKpiFixB3c, buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
+import { expected, FIX_CODES, FIX_SUBJECTS, subjectOf as subjectIn } from '../fixtures/kpi-fix-expected.js';
+import { addFixViewer, addKpiFixB3c, buildKpiFix, FIX, type KpiFix, type ViewerGrant } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -90,53 +91,14 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
     ]);
   });
 
-  const CODES = [
-    'planned_visits',
-    'completed_visits',
-    'missed_visits',
-    'pending_visits',
-    'carry_forward_count',
-    'unplanned_visits',
-    'visit_adherence_pct',
-    'productive_visit_pct',
-    'coverage_pct',
-    'attendance_pct',
-    'sales_value',
-    'order_count',
-    'collection_value',
-    'new_customers',
-    'activities_done',
-    'task_completion_pct',
-    'approval_turnaround',
-    'distance_travelled',
-    'tracking_compliance_pct',
-    'expense_per_visit',
-    'productivity_score',
-  ];
-  /** One line of §2.10 per subject, in the order of CODES. */
-  const WEEK: Record<string, string> = {
-    A: '9 8 2 1 1 2 66.67 62.50 71.43 80.00 2400.75 3 2000 2 1 60.00 120.00 40.00 90.00 68.81 67.96',
-    B: '6 3 2 1 0 0 50.00 33.33 50.00 60.00 1000 1 0 0 1 100.00 60.00 26.50 75.00 40.00 55.83',
-    C: '8 6 1 1 1 1 62.50 50.00 80.00 80.00 800 2 1500 1 0 33.33 600.00 25.13 64.29 50.00 59.38',
-    north: '19 14 5 2 1 2 63.16 57.14 63.64 76.92 3900.75 5 3500 2 2 62.50 105.00 86.50 82.98 62.89 65.00',
-    south: '4 3 0 1 1 1 50.00 33.33 80.00 50.00 300 1 0 1 0 50.00 600.00 5.13 25.00 30.00 45.83',
-    root: '23 17 5 3 2 3 60.87 52.94 68.75 73.33 4200.75 6 3500 3 2 60.00 204.00 91.63 76.42 57.09 61.87',
-    org: '23 17 5 3 2 3 60.87 52.94 64.71 73.33 4200.75 6 3500 3 2 60.00 204.00 91.63 76.42 57.09 61.87',
-  };
-  const line = (text: string) =>
-    Object.fromEntries(text.split(' ').map((v, i) => [CODES[i]!, v.includes('.') ? v : `${v}.00`]));
-  const subjectOf = (who: string) =>
-    who === 'org'
-      ? { kind: 'ORG' }
-      : who in f.users
-        ? { kind: 'USER', id: f.users[who as 'A'] }
-        : { kind: 'NODE', id: f.nodes[who as 'north'] };
+  const CODES = [...FIX_CODES];
+  const subjectOf = (who: string) => subjectIn(f, who);
   const shown = (items: Value[]) => Object.fromEntries(items.map((x) => [x.code, x.value ?? x.reason]));
 
-  it.each(Object.keys(WEEK))('§2.10 for %s: all figures, the team of the day, ties away from zero', async (who) => {
+  it.each(FIX_SUBJECTS)('§2.10 for %s: all figures, the team of the day, ties away from zero', async (who) => {
     const r = await figures({ codes: CODES, subject: subjectOf(who) });
     expect(r.omitted).toEqual([]);
-    expect(shown(r.items)).toEqual(line(WEEK[who]!));
+    expect(shown(r.items)).toEqual(expected('1', who));
   });
 
   it('by territory: visits by the place of the person, coverage by that of the customer', async () => {
@@ -174,9 +136,9 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
     const t = await table({ by: 'CHILD_NODES', subject: subjectOf('root') }, CODES);
     // the seeded nodes of the test organization are below Root too, with nothing in them
     expect(t).toMatchObject({
-      [f.nodes.north]: line(WEEK.north!),
-      [f.nodes.south]: line(WEEK.south!),
-      total: line(WEEK.root!),
+      [f.nodes.north]: expected('1', 'north'),
+      [f.nodes.south]: expected('1', 'south'),
+      total: expected('1', 'root'),
     });
   });
 
@@ -193,8 +155,8 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
 
   it('breakdown of North and South by person: only the days in this team, coverage on the last day', async () => {
     const t = await table({ by: 'PEOPLE', subject: subjectOf('north') }, CODES);
-    expect(t[f.users.A]).toEqual(line(WEEK.A!));
-    expect(t[f.users.B]).toEqual(line(WEEK.B!));
+    expect(t[f.users.A]).toEqual(expected('1', 'A'));
+    expect(t[f.users.B]).toEqual(expected('1', 'B'));
     // C was in North until Wednesday; C's customers belong to South on Sunday
     expect(t[f.users.C]).toMatchObject({
       planned_visits: '4.00',
@@ -204,10 +166,10 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
       distance_travelled: '20.00',
       task_completion_pct: '0.00',
     });
-    expect(t.total).toEqual(line(WEEK.north!));
+    expect(t.total).toEqual(expected('1', 'north'));
     const south = await table({ by: 'PEOPLE', subject: subjectOf('south') }, CODES);
-    expect(south[f.users.C]).toEqual(line(WEEK.south!));
-    expect(south.total).toEqual(line(WEEK.south!));
+    expect(south[f.users.C]).toEqual(expected('1', 'south'));
+    expect(south.total).toEqual(expected('1', 'south'));
   });
 
   it('breakdown of T2 by person: A has a customer there and no day there', async () => {
@@ -262,50 +224,13 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
       'visit.record.view',
       'plan.record.view',
       'customer.record.view',
-      'attendance.record.view',
+      'att.record.view',
       'gps.timeline.view',
     ];
-    type Grant = { scope: 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'OWN' | 'ORG'; keys: string[]; depth?: number };
     let n = 0;
-    /** A person with places and one role per grant, signed in. */
-    const viewer = async (places: [tree: string, nodeId: string][], grants: Grant[]) => {
-      const { tenantId } = f;
-      const known = await h.owner.user.findFirstOrThrow({ where: { tenantId, mobile: '9876543211' } });
-      const { passwordHash } = await h.owner.userCredential.findFirstOrThrow({ where: { userId: known.id } });
+    const viewer = async (places: [tree: string, nodeId: string][], grants: ViewerGrant[]) => {
       const mobile = `900001000${n++}`;
-      const { id } = await h.owner.user.create({
-        data: {
-          tenantId,
-          employeeCode: `V-${n}`,
-          name: `Viewer ${n}`,
-          mobile,
-          status: 'ACTIVE',
-          createdAt: new Date('2026-01-01T06:00:00Z'),
-        },
-      });
-      await h.owner.userCredential.create({ data: { tenantId, userId: id, passwordHash } });
-      for (const [treeKey, nodeId] of places)
-        await h.owner.nodeUserAssignment.create({
-          data: { tenantId, treeKey, nodeId, userId: id, isPrimary: true, effectiveFrom: new Date('2026-11-01') },
-        });
-      for (const g of grants) {
-        const key = `V_${n}_${g.scope}_${g.keys.length}`;
-        const role = await h.owner.role.create({
-          data: {
-            tenantId,
-            key,
-            name: key,
-            status: 'ACTIVE',
-            dataScope: g.scope,
-            scopeMaxDepth: g.depth ?? null,
-            permissionKeys: g.keys,
-            calculatedChannel: 'WEB',
-            confirmedChannel: 'WEB',
-          },
-        });
-        await h.owner.userRole.create({ data: { tenantId, userId: id, roleId: role.id } });
-      }
-      await h.owner.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+      const id = await addFixViewer(h, f, { name: `Viewer ${n}`, mobile, places, grants });
       return { id, s: await webLogin(h, f.T.code, mobile, DEMO_PASSWORD) };
     };
     const status = async (s: WebSession, subject: object, codes = ['visit_adherence_pct']) =>
