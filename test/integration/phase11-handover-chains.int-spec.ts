@@ -724,6 +724,30 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       }
     });
 
+    it('K4 work moved within the plan, then the week cancelled: it waits under its present day', async () => {
+      const f = await handoverFixture(h, 'HCK4');
+      const [d1, d2] = [shift(f.mon, 1), shift(f.mon, 3)];
+      const w = await f.work(await f.plan(f.first, 'WEEK', f.mon), f.first, d1, f.customers[0]!);
+      const week = await f.plan(f.taker, 'WEEK', f.mon);
+      await f.handOver(f.first, f.taker).expect(200);
+      const record = () => h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId } });
+      expect((await record()).newDate).toEqual(day(d1));
+      const item = await h.owner.planItem.findFirstOrThrow({
+        where: { tenantId: f.tenantId, userId: f.taker, state: 'PLANNED' },
+      });
+      await h.owner.planItem.update({ where: { id: item.id }, data: { date: day(d2) } });
+      await h.owner.visit.update({ where: { id: w.visitId }, data: { plannedDate: day(d2) } });
+      await cancelWeek(f, week);
+      expect(await records(f)).toEqual(['REASSIGN taker waits']);
+      expect((await record()).newDate).toEqual(day(d2));
+      await f.plan(f.taker, 'WEEK', f.mon);
+      await absorb(f);
+      const planned = await h.owner.planItem.findMany({
+        where: { tenantId: f.tenantId, userId: f.taker, state: 'PLANNED' },
+      });
+      expect(planned.map((i) => i.date)).toEqual([day(d2)]);
+    });
+
     it.each(['hand-over', 'move'])(
       'S1 the week is cancelled after its day was published, then planned again (%s): one open visit',
       async (how) => {

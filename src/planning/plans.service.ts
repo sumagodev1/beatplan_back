@@ -1541,8 +1541,14 @@ export class PlansService implements OnModuleInit {
                                 AND d.visit_id IS NOT NULL)`
       ).map((r) => r.id);
       if (back.length) {
+        // it waits under the day it was planned for last: the day in the record can be older (moved within the plan)
         await tx.$executeRaw`
-          UPDATE carry_forward_records SET to_item_id = NULL WHERE to_item_id = ANY(${back}::uuid[])`;
+          UPDATE carry_forward_records r
+             SET to_item_id = NULL,
+                 new_date = CASE WHEN r.closed_at IS NULL THEN COALESCE(i.date, r.new_date) ELSE r.new_date END,
+                 new_period_id = CASE WHEN r.closed_at IS NULL AND i.date IS NOT NULL THEN ${plan.periodId}::uuid
+                                      ELSE r.new_period_id END
+            FROM plan_items i WHERE i.id = r.to_item_id AND i.id = ANY(${back}::uuid[])`;
         // a copy in a day that is still a draft would be the same work a second time
         await tx.planItem.updateMany({
           where: { sourceItemId: { in: back }, deletedAt: null, visitId: null, state: 'PLANNED' },
