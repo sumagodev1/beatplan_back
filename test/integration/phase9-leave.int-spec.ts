@@ -13,6 +13,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { leaveYearOf } from '../../src/leave/leave-rules.js';
 import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
@@ -66,8 +67,8 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       where: { tenantId: A.tenantId, key: { startsWith: 'plan_' } },
       data: { status: 'INACTIVE' },
     });
-    // in December the days of the test would be in the next leave year, whose balance is empty
-    if (A.today.slice(5, 7) === '12') yearStartMonth = 7;
+    // the days of the test stay in one leave year; the turn of the year has its own tests (phase11-leave-year)
+    if (['12', '01'].includes(A.today.slice(5, 7))) yearStartMonth = 7;
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
     await h.owner.tenant.update({
       where: { id: A.tenantId },
@@ -82,7 +83,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     });
     d1 = nextWorking(addDays(A.today, 1));
     d2 = nextWorking(d1);
-    year = Number(A.today.slice(0, 4));
+    year = leaveYearOf(A.today, yearStartMonth);
     // weekly plans of the field user: visits today, on d1 and on d2 (grouped by week)
     const items: [number, string][] = [
       [0, A.today],

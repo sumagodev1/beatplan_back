@@ -25,7 +25,7 @@ import { LeaveAdminService } from './leave-admin.service.js';
 import { LEAVE_MODULE, LeaveService } from './leave.service.js';
 
 const INSUFFICIENT =
-  '409 INSUFFICIENT_BALANCE { available, requested } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED';
+  '409 INSUFFICIENT_BALANCE { available, requested, year, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED';
 
 /** PHASE9_CONTRACT §4 — the phone's leave (apply / withdraw also offline as sync entity leave_request). */
 @ApiTags('mobile')

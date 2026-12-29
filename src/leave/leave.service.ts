@@ -26,7 +26,8 @@ import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { conflictWith, reject } from '../sync/sync-outcome.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import { ReplanningService } from '../planning/replanning.service.js';
-import { availableOfRow, LeaveLedger } from './leave-ledger.js';
+import { expectedAnswer, expectedBalances } from './leave-expected.js';
+import { LeaveLedger } from './leave-ledger.js';
 import {
   half,
   invalidHalves,
@@ -363,30 +364,42 @@ export class LeaveService implements OnModuleInit {
     let available = 0;
     let afterApproval = 0;
     const allowNegative = type.allowNegative ?? pol.allowNegative;
-    for (const [y, amount] of years) {
-      const b = await tx.leaveBalance.findUnique({
-        where: {
-          tenantId_userId_typeCode_year: {
-            tenantId: actor.tenantId,
-            userId: actor.userId,
-            typeCode: input.typeCode,
-            year: y,
-          },
-        },
-      });
-      const a = availableOfRow(b);
-      available = r2(available + a);
-      afterApproval = r2(afterApproval + a - amount);
-      if (strict && !allowNegative && a < amount)
+    const asks = [...years].map(([year, requested]) => ({
+      userId: actor.userId,
+      typeCode: input.typeCode,
+      year,
+      requested,
+      firstDay: dayList.find((d) => leaveYearOf(d.date, pol.yearStartMonth) === year)!.date,
+    }));
+    const balances = await expectedBalances(tx, asks, types, pol.yearStartMonth, today);
+    for (const b of balances) {
+      available = r2(available + b.available);
+      afterApproval = r2(afterApproval + b.available - b.requested);
+      if (strict && !allowNegative && b.available < b.requested)
         throw new AppError('INSUFFICIENT_BALANCE', 'Not enough leave balance', {
-          available: a,
-          requested: amount,
-          year: y,
+          available: b.available,
+          requested: b.requested,
+          year: b.year,
           typeCode: input.typeCode,
+          ...expectedAnswer(balances),
+          // nothing is posted for that year by itself: an administrator adds the days
+          ...(b.notOpened ? { reason: 'YEAR_NOT_OPENED' } : {}),
         });
     }
     const plannedVisits = await this.plannedVisits(tx, actor.userId, input.fromDate, input.toDate, today);
-    return { dayList, days, years, available, afterApproval, plannedVisits, documentRequired, overlapping, pol, today };
+    return {
+      dayList,
+      days,
+      years,
+      available,
+      afterApproval,
+      expected: expectedAnswer(balances),
+      plannedVisits,
+      documentRequired,
+      overlapping,
+      pol,
+      today,
+    };
   }
 
   // ───────────────────────────── create ─────────────────────────────
@@ -468,6 +481,9 @@ export class LeaveService implements OnModuleInit {
           plannedVisits: ev.plannedVisits,
           balanceAfter: ev.afterApproval,
           balanceAvailable: ev.available,
+          // P11-L1: days that are not posted yet are in the two figures above
+          balanceExpected: ev.expected.expected ?? false,
+          ...(ev.expected.parts ? { balanceParts: ev.expected.parts } : {}),
         },
         ownerUserId: actor.userId,
         nodeId: null,
@@ -919,15 +935,24 @@ export class LeaveService implements OnModuleInit {
     });
     const tz = await this.att.tz(tx, tenantId);
     const today = todayIn(tz);
-    const yearOf = (r: LeaveRequest) => leaveYearOf(dateToDay(r.fromDate), startMonth);
-    const bal = new Map(
-      (
-        await tx.leaveBalance.findMany({
-          where: {
-            OR: rows.map((r) => ({ userId: r.userId, typeCode: r.typeCode, year: yearOf(r) })),
-          },
-        })
-      ).map((b) => [`${b.userId}|${b.typeCode}|${b.year}`, b]),
+    // the first leave year of each request, with what is not posted yet: the approver sees no minus that is none (P11-L1)
+    const balances = await expectedBalances(
+      tx,
+      rows.map((r) => {
+        const days = this.dayList(r.dayList);
+        const firstDay = days[0]?.date ?? dateToDay(r.fromDate);
+        const year = leaveYearOf(firstDay, startMonth);
+        return {
+          userId: r.userId,
+          typeCode: r.typeCode,
+          year,
+          firstDay,
+          requested: this.byYear(days, startMonth).get(year) ?? 0,
+        };
+      }),
+      types,
+      startMonth,
+      today,
     );
     const pendingNoEvent = rows.filter((r) => r.status === 'PENDING' && !evs.some((e) => e.leaveRequestId === r.id));
     const planned = new Map<string, number>();
@@ -968,9 +993,8 @@ export class LeaveService implements OnModuleInit {
       }
     }
     const out: LeaveRequestRow[] = [];
-    for (const r of rows) {
-      const b = bal.get(`${r.userId}|${r.typeCode}|${yearOf(r)}`) ?? null;
-      const available = availableOfRow(b);
+    for (const [i, r] of rows.entries()) {
+      const { available } = balances[i]!;
       const mine = evs.filter((e) => e.leaveRequestId === r.id);
       const via = direct.has(r.id) ? 'DIRECT' : r.approvalRequestId && inbox.has(r.approvalRequestId) ? 'INBOX' : null;
       out.push({
@@ -994,7 +1018,7 @@ export class LeaveService implements OnModuleInit {
         decidedAt: iso(r.decidedAt),
         decisionComment: r.decisionComment,
         // pending days are already held: approving does not lower `available` again
-        balance: { available, afterApproval: available },
+        balance: { available, afterApproval: available, ...expectedAnswer([balances[i]!]) },
         impact: {
           plannedVisits: mine.length
             ? mine.reduce((a, e) => a + e.affectedCount, 0)

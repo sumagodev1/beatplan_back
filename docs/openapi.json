@@ -33869,7 +33869,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for leave. 409 INSUFFICIENT_BALANCE { available, requested, year, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "mobile"
         ]
@@ -34229,7 +34229,7 @@
             "bearer": []
           }
         ],
-        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
+        "summary": "Apply for my own leave (web). 409 INSUFFICIENT_BALANCE { available, requested, year, expected?, parts?, reason? YEAR_NOT_OPENED } / CONFLICT OVERLAPPING_LEAVE; 400 NO_WORKING_DAYS, BEFORE_START, OUTSIDE_WINDOW, HALF_DAY_NOT_ALLOWED, DOCUMENT_REQUIRED",
         "tags": [
           "leave"
         ]
@@ -84597,6 +84597,39 @@
           "reason"
         ]
       },
+      "LeaveBalancePart": {
+        "type": "object",
+        "properties": {
+          "year": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "requested": {
+            "type": "number"
+          },
+          "posted": {
+            "type": "number"
+          },
+          "accrual": {
+            "type": "number"
+          },
+          "carryForward": {
+            "type": "number"
+          },
+          "available": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "year",
+          "requested",
+          "posted",
+          "accrual",
+          "carryForward",
+          "available"
+        ]
+      },
       "LeaveRequestRow": {
         "type": "object",
         "properties": {
@@ -84701,6 +84734,15 @@
               },
               "afterApproval": {
                 "type": "number"
+              },
+              "expected": {
+                "type": "boolean"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LeaveBalancePart"
+                }
               }
             },
             "required": [
@@ -85219,6 +85261,15 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "expected": {
+            "type": "boolean"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeaveBalancePart"
+            }
           }
         },
         "required": [

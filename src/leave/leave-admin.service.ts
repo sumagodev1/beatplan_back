@@ -236,6 +236,7 @@ export class LeaveAdminService implements OnModuleInit {
         plannedVisits: ev.plannedVisits,
         documentRequired: ev.documentRequired,
         overlapping: ev.overlapping,
+        ...ev.expected,
       };
     });
   }
