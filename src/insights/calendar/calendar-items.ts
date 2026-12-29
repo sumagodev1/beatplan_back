@@ -18,7 +18,15 @@ export type CalendarItemView = {
 };
 export type Cell = { items: CalendarItemView[]; more: number };
 type Clock = { today: IsoDay; timezone: string; language: string };
-type Raw = { id: string; date: IsoDay; title: string | null; time: Date | null; state: string; label: unknown; n: bigint };
+type Raw = {
+  id: string;
+  date: IsoDay;
+  title: string | null;
+  time: Date | null;
+  state: string;
+  label: unknown;
+  n: bigint;
+};
 
 /**
  * What stands behind a person's cell (PHASE11_CONTRACT §7.1): at most 50 items per day and layer, then a count. The

@@ -165,4 +165,3 @@ function defaultCalendarSql(day: Prisma.Sql): Prisma.Sql {
       WHERE p.effective_from <= ${day} AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1),
     (SELECT c.id::text FROM calendars c WHERE c.is_default AND c.deleted_at IS NULL LIMIT 1))`;
 }
-

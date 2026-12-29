@@ -39,7 +39,12 @@ type DayAnswer = z.output<typeof CalendarDayPeople>;
 type Breakdown = z.output<typeof KpiBreakdown>;
 type Value = Breakdown['totals'][number];
 type Reason = 'PERMISSION' | 'MODULE' | 'SCOPE';
-type CountParts = { count: string | null; reason?: 'NO_BASE' | 'BUILDING' | 'RETENTION'; movedOn?: string; missed?: string };
+type CountParts = {
+  count: string | null;
+  reason?: 'NO_BASE' | 'BUILDING' | 'RETENTION';
+  movedOn?: string;
+  missed?: string;
+};
 
 /** At most this many days in one calendar answer: six weeks of a month view (§7.1). */
 export const CALENDAR_MAX_DAYS = 42;
@@ -56,7 +61,8 @@ function partsOf(layer: CalendarLayerKey, values: readonly Value[]): CountParts 
   const of = (p: Part) => values.find((v) => v.code === measureCode(parts[p]!));
   const main = of('count');
   const out: CountParts = { count: main?.value != null ? plainCount(main.value) : null };
-  if (out.count === null) out.reason = main?.reason && NO_COUNT.has(main.reason) ? (main.reason as CountParts['reason']) : 'NO_BASE';
+  if (out.count === null)
+    out.reason = main?.reason && NO_COUNT.has(main.reason) ? (main.reason as CountParts['reason']) : 'NO_BASE';
   for (const p of ['movedOn', 'missed'] as const) {
     if (!parts[p] || out.count === null) continue;
     const v = of(p);
@@ -121,7 +127,11 @@ export class CalendarService {
       }
       for (const l of ls) {
         const left = r.omitted.find((o) => o.code === measureCode(layerDef(l).parts.count));
-        if (left) omitted.push({ layer: l, reason: left.reason === 'MODULE' ? 'MODULE' : left.reason === 'SCOPE' ? 'SCOPE' : 'PERMISSION' });
+        if (left)
+          omitted.push({
+            layer: l,
+            reason: left.reason === 'MODULE' ? 'MODULE' : left.reason === 'SCOPE' ? 'SCOPE' : 'PERMISSION',
+          });
         else answers.set(l, r);
       }
     }
@@ -131,7 +141,9 @@ export class CalendarService {
       if (omitted.some((o) => o.reason === 'SCOPE')) throw new AppError('NOT_FOUND', 'Not found');
       throw new AppError('FORBIDDEN', 'You do not have access to this function');
     }
-    const ahead = shown.includes(TASKS) ? await this.tasksAhead(auth, authz, modules, input, q.from, q.to, c.today) : null;
+    const ahead = shown.includes(TASKS)
+      ? await this.tasksAhead(auth, authz, modules, input, q.from, q.to, c.today)
+      : null;
 
     const userId = subject.subject.kind === 'USER' ? subject.subject.id : null;
     const items = new Map<CalendarLayerKey, Map<IsoDay, Cell>>();
@@ -193,7 +205,8 @@ export class CalendarService {
   async day(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, q: DayQuery): Promise<DayAnswer> {
     const { key, module } = layerAccess(q.layer);
     if (!modules.has(module)) throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module });
-    if (!authz.permissions.has(key)) throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: key });
+    if (!authz.permissions.has(key))
+      throw new AppError('FORBIDDEN', 'You do not have access to this function', { permission: key });
     const subject: SubjectInput = { kind: 'NODE', id: q.nodeId };
     const today = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.figures.context(tx, auth, authz, modules, new Date());
@@ -245,7 +258,12 @@ export class CalendarService {
   // ───────────────────────────── access ─────────────────────────────
 
   /** Layers whose module is on and whose key the caller holds; one's own calendar needs no key (§7.1). */
-  private allowed(asked: readonly CalendarLayerKey[], own: boolean, authz: EffectiveAuthz, modules: ReadonlySet<string>) {
+  private allowed(
+    asked: readonly CalendarLayerKey[],
+    own: boolean,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+  ) {
     const layers: CalendarLayerKey[] = [];
     const omitted: { layer: CalendarLayerKey; reason: Reason }[] = [];
     for (const l of asked) {
@@ -292,12 +310,22 @@ export class CalendarService {
     subject: SubjectInput,
     from: IsoDay,
     to: IsoDay,
-    run: (tx: Tx, c: FigureContext, where: (user: Prisma.Sql) => Prisma.Sql, open: (user: Prisma.Sql) => Prisma.Sql) => Promise<void>,
+    run: (
+      tx: Tx,
+      c: FigureContext,
+      where: (user: Prisma.Sql) => Prisma.Sql,
+      open: (user: Prisma.Sql) => Prisma.Sql,
+    ) => Promise<void>,
   ): Promise<void> {
     const f = layerFigures(this.figures, layerAccess(TASKS).key, this.kpis);
     await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await f.context(tx, auth, authz, modules, new Date());
-      const p = await f.plan(tx, c, { codes: [measureCode('tasks_due')], subject, period: { from, to } }, { noPeriods: 'by', byDay: 'by' });
+      const p = await f.plan(
+        tx,
+        c,
+        { codes: [measureCode('tasks_due')], subject, period: { from, to } },
+        { noPeriods: 'by', byDay: 'by' },
+      );
       const item = p.items[0];
       if (!item) return;
       const scoped = f.scopedOf(p, item);
@@ -313,7 +341,9 @@ export class CalendarService {
           day: Prisma.sql`${c.today}::date`,
         });
       const open = (user: Prisma.Sql) =>
-        p.subject.own ? Prisma.sql`TRUE` : andAll([this.figures.access.scope.figureUserSql(item.opening.visible, user, c.today)]);
+        p.subject.own
+          ? Prisma.sql`TRUE`
+          : andAll([this.figures.access.scope.figureUserSql(item.opening.visible, user, c.today)]);
       await run(tx, c, where, open);
     });
   }
@@ -363,7 +393,9 @@ export class CalendarService {
   ): Promise<DayAnswer> {
     let answer: DayAnswer | null = null;
     await this.taskPlan(auth, authz, modules, subject, q.date, q.date, async (tx, c, where, open) => {
-      const rows = await tx.$queryRaw<{ user_id: string; n: number; open: boolean; code: string | null; name: string; inactive: boolean }[]>`
+      const rows = await tx.$queryRaw<
+        { user_id: string; n: number; open: boolean; code: string | null; name: string; inactive: boolean }[]
+      >`
         SELECT x.user_id, x.n, ${open(Prisma.sql`u.id`)} AS open, u.employee_code AS code, u.full_name AS name,
                u.status <> 'ACTIVE' AS inactive
           FROM (${CalendarService.tasksSql(c, q.date, q.date, where(Prisma.sql`t.assignee_user_id`))}) x

@@ -238,7 +238,10 @@ export class MapService {
   /** Completed visits of the day: at the check-in where the §2.8b rule allows it, else at the customer. */
   private completedSql(x: LayerCtx): Prisma.Sql {
     const gps = x.authz.permissions.has(PERM.gpsTimelineView)
-      ? this.figures.whoCounts({ auth: x.auth, today: x.today }, this.scope.visible(x.auth, [PERM.visitView, PERM.gpsTimelineView]))
+      ? this.figures.whoCounts(
+          { auth: x.auth, today: x.today },
+          this.scope.visible(x.auth, [PERM.visitView, PERM.gpsTimelineView]),
+        )
       : (user: Prisma.Sql) => Prisma.sql`${user} = ${x.auth.userId}::uuid`;
     const may = gps ? gps(Prisma.sql`v.user_id`) : Prisma.sql`TRUE`;
     const here = Prisma.sql`(${may} AND v.check_in_lat IS NOT NULL AND v.check_in_lng IS NOT NULL)`;
@@ -337,7 +340,15 @@ export class MapService {
 
   private async geofences(x: LayerCtx): Promise<LayerOut> {
     const rows = await x.tx.$queryRaw<
-      { id: string; title: string; shape: string; lat: number | null; lng: number | null; radius: number | null; geometry: unknown }[]
+      {
+        id: string;
+        title: string;
+        shape: string;
+        lat: number | null;
+        lng: number | null;
+        radius: number | null;
+        geometry: unknown;
+      }[]
     >`
       SELECT g.id::text, g.name AS title, g.shape, g.center_lat AS lat, g.center_lng AS lng, g.radius_m AS radius, g.geometry
         FROM geofences g
@@ -363,7 +374,13 @@ export class MapService {
               center: { lat: r.lat, lng: r.lng },
               ...(r.radius !== null ? { radiusM: r.radius } : {}),
             }
-          : { id: r.id, title: r.title, link: { kind: 'GEOFENCE' as const, id: r.id }, kind: 'POLYGON' as const, geometry: r.geometry },
+          : {
+              id: r.id,
+              title: r.title,
+              link: { kind: 'GEOFENCE' as const, id: r.id },
+              kind: 'POLYGON' as const,
+              geometry: r.geometry,
+            },
       ),
     );
   }
@@ -405,10 +422,14 @@ export class MapService {
         LEFT JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${this.scope.customerSql(customers, 'c')}
        WHERE b.deleted_at IS NULL AND b.active AND ${visible} AND ${people}
        ORDER BY b.name, b.id, bc.sequence`;
-    const byBeat = new Map<string, { id: string; title: string; stops: { id: string; lat: number; lng: number; title: string }[] }>();
+    const byBeat = new Map<
+      string,
+      { id: string; title: string; stops: { id: string; lat: number; lng: number; title: string }[] }
+    >();
     for (const r of rows) {
       const p = byBeat.get(r.id) ?? { id: r.id, title: r.title, stops: [] };
-      if (r.stop && r.lat !== null && r.lng !== null) p.stops.push({ id: r.stop, lat: r.lat, lng: r.lng, title: r.name ?? '' });
+      if (r.stop && r.lat !== null && r.lng !== null)
+        p.stops.push({ id: r.stop, lat: r.lat, lng: r.lng, title: r.name ?? '' });
       byBeat.set(r.id, p);
     }
     const inBox = (s: { lat: number; lng: number }) =>
@@ -441,4 +462,3 @@ type LayerCtx = {
   today: IsoDay;
   shownCheckIns: Set<string>;
 };
-

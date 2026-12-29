@@ -554,7 +554,14 @@ const LayerList = <T extends readonly [string, ...string[]]>(all: T) =>
     .max(500)
     .optional()
     .transform((s, ctx) => {
-      const list = [...new Set((s ?? '').split(',').map((x) => x.trim()).filter(Boolean))];
+      const list = [
+        ...new Set(
+          (s ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean),
+        ),
+      ];
       const bad = list.filter((x) => !(all as readonly string[]).includes(x));
       if (bad.length) {
         ctx.addIssue({ code: 'custom', message: 'Unknown layer', params: { code: 'NOT_IN_LIST', values: bad } });
