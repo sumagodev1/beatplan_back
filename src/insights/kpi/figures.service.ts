@@ -264,14 +264,17 @@ export class FiguresService {
           (s, _i, all) => !(filtered && s.kind === 'ME' && all.length > 1),
         );
     for (const s of wanted) {
-      const subject = await this.access.subject(tx, c.auth, s);
-      if (!subject.own && !c.surfaces.length)
+      // before the id is looked up: without a key nobody learns whether it exists
+      const own = s.kind === 'ME' || (s.kind === 'USER' && s.id === c.auth.userId);
+      if (!own && !c.surfaces.length)
         throw new AppError('FORBIDDEN', 'You do not have access to this function', {
           permission: PERM.reportStandardView,
           anyOf: SURFACE_KEYS,
         });
-      const filters = this.access.filters(input.filters, subject);
+      const subject = await this.access.subject(tx, c.auth, s);
+      const { filters, error } = this.access.filters(input.filters, subject);
       const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
+      if (r && error) throw error;
       if (r) return { c, days, asked, closed, subject, filters, ...r };
     }
     throw new AppError('NOT_FOUND', 'Not found');
@@ -296,6 +299,9 @@ export class FiguresService {
     const items: Planned[] = [];
     const openings = new Map<string, Opening | null>();
     let asked = 0;
+    // a rule of the request that is broken is only said when the subject and the filters are in scope: an id outside
+    // answers like an unknown one (§8.3)
+    let broken: AppError | null = null;
     for (const code of input.codes) {
       const kpi = byCode.get(code)!;
       const version = this.versionFor(c, kpi, main);
@@ -305,15 +311,15 @@ export class FiguresService {
       let type: TargetType | null = null;
       if (version.formula.kind === 'TARGET') {
         if (o.byDay)
-          throw invalid('A target belongs to a whole week or month', [
+          broken ??= invalid('A target belongs to a whole week or month', [
             { path: o.byDay, code: 'NOT_ALLOWED', params: { code } },
           ]);
         if (!input.targetType)
-          throw invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
-        const found = types.get(input.targetType);
+          broken ??= invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
+        const found = types.get(input.targetType ?? '');
         if (found) type = targetTypeOf(found, types.values(), (code) => byCode.get(code)?.unit);
         else
-          throw invalid('Unknown type of target', [
+          broken ??= invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
           ]);
       }
@@ -321,7 +327,7 @@ export class FiguresService {
       const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
       const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
       if (o.noPeriods && derived.period)
-        throw invalid('This figure exists only for whole weeks and months', [
+        broken ??= invalid('This figure exists only for whole weeks and months', [
           { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },
         ]);
       const usesWhole = derived.period || derived.measures.some((m) => WHOLE_PERIOD.has(m));
@@ -378,6 +384,7 @@ export class FiguresService {
     const seen = asked
       ? items.length > 0
       : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+    if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }
 
@@ -428,9 +435,15 @@ export class FiguresService {
        WHERE m.date BETWEEN ${days.from}::date AND ${days.to}::date AND (${stored} OR ${now})`;
   }
 
+  /** The period and every period it is compared with (the points of a trend lie inside the period). */
+  private shownDays(p: FigurePlan): Days[] {
+    const all = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    return [...new Map(all.map((d) => [spotKey(d), { from: d.from, to: d.to }])).values()];
+  }
+
   /** People with open marks are calculated first when they are few; the job does the rest. */
   async refresh(p: FigurePlan): Promise<void> {
-    const all = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    const all = this.shownDays(p);
     const days = {
       from: all.map((d) => d.from).reduce((a, b) => (a < b ? a : b)),
       to: all.map((d) => d.to).reduce((a, b) => (a > b ? a : b)),
@@ -456,27 +469,33 @@ export class FiguresService {
    * first day without a nightly run, or the first complete day of the organization when there was none yet (P11-K67).
    */
   private async asOf(tx: Tx, p: FigurePlan, loaded: readonly Loaded[]): Promise<Date> {
-    const { c, days } = p;
+    const { c } = p;
     const user = p.subject.subject.kind === 'USER' ? p.subject.subject.id : null;
-    const stored =
-      p.items.some((i) => i.period) && loaded.some((l) => l.stored.has(rangeKey({ ...days, edition: 'LIVE' })));
-    const today = days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
+    const today = p.days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
+    const yesterday = addDays(c.today, -1);
+    // the period and, in a comparison, the one before it: a change that waits there still moves the answer
+    const parts = this.shownDays(p).flatMap((d) => {
+      const stored =
+        p.items.some((i) => i.period) && loaded.some((l) => l.stored.has(rangeKey({ ...d, edition: 'LIVE' })));
+      const running = d.from <= c.today && c.today <= d.to;
+      const missed = Prisma.sql`GREATEST(st.missed, ${d.from}::date)`;
+      return [
+        Prisma.sql`(SELECT min(m.marked_at) FROM ${this.marksSql(p, d)})`,
+        Prisma.sql`(SELECT min(g.created_at) FROM kpi_range_marks g
+          WHERE g.from_day <= ${d.to}::date AND g.to_day >= ${d.from}::date
+            AND (g.user_id IS NULL OR ${user}::uuid IS NULL OR g.user_id = ${user}::uuid))`,
+        Prisma.sql`(SELECT min(pm.marked_at) FROM kpi_period_marks pm JOIN planning_periods pp ON pp.id = pm.period_id
+          WHERE ${stored} AND pp.start_date = ${d.from}::date AND pp.end_date = ${d.to}::date)`,
+        Prisma.sql`CASE WHEN ${stored && running} THEN st.period_at END`,
+        Prisma.sql`CASE WHEN ${missed} <= LEAST(${d.to}::date, ${yesterday}::date)
+                        THEN ${missed}::timestamp AT TIME ZONE ${c.timezone} END`,
+      ];
+    });
     const [r] = await tx.$queryRaw<{ at: Date | null }[]>`
-      SELECT LEAST(
-        (SELECT min(m.marked_at) FROM ${this.marksSql(p, days)}),
-        (SELECT min(g.created_at) FROM kpi_range_marks g
-          WHERE g.from_day <= ${days.to}::date AND g.to_day >= ${days.from}::date
-            AND (g.user_id IS NULL OR ${user}::uuid IS NULL OR g.user_id = ${user}::uuid)),
-        (SELECT min(pm.marked_at) FROM kpi_period_marks pm JOIN planning_periods pp ON pp.id = pm.period_id
-          WHERE ${stored} AND pp.start_date = ${days.from}::date AND pp.end_date = ${days.to}::date),
-        (SELECT LEAST(
-                  CASE WHEN ${stored && days.running} THEN s.period_at END,
-                  CASE WHEN ${today} THEN s.today_at END,
-                  CASE WHEN GREATEST(m.missed, ${days.from}::date) <= LEAST(${days.to}::date, ${addDays(c.today, -1)}::date)
-                       THEN GREATEST(m.missed, ${days.from}::date)::timestamp AT TIME ZONE ${c.timezone} END)
-           FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed
-                   FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) m
-           LEFT JOIN kpi_fact_state s ON s.tenant_id = ${c.tenantId}::uuid)) AS at`;
+      SELECT LEAST(${Prisma.join(parts, ', ')}, CASE WHEN ${today} THEN st.today_at END) AS at
+        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed,
+                     max(f.period_at) AS period_at, max(f.today_at) AS today_at
+                FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) st`;
     return r?.at && r.at < c.now ? r.at : c.now;
   }
 

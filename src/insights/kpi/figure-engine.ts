@@ -30,7 +30,7 @@ import {
 export type Missing = 'BUILDING' | 'RETENTION';
 /**
  * SCOPE: only people whose location data the caller may not see had a value; PARTIAL: a node target whose actual is
- * without such people (§2.8b)
+ * without such people (§2.8b), or ends at the depth of the caller's scope (§2.8)
  */
 export type NoValue = 'NO_BASE' | 'SCOPE' | 'PARTIAL' | Missing;
 export type Ask = {
@@ -52,7 +52,7 @@ export type Cell = {
   missing?: { code: string; reason: Missing }[];
   /** Location data in this cell: the one person it comes from, a mark of the people left out (§2.8b) */
   people?: Omit<People, 'some'>;
-  /** A closed value exists, but not for this caller (a node target on location data) */
+  /** A closed value exists, but not for this caller (a node target on location data, or with a depth) */
   closedMissing?: true;
 };
 export type Loaded = {
