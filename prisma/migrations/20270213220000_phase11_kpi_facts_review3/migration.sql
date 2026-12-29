@@ -7,3 +7,7 @@ ALTER TABLE "kpi_period_marks" DROP CONSTRAINT "kpi_period_marks_pkey";
 ALTER TABLE "kpi_period_marks" ADD COLUMN "id" BIGINT GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE "kpi_period_marks" ADD CONSTRAINT "kpi_period_marks_pkey" PRIMARY KEY ("id");
 CREATE INDEX "kpi_period_marks_tenant_period_idx" ON "kpi_period_marks"("tenant_id", "period_id");
+
+-- 2. the oldest marks through an index (a chunk never reads the whole backlog); fresh marks before range marks
+CREATE INDEX "kpi_dirty_marks_fresh_idx" ON "kpi_dirty_marks"("tenant_id", "id") WHERE "reason" NOT LIKE 'range:%';
+CREATE INDEX "kpi_dirty_marks_range_idx" ON "kpi_dirty_marks"("tenant_id", "id") WHERE "reason" LIKE 'range:%';

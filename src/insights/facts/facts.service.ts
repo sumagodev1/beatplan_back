@@ -34,6 +34,8 @@ export const FACTS = {
   partitionsAhead: 3,
   /** person-days one transaction of the range expansion writes into the marks (about a second) */
   rangeChunk: 20_000,
+  /** no range is expanded further while this many marks of expansions are still open (review P11-B44) */
+  rangeBacklog: 40_000,
   /** days a rollover that missed days catches up at most (the backfill covers older days) */
   rolloverCatchUpDays: 400,
 } as const;
@@ -142,8 +144,19 @@ export class FactsService implements OnModuleInit {
    * written from the sources — one transaction. A change that commits later leaves its own mark.
    */
   async chunkOnce(tx: Tx, tenantId: string, today: IsoDay, limit: number): Promise<number> {
-    const picked = await tx.$queryRaw<{ user_id: string; date: string }[]>`
-      SELECT user_id::text, date::text FROM kpi_dirty_marks GROUP BY user_id, date ORDER BY min(id) LIMIT ${limit}`;
+    // the oldest marks through the index, never the whole backlog (review P11-B44); fresh marks (a change, the
+    // rollover) before the marks of range expansions, so today's work never waits behind a re-calculation
+    const oldest = (range: boolean, n: number) => tx.$queryRaw<{ user_id: string; date: string }[]>`
+      SELECT DISTINCT x.user_id::text, x.date::text FROM (
+        SELECT user_id, date FROM kpi_dirty_marks
+         WHERE tenant_id = ${tenantId}::uuid AND ${range ? Prisma.sql`reason LIKE 'range:%'` : Prisma.sql`reason NOT LIKE 'range:%'`}
+         ORDER BY id LIMIT ${n}) x`;
+    const picked = await oldest(false, limit);
+    if (picked.length < limit) {
+      const seen = new Set(picked.map((r) => `${r.user_id}|${r.date}`));
+      for (const r of await oldest(true, limit - picked.length))
+        if (!seen.has(`${r.user_id}|${r.date}`)) picked.push(r);
+    }
     if (!picked.length) return 0;
     await this.lockPeople(
       tx,
@@ -199,6 +212,15 @@ export class FactsService implements OnModuleInit {
     let marked = 0;
     for (;;) {
       const t0 = Date.now();
+      const open = await inTx(
+        async (tx) =>
+          (
+            await tx.$queryRaw<{ n: bigint }[]>`
+              SELECT count(*) AS n FROM (SELECT 1 FROM kpi_dirty_marks
+                WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' LIMIT ${FACTS.rangeBacklog}) x`
+          )[0]!.n,
+      );
+      if (open >= BigInt(FACTS.rangeBacklog)) break;
       const n = await inTx((tx) => this.expandOnce(tx, tenantId));
       if (n < 0) break;
       this.took('ranges', Date.now() - t0);

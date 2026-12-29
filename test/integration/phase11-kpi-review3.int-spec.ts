@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
-import { FactsService } from '../../src/insights/facts/facts.service.js';
+import { FACTS, FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -167,5 +167,46 @@ describeDb('Phase 11 B3b technical review — period marks, inputs, oldest marks
     await h.owner.customer.updateMany({ where: { id: { in: A.customerIds } }, data: { deletedAt: null } });
     await step(['marks', 'period']);
     expect(await cover(id)).toEqual(before);
+  });
+
+  it('must 4: a chunk takes the oldest fresh marks through the index, before range marks; ranges wait while many are open', async () => {
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
+    // an older backlog of range expansions, then a fresh change
+    await h.owner.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${T}::uuid, ${A.userId}::uuid, ${A.today}::date - d, 'range:1' FROM generate_series(1, 300) d`;
+    await h.owner.kpiDirtyMark.create({
+      data: { tenantId: T, userId: A.managerId, date: D(A.today), reason: 'visits' },
+    });
+    await p.withTenant(T, (tx) => f.chunkOnce(tx, T, A.today, 5));
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: 'visits' } })).toBe(0);
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: T, reason: 'range:1' } })).toBe(296);
+    // the plan reads the index, never the whole backlog
+    const plan = await p.withTenant(
+      T,
+      (tx) =>
+        tx.$queryRaw<{ 'QUERY PLAN': string }[]>`EXPLAIN SELECT user_id, date FROM kpi_dirty_marks
+        WHERE tenant_id = ${T}::uuid AND reason NOT LIKE 'range:%' ORDER BY id LIMIT 5`,
+    );
+    expect(plan.map((x) => x['QUERY PLAN']).join('\n')).toContain('kpi_dirty_marks_fresh_idx');
+    // a range mark is not expanded while FACTS.rangeBacklog marks of expansions are open
+    await h.owner.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT ${T}::uuid, ${A.userId}::uuid, ${A.today}::date - (d % 400), 'range:1'
+        FROM generate_series(1, ${FACTS.rangeBacklog}) d`;
+    const rm = await h.owner.kpiRangeMark.create({
+      data: {
+        tenantId: T,
+        userId: null,
+        fromDay: D(addDays(A.today, -30)),
+        toDay: D(A.today),
+        onlyStored: false,
+        reason: 'test',
+      },
+    });
+    await f.runRanges((fn) => p.withTenant(T, fn), T);
+    expect(await h.owner.kpiRangeMark.findUnique({ where: { id: rm.id } })).not.toBeNull();
+    await h.owner.kpiRangeMark.delete({ where: { id: rm.id } });
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
   });
 });
