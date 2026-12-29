@@ -366,6 +366,19 @@ export class ExceptionsService implements OnModuleInit {
   }
 
   /**
+   * The visits of these planned items (weekly items and their daily copies), locked. One order for everybody who moves
+   * planned work: approval requests, exceptions, visits, waiting records, items, plans of the new person.
+   */
+  private async lockVisits(tx: Tx, itemIds: string[]): Promise<void> {
+    if (itemIds.length)
+      await tx.$queryRaw`
+        SELECT 1 FROM visits WHERE id IN (
+          SELECT visit_id FROM plan_items WHERE visit_id IS NOT NULL
+             AND (id = ANY(${itemIds}::uuid[]) OR source_item_id = ANY(${itemIds}::uuid[])))
+         ORDER BY id FOR UPDATE`;
+  }
+
+  /**
    * What is still open on work that moved on (handed over, moved by another exception, done): the exceptions close with
    * the reason and, when there is one, the new person, day and visit; approvals still waiting are cancelled (the engine
    * tells the requester). Nothing may act on that work any more. Set-based (a hand-over moves hundreds of items).
@@ -1425,6 +1438,10 @@ export class ExceptionsService implements OnModuleInit {
             missing.map((id) => ({ path: `itemIds.${input.itemIds!.indexOf(id)}`, code: 'NOT_MOVABLE' })),
           );
         if (!items.length) throw invalid('Nothing planned to move', [{ path: 'itemIds', code: 'NOTHING_TO_MOVE' }]);
+        // all of them at once, in the order of a hand-over: each move then finds its locks taken
+        const works = [...new Set(items.map((i) => i.sourceItemId ?? i.id))];
+        await this.lockOpen(tx, works);
+        await this.lockVisits(tx, works);
         const moved: ExceptionEvent[] = [];
         for (const it of items) {
           // the canonical work is the weekly item (a daily copy points at it)
@@ -1556,6 +1573,7 @@ export class ExceptionsService implements OnModuleInit {
       if (a.action === 'CANCEL') {
         const work = (await this.workOf(tx, [ex.id])).get(ex.id);
         if (!work) throw invalid('Nothing planned to cancel', [{ path: 'action', code: 'NO_PLAN_ITEM' }]);
+        await this.lockVisits(tx, [work.itemId]);
         if (!(await this.takeWork(tx, ex, work, 'CANCELLED'))) throw workMoved();
         await this.cancelOpenVisit(tx, ex, c.actorId, `Cancelled: ${a.reason}`);
         await this.settleOthers(tx, c, ex, 'WORK_CANCELLED', a.reason);
@@ -1705,7 +1723,10 @@ export class ExceptionsService implements OnModuleInit {
     reason: string | null,
     remark: string | null,
   ): Promise<ExceptionEvent | null> {
-    const work = (await this.workOf(tx, [ex.id])).get(ex.id);
+    const planned = (await this.workOf(tx, [ex.id])).get(ex.id);
+    if (planned) await this.lockVisits(tx, [planned.itemId]);
+    // read again: a hand-over may have been faster while this waited
+    const work = planned && (await this.workOf(tx, [ex.id])).get(ex.id);
     // the original work ends with the move (history keeps it)
     if (!work || !(await this.takeWork(tx, ex, work, MOVE_STATE[move]))) return null;
     const item = await tx.planItem.findUniqueOrThrow({ where: { id: work.itemId } });
@@ -1892,13 +1913,21 @@ export class ExceptionsService implements OnModuleInit {
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
     const open = await this.store.openVisitStates(tx);
     if (!open.length) return [];
-    // a reassignment of a waiting record that waits for approval, then the visits, then the records: the order of the
-    // decision, of a push and of a plan that takes waiting work in
+    // the order of a decision, of a push and of a plan that takes waiting work in: approval requests (of a waiting
+    // record, of an exception on this work), exceptions, visits, records
     await tx.$queryRaw`
       SELECT 1 FROM approval_requests WHERE id IN (
         SELECT pending_request_id FROM carry_forward_records
          WHERE new_user_id = ${userId}::uuid AND to_item_id IS NULL AND closed_at IS NULL AND pending_request_id IS NOT NULL)
        ORDER BY id FOR UPDATE`;
+    const planned = (
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT COALESCE(i.source_item_id, i.id)::text AS id
+          FROM visits v JOIN plan_items i ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
+         WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
+           AND v.planned_date >= ${dayToDate(from)}`
+    ).map((r) => r.id);
+    await this.lockOpen(tx, planned);
     await tx.$queryRaw`
       SELECT 1 FROM visits WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
          AND planned_date >= ${dayToDate(from)} ORDER BY id FOR UPDATE`;
@@ -1942,11 +1971,6 @@ export class ExceptionsService implements OnModuleInit {
       const r = named.get(v.id) ?? unnamed.get(v.key)?.shift();
       return r ? [{ ...v, recordId: r.id, stop: r.stop ?? v.stop, time: r.time }] : [];
     });
-    // exceptions before visits, as an action on them takes the locks; they are settled once the visits have moved
-    await this.lockOpen(
-      tx,
-      work.flatMap((v) => (v.itemId ? [v.itemId] : [])),
-    );
     const last = Number.MAX_SAFE_INTEGER;
     return work
       .sort(

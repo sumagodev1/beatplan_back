@@ -332,19 +332,95 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await visits(f)).toEqual(['taker PLANNED']);
     });
 
-    it('approved at the same moment as the hand-over: one of the two wins, one open visit, no error', async () => {
-      for (const code of ['HCM2D', 'HCM2E', 'HCM2F', 'HCM2G']) {
+    it('approved at the same moment as the hand-over: one of the two wins, one open visit, never a deadlock', async () => {
+      const wait = (ms: number) => new Promise((z) => setTimeout(z, ms));
+      for (const [i, code] of ['HCM2D', 'HCM2E', 'HCM2F', 'HCM2G', 'HCM2J', 'HCM2K', 'HCM2L', 'HCM2M'].entries()) {
         const { f, request } = await withRule(code, true);
+        // signed in before, so that the two really meet
+        const web = await webLogin(h, f.A.code, '9876543211');
+        const { version } = await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: request } });
         const [ok, moved] = await Promise.all([
-          approve(f, request),
-          f.handOver(f.first, f.taker).then((r) => r.status),
+          wait(i % 4 === 0 ? 10 : 0).then(() =>
+            h
+              .http()
+              .post(`/api/v1/approvals/requests/${request}/actions`)
+              .set({ ...web.headers, 'Idempotency-Key': randomUUID() })
+              .send({ action: 'APPROVE', operationId: randomUUID(), version }),
+          ),
+          wait(i % 4 === 1 ? 10 : i % 4 === 2 ? 20 : 0).then(() => f.handOver(f.first, f.taker)),
         ]);
-        expect(moved).toBe(200);
-        expect([201, 409], JSON.stringify(ok.body.error)).toContain(ok.status);
+        // the hand-over takes whatever is there; the approval can come too late (409), and then says so
+        expect(moved.status, JSON.stringify(moved.body.error)).toBe(200);
+        if (ok.status !== 201)
+          expect([ok.status, ok.body.error.code, ok.body.error.details?.reason]).toEqual([
+            409,
+            'CONFLICT',
+            'ALREADY_DECIDED',
+          ]);
         const open = (await visits(f)).filter((v) => v.endsWith(' PLANNED'));
         expect(open).toEqual([ok.status === 201 ? 'third PLANNED' : 'taker PLANNED']);
         expect((await exceptions(f)).map((e) => e.status)).toEqual([ok.status === 201 ? 'ACTIONED' : 'CLOSED']);
       }
+    });
+
+    it('decisions on an absence and moves out of the plan at the same moment as the hand-over: no deadlock', async () => {
+      const f = await handoverFixture(h, 'HCM2N', { customers: 24 });
+      const [d1, d2] = [shift(f.mon, 1), shift(f.mon, 2)];
+      const mine = await f.plan(f.first, 'WEEK', f.mon);
+      const later: string[] = [];
+      for (let k = 0; k < 10; k++) await f.work(mine, f.first, d1, f.customers[k]!);
+      for (let k = 10; k < 20; k++) later.push((await f.work(mine, f.first, d2, f.customers[k]!)).itemId);
+      for (const u of [f.taker, f.third]) await f.plan(u, 'WEEK', f.mon);
+      const absent = await f.post('/replanning-events', {
+        userId: f.first,
+        fromDate: d1,
+        toDate: d1,
+        reason: 'Ill',
+      });
+      expect(absent.status).toBeLessThan(300);
+      const open = await h.owner.exceptionEvent.findMany({ where: { tenantId: f.tenantId, status: 'OPEN' }, take: 5 });
+      expect(open).toHaveLength(5);
+      const { version } = await h.owner.plan.findUniqueOrThrow({ where: { id: mine } });
+      const wait = (ms: number) => new Promise((z) => setTimeout(z, ms));
+      const [moved, ...others] = await Promise.all([
+        f.handOver(f.first, f.taker),
+        // against the order of the ids
+        f.post(`/plans/${mine}/items/move`, {
+          version,
+          itemIds: [...later].reverse().slice(0, 6),
+          action: 'REASSIGN',
+          userId: f.third,
+          reason: 'Help',
+        }),
+        ...open.map((x, k) =>
+          wait(15 * k).then(() =>
+            f.post(`/exceptions/${x.id}/actions`, {
+              version: x.version,
+              action: 'REASSIGN',
+              userId: f.third,
+              date: d1,
+              reason: 'Help',
+            }),
+          ),
+        ),
+      ]);
+      expect(moved.status, JSON.stringify(moved.body.error)).toBe(200);
+      for (const r of others)
+        // too late is a legal answer (the work is with the new person), a deadlock is not
+        expect(r.body.error?.message ?? '').not.toContain('concurrent change');
+      // moved work gets its visit when that day is published: the weekly items count, a second open visit never
+      const twice = await h.owner.visit.groupBy({
+        by: ['customerId'],
+        where: { tenantId: f.tenantId, deletedAt: null, status: f.visitOpen.status },
+        _count: true,
+      });
+      expect(twice.filter((x) => x._count !== 1)).toEqual([]);
+      const live = await h.owner.planItem.groupBy({
+        by: ['customerId'],
+        where: { tenantId: f.tenantId, deletedAt: null, state: { in: ['PLANNED', 'PENDING'] }, sourceItemId: null },
+        _count: true,
+      });
+      expect(live.map((x) => x._count)).toEqual(Array.from({ length: 20 }, () => 1));
     });
 
     it('approved after the work moved on another way: closes without moving anything and says why', async () => {
