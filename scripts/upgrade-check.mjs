@@ -23,6 +23,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 
+/** What the DEMO seed adds to its admin role in Phase 11 (prisma/seed-demo-upgrades.ts, PHASE11_ADMIN_KEYS). */
+const DEMO_ADMIN_KEYS = ['dashboard.template.manage', 'kpi.definition.manage', 'report.data.view', 'report.view.share'];
+
 const base = process.argv[2] ?? 'phase-10';
 // scenario `customized`: before the upgrade the organization published its own task workflow (published_by set) — the
 // upgrade must keep it as the published version
@@ -247,8 +250,9 @@ try {
     if (listed.length !== 1 || !listed[0].metadata.missingKeys.includes('report.data.view'))
       p11Problems.push(`edited ORG_ADMIN role not listed once by the access migration: ${JSON.stringify(listed)}`);
     const [adm] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
-    if (adm.permission_keys.includes('report.data.view'))
-      p11Problems.push('edited ORG_ADMIN role changed by the access migration');
+    const saved = rolesBefore.find((r) => r.id === editedAdmin.id);
+    if (JSON.stringify(adm.permission_keys) !== JSON.stringify(saved?.permission_keys))
+      p11Problems.push('edited ORG_ADMIN role changed by the migrations');
     const [notice] = await query(`SELECT count(*)::int AS n FROM outbox_events
                                    WHERE aggregate_id = 'phase-11:productive_rule_option'`);
     if (!notice?.n) p11Problems.push('no productive rule notice queued');
@@ -380,13 +384,17 @@ try {
   } else if (dailyRules[0].status !== 'ACTIVE' || dailyRules[0].levels !== '1' || dailyRules[0].priority !== '-1000')
     problems.push(`default rule plan_daily_own missing or wrong: ${JSON.stringify(dailyRules[0])}`);
   if (repairInBase) {
-    // the role an organization person edited stays exactly as saved (a role nobody edited may follow the template:
-    // seedTenant rewrites the DEMO system roles nobody edited on every run)
+    // the role an organization person edited stays as saved (a role nobody edited may follow the template: seedTenant
+    // rewrites the DEMO system roles nobody edited on every run); only the DEMO seed adds the four Phase 11 permissions to
+    // its admin role (upgradeDemoAdminKeys), and nothing else: a permission that was taken away does not come back
     const [admAfter] = await query(`SELECT permission_keys FROM roles WHERE id = $1::uuid`, [editedAdmin.id]);
     const admBefore = rolesBefore.find((r) => r.id === editedAdmin.id);
-    if (JSON.stringify(admAfter?.permission_keys) !== JSON.stringify(admBefore?.permission_keys))
-      problems.push(`edited ORG_ADMIN role changed by the upgrade: ${JSON.stringify(admAfter)}`);
-    log('role repair (Phase 10 H6) already in the base: the edited role left as it was');
+    const want = [...new Set([...(admBefore?.permission_keys ?? []), ...DEMO_ADMIN_KEYS])].sort();
+    if (JSON.stringify([...(admAfter?.permission_keys ?? [])].sort()) !== JSON.stringify(want))
+      problems.push(
+        `edited ORG_ADMIN role after the upgrade: ${JSON.stringify(admAfter)}, want ${JSON.stringify(want)}`,
+      );
+    log('role repair (Phase 10 H6) already in the base: the edited role as saved, plus the four keys of the DEMO seed');
   } else {
     // Phase 10 review H6: the unedited stale role was repaired by the migration (history + audit), the edited one listed
     // once and left as the organization saved it (also by the seed)
