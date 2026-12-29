@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, type IsoDay } from '../../common/dates.js';
+import { addDays, addMonths, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
@@ -36,10 +36,9 @@ export const RETENTION = {
 const POLICY_PATH = 'insights.factsRetentionMonths';
 
 /** First day of the month that is `n` months before the month of `day`, and `day` minus `n` months. */
+/** `n` months before `day`, at the end of a shorter month its last day (as PostgreSQL: 31 March − 13 months = 28 February). */
 export function monthsBefore(day: IsoDay, n: number): IsoDay {
-  const s = new Date(`${day}T00:00:00Z`);
-  s.setUTCMonth(s.getUTCMonth() - n);
-  return s.toISOString().slice(0, 10);
+  return addMonths(day, -n);
 }
 const monthOf = (day: IsoDay): IsoDay => `${day.slice(0, 7)}-01`;
 const nextMonth = (m: IsoDay): IsoDay => monthsBefore(m, -1);

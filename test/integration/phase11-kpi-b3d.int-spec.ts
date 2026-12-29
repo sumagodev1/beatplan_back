@@ -556,6 +556,65 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     });
   });
 
+  it('node months (P11-C62): a team moved away and back through the API on the same day stood still — it has its month row', async () => {
+    const A = await seedTestTenant(h, 'B3DM');
+    const T = A.tenantId;
+    const R = A.nodeIds.ORG_REPORTING!;
+    // an old tree: every row of it began long ago
+    await h.owner
+      .$executeRaw`UPDATE hierarchy_closure_history SET valid_from = '2020-01-01' WHERE tenant_id = ${T}::uuid`;
+    await h.owner.$executeRaw`UPDATE hierarchy_node_history SET valid_from = '2020-01-01' WHERE tenant_id = ${T}::uuid`;
+    const admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+    const post = (p: string, body: object) =>
+      h
+        .http()
+        .post(`/api/v1/admin/hierarchy${p}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const m2 = (
+      await post('/nodes', { treeKey: 'ORG_REPORTING', parentId: R.root, code: 'M2', name: 'M2', reason: 'x' })
+    ).body.data as { id: string };
+    const parent = (await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: R.team! } })).parentId;
+    for (const to of [m2.id, parent]) {
+      const team = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: R.team! } });
+      const mv = await post(`/nodes/${R.team}/move`, { newParentId: to, version: team.version, reason: 'x' });
+      expect(mv.status, JSON.stringify(mv.body)).toBe(200);
+    }
+    // the history now holds an empty period and two adjoining rows with the same ancestor and depth
+    const [e] = await h.owner.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM hierarchy_closure_history
+       WHERE tenant_id = ${T}::uuid AND descendant_id = ${R.team}::uuid AND valid_from = valid_to`;
+    expect(Number(e!.n)).toBeGreaterThan(0);
+    // five people on the team every day of this month
+    const people: string[] = [];
+    for (let k = 0; k < 5; k++)
+      people.push(
+        (
+          await h.owner.user.create({
+            data: {
+              tenantId: T,
+              name: `C62 ${k}`,
+              mobile: `96${String(Date.now()).slice(-6)}${String(k).padStart(2, '0')}`,
+              employeeCode: `C62-${randomUUID().slice(0, 6)}`,
+            } as never,
+          })
+        ).id,
+      );
+    const m = monthOf(today);
+    const last = addDays(`${monthsBefore(m, -1)}`, -1);
+    await h.owner.$executeRaw`SELECT ensure_kpi_fact_partitions(${m}::date, 1)`;
+    for (const u of people)
+      await h.owner.$executeRaw`
+        INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, distance_km, expected_minutes,
+                                     tracked_minutes, tracking_rule, completed_visits)
+        SELECT ${T}::uuid, ${u}::uuid, d::date, 'LIVE', ${R.team}::uuid, 2, 60, 50, '{"rule":"x"}'::jsonb, 0
+          FROM generate_series(${m}::date, ${last}::date, INTERVAL '1 day') d`;
+    const retention = h.app.get(FactsRetention);
+    await h.app.get(PrismaService).withTenant(T, (tx) => retention.writeNodeMonths(tx, T, m, last));
+    const rows = await h.owner.kpiNodeMonth.findMany({ where: { tenantId: T, nodeId: R.team! } });
+    expect(rows.map((r) => [r.people, Number(r.distanceKm)])).toEqual([[5, 5 * 2 * daysIn(m)]]);
+  });
+
   // ───────────────────────────── retention (§2.6 v2.5, §2.7 v2.5) ─────────────────────────────
 
   it('retention in a suspended organization: node months of a whole month (6 in a parent, 5 in its only child), GPS figures NULL after the summary cut, snapshot values NULL and kept so, old facts and partitions gone', async () => {

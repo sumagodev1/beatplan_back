@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { addDays, localPartsIn, type IsoDay } from '../common/dates.js';
+import { addDays, addMonths, localPartsIn, type IsoDay } from '../common/dates.js';
 import { TRACKING_MODES } from '../contracts/tracking.js';
 
 export type TrackingMode = (typeof TRACKING_MODES)[number];
@@ -137,7 +137,7 @@ export function retentionCuts(
   day: IsoDay,
   p: Pick<TrackPolicy, 'rawRetentionDays' | 'summaryRetentionMonths'>,
 ): RetentionCuts {
-  const s = new Date(`${day}T00:00:00Z`);
-  s.setUTCMonth(s.getUTCMonth() - p.summaryRetentionMonths);
-  return { rawFrom: addDays(day, -p.rawRetentionDays), summaryFrom: s.toISOString().slice(0, 10) };
+  // at the end of a month the last day of a shorter one (31 March − 13 months = 28 February), as PostgreSQL's
+  // date − interval: never days later (P11-C62 review)
+  return { rawFrom: addDays(day, -p.rawRetentionDays), summaryFrom: addMonths(day, -p.summaryRetentionMonths) };
 }

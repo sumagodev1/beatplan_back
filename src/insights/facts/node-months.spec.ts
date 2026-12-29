@@ -78,20 +78,26 @@ describe('monthly GPS sums per node (§2.6 v2.5, P11-C57)', () => {
   });
 
   it('a change above a node; the rest over a level without a value', () => {
-    // R → M → {A, B}; M is moved under R again on the 5th (new rows): M, A and B did not stand still
+    // R → M → {A, B}; on the 5th a new level N is put between R and M: the path of M, A and B changes, so they did
+    // not stand still (P11-C62: rows that only begin again with the same path would not be a change)
     const t = [
       self('R'),
       self('M'),
       self('A'),
       self('B'),
+      self('N', '2026-01-05'),
       edge('M', 'A', 1),
       edge('M', 'B', 1),
       edge('R', 'M', 1, '2025-01-01', '2026-01-05'),
       edge('R', 'A', 2, '2025-01-01', '2026-01-05'),
       edge('R', 'B', 2, '2025-01-01', '2026-01-05'),
-      edge('R', 'M', 1, '2026-01-05'),
-      edge('R', 'A', 2, '2026-01-05'),
-      edge('R', 'B', 2, '2026-01-05'),
+      edge('R', 'N', 1, '2026-01-05'),
+      edge('N', 'M', 1, '2026-01-05'),
+      edge('N', 'A', 2, '2026-01-05'),
+      edge('N', 'B', 2, '2026-01-05'),
+      edge('R', 'M', 2, '2026-01-05'),
+      edge('R', 'A', 3, '2026-01-05'),
+      edge('R', 'B', 3, '2026-01-05'),
     ];
     const a = people('a', 5, 'A', () => ({ km: 1, ex: 10, tr: 10 }));
     const b = people('b', 5, 'B', () => ({ km: 1, ex: 10, tr: 10 }));
@@ -167,5 +173,69 @@ describe('monthly GPS sums per node (§2.6 v2.5, P11-C57)', () => {
     // with tracked minutes too, nothing of P is left: no row
     const p1b = people('p', 1, 'P', () => ({ km: 4, ex: 60, tr: 10 }));
     expect(nodeMonths(first, last, [...c5, ...p1b], t, rules).map((x) => x.node)).toEqual(['C']);
+  });
+});
+
+describe('a node that stood still by its path, not by its history rows (P11-C62)', () => {
+  const T8x = people('t', 8, 'T', () => ({ km: 1, ex: 60, tr: 50 }));
+  const tRow = {
+    node: 'T',
+    people: 8,
+    distance_km: 8 * 31,
+    expected_minutes: 8 * 31 * 60,
+    tracked_minutes: 8 * 31 * 50,
+  };
+  const only = (closure: ClosureRow[]) => nodeMonths(first, last, T8x, closure, rules).filter((r) => r.node === 'T');
+
+  it('moved and moved back on the same day: an empty period and two adjoining equal rows — T still has its row', () => {
+    const closure = [
+      self('R'),
+      self('S'),
+      self('T'),
+      // T below R until the 10th, below S for an empty period on the 10th, below R again from the 10th
+      edge('R', 'T', 1, '2025-01-01', '2026-01-10'),
+      edge('S', 'T', 1, '2026-01-10', '2026-01-10'),
+      edge('R', 'T', 1, '2026-01-10', null),
+    ];
+    expect(only(closure)).toEqual([tRow]);
+  });
+
+  it('a back-dated restructure over the whole month: rows cut and begun again with the same path — T has its row', () => {
+    const closure = [
+      self('R'),
+      self('T', '2025-01-01', '2025-12-01'),
+      self('T', '2025-12-01', null),
+      edge('R', 'T', 1, '2025-01-01', '2025-12-01'),
+      // the restructure's empty period, then the same parent again
+      edge('R', 'T', 1, '2025-12-01', '2025-12-01'),
+      edge('R', 'T', 1, '2025-12-01', null),
+    ];
+    expect(only(closure)).toEqual([tRow]);
+  });
+
+  it('a node below such a node stands still too; a real move in the month still gives no row', () => {
+    const below = people('u', 6, 'U', () => ({ km: 2, ex: 60, tr: 40 }));
+    const closure = [
+      self('R'),
+      self('S'),
+      self('T'),
+      self('U'),
+      edge('R', 'T', 1, '2025-01-01', '2026-01-10'),
+      edge('S', 'T', 1, '2026-01-10', '2026-01-10'),
+      edge('R', 'T', 1, '2026-01-10', null),
+      edge('T', 'U', 1),
+      edge('R', 'U', 2, '2025-01-01', '2026-01-10'),
+      edge('S', 'U', 2, '2026-01-10', '2026-01-10'),
+      edge('R', 'U', 2, '2026-01-10', null),
+    ];
+    expect(nodeMonths(first, last, below, closure, rules).map((r) => r.node)).toContain('U');
+    const moved = closure.map((r) =>
+      r.ancestor === 'S'
+        ? { ...r, to: '2026-01-15' }
+        : r.ancestor === 'R' && r.from === '2026-01-10'
+          ? { ...r, from: '2026-01-15' }
+          : r,
+    );
+    expect(nodeMonths(first, last, below, moved, rules).map((r) => r.node)).not.toContain('U');
   });
 });

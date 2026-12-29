@@ -37,7 +37,6 @@ export type ClosureRow = { ancestor: string; descendant: string; depth: number; 
 
 export type NodeMonth = { node: string; people: number } & Record<GpsMeasure, number | null>;
 
-const covers = (r: ClosureRow, first: IsoDay, last: IsoDay) => r.from <= first && (r.to === null || r.to > last);
 const touches = (r: ClosureRow, first: IsoDay, last: IsoDay) => r.from <= last && (r.to === null || r.to > first);
 const validOn = (r: ClosureRow, d: IsoDay) => r.from <= d && (r.to === null || r.to > d);
 
@@ -57,13 +56,22 @@ export function nodeMonths(
     list.push(r);
     up.set(r.descendant, list);
   }
-  // a node stood still: its own row and every ancestor row that touches the month cover the whole month
+  // a node stood still: on every day of the month it exists and its whole path to the top is the same, compared day
+  // by day (P11-C62) — empty periods (valid_from = valid_to) are valid on no day, and two adjoining rows with the same
+  // ancestor and depth (moved and moved back, a back-dated restructure over the whole month) give the same path
   const still = new Map<string, boolean>();
   const isStill = (n: string) => {
     let s = still.get(n);
     if (s === undefined) {
       const rows = up.get(n) ?? [];
-      s = rows.some((r) => r.depth === 0 && covers(r, first, last)) && rows.every((r) => covers(r, first, last));
+      const pathOn = (d: IsoDay) =>
+        rows
+          .filter((r) => validOn(r, d))
+          .map((r) => `${r.depth}:${r.ancestor}`)
+          .sort()
+          .join('|');
+      const p0 = pathOn(first);
+      s = p0.startsWith('0:') && monthDays.every((d) => pathOn(d) === p0);
       still.set(n, s);
     }
     return s;
