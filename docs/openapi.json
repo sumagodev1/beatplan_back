@@ -40559,6 +40559,62 @@
         ]
       }
     },
+    "/api/v1/platform/system/status": {
+      "get": {
+        "operationId": "PlatformConsoleController_systemStatus",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformSystemStatus"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "State of the server: age of the oldest open write transaction and its limits",
+        "tags": [
+          "platform-console"
+        ]
+      }
+    },
     "/api/v1/platform/roles": {
       "get": {
         "operationId": "PlatformConsoleController_roles",
@@ -42428,6 +42484,11 @@
           },
           "timestamp": {
             "type": "string"
+          },
+          "exportMaxRows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -59466,6 +59527,40 @@
         "items": {
           "$ref": "#/components/schemas/SystemSettingHistoryRow"
         }
+      },
+      "PlatformSystemStatus": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "object",
+            "properties": {
+              "oldestWriteTransactionSeconds": {
+                "nullable": true,
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "warnSeconds": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "alertSeconds": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "oldestWriteTransactionSeconds",
+              "warnSeconds",
+              "alertSeconds"
+            ]
+          }
+        },
+        "required": [
+          "database"
+        ]
       },
       "TenantUserViewRow": {
         "type": "object",

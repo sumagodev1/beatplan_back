@@ -202,6 +202,21 @@ export const SystemSettingHistoryRow = z
   .meta({ id: 'SystemSettingHistoryRow' });
 export const SystemSettingHistoryList = z.array(SystemSettingHistoryRow).meta({ id: 'SystemSettingHistoryList' });
 
+// ── State of the server (GET /platform/system/status) ──
+export const PlatformSystemStatus = z
+  .object({
+    database: z.object({
+      /**
+       * Age of the oldest open write transaction on the database server at the last check of this API instance (every
+       * 15 s); phones get no rows newer than it. null = not measured.
+       */
+      oldestWriteTransactionSeconds: z.number().int().nullable(),
+      warnSeconds: z.number().int(),
+      alertSeconds: z.number().int(),
+    }),
+  })
+  .meta({ id: 'PlatformSystemStatus' });
+
 // ── E4 dashboard filters ──
 export const DashboardQuery = z
   .object({
