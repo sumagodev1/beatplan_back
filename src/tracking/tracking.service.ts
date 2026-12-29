@@ -486,10 +486,10 @@ export class TrackingService {
     // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first)
     await tx.$executeRaw`
       INSERT INTO tracking_batches (tenant_id, user_id, batch_id, device_id, received, stored, dropped_on_device, provider,
-                                    first_sample_at, last_sample_at)
+                                    first_sample_at, last_sample_at, accuracy_limit_m)
       VALUES (${auth.tenantId}::uuid, ${auth.userId}::uuid, ${batch.batchId}::uuid, ${auth.devicePk ?? null}::uuid,
               ${batch.samples.length}, ${stored.length}, ${batch.meta?.droppedOnDevice ?? null}, ${batch.meta?.provider ?? null},
-              ${span.from}, ${span.to})
+              ${span.from}, ${span.to}, ${p.accuracyThresholdM})
       ON CONFLICT (tenant_id, batch_id) DO NOTHING`;
     return {
       result: {

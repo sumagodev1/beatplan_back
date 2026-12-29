@@ -203,6 +203,17 @@ export class TrackingAdminService implements OnModuleInit {
        ORDER BY recorded_at`;
   }
 
+  /** The one accuracy limit that ingest applied to all positions of the window; null when unknown or not the same. */
+  private async accuracyLimit(tx: Tx, userId: string, from: Date, to: Date): Promise<number | null> {
+    const limits = await tx.$queryRaw<{ m: number | null }[]>`
+      SELECT DISTINCT b.accuracy_limit_m AS m
+        FROM (SELECT DISTINCT batch_id FROM location_samples
+               WHERE user_id = ${userId}::uuid AND recorded_on BETWEEN ${dateToDay(addDays2(from, -1))}::date AND ${dateToDay(addDays2(to, 1))}::date
+                 AND recorded_at >= ${from} AND recorded_at < ${to}) s
+        LEFT JOIN tracking_batches b ON b.user_id = ${userId}::uuid AND b.batch_id::text = s.batch_id`;
+    return limits.length === 1 ? limits[0]!.m : null;
+  }
+
   private points(rows: SampleRow[]): TrackPoint[] {
     return rows.map((r) => ({
       t: r.t.getTime(),
@@ -514,6 +525,8 @@ export class TrackingAdminService implements OnModuleInit {
         distanceKm: f.distanceKm,
         rawCount: raw.length,
         filteredCount: f.kept.length,
+        dropped: f.dropped,
+        accuracyLimitM: await this.accuracyLimit(tx, q.userId, from, to),
         gaps,
       };
     });

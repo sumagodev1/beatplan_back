@@ -14,6 +14,8 @@ export type TrackStop = { from: number; to: number; lat: number; lng: number; du
 export type TrackResult = {
   /** points used for the distance (mock / inaccurate / impossible jumps removed) */
   kept: TrackPoint[];
+  /** the other points, each under one reason (the first that applies): input = kept + mock + lowAccuracy + jump */
+  dropped: { lowAccuracy: number; mock: number; jump: number };
   distanceKm: number;
   stops: TrackStop[];
   movingMinutes: number;
@@ -35,7 +37,9 @@ export function filterTrack(
   input: readonly TrackPoint[],
   policy: TrackFilterPolicy = DEFAULT_TRACK_FILTER,
 ): TrackResult {
-  let pts = [...input].filter((p) => !p.mock && !p.lowAccuracy).sort((a, b) => a.t - b.t);
+  const real = input.filter((p) => !p.mock);
+  const exact = real.filter((p) => !p.lowAccuracy);
+  let pts = [...exact].sort((a, b) => a.t - b.t);
   const jump = (a: TrackPoint, b: TrackPoint) => {
     const d = distanceM(a.lat, a.lng, b.lat, b.lng);
     const hours = (b.t - a.t) / 3_600_000;
@@ -105,6 +109,12 @@ export function filterTrack(
   const idle = stops.reduce((a, s) => a + s.durationMin, 0);
   return {
     kept,
+    dropped: {
+      mock: input.length - real.length,
+      lowAccuracy: real.length - exact.length,
+      // also the outlier a track re-anchored from
+      jump: exact.length - kept.length,
+    },
     distanceKm: r3(meters / 1000),
     stops,
     movingMinutes: Math.max(0, Math.round(span - idle)),

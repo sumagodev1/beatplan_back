@@ -51183,6 +51183,37 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "dropped": {
+            "type": "object",
+            "properties": {
+              "lowAccuracy": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "mock": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "jump": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "lowAccuracy",
+              "mock",
+              "jump"
+            ],
+            "description": "Positions left out of the distance, each counted once: a mock position as mock, else one beyond the accuracy limit as lowAccuracy, else an impossible jump as jump. rawCount = filteredCount + the sum."
+          },
+          "accuracyLimitM": {
+            "nullable": true,
+            "description": "The accuracy limit in metres that was applied when the positions of this day arrived. Null when it is not known (received before the limit was stored, no positions) or when different limits were applied that day.",
+            "type": "number"
+          },
           "gaps": {
             "type": "array",
             "items": {
@@ -51223,6 +51254,8 @@
           "distanceKm",
           "rawCount",
           "filteredCount",
+          "dropped",
+          "accuracyLimitM",
           "gaps"
         ]
       },

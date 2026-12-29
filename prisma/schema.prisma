@@ -4217,6 +4217,8 @@ model TrackingBatchReceipt {
   /// Phase 10 review M7: time span of the batch's samples (null on rows written before)
   firstSampleAt   DateTime? @map("first_sample_at") @db.Timestamptz(3)
   lastSampleAt    DateTime? @map("last_sample_at") @db.Timestamptz(3)
+  /// the accuracy limit ingest applied to this batch (null on rows written before)
+  accuracyLimitM  Float?    @map("accuracy_limit_m")
 
   @@unique([tenantId, batchId])
   @@index([tenantId, userId, receivedAt])
