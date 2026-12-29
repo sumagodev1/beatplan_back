@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { lockUser } from '../../src/people/employee-profile.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -15,6 +15,11 @@ import {
   type Session,
   webLogin,
 } from '../support/harness.js';
+import { ClientRequests } from '../../src/common/idempotency/client-requests.js';
+import { APP_CONFIG } from '../../src/config/config.module.js';
+import type { AppConfig } from '../../src/config/config.schema.js';
+import { FilesMaintenanceJob } from '../../src/jobs/field-jobs.js';
+import { MobileIssuesController } from '../../src/planning/replanning-issues.controller.js';
 import { IDEMPOTENT } from '../../src/common/decorators/route-flags.js';
 import { TasksController } from '../../src/tasks/tasks.controller.js';
 
@@ -330,14 +335,177 @@ describeDb('Consent and profile confirmation sent more than once', () => {
       expect((await rows()).filter((x) => x.comment === 'Done')).toHaveLength(2);
     });
 
+    /** A task of the person, and the same task given to somebody else. */
+    const taskFor = async (admin: { headers: Record<string, string> }) => {
+      const category = await h.owner.masterValue.findFirstOrThrow({
+        where: { tenantId: A.tenantId, list: { key: 'task_category' } },
+      });
+      const r = await h
+        .http()
+        .post(`${api}/admin/tasks`)
+        .set(admin.headers)
+        .send({
+          title: 'Secret title',
+          categoryCode: category.code,
+          dueAt: new Date(Date.now() + 86_400_000).toISOString(),
+          assignees: { userIds: [A.userId] },
+        });
+      return r.body.data.tasks[0].id as string;
+    };
+    const saved = (id: string, comment: string) => ({
+      id,
+      alreadySaved: true,
+      comment: { id: comment, savedAt: expect.any(String) },
+    });
+
+    it('task comment, the task belongs to somebody else by now: saved is said, nothing of the task', async () => {
+      const admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+      const task = await taskFor(admin);
+      const body = { body: 'Front shelf only', clientId: randomUUID() };
+      await send('post', `/tasks/${task}/comments`, body, randomUUID()).expect(200);
+      const row = await h.owner.taskHistory.findFirstOrThrow({ where: { taskId: task, kind: 'COMMENT' } });
+      await h.owner.task.update({ where: { id: task }, data: { assigneeUserId: A.adminId } });
+      await forgetKeys();
+      const again = await send('post', `/tasks/${task}/comments`, body, randomUUID()).expect(200);
+      expect(again.body.data).toEqual(saved(task, row.id));
+      // everything else is as if the task did not exist: a new comment, a comment without an id, an unknown task
+      for (const b of [{ ...body, clientId: randomUUID() }, { body: body.body }])
+        await send('post', `/tasks/${task}/comments`, b).expect(404);
+      const other = await send('post', `/tasks/${randomUUID()}/comments`, body);
+      expect([other.status, other.body.error.details?.reason]).toEqual([409, 'CLIENT_ID_USED']);
+      expect(await h.owner.taskHistory.count({ where: { taskId: task, kind: 'COMMENT' } })).toBe(1);
+    });
+
+    it('issue comment: the operationId is remembered for good, also when the issue went to somebody else', async () => {
+      const issue = await h.owner.issue.create({
+        data: {
+          tenantId: A.tenantId,
+          title: 'Secret title',
+          status: 'OPEN',
+          workflowVersion: 1,
+          raisedByUserId: A.adminId,
+          ownerUserId: A.userId,
+        },
+      });
+      const operationId = randomUUID();
+      const body = { body: 'Dealer called back', operationId };
+      const post = (b: object = body, id = issue.id) => send('post', `/issues/${id}/comments`, b, randomUUID());
+      const now = () => h.owner.issue.findUniqueOrThrow({ where: { id: issue.id } });
+      const rows = () => h.owner.issueComment.findMany({ where: { issueId: issue.id, kind: 'COMMENT' } });
+      const told = () => h.owner.outboxEvent.count({ where: { tenantId: A.tenantId, eventType: 'issue.commented' } });
+
+      const at = await Promise.all(Array.from({ length: 5 }, () => post()));
+      expect(at.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+      const [before, events] = [await now(), await told()];
+      expect([before.commentCount, (await rows()).length, events]).toEqual([1, 1, 1]);
+      await forgetKeys();
+      const again = (await post().expect(200)).body.data;
+      expect(again.comments.map((c: { clientId: string | null }) => c.clientId)).toEqual([operationId]);
+      expect([await now(), await told()]).toEqual([before, events]);
+
+      for (const r of [await post({ ...body, body: 'Other' }), await post(body, randomUUID())])
+        expect([r.status, r.body.error.details?.reason, r.body.error.retryable]).toEqual([
+          409,
+          'CLIENT_ID_USED',
+          false,
+        ]);
+
+      // an id that is no UUID (the contract allows any text) works the same, but is not shown
+      const text = { body: 'Second', operationId: 'comment 2 / ग्राहक' };
+      for (let i = 0; i < 2; i++) {
+        const r = (await post(text).expect(200)).body.data;
+        expect(r.comments.map((c: { clientId: string | null }) => c.clientId)).toEqual([operationId, null]);
+        await forgetKeys();
+      }
+      // no id: two comments
+      for (let i = 0; i < 2; i++) await post({ body: 'Same words' }).expect(200);
+      expect(await rows()).toHaveLength(4);
+
+      await h.owner.issue.update({ where: { id: issue.id }, data: { ownerUserId: A.adminId } });
+      const first = (await rows()).find((r) => r.body === body.body)!;
+      expect((await post().expect(200)).body.data).toEqual(saved(issue.id, first.id));
+      await post({ body: 'New' }).expect(404);
+      expect(await rows()).toHaveLength(4);
+    });
+
+    it('what was sent cannot be read or tried out from the table; after a change of the key a repetition is still one', async () => {
+      const requests = h.app.get(ClientRequests);
+      const prisma = h.app.get(PrismaService);
+      const sent = {
+        tenantId: A.tenantId,
+        userId: A.userId,
+        kind: 'TASK_COMMENT' as const,
+        clientId: randomUUID(),
+        content: [randomUUID(), 'yes'],
+      };
+      const claim = (r: ClientRequests, o = sent) =>
+        prisma.withTenant(A.tenantId, (tx) => r.claim(tx, { ...o, recordId: randomUUID() }));
+      expect(await claim(requests)).toBe(true);
+      const other = { ...sent, clientId: randomUUID() };
+      expect(await claim(requests, other)).toBe(true);
+      const rows = await h.owner.clientRequest.findMany({ where: { userId: A.userId, kind: 'TASK_COMMENT' } });
+      const hashes = rows.map((r) => r.contentHash.split(':')[1]);
+      for (const text of [JSON.stringify(sent.content), JSON.stringify(Object.values(sent))])
+        expect(hashes).not.toContain(createHash('sha256').update(text).digest('hex'));
+      expect(new Set(hashes).size).toBe(2); // the same words twice do not look the same
+
+      const config = { ...h.app.get<AppConfig>(APP_CONFIG), CLIENT_REQUEST_HASH_SECRET: 'k'.repeat(40) };
+      const later = new ClientRequests(config, h.app.get(FilesMaintenanceJob));
+      expect(await claim(later)).toBe(false);
+      await expect(claim(requests, { ...sent, content: ['x'] })).rejects.toMatchObject({ code: 'CONFLICT' });
+    });
+
+    it('files.maintenance forgets ids after the time of the platform setting; younger ones cannot be deleted at all', async () => {
+      const DAY = 86_400_000;
+      const add = async (days: number) => {
+        const id = randomUUID();
+        const row = { id, tenantId: A.tenantId, userId: A.userId, kind: 'TASK_COMMENT', clientId: id, recordId: id };
+        await h.owner.clientRequest.create({
+          data: { ...row, contentHash: 'x', createdAt: new Date(Date.now() - days * DAY) },
+        });
+        return id;
+      };
+      const left = async () =>
+        (await h.owner.clientRequest.findMany({ where: { tenantId: A.tenantId } })).map((r) => r.id).sort();
+      const clean = () => h.app.get(FilesMaintenanceJob).runTenant(A.tenantId, { only: ['clientRequests'] });
+      const [old, year, recent] = [await add(731), await add(400), await add(80)];
+      expect(await clean()).toEqual({ clientRequestsDeleted: 1 });
+      expect(await left()).toEqual([year, recent].sort());
+      expect(old).toBeDefined();
+      const key = 'client.requests';
+      const stored = await h.owner.platformSetting.findUniqueOrThrow({ where: { key } });
+      expect(stored.value).toEqual({ retentionDays: 730 });
+      try {
+        await h.owner.platformSetting.update({ where: { key }, data: { value: { retentionDays: 365 } } });
+        expect(await clean()).toEqual({ clientRequestsDeleted: 1 });
+        // a value that is not allowed counts as the default
+        await h.owner.platformSetting.update({ where: { key }, data: { value: { retentionDays: 1 } } });
+        expect(await clean()).toEqual({ clientRequestsDeleted: 0 });
+      } finally {
+        await h.owner.platformSetting.update({ where: { key }, data: { value: { retentionDays: 730 } } });
+      }
+      expect(await h.app.get(PrismaService).withTenant(A.tenantId, (tx) => tx.clientRequest.deleteMany())).toEqual({
+        count: 0,
+      });
+      expect(await left()).toEqual([recent]);
+    });
+
+    it('bootstrap says what this server accepts', async () => {
+      const r = await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200);
+      expect(r.body.data.capabilities).toEqual(['CLIENT_IDS', 'DEVICE_CONSENT_TIME']);
+    });
+
     it('only a comment with an id may be sent again without its key', () => {
-      const opts = h.app.get(TasksController);
-      const repeatable = (b: object, method: 'comment') =>
-        (Reflect.getMetadata(IDEMPOTENT, opts[method]) as { repeatable: (x: unknown) => boolean }).repeatable(b);
+      const repeatable = (b: object, method: object) =>
+        (Reflect.getMetadata(IDEMPOTENT, method) as { repeatable: (x: unknown) => boolean }).repeatable(b);
+      const [task, issue] = [h.app.get(TasksController).comment, h.app.get(MobileIssuesController).comment];
+      const id = randomUUID();
       expect([
-        repeatable({ body: 'x', clientId: randomUUID() }, 'comment'),
-        repeatable({ body: 'x' }, 'comment'),
-      ]).toEqual([true, false]);
+        repeatable({ body: 'x', clientId: id }, task),
+        repeatable({ body: 'x' }, task),
+        repeatable({ body: 'x', operationId: id }, issue),
+        repeatable({ body: 'x' }, issue),
+      ]).toEqual([true, false, true, false]);
     });
   });
 });

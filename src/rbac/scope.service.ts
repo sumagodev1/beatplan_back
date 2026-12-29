@@ -4,11 +4,37 @@ import { RequestContext } from '../common/context/request-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { type DataScope, Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
-import { grantFor, type ScopeGrant } from './scope.js';
+import { grantsFor, isSubtree, OWN_GRANT, type ScopeGrant, type ScopeGrants } from './scope.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 
-/** The actor's data scope for one action. No id list is ever materialized: filters are SQL subqueries (M3). */
-export type Visible = { scope: DataScope; actorId: string; maxDepth?: number | null };
+/**
+ * The actor's data scope for one action. No id list is ever materialized: filters are SQL subqueries (M3). A record is
+ * visible when EVERY grant covers it: an action that needs two permissions may have two (reporting line and territory).
+ * There is deliberately no single `scope` to read; `seesAll` and `scopeName` answer for all of them.
+ */
+export type Visible = { actorId: string; grants: ScopeGrants };
+
+/** The whole organization, without any limit? */
+export const seesAll = (v: Visible): boolean => v.grants.every((g) => g.scope === 'ORG');
+
+/** Only the person's own records? */
+export const seesOwnOnly = (v: Visible): boolean => v.grants.some((g) => g.scope === 'OWN');
+
+/** Work of the system, or a rule that needs no person's scope. */
+export const visibleAs = (scope: 'ORG' | 'OWN', actorId: string): Visible => ({
+  actorId,
+  grants: [{ scope, maxDepth: null }],
+});
+
+/** For audit rows and stored files: ORG, REPORTING_SUBTREE, …, or both subtrees joined by "+". */
+export const scopeName = (v: Visible): string => v.grants.map((g) => g.scope).join('+');
+
+/** One value of the enum for a stored file: ORG only for the whole organization, else the first of its grants. */
+export const storedScope = (v: Visible): DataScope => (seesAll(v) ? 'ORG' : v.grants[0].scope);
+
+/** True only when every part is (AND). */
+const allOf = (parts: Prisma.Sql[]): Prisma.Sql =>
+  parts.length === 1 ? parts[0]! : Prisma.sql`(${Prisma.join(parts, ' AND ')})`;
 
 /**
  * Data-scope engine (PHASE4_CONTRACT §5), applied in the services (repository layer), never in controllers. The
@@ -20,18 +46,18 @@ export type Visible = { scope: DataScope; actorId: string; maxDepth?: number | n
  */
 @Injectable()
 export class ScopeService {
-  /** Scope of the current request's actor for the action needing `keys` (`all` = every key, `any` = one of them). */
-  grantOf(keys: string | readonly string[], mode: 'all' | 'any' = 'all'): ScopeGrant {
-    return grantFor(RequestContext.get()?.scopes, typeof keys === 'string' ? [keys] : keys, mode);
+  /** Scope of the current request's actor for ONE permission. */
+  grantOf(key: string): ScopeGrant {
+    return RequestContext.get()?.scopes?.get(key) ?? OWN_GRANT;
   }
 
   /**
-   * What `auth` may see for the action needing `keys`. The permission is mandatory (no "broadest scope" shortcut):
-   * OWN when the request carries no scopes (the safe default).
+   * What `auth` may see for the action needing `keys` (`all` = every key, `any` = one of them). The permission is
+   * mandatory (no "broadest scope" shortcut): OWN when the request carries no scopes (the safe default).
    */
   visible(auth: Pick<AuthContext, 'userId'>, keys: string | readonly string[], mode: 'all' | 'any' = 'all'): Visible {
-    const g = this.grantOf(keys, mode);
-    return { scope: g.scope, actorId: auth.userId, maxDepth: g.maxDepth };
+    const grants = grantsFor(RequestContext.get()?.scopes, typeof keys === 'string' ? [keys] : keys, mode);
+    return { actorId: auth.userId, grants };
   }
 
   /**
@@ -57,8 +83,8 @@ export class ScopeService {
     return scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
   }
 
-  private users(v: Visible): Prisma.Sql {
-    return this.subtree(v.actorId, v.maxDepth ?? null, this.treeOf(v.scope));
+  private users(actorId: string, g: ScopeGrant): Prisma.Sql {
+    return this.subtree(actorId, g.maxDepth, this.treeOf(g.scope));
   }
 
   /**
@@ -67,18 +93,22 @@ export class ScopeService {
    * tree (the scope says how far, the tree says where).
    */
   nodeSql(v: Visible, treeKey: string, column: Prisma.Sql): Prisma.Sql {
-    if (v.scope === 'ORG') return Prisma.sql`TRUE`;
+    return allOf(v.grants.map((g) => this.nodeGrantSql(v.actorId, g, treeKey, column)));
+  }
+
+  private nodeGrantSql(actorId: string, g: ScopeGrant, treeKey: string, column: Prisma.Sql): Prisma.Sql {
+    if (g.scope === 'ORG') return Prisma.sql`TRUE`;
     const anchors = Prisma.sql`SELECT a.node_id FROM node_user_assignments a
-       WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a')}`;
-    if (v.scope === 'OWN') return Prisma.sql`${column} IN (${anchors})`;
+       WHERE a.user_id = ${actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a')}`;
+    if (g.scope === 'OWN') return Prisma.sql`${column} IN (${anchors})`;
     return Prisma.sql`${column} IN (
       SELECT c.descendant_id FROM hierarchy_closure c WHERE c.ancestor_id IN (${anchors})
-      ${v.maxDepth != null ? Prisma.sql`AND c.depth <= ${v.maxDepth}` : Prisma.empty})`;
+      ${g.maxDepth != null ? Prisma.sql`AND c.depth <= ${g.maxDepth}` : Prisma.empty})`;
   }
 
   /** Is the node inside the scope (node trees)? */
   async isNodeVisible(tx: Tx, v: Visible, treeKey: string, nodeId: string): Promise<boolean> {
-    if (v.scope === 'ORG') return true;
+    if (seesAll(v)) return true;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${this.nodeSql(v, treeKey, Prisma.sql`${nodeId}::uuid`)} AS ok`;
     return row?.ok === true;
@@ -96,9 +126,36 @@ export class ScopeService {
    */
   customerSql(v: Visible, alias = 'c'): Prisma.Sql {
     const a = Prisma.raw(alias);
-    const byUser = this.sql(v, Prisma.sql`${a}.assigned_user_id`);
-    if (v.scope !== 'TERRITORY_SUBTREE') return byUser;
-    return Prisma.sql`(${byUser} OR ${this.nodeSql(v, TERRITORY_TREE, Prisma.sql`${a}.territory_node_id`)})`;
+    return this.ownerSql(v, Prisma.sql`${a}.assigned_user_id`, Prisma.sql`${a}.territory_node_id`);
+  }
+
+  /** The rule of customerSql for any pair "employee, territory node" (a customer, or one of its assignments). */
+  ownerSql(v: Visible, user: Prisma.Sql, node: Prisma.Sql): Prisma.Sql {
+    return this.perGrant(v, (one, scope) =>
+      scope === 'TERRITORY_SUBTREE'
+        ? Prisma.sql`(${this.sql(one, user)} OR ${this.nodeSql(one, TERRITORY_TREE, node)})`
+        : this.sql(one, user),
+    );
+  }
+
+  /**
+   * A predicate made of several parts ("its employee OR its territory is visible") must hold for each grant by itself:
+   * `part` gets one grant at a time, and the results are joined with AND. Only then is the list of an action that needs
+   * two permissions exactly what is in both of their lists.
+   */
+  perGrant(v: Visible, part: (one: Visible, scope: DataScope) => Prisma.Sql): Prisma.Sql {
+    return allOf(v.grants.map((g) => part({ actorId: v.actorId, grants: [g] }, g.scope)));
+  }
+
+  /** SQL predicate "visit `alias` is visible": its employee is; with TERRITORY_SUBTREE also when its customer is. */
+  visitSql(v: Visible, alias = 't'): Prisma.Sql {
+    const t = Prisma.raw(alias);
+    return this.perGrant(v, (one, scope) =>
+      scope === 'TERRITORY_SUBTREE'
+        ? Prisma.sql`(${this.sql(one, Prisma.sql`${t}.user_id`)} OR EXISTS (SELECT 1 FROM customers vc
+              WHERE vc.id = ${t}.customer_id AND ${this.customerSql(one, 'vc')}))`
+        : this.sql(one, Prisma.sql`${t}.user_id`),
+    );
   }
 
   /** Is the customer (live or deleted) inside the scope? */
@@ -110,28 +167,35 @@ export class ScopeService {
 
   /** SQL predicate "`column` is a user the actor may see" (TRUE for ORG). */
   sql(v: Visible, column: Prisma.Sql): Prisma.Sql {
-    switch (v.scope) {
+    return allOf(v.grants.map((g) => this.userGrantSql(v.actorId, g, column)));
+  }
+
+  private userGrantSql(actorId: string, g: ScopeGrant, column: Prisma.Sql): Prisma.Sql {
+    switch (g.scope) {
       case 'ORG':
         return Prisma.sql`TRUE`;
       case 'OWN':
-        return Prisma.sql`${column} = ${v.actorId}::uuid`;
+        return Prisma.sql`${column} = ${actorId}::uuid`;
       case 'REPORTING_SUBTREE':
       case 'TERRITORY_SUBTREE':
-        return Prisma.sql`${column} IN (${this.users(v)})`;
+        return Prisma.sql`${column} IN (${this.users(actorId, g)})`;
     }
   }
 
   /** As sql(), for a TEXT column holding user ids (e.g. audit_logs.entity_id): compared as text, never cast. */
   sqlText(v: Visible, column: Prisma.Sql): Prisma.Sql {
-    switch (v.scope) {
-      case 'ORG':
-        return Prisma.sql`TRUE`;
-      case 'OWN':
-        return Prisma.sql`${column} = ${v.actorId}`;
-      case 'REPORTING_SUBTREE':
-      case 'TERRITORY_SUBTREE':
-        return Prisma.sql`${column} IN (SELECT s.id::text FROM (${this.users(v)}) s)`;
-    }
+    const one = (g: ScopeGrant): Prisma.Sql => {
+      switch (g.scope) {
+        case 'ORG':
+          return Prisma.sql`TRUE`;
+        case 'OWN':
+          return Prisma.sql`${column} = ${v.actorId}`;
+        case 'REPORTING_SUBTREE':
+        case 'TERRITORY_SUBTREE':
+          return Prisma.sql`${column} IN (SELECT s.id::text FROM (${this.users(v.actorId, g)}) s)`;
+      }
+    };
+    return allOf(v.grants.map(one));
   }
 
   /**
@@ -139,14 +203,14 @@ export class ScopeService {
    * is not visible (TE7-2), so callers answer 404 instead of acting on nothing.
    */
   async isVisible(tx: Tx, v: Visible, userId: string): Promise<boolean> {
-    if (v.scope === 'ORG') {
+    if (seesAll(v)) {
       const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
         SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = ${userId}::uuid) AS ok`;
       return row?.ok === true;
     }
-    if (v.scope === 'OWN') return userId === v.actorId;
+    if (seesOwnOnly(v)) return userId === v.actorId;
     const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM (${this.users(v)}) s WHERE s.id = ${userId}::uuid) AS ok`;
+      SELECT ${this.sql(v, Prisma.sql`${userId}::uuid`)} AS ok`;
     return row?.ok === true;
   }
 
@@ -161,9 +225,10 @@ export class ScopeService {
    * user without records no longer forces the whole management chain to re-pull.
    */
   async cursorBinding(tx: Tx, v: Visible): Promise<string> {
-    if (v.scope === 'ORG' || v.scope === 'OWN') return v.scope;
+    if (v.grants.every((g) => !isSubtree(g.scope))) return scopeName(v);
     const u = await tx.user.findUnique({ where: { id: v.actorId }, select: { scopeVersion: true } });
     // The depth is part of the binding only when set (unchanged cursors for unlimited subtrees).
-    return `${v.scope}${v.maxDepth != null ? `/d${v.maxDepth}` : ''}:${u?.scopeVersion ?? 0}`;
+    const names = v.grants.map((g) => `${g.scope}${g.maxDepth != null ? `/d${g.maxDepth}` : ''}`);
+    return `${names.join('+')}:${u?.scopeVersion ?? 0}`;
   }
 }

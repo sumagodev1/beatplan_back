@@ -16,7 +16,7 @@ import {
   type Visit,
 } from '../generated/prisma/client.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
-import { grantFor } from '../rbac/scope.js';
+import { grantsFor } from '../rbac/scope.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import { onUsersBeatSql } from '../beats/beat-records.js';
 import { RequestContext } from '../common/context/request-context.js';
@@ -205,13 +205,7 @@ export class PrismaSyncStore implements SyncStore {
       entity === 'customer'
         ? Prisma.sql`SELECT 1 FROM customers c WHERE c.id = ${id}::uuid AND ${this.scope.customerSql(v, 'c')}`
         : entity === 'visit'
-          ? Prisma.sql`SELECT 1 FROM visits t WHERE t.id = ${id}::uuid AND (${this.scope.sql(v, Prisma.sql`t.user_id`)}
-              ${
-                v.scope === 'TERRITORY_SUBTREE'
-                  ? Prisma.sql`OR EXISTS (SELECT 1 FROM customers c WHERE c.id = t.customer_id
-                      AND ${this.scope.customerSql(v, 'c')})`
-                  : Prisma.empty
-              }
+          ? Prisma.sql`SELECT 1 FROM visits t WHERE t.id = ${id}::uuid AND (${this.scope.visitSql(v, 't')}
               OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = t.id
                 AND vp.user_id = ${this.actorUserId}::uuid AND vp.role = 'JOINT' AND vp.left_at IS NULL))`
           : Prisma.sql`SELECT 1 FROM attendance_days a WHERE a.id = ${id}::uuid
@@ -250,12 +244,8 @@ export class PrismaSyncStore implements SyncStore {
 
   async canVisitCustomer(customerId: string, day: string): Promise<boolean> {
     if (!this.scope) return false;
-    const g = grantFor(
-      RequestContext.get()?.scopes,
-      [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute],
-      'any',
-    );
-    const v: Visible = { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+    const keys = [PERM.customerView, PERM.customerFieldCreate, PERM.visitExecute];
+    const v: Visible = { actorId: this.actorUserId, grants: grantsFor(RequestContext.get()?.scopes, keys, 'any') };
     const [row] = await this.tx.$queryRaw<{ ok: boolean }[]>`
       SELECT (${this.scope.customerSql(v, 'c')} OR ${onUsersBeatSql(Prisma.sql`c.id`, this.actorUserId, day)}) AS ok
         FROM customers c WHERE c.id = ${customerId}::uuid AND c.deleted_at IS NULL`;
@@ -267,8 +257,8 @@ export class PrismaSyncStore implements SyncStore {
 
   /** The caller's customer scope on the phone (customer.record.view or customer.field.create; OWN otherwise). */
   private seeScope(): Visible {
-    const g = grantFor(RequestContext.get()?.scopes, [PERM.customerView, PERM.customerFieldCreate], 'any');
-    return { scope: g.scope, actorId: this.actorUserId, maxDepth: g.maxDepth };
+    const keys = [PERM.customerView, PERM.customerFieldCreate];
+    return { actorId: this.actorUserId, grants: grantsFor(RequestContext.get()?.scopes, keys, 'any') };
   }
   private writerCtx?: WriterContext;
 
@@ -336,6 +326,7 @@ export class PrismaSyncStore implements SyncStore {
           entityId: p.entityId,
           serverVersion: p.serverVersion,
           userId: p.userId,
+          contentHash: p.contentHash,
         }
       : null;
   }
@@ -359,6 +350,7 @@ export class PrismaSyncStore implements SyncStore {
         status: p.status,
         serverVersion: p.serverVersion,
         clientTime: p.clientTime,
+        contentHash: p.contentHash ?? null,
       },
     });
   }

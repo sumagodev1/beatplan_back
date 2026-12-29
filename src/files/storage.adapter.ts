@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { pipeline, type Readable } from 'node:stream';
@@ -41,6 +41,10 @@ export abstract class FileStorageAdapter {
   abstract put(key: string, body: Buffer, mime: string): Promise<void>;
   /** As `put`, from a file on the server's disk, without reading it into memory (large exports). */
   abstract putFile(key: string, file: string, mime: string): Promise<void>;
+  /** Deletes what interrupted writes of the organization left behind; an object store keeps nothing of them. */
+  sweepParts(_tenantId: string, _olderThanMs: number): Promise<number> {
+    return Promise.resolve(0);
+  }
   /**
    * Where the client's presigned PUT writes (SEC9-M4). S3: a staging key `<key>.upload`; `complete` checks its size,
    * hashes and scans it, then copies it to the final key (the only key `presignGet` signs) and deletes the staging
@@ -220,6 +224,22 @@ export class LocalDiskStorageAdapter extends FileStorageAdapter {
       throw e;
     }
     return part;
+  }
+
+  /** `<key>.<random>.part` whose process was killed. The age keeps the ones that are being written now. */
+  override async sweepParts(tenantId: string, olderThanMs: number): Promise<number> {
+    const dir = this.file(`t/${tenantId}`);
+    const names = await readdir(dir, { recursive: true }).catch(() => []);
+    let n = 0;
+    for (const name of names) {
+      if (!/\.[0-9a-f]{12}\.part$/.test(name)) continue;
+      const f = path.join(dir, name);
+      const s = await stat(f).catch(() => null);
+      if (!s || Date.now() - s.mtimeMs < olderThanMs) continue;
+      await rm(f, { force: true });
+      n++;
+    }
+    return n;
   }
 
   async commitPart(part: string, key: string): Promise<void> {

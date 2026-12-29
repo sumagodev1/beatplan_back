@@ -4,7 +4,8 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError, unauthenticated } from '../common/errors/app-error.js';
 import { DEVICE_REVOKED_REASON } from '../common/guards/session-state.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import { deviceLimitFor, lockUserForDeviceBinding } from '../devices/devices.service.js';
+import type { DeviceLimit } from '../contracts/people.js';
+import { deviceLimitFor, deviceLimitsFor, lockUserForDeviceBinding } from '../devices/devices.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { type Device, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -13,7 +14,10 @@ import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 
-type DeviceWithUser = Device & { user: { id: string; name: string; employeeCode: string } };
+type DeviceWithUser = Device & {
+  user: { id: string; name: string; employeeCode: string };
+  deviceLimit: DeviceLimit;
+};
 
 function deviceRow(d: DeviceWithUser) {
   return {
@@ -30,6 +34,7 @@ function deviceRow(d: DeviceWithUser) {
     revokedAt: d.revokedAt?.toISOString() ?? null,
     revokeReason: d.revokeReason,
     wipeRequested: d.wipeRequested,
+    deviceLimit: d.deviceLimit,
   };
 }
 
@@ -46,13 +51,22 @@ export class AdminSecurityService {
     private readonly policy: PolicyService,
   ) {}
 
-  private async withUsers(tx: Tx, devices: Device[]): Promise<DeviceWithUser[]> {
+  /** Name and effective device limit of each device's person. */
+  private async withUsers(tx: Tx, tenantId: string, devices: Device[]): Promise<DeviceWithUser[]> {
     const ids = [...new Set(devices.map((d) => d.userId))];
-    const users = ids.length
-      ? await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, employeeCode: true } })
-      : [];
+    if (!ids.length) return [];
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+    const users = await tx.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, employeeCode: true },
+    });
+    const limits = await deviceLimitsFor(tx, this.policy, this.entitlements, tenant, ids);
     const byId = new Map(users.map((u) => [u.id, u]));
-    return devices.map((d) => ({ ...d, user: byId.get(d.userId) ?? { id: d.userId, name: '', employeeCode: '' } }));
+    return devices.map((d) => ({
+      ...d,
+      user: byId.get(d.userId) ?? { id: d.userId, name: '', employeeCode: '' },
+      deviceLimit: limits.get(d.userId)!,
+    }));
   }
 
   async listDevices(
@@ -75,7 +89,7 @@ export class AdminSecurityService {
       const rows = ids.length ? await tx.device.findMany({ where: { id: { in: ids } } }) : [];
       const byId = new Map(rows.map((d) => [d.id, d]));
       const ordered = ids.map((id) => byId.get(id)).filter((d): d is Device => !!d);
-      return { total: count[0]?.n ?? 0, items: (await this.withUsers(tx, ordered)).map(deviceRow) };
+      return { total: count[0]?.n ?? 0, items: (await this.withUsers(tx, auth.tenantId, ordered)).map(deviceRow) };
     });
   }
 
@@ -130,7 +144,7 @@ export class AdminSecurityService {
         eventType: 'device.revoked',
         payload: { userId: device.userId, wipe: input.wipe, revokedSessions: ids.length },
       });
-      const [row] = await this.withUsers(tx, [updated]);
+      const [row] = await this.withUsers(tx, auth.tenantId, [updated]);
       return deviceRow(row!);
     });
   }
@@ -182,7 +196,7 @@ export class AdminSecurityService {
         eventType: 'device.reactivated',
         payload: { userId: device.userId },
       });
-      const [row] = await this.withUsers(tx, [updated]);
+      const [row] = await this.withUsers(tx, auth.tenantId, [updated]);
       return deviceRow(row!);
     });
   }

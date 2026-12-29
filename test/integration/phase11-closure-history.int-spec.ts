@@ -1495,6 +1495,29 @@ describeDb('Phase 11 B2 — closure history per day (§2.8)', () => {
     expect(await shown(s.tid, s.today, u, names)).toEqual(['MGR* -40..-1', 'Z1 -40..-1', 'Z1 6..', 'Z1* 0..5']);
   });
 
+  it('review of df0494d: a secondary that a primary shortens still covers its earlier days (no OVERLAPPING_ASSIGNMENT)', async () => {
+    const s = await seven('C11SS');
+    const m3 = (await mk3(s.admin, s.z1, 'M3')).id;
+    await pass(s.tid, 15);
+    // real moves: MGR to Z2 seven days ago (17 Dec when today is 24 Dec), M3 to Z2 three days ago (21 Dec)
+    await mv3(s.admin, s.R.mgr!, s.z2);
+    await pass(s.tid, 4);
+    await mv3(s.admin, m3, s.z2);
+    await pass(s.tid, 3);
+    const u = await onePerson(s);
+    await put(s.tid, s.today, u, s.z2, false, -19, null);
+    await put(s.tid, s.today, u, m3, true, -40, null);
+    await put(s.tid, s.today, u, s.R.mgr!, false, -40, null);
+    // collapse back-dated nine days (15 Dec)
+    await apply(
+      s.admin,
+      'ORG_REPORTING',
+      collapseBody('COLLAPSE_MIDDLE_LEVEL', (await levels3(s.admin))[2]!.id, s.today, 9),
+    );
+    const names = { [s.R.mgr!]: 'MGR', [m3]: 'M3', [s.z2]: 'Z2' };
+    expect(await shown(s.tid, s.today, u, names)).toEqual(['M3* -40..-4', 'MGR -40..-8', 'Z2 -19..-4', 'Z2* -3..']);
+  });
+
   it('property (review of ab9fef0): people on removed nodes — no place lost or invented, never two primaries, never twice on one node on a day', async () => {
     const problems: string[] = [];
     let applied = 0;

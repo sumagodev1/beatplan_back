@@ -341,8 +341,9 @@ export class PlanChangesService implements OnModuleInit {
     const plan = (await this.plans.withPeriods(tx, [cr.planId]))[0]!;
     const d = cr.diff as unknown as Diff;
     try {
+      const before = await this.plans.loadOf(tx, plan);
       if (d.remove.length) await this.plans.removeItemsIn(tx, c, plan, d.remove);
-      if (d.update.length) await this.plans.updateItemsIn(tx, c, plan, d.update);
+      if (d.update.length) await this.plans.updateItemsIn(tx, c, plan, d.update, before);
       if (d.add.length)
         await this.plans.addItemsIn(
           tx,
@@ -352,7 +353,7 @@ export class PlanChangesService implements OnModuleInit {
           'MANUAL',
           { skipCheck: true },
         );
-      if (plan.kind !== 'MONTH') await this.plans.checkLoad(tx, c, plan);
+      if (plan.kind !== 'MONTH') await this.plans.checkLoad(tx, c, plan, before);
       // SEC8-M2: added work of a submitted / approved week still fits the approved monthly commitments
       if (plan.kind === 'WEEK' && (plan.submittedAt || plan.approvedAt))
         await this.plans.checkWithinCommitments(tx, plan);

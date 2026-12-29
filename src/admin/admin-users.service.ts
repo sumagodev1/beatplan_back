@@ -5,7 +5,7 @@ import { USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { assertExportSize } from '../common/export/csv.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { scopeName, ScopeService } from '../rbac/scope.service.js';
 import type { z } from 'zod';
 import type { AdminUserCreateRequest, AdminUserQuery } from '../contracts/quotas.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -419,6 +419,7 @@ export class AdminUsersService {
       });
       const ref = await this.authz.bump(tx, auth.tenantId);
       const revokedSessions = await this.authz.revokeLostChannelSessions(tx, ref, { userIds: [user.id] }, new Date());
+      await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId: user.id, change: 'ROLES_CHANGED' });
       const after = await this.detailOf(tx, ref, updated, auth);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -495,7 +496,7 @@ export class AdminUsersService {
 
   async list(auth: AuthContext, q: z.infer<typeof AdminUserQuery>, opts: { export?: boolean } = {}) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      // Export = view AND export run: the narrower of the two scopes (CR-006).
+      // Export = view AND export run: only who is in both scopes (CR-006).
       const visible = this.scope.visible(
         auth,
         opts.export ? [PERM.employeeView, PERM.reportExport] : PERM.employeeView,
@@ -540,8 +541,10 @@ export class AdminUsersService {
           reason: 'CSV export of users',
           metadata: {
             rows: rows.length,
-            scope: visible.scope,
-            scopeMaxDepth: visible.maxDepth,
+            scope: scopeName(visible),
+            // one value per part of `scope`
+            scopeMaxDepth:
+              visible.grants.length === 1 ? visible.grants[0].maxDepth : visible.grants.map((g) => g.maxDepth),
             filters: { search: maskSearch(q.search), status: q.status, roleId: q.roleId },
           },
         });

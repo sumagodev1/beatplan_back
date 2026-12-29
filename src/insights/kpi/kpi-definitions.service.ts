@@ -1,3 +1,4 @@
+import { queueNewDynKeys } from '../facts/dyn-keys.js';
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service.js';
@@ -214,7 +215,8 @@ export class KpiDefinitionsService {
         if (!v?.formula) continue; // switched off or waiting to be defined again: in no answer (§2.5)
         const a = kpiAccess(v.formula, formulas, { permissions: authz.permissions, modules, own });
         if (!a.allowed) omitted.push({ code: k.code, reason: a.reason });
-        else
+        else {
+          const d = derivedOn(k, all, today);
           items.push({
             code: k.code,
             labels: k.labels,
@@ -222,8 +224,10 @@ export class KpiDefinitionsService {
             direction: v.direction,
             thresholds: v.thresholds,
             version: v.version,
-            frozenAtClosure: derivedOn(k, all, today).frozenAtClosure,
+            frozenAtClosure: d.frozenAtClosure,
+            period: d.period,
           });
+        }
       }
       return { items, omitted };
     });
@@ -345,6 +349,8 @@ export class KpiDefinitionsService {
         reason: input.reason,
         metadata: { code: input.code, effectiveFrom: start },
       });
+      // §2.3 (v2.2): days without a key the definitions need now are queued in this transaction
+      await queueNewDynKeys(tx, auth.tenantId, dynMeasuresOf(await this.load(tx)));
       return this.one(tx, input.code, today);
     });
   }
@@ -481,6 +487,7 @@ export class KpiDefinitionsService {
             : {}),
         },
       });
+      await queueNewDynKeys(tx, auth.tenantId, dynMeasuresOf(await this.load(tx)));
       return this.one(tx, code, today);
     });
   }

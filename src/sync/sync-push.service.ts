@@ -15,6 +15,7 @@ import {
 } from '../contracts/records.js';
 import { SyncOperation, type SyncPushResult } from '../contracts/sync.js';
 import { logger } from '../common/logging/logger.js';
+import { ClientRequests } from '../common/idempotency/client-requests.js';
 import { isUniqueViolation } from '../common/prisma-errors.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
@@ -24,7 +25,7 @@ import { PERM, SYNC_PULL_GATES, SYNC_PUSH_GATES } from '../rbac/permission-keys.
 import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
-import type { AttendanceRow, CustomerRow, SyncStore, VisitRow } from './sync.types.js';
+import type { AttendanceRow, CustomerRow, ProcessedOp, SyncStore, VisitRow } from './sync.types.js';
 import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
 import { blocked, OpOutcome, reject } from './sync-outcome.js';
 
@@ -117,6 +118,7 @@ export class SyncPushService {
     private readonly uow: SyncUnitOfWork,
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'SYNC_OFFLINE_THRESHOLD_SECONDS'>,
     @Optional() private readonly entitlements?: EntitlementService,
+    @Optional() private readonly clientRequests?: ClientRequests,
   ) {}
 
   /**
@@ -275,13 +277,7 @@ export class SyncPushService {
           const dup = await this.uow.run(actor.tenantId, actor.userId, async (store) => {
             const prior = await store.findProcessed(op.operationId);
             if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-            return prior
-              ? this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
-                  op,
-                  actor,
-                  policy,
-                })
-              : null;
+            return prior ? this.duplicate(store, prior, { op, actor, policy }) : null;
           });
           if (dup) return dup;
         } catch {
@@ -315,12 +311,7 @@ export class SyncPushService {
     //    earlier is a duplicate even if its module has been switched off since (review L12).
     const seen = await store.findProcessed(op.operationId);
     if (seen && foreign(seen, actor.userId)) return foreignDuplicate(op.operationId);
-    if (seen)
-      return this.duplicate(store, op.operationId, seen.entity, seen.entityId, seen.serverVersion, {
-        op,
-        actor,
-        policy,
-      });
+    if (seen) return this.duplicate(store, seen, { op, actor, policy });
     // 2. Subscription / module (nothing written, nothing recorded).
     const blocked = this.blockedBy(op, policy) ?? this.deniedBy(op, actor);
     if (blocked) return blocked;
@@ -329,12 +320,7 @@ export class SyncPushService {
     await store.lockOperation(op.operationId);
     const prior = await store.findProcessed(op.operationId);
     if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-    if (prior)
-      return this.duplicate(store, op.operationId, prior.entity, prior.entityId, prior.serverVersion, {
-        op,
-        actor,
-        policy,
-      });
+    if (prior) return this.duplicate(store, prior, { op, actor, policy });
     // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
     await store.savepoint?.();
     try {
@@ -349,6 +335,7 @@ export class SyncPushService {
         action: op.action ?? null,
         status: 'ACCEPTED',
         clientTime: new Date(op.clientTime),
+        contentHash: this.clientRequests?.contentHash(sentBy(actor, op)) ?? null,
       });
       return {
         operationId: op.operationId,
@@ -405,14 +392,24 @@ export class SyncPushService {
     return rest;
   }
 
+  /**
+   * An operation that was applied before. With other content (P11-K43; no build of the app does this: a changed operation
+   * gets a new id) it is no repetition: CONFLICT with the server's record, so the person sees it in the conflict list
+   * and decides — "keep mine" sends the change under a new id. Never "already processed": the phone would close it and
+   * the change would be gone.
+   */
   private async duplicate(
     store: SyncStore,
-    operationId: string,
-    entity: string,
-    entityId: string,
-    serverVersion: number | null,
+    prior: ProcessedOp,
     who: { op: SyncOperation; actor: Actor; policy: PushPolicy | null },
   ): Promise<SyncPushResult> {
+    const { operationId, entity, entityId, serverVersion } = prior;
+    const other = this.clientRequests?.differs(prior.contentHash, sentBy(who.actor, who.op)) ?? false;
+    if (other)
+      logger.warn(
+        { tenantId: who.actor.tenantId, operationId, entity: who.op.entity, op: who.op.op, before: entity },
+        'sync push: operation id used again with other content',
+      );
     const h = store.handler?.(entity);
     // Security audit M1: the replay is still answered (the phone closes its operation), but the record comes back only
     // while the caller may read it now — module on, gate held, and the record visible to them (handler rule).
@@ -434,7 +431,16 @@ export class SyncPushService {
             : await store.getAttendance(entityId);
     return {
       operationId,
-      status: 'DUPLICATE_ALREADY_PROCESSED',
+      ...(other
+        ? {
+            status: 'CONFLICT' as const,
+            error: {
+              code: 'CONFLICT',
+              message: 'This change was already saved with other content',
+              details: { reason: 'OPERATION_ID_REUSED' },
+            },
+          }
+        : { status: 'DUPLICATE_ALREADY_PROCESSED' as const }),
       ...(serverVersion === null ? {} : { serverVersion }),
       ...(current && !current.deletedAt ? { serverRecord: toClientRecord(current) } : {}),
     };
@@ -891,6 +897,14 @@ function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
+/** What the phone sent. Not in it: `baseVersion` (moved on when an earlier change is accepted) and `clientTime`. */
+const sentBy = (actor: Actor, op: SyncOperation) => ({
+  tenantId: actor.tenantId,
+  userId: actor.userId,
+  kind: 'SYNC_OPERATION' as const,
+  clientId: op.operationId,
+  content: [op.entity, op.entityId, op.op, op.action ?? null, op.payload],
+});
 /** SEC9-L7: an operation id someone else already used — rejected, nothing of their record revealed. */
 const foreign = (p: { userId?: string }, userId: string) => !!p.userId && p.userId !== userId;
 const foreignDuplicate = (operationId: string): SyncPushResult => ({

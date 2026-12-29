@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
-import type { ExportJob, Prisma } from '../../generated/prisma/client.js';
+import type { DataScope, ExportJob, Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import type { ExportCell, ExportColumn } from './table.js';
@@ -15,12 +15,32 @@ export type ExportViewer = {
 export type ExportOrder = 'REQUESTED' | 'DEFAULT';
 /** Whose records are in the file: collected from the batches, stored with the job, given to the access checks. */
 export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[] };
-export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects?: Partial<ExportSubjects> };
+/** `subjects` is no option: a file whose people nobody noted down could never be checked at the download. */
+export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects: ExportSubjects };
 
+/** Collects ids up to `max`; above it, it lets go of them all, so its memory has a limit whatever a source returns. */
 export class SubjectSet {
   private readonly sets = { userIds: new Set<string>(), customerIds: new Set<string>(), nodeIds: new Set<string>() };
-  add(s: Partial<ExportSubjects> | undefined): void {
-    for (const k of ['userIds', 'customerIds', 'nodeIds'] as const) for (const id of s?.[k] ?? []) this.sets[k].add(id);
+  private size = 0;
+  private full = false;
+  constructor(private readonly max: number) {}
+
+  /** false = there are more than `max`, and nothing is collected any more */
+  add(s: ExportSubjects): boolean {
+    for (const k of ['userIds', 'customerIds', 'nodeIds'] as const) {
+      const set = this.sets[k];
+      for (const id of s[k]) {
+        if (this.full) return false;
+        const before = set.size;
+        set.add(id);
+        this.size += set.size - before;
+        if (this.size > this.max) {
+          this.full = true;
+          for (const x of Object.values(this.sets)) x.clear();
+        }
+      }
+    }
+    return !this.full;
   }
   view(): ExportSubjects {
     const { userIds, customerIds, nodeIds } = this.sets;
@@ -29,6 +49,17 @@ export class SubjectSet {
 }
 
 export type ExportJobRef<D> = { id: string; attempt: number; definition: D; locale: string };
+/**
+ * What is known about a finished file: whose records are in it, and the scope it was made with. `hashed`: there were
+ * more people than are stored one by one, so the lists are empty; the frame has already compared the hash of the scope.
+ */
+export type ExportFileRef<D> = ExportJobRef<D> & {
+  subjects: ExportSubjects;
+  hashed: boolean;
+  scopeType: string;
+  /** Start of the attempt that made the file */
+  startedAt: Date;
+};
 
 /**
  * Who may have the rows of a source. All of it is needed: a source without it cannot be registered (checked when the
@@ -43,15 +74,17 @@ export type ExportAccess<D, G> = {
   modules(definition: D): readonly string[];
   /** The person's scope now, for the SQL of the rows; null = nothing may be read. Asked before every batch. */
   grant(tx: Tx, viewer: ExportViewer, definition: D): Promise<G | null>;
+  /** Widest scope the rows were read with (audit, download check). */
+  scopeType(grant: G): DataScope;
+  /**
+   * Everything the person may see now, as one value that changes when it changes: used instead of the ids when a file is
+   * about more people than are stored one by one (`exports/subjects.ts` has it for the usual scopes).
+   */
+  scopeHash(tx: Tx, viewer: ExportViewer, definition: D, grant: G): Promise<string>;
   /** After the last batch: is everything that went into the file still in the scope? false = the job runs again once. */
-  stillValid(
-    tx: Tx,
-    viewer: ExportViewer,
-    job: ExportJobRef<D> & { subjects: ExportSubjects },
-    grant: G,
-  ): Promise<boolean>;
+  stillValid(tx: Tx, viewer: ExportViewer, file: ExportFileRef<D>, grant: G): Promise<boolean>;
   /** At every download, after keys and modules were checked again: may the person still have this file? */
-  mayDownload(tx: Tx, viewer: ExportViewer, job: ExportJobRef<D> & { subjects: ExportSubjects }): Promise<boolean>;
+  mayDownload(tx: Tx, viewer: ExportViewer, file: ExportFileRef<D>, grant: G): Promise<boolean>;
 };
 
 export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = Prisma.JsonValue> = {
@@ -90,7 +123,7 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
 };
 
 export type ExportClosed = (tx: Tx, job: ExportJob) => Promise<void>;
-const ACCESS = ['requires', 'modules', 'grant', 'stillValid', 'mayDownload'] as const;
+const ACCESS = ['requires', 'modules', 'grant', 'scopeType', 'scopeHash', 'stillValid', 'mayDownload'] as const;
 
 /** Sources of exports, registered by their modules when the server starts (B7b: reports). */
 @Injectable()

@@ -9,7 +9,7 @@ import type { AdminAuditQuery } from '../contracts/admin.js';
 import { type AuditLog, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { scopeName, ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
 import { tenantToday } from '../forms-runtime/form-runtime.service.js';
 
 const EXPORT_CHUNK = 1000;
@@ -30,11 +30,13 @@ export class AdminAuditService {
   ) {}
 
   private where(v: Visible, q: z.infer<typeof AdminAuditQuery>): Prisma.Sql {
-    const scoped =
-      v.scope === 'ORG'
-        ? Prisma.sql`TRUE`
-        : Prisma.sql`(${this.scope.sql(v, Prisma.sql`a.actor_user_id`)}
-            OR (a.entity = 'user' AND ${this.scope.sqlText(v, Prisma.sql`a.entity_id`)}))`;
+    const scoped = seesAll(v)
+      ? Prisma.sql`TRUE`
+      : this.scope.perGrant(
+          v,
+          (one) => Prisma.sql`(${this.scope.sql(one, Prisma.sql`a.actor_user_id`)}
+            OR (a.entity = 'user' AND ${this.scope.sqlText(one, Prisma.sql`a.entity_id`)}))`,
+        );
     const like = q.action ? `${q.action.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
     return Prisma.sql`WHERE ${scoped}
       ${like ? Prisma.sql`AND a.action LIKE ${like}` : Prisma.empty}
@@ -112,7 +114,7 @@ export class AdminAuditService {
         metadata: {
           sensitive: true,
           rows: items.length,
-          scope: visible.scope,
+          scope: scopeName(visible),
           filters: {
             action: q.action,
             entity: q.entity,

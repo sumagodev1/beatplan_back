@@ -24,6 +24,19 @@ export const PageQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
 
+/**
+ * Answer of the phone's comment routes to a repetition (known by its client id) when the person no longer sees the task
+ * or issue: the comment is saved. Nothing of the task or issue is in it; `id` is the one the phone asked for.
+ */
+export const SavedComment = z
+  .object({
+    id: z.uuid(),
+    alreadySaved: z.literal(true),
+    comment: z.object({ id: z.uuid(), savedAt: z.string() }),
+  })
+  .meta({ id: 'SavedComment' });
+export type SavedComment = z.infer<typeof SavedComment>;
+
 export const ErrorBody = z
   .object({
     code: z.enum(ERROR_CODES),

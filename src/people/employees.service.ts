@@ -25,8 +25,12 @@ import { MastersService } from '../masters/masters.service.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { AuthzService, type EffectiveAuthz } from '../rbac/authz.service.js';
+import { PolicyService } from '../policy/policy.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
+import { EntitlementService, type TenantRef } from '../saas/entitlement.service.js';
+import { deviceLimitsFor } from '../devices/devices.service.js';
+import { RequestContext } from '../common/context/request-context.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -65,6 +69,8 @@ export class EmployeesService {
     private readonly authz: AuthzService,
     private readonly audit: AuditService,
     private readonly tenants: TenantDirectoryService,
+    private readonly policy: PolicyService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   // ───────────────────────────── employee ID ─────────────────────────────
@@ -335,8 +341,17 @@ export class EmployeesService {
       correctionRequest: profile?.correctionRequest ? correctionView(cr) : null,
       territories: await this.territoriesOf(tx, user.id, today),
       teams: await this.teamsOf(tx, user.id, today),
+      deviceLimit: await this.deviceLimitOf(tx, tenant, auth, user.id),
       version: user.version,
     };
+  }
+
+  /** Only for a caller who may see this person's devices (`device.record.view` and its data scope). */
+  private async deviceLimitOf(tx: Tx, tenant: TenantRef, auth: AuthContext, userId: string) {
+    const held = RequestContext.get()?.scopes?.has(PERM.deviceView);
+    if (!held || !(await this.scope.isVisible(tx, this.scope.visible(auth, PERM.deviceView), userId))) return null;
+    const limits = await deviceLimitsFor(tx, this.policy, this.entitlements, tenant, [userId]);
+    return { ...limits.get(userId)!, activeDevices: await tx.device.count({ where: { userId, status: 'ACTIVE' } }) };
   }
 
   private async tenantRef(tenantId: string) {

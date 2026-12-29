@@ -152,7 +152,7 @@ export class CustomerImportHandler implements ImportHandler<State> {
     {
       key: 'category',
       required: false,
-      labels: L('Category', 'श्रेणी', 'वर्ग'),
+      labels: L('Category', 'श्रेणी', 'श्रेणी'),
       format: 'master:customer_category',
       example: '',
     },

@@ -156,14 +156,15 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
     const ev = await go(field, r.id, { transition: 'assign', version: 1 }).expect(422);
     expect(ev.body.error).toMatchObject({ code: 'EVIDENCE_REQUIRED', details: { missing: ['signature'] } });
     const opId = randomUUID();
+    const evidence = {
+      signature: randomUUID(),
+      gps: { lat: 19.99, lng: 73.78, accuracy: 12, capturedAt: new Date().toISOString() },
+    };
     const ok = await req('post', `/entities/gadget/records/${r.id}/transitions`, field, {
       operationId: opId,
       transition: 'assign',
       version: 1,
-      evidence: {
-        signature: randomUUID(),
-        gps: { lat: 19.99, lng: 73.78, accuracy: 12, capturedAt: new Date().toISOString() },
-      },
+      evidence,
     }).expect(201);
     // Evidence is file ids + a full GPS fix (review 2026-12-16): free text / a fix without accuracy is refused.
     const badEv = await go(field, r.id, {
@@ -181,6 +182,7 @@ describeDb('Phase 6 — workflow engine: studio, versions, transitions (§4)', (
       operationId: opId,
       transition: 'assign',
       version: 1,
+      evidence,
     }).expect(201);
     expect(again.body.data).toMatchObject({ replayed: true, log: { id: ok.body.data.log.id } });
     const notify = await h.owner.outboxEvent.findMany({

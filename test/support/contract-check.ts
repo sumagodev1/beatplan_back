@@ -18,6 +18,17 @@ export type ContractMismatch = { route: string; status: number; schema: string; 
 type Expected = { schema: z.ZodType; id: string; paginated: boolean };
 type Ref = { $ref?: string; type?: string; items?: { $ref?: string }; allOf?: { $ref?: string }[]; nullable?: boolean };
 
+/** Routes whose answers may not have a field the contract does not name either (Phase 11). */
+const STRICT = /^\w+ \/api\/v1\/(reports|kpis|admin\/kpi-definitions|insights|dashboards)(\/|$)/;
+/** Fields of an answer its schema does not know (Zod leaves them out of what it returns). */
+export function unknownFields(sent: unknown, known: unknown, path = ''): string[] {
+  if (sent === null || known === null || typeof sent !== 'object' || typeof known !== 'object') return [];
+  return Object.entries(sent).flatMap(([k, v]) => {
+    const at = path ? `${path}.${k}` : k;
+    return k in known ? unknownFields(v, (known as Record<string, unknown>)[k], at) : [at];
+  });
+}
+
 const mode = () => (process.env.CONTRACT_CHECK ?? 'fail') as 'fail' | 'list' | 'off';
 const idOf = (r?: string) => r?.replace('#/components/schemas/', '');
 
@@ -78,9 +89,16 @@ export function installContractCheck(app: INestApplication) {
     if (!e) return;
     const issues: string[] = [];
     // the year range is an input rule: an answer may hold a stored value from before it
-    const r = withoutYearRange(() => e.schema.safeParse(JSON.parse(JSON.stringify(b.data))));
+    const sent = JSON.parse(JSON.stringify(b.data)) as unknown;
+    const r = withoutYearRange(() => e.schema.safeParse(sent));
     if (!r.success)
       issues.push(...r.error.issues.slice(0, 5).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`));
+    else if (STRICT.test(route))
+      issues.push(
+        ...unknownFields(sent, r.data)
+          .slice(0, 5)
+          .map((f) => `${f}: not in the contract`),
+      );
     if (e.paginated && !b.pagination) issues.push('pagination: missing');
     if (!issues.length) return;
     const m = { route, status, schema: e.id, issues };

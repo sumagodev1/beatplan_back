@@ -1,3 +1,4 @@
+import { seesAll } from '../rbac/scope.service.js';
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
@@ -309,7 +310,7 @@ export class RestructureService {
 
   /** Organization-wide only (security audit H2): other callers get 404, as for any record outside their scope. */
   async operation(auth: AuthContext, id: string) {
-    if (this.h.visible(auth, PERM.hierarchyView).scope !== 'ORG') {
+    if (!seesAll(this.h.visible(auth, PERM.hierarchyView))) {
       throw new AppError('NOT_FOUND', 'Restructure operation not found');
     }
     return this.h.run(auth, async ({ tx }) => this.operationView(tx, id));
@@ -576,13 +577,15 @@ export class RestructureService {
           to: null,
           userId: r.user_id,
         });
-        existing.splice(existing.indexOf(e), 1);
         rest.push({
           r: { ...r, role_id: e.role, is_primary: false },
           start: e.from > start ? e.from : start,
           end: e.to,
           target,
         });
+        // its days before the primary stay in the database, so they still count
+        if (e.from < start) e.to = addDays(start, -1);
+        else existing.splice(existing.indexOf(e), 1);
       }
       place(r.user_id, r.user_name, target, r.role_id, true, start, end);
     }

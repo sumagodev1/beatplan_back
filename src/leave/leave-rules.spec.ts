@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { IsoDay } from '../common/dates.js';
 import {
+  accrualAhead,
+  monthOfLeaveYear,
   accrualFor,
   availableOf,
   invalidHalves,
@@ -53,5 +55,13 @@ describe('leave rules (§4)', () => {
       allowNegative: null,
       maxPerYear: null,
     });
+  });
+  it('accrual ahead (P11-L1): months up to the leave, never past the maximum of the year', () => {
+    const rule = leaveTypeRule('X', { accrualPerMonth: 1.25, maxPerYear: 12 });
+    expect([monthOfLeaveYear('2027-01-01', 1), monthOfLeaveYear('2027-03-31', 4)]).toEqual([1, 12]);
+    expect([0, 1, 3, 12].map((m) => accrualAhead(rule, m, 0))).toEqual([0, 1.25, 3.75, 12]);
+    expect(accrualAhead(rule, 1, 11.5)).toBe(0.5);
+    expect(accrualAhead(rule, 1, 12)).toBe(0);
+    expect(accrualAhead(leaveTypeRule('X', {}), 12, 0)).toBe(0);
   });
 });

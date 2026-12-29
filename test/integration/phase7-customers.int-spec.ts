@@ -12,6 +12,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { settled } from '../support/settled.js';
 
 const api = '/api/v1';
 /** A point `m` metres north of (lat, lng) (same earth radius as the server and the app). */
@@ -33,6 +34,7 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
   const push = (operations: unknown[], s: Session = field) =>
     h.http().post(`${api}/mobile/sync/push`).set(s.headers).send({ operations }).expect(200);
   const pullAll = async (s: Session, dataset: string) => {
+    await settled(h);
     const out: Record<string, unknown>[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 50; i++) {
@@ -456,6 +458,37 @@ describeDb('Phase 7 — customers: fields, duplicates, verification, history, re
     const xlsx = await get('/customers/export?format=xlsx').buffer(true).expect(200);
     expect(xlsx.headers['content-type']).toContain('spreadsheetml');
     expect(await h.owner.auditLog.count({ where: { tenantId: A.tenantId, action: 'customer.exported' } })).toBe(2);
+  });
+
+  it('import templates of every kind: a heading names one column only; a file with Hindi or Marathi headings is accepted', async () => {
+    type Template = { kind: string; columns: { key: string; labels: Record<string, string>; example: string }[] };
+    const templates = (await get('/imports/templates').expect(200)).body.data as Template[];
+    expect(templates.map((t) => t.kind)).toEqual(expect.arrayContaining(['BEAT', 'CUSTOMER', 'EMPLOYEE', 'HOLIDAY']));
+    // as the server compares them: no difference between capitals, spaces, hyphens and underscores
+    const norm = (x: string) => x.toLowerCase().replace(/[\s_*-]+/g, '');
+    const twice: string[] = [];
+    for (const t of templates) {
+      const columnOf = new Map<string, string>();
+      for (const c of t.columns)
+        for (const heading of [c.key, ...Object.values(c.labels)]) {
+          const other = columnOf.get(norm(heading));
+          if (other && other !== c.key) twice.push(`${t.kind}: "${heading}" = ${other} and ${c.key}`);
+          columnOf.set(norm(heading), c.key);
+        }
+    }
+    expect(twice).toEqual([]);
+
+    const columns = templates.find((t) => t.kind === 'CUSTOMER')!.columns;
+    for (const lang of ['hi', 'mr']) {
+      const code = `HEAD-${lang.toUpperCase()}`;
+      const row: Record<string, string> = { customer_code: code, name: `Heading ${lang}`, class: 'B' };
+      const file = [columns.map((c) => c.labels[lang]), columns.map((c) => row[c.key] ?? '')];
+      const res = await upload(file.map((x) => x.join(',')).join('\n'), `fileName=${lang}.csv&mode=COMMIT`);
+      expect(res.status, JSON.stringify(res.body.error)).toBe(202);
+      expect(await waitJob(res.body.data.id)).toMatchObject({ status: 'DONE', createdCount: 1, invalidRows: 0 });
+      const saved = await h.owner.customer.findFirstOrThrow({ where: { tenantId: A.tenantId, code } });
+      expect(saved).toMatchObject({ name: `Heading ${lang}`, customerClass: 'B', category: null });
+    }
   });
 
   it('import: geocoding, in-file duplicate, override, error report; re-import is idempotent', async () => {

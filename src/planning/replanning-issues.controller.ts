@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestj
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
-import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import { hasOperationId, Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { paged } from '../common/http/envelope.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
@@ -162,7 +162,7 @@ export class IssuesController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequireAnyPermission(PERM.issueCreate, PERM.issueRespond)
   @ApiOperation({ summary: 'Raise an issue (default: to my reporting manager)' })
   @ApiZodBody('IssueCreateRequest')
@@ -181,7 +181,7 @@ export class IssuesController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @RequireAnyPermission(PERM.issueView, PERM.issueCreate, PERM.issueRespond)
   @ApiOperation({ summary: 'Reply on an issue I can see' })
   @ApiZodBody('IssueCommentRequest')
@@ -239,7 +239,7 @@ export class MobileIssuesController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent()
+  @Idempotent({ repeatable: hasOperationId })
   @ApiOperation({ summary: 'Raise an issue to my reporting manager (Idempotency-Key = the operationId)' })
   @ApiZodBody('IssueCreateRequest')
   @ApiEnvelope('IssueDetail')
@@ -258,13 +258,17 @@ export class MobileIssuesController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent()
-  @ApiOperation({ summary: 'Reply (Idempotency-Key = the operationId)' })
+  @Idempotent({ repeatable: hasOperationId })
+  @ApiOperation({
+    summary:
+      'Reply (Idempotency-Key = the operationId). A repetition (same operationId) changes nothing and answers 200; ' +
+      'SavedComment when the issue is no longer mine to see. The same operationId with other content: 409 CLIENT_ID_USED',
+  })
   @ApiZodBody('IssueCommentRequest')
-  @ApiEnvelope('IssueDetail')
+  @ApiEnvelope('IssueDetail', { or: 'SavedComment' })
   async comment(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.issues));
-    return this.s.comment(auth, perms(req), uuidParam(id), parseOrThrow(IssueCommentRequest, body));
+    return this.s.comment(auth, perms(req), uuidParam(id), parseOrThrow(IssueCommentRequest, body), 'MOBILE');
   }
 
   @Post(':id/transitions')

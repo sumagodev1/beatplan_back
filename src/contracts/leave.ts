@@ -22,6 +22,27 @@ export const LeaveRequestCreate = z
   })
   .meta({ id: 'LeaveRequestCreate' });
 
+/**
+ * P11-L1: a leave year that has not begun has no days yet. Until the year end and the monthly accrual are posted, the
+ * balance check counts what they will post. `available` = posted + accrual + carryForward.
+ */
+export const LeaveBalancePart = z
+  .object({
+    /** Leave year (the calendar year in which it starts) */
+    year: z.number().int(),
+    /** Days of the request in this year */
+    requested: z.number(),
+    /** On the balance already, pending requests taken off (may be below zero) */
+    posted: z.number(),
+    /** Monthly accrual still to be posted, up to the month of the first day of the leave in this year */
+    accrual: z.number(),
+    /** Carry-forward still to be posted: what is left of the year before, up to the maximum of the leave type */
+    carryForward: z.number(),
+    available: z.number(),
+  })
+  .meta({ id: 'LeaveBalancePart' });
+export type LeaveBalancePart = z.infer<typeof LeaveBalancePart>;
+
 export const LeaveRequestRow = z
   .object({
     id: z.uuid(),
@@ -45,7 +66,14 @@ export const LeaveRequestRow = z
     decidedAt: z.string().nullable(),
     decisionComment: z.string().nullable(),
     /** available = now; afterApproval = available once this request is approved (pending already held) */
-    balance: z.object({ available: z.number(), afterApproval: z.number() }).nullable(),
+    balance: z
+      .object({
+        available: z.number(),
+        afterApproval: z.number(),
+        expected: z.boolean().optional(),
+        parts: z.array(LeaveBalancePart).optional(),
+      })
+      .nullable(),
     impact: z.object({ plannedVisits: z.number().int(), replanningEventId: z.uuid().nullable() }),
     version: z.number().int(),
     createdAt: z.string(),
@@ -232,5 +260,8 @@ export const LeavePreview = z
     plannedVisits: z.number().int(),
     documentRequired: z.boolean(),
     overlapping: z.uuid().nullable(),
+    /** true: `available` and `afterApproval` count days that are not posted yet; `parts` says which */
+    expected: z.boolean().optional(),
+    parts: z.array(LeaveBalancePart).optional(),
   })
   .meta({ id: 'LeavePreview' });
