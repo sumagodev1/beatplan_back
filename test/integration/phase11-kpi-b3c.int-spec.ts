@@ -326,10 +326,7 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
         expect(await wd()).toEqual(from(addDays(d, 1)));
       }
     } finally {
-      await setPerson(
-        before.createdAt,
-        profile?.joiningDate ? (profile.joiningDate.toISOString().slice(0, 10)) : null,
-      );
+      await setPerson(before.createdAt, profile?.joiningDate ? profile.joiningDate.toISOString().slice(0, 10) : null);
     }
   });
 
