@@ -25,6 +25,26 @@ export const attendanceEmployeeSql = (userId: Prisma.Sql) => Prisma.sql`EXISTS (
   SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
    WHERE ur.user_id = ${userId} AND r.deleted_at IS NULL AND ${PERM.attendanceMark} = ANY(r.permission_keys))`;
 
+/**
+ * SQL condition "user row `u` was ACTIVE on `day` and had begun by then" (PHASE11_CONTRACT §2.4) — one rule for the
+ * register (day close) and the KPI facts. Status on the day: the latest history row on or before it, an exit counts
+ * from the day after (it is dated on the last working day); before the first row its from_status; without rows the
+ * status of now. First day: the later of joining date and creation day, in the organization's time zone.
+ */
+export const activeOnSql = (u: Prisma.Sql, day: Prisma.Sql, tz: string): Prisma.Sql => Prisma.sql`(
+  COALESCE((SELECT pr.joining_date FROM employee_profiles pr WHERE pr.user_id = ${u}.id), ${day}) <= ${day}
+  AND (${u}.created_at AT TIME ZONE ${tz})::date <= ${day}
+  AND COALESCE(
+        (SELECT h.to_status FROM employee_status_history h
+          WHERE h.user_id = ${u}.id
+            AND (h.effective_on < ${day} OR (h.effective_on = ${day} AND h.to_status <> 'EXITED'))
+          ORDER BY h.effective_on DESC, h.created_at DESC LIMIT 1),
+        (SELECT h.from_status FROM employee_status_history h
+          WHERE h.user_id = ${u}.id
+            AND (h.effective_on > ${day} OR (h.effective_on = ${day} AND h.to_status = 'EXITED'))
+          ORDER BY h.effective_on, h.created_at LIMIT 1),
+        ${u}.status::text) = 'ACTIVE')`;
+
 /** Effective attendance / GPS policy of one employee (policy data; Organization → Role → Employee). */
 export type AttPolicy = {
   selfieRequired: boolean;
