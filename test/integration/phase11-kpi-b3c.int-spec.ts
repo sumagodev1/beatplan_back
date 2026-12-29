@@ -508,4 +508,15 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(r.filter((x) => x.status === 'rejected').map((x) => String(x.reason))).toEqual([]);
     expect(await h.owner.kpiPeriodFact.count({ where: { periodId: pp.id, userId: null, edition: 'LIVE' } })).toBe(1);
   });
+
+  it('review should: a marked period that has not begun is not calculated; its marks are removed', async () => {
+    const start = addDays(A.today, 30);
+    const pp = await h.owner.planningPeriod.create({
+      data: { tenantId: T, kind: 'WEEK', startDate: D(start), endDate: D(addDays(start, 6)) },
+    });
+    await h.owner.kpiPeriodMark.create({ data: { tenantId: T, periodId: pp.id } });
+    await job.runTenant(T, { day: A.today, hhmm: '10:00', only: ['period'] });
+    expect(await h.owner.kpiPeriodFact.count({ where: { periodId: pp.id } })).toBe(0);
+    expect(await h.owner.kpiPeriodMark.count({ where: { periodId: pp.id } })).toBe(0);
+  });
 });

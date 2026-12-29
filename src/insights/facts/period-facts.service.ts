@@ -64,7 +64,13 @@ export class PeriodFactsService {
     });
     let rows = 0;
     for (const p of periods) {
-      rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      // a period that has not begun has no coverage yet (review should): its marks go, it is calculated once it begins
+      if (p.start <= today) rows += await this.writePeriod(inTx, tenantId, p, today, took, limits);
+      else
+        await inTx(async (tx) => {
+          await lockFactPeople(tx, tenantId, []);
+          await tx.$executeRaw`DELETE FROM kpi_period_facts WHERE period_id = ${p.id}::uuid AND edition = 'LIVE'`;
+        });
       const ids = marks.get(p.id);
       if (ids?.length)
         await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_period_marks WHERE id = ANY(${ids}::bigint[])`);
