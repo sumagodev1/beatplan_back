@@ -918,7 +918,7 @@ export const VISITS_GROUP: DependentGroupDef = {
       trail AS (
         INSERT INTO visit_events (tenant_id, visit_id, kind, at, actor_user_id, source, data)
         SELECT ${ctx.tenantId}::uuid, m.id, 'HANDED_OVER', ${new Date()}::timestamptz, ${ctx.actorUserId}::uuid, 'WEB',
-               jsonb_build_object('fromUserId', ${userId}::text, 'toUserId', ${toUserId}::text, 'version', m.version - 1,
+               jsonb_build_object('fromUserId', ${userId}::uuid, 'toUserId', ${toUserId}::uuid, 'version', m.version - 1,
                                   'plannedDate', m.planned_date, 'planItemId', m.plan_item_id)
           FROM moved m),
       items AS (

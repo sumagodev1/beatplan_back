@@ -1296,7 +1296,8 @@ export class ExceptionsService implements OnModuleInit {
             source: 'WEB',
             data: {
               fromUserId: r.newUserId,
-              toUserId: userId,
+              // as stored: the id can come from a request in capital letters
+              toUserId: next.newUserId,
               version: moved.version,
               plannedDate: moved.day,
               planItemId: moved.item,

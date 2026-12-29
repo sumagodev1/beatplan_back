@@ -314,6 +314,17 @@ describeDb('Phase 11 — pull after a hand-over', () => {
     expect(about((await pull(first, a3.cursor)).changes, [w!])).toEqual(['gone']);
   });
 
+  it('the id of a person in capital letters is the same person', async () => {
+    const [v] = await planned(1);
+    const a = await pull(first);
+    const b = await pull(taker);
+    await handOver(F.first.toUpperCase(), F.taker.toUpperCase());
+    const [event] = await h.owner.visitEvent.findMany({ where: { visitId: v! } });
+    expect(event!.data).toMatchObject({ fromUserId: F.first, toUserId: F.taker });
+    expect(about((await pull(first, a.cursor)).changes, [v!])).toEqual(['gone']);
+    expect(about((await pull(taker, b.cursor)).changes, [v!])).toEqual(['live']);
+  });
+
   it('the one full load after the release: pages of 200, interrupted and changed on the way, ends at the truth', async () => {
     const config = h.app.get<AppConfig>(APP_CONFIG) as { SYNC_PULL_PAGE_SIZE: number };
     const before = config.SYNC_PULL_PAGE_SIZE;
