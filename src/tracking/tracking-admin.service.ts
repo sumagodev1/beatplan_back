@@ -162,6 +162,10 @@ export class TrackingAdminService implements OnModuleInit {
     return trackPolicyOf(obj(t.policyDefaults));
   }
 
+  async rawRetentionDays(tx: Tx, tenantId: string): Promise<number> {
+    return (await this.orgPolicy(tx, tenantId)).rawRetentionDays;
+  }
+
   async access(
     tx: Tx,
     auth: AuthContext,

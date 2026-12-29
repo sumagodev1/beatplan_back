@@ -210,6 +210,10 @@ export const ConfigSchema = z
     S3_SECRET_KEY: z.string().optional(),
     /** Phase 9 outbox dispatcher (in-process worker): poll interval; runs when jobsEnabled() (unset = on, test = off). */
     OUTBOX_POLL_MS: z.coerce.number().int().min(200).max(60_000).default(2000),
+    /** Google Roads: mock (recorded line, contacts nobody) or google (key set by the Super Admin). */
+    ROADS_PROVIDER: z.enum(['mock', 'google']).default('mock'),
+    /** Seals the map keys in the database; unset = derived from JWT_ACCESS_SECRET. Changing it: enter the keys again. */
+    MAP_KEYS_SECRET: secret.optional(),
     /**
      * Phase 10 (PHASE10_CONTRACT §7.5, D-2): push transport. mock (default; recording adapter), expo (Expo push API —
      * EXPO tokens), native (FCM for FCM tokens, APNs for APNS tokens). MOCK tokens always go to the mock adapter.
