@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { PolicyService } from '../../src/policy/policy.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { VisitExecutionService } from '../../src/visits/visit-execution.service.js';
-import { visitPolicyOf, type VisitPolicy } from '../../src/visits/visit-rules.js';
+import { decideProductive } from '../../src/visits/visit-execution.service.js';
+import { visitPolicyOf } from '../../src/visits/visit-rules.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -224,11 +224,6 @@ describeDb('Phase 11 B1 — access, limits, policy, productive rule, texts', () 
   });
 
   it('outcome, form and task each make a visit productive under OUTCOME_OR_FORM_OR_TASK; the older options unchanged', async () => {
-    type Productive = {
-      productive(tx: unknown, pol: VisitPolicy, codes: string[], form: boolean, visitId: string): Promise<boolean>;
-    };
-    const service: unknown = h.app.get(VisitExecutionService);
-    const svc = service as Productive;
     const v = A.visitIds[2]!;
     const withTask = A.visitIds[3]!;
     await h.owner.task.create({
@@ -247,7 +242,7 @@ describeDb('Phase 11 B1 — access, limits, policy, productive rule, texts', () 
       h.app
         .get(PrismaService)
         .withTenant(A.tenantId, (tx) =>
-          svc.productive(tx, visitPolicyOf({ visit: { productiveRule: rule } }), codes, form, visitId),
+          decideProductive(tx, visitPolicyOf({ visit: { productiveRule: rule } }).productiveRule, codes, form, visitId),
         );
     const cases: [string, string[], boolean, string, boolean][] = [
       // rule, outcomes, form submitted, visit, expected

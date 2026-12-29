@@ -184,6 +184,7 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
   it(`facts job over ${N * DAYS} person-days: short transactions; a phone's pull sees a new visit while it works`, async () => {
     const svc = h.app.get(FactsService);
     svc.longestTxMs.clear();
+    svc.longestTxSize.clear();
     // independent check: the oldest open transaction of the database, every 50 ms
     const mon = await owner();
     let longestSeen = 0;
@@ -263,6 +264,7 @@ describeDb(`Phase 11 stress — KPI facts at ${N} employees × ${DAYS} days`, ()
     await watch;
     await mon.end();
     for (const [k, v] of svc.longestTxMs) times[`longestTx.${k}`] = Math.round(v);
+    for (const [k, v] of svc.longestTxSize) times[`longestTxSize.${k}`] = v;
     times.longestTxSeen = longestSeen;
     expect(seen).toBe(true);
     expect(times.pullSeesNewVisit).toBeLessThan(PULL_CEILING_MS);

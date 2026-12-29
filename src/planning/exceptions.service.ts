@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { TransferService, VISITS_GROUP } from '../people/transfer.service.js';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -60,6 +61,8 @@ export type EscalationListener = (
 ) => Promise<void>;
 
 type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
+/** P11-C48: an open visit about to be handed over and its planned item */
+type HandOverItem = { visitId: string; date: IsoDay; itemId: string };
 /** stored pending_action JSON → the PendingAction contract shape (null when absent or not a move) */
 function pendingOf(v: unknown): z.infer<typeof PendingAction> | null {
   if (!v || typeof v !== 'object') return null;
@@ -142,10 +145,22 @@ export class ExceptionsService implements OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly hub: VisitEventsHub,
     private readonly job: PlanningMaintenanceJob,
+    private readonly transfer: TransferService,
   ) {}
 
   onModuleInit(): void {
     this.hub.onTransition((tx, e) => this.visitTransitioned(tx, e));
+    // P11-C48: visits handed over at an exit or transfer bring their planned work along as a follow-up item of the new
+    // person (as every other reassignment), so the new person's figures never count done-planned work without a plan
+    this.transfer.register({
+      ...VISITS_GROUP,
+      apply: async (tx, ctx, userId, mode, toUserId, from) => {
+        const before = toUserId ? await this.handOverItems(tx, userId, from) : [];
+        const n = await VISITS_GROUP.apply(tx, ctx, userId, mode, toUserId, from);
+        if (toUserId && before.length) await this.handOverFollowUps(tx, ctx, userId, before, toUserId);
+        return n;
+      },
+    });
     // review M12: a deactivated customer's future planned work ends with it (plan items in step with the visits the
     // customer module cancels); history kept, plans versioned
     this.customers.registerStatusListener((tx, ids, active) =>
@@ -1472,6 +1487,8 @@ export class ExceptionsService implements OnModuleInit {
     move: MoveAction | 'FOLLOW_UP',
     date: IsoDay,
     userId: string,
+    /** an existing visit the follow-up takes over (a hand-over moves the visit itself; nothing is generated) */
+    keepVisitId: string | null = null,
   ): Promise<{ weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
     const b = periodBounds('WEEK', date, c.settings.weekStart);
     const findPlan = async (kind: 'WEEK' | 'DAY', start: IsoDay) => {
@@ -1503,6 +1520,8 @@ export class ExceptionsService implements OnModuleInit {
     const weekP = { ...week, period: await tx.planningPeriod.findUniqueOrThrow({ where: { id: week.periodId } }) };
     const src = move === 'FOLLOW_UP' ? 'FOLLOW_UP' : MOVE_SOURCE[move];
     const [wi] = await this.plans.addItemsIn(tx, c, weekP, [base], src, { skipCheck: true });
+    if (keepVisitId && !(await findPlan('DAY', date)))
+      await tx.planItem.update({ where: { id: wi!.id }, data: { visitId: keepVisitId } });
     await this.plans.checkLoad(tx, c, weekP);
     const wsaved = await tx.plan.update({
       where: { id: week.id },
@@ -1518,17 +1537,91 @@ export class ExceptionsService implements OnModuleInit {
         skipCheck: true,
       });
       dayItemId = di!.id;
+      if (keepVisitId) await tx.planItem.update({ where: { id: di!.id }, data: { visitId: keepVisitId } });
       const dsaved = await tx.plan.update({
         where: { id: day.id },
         data: { version: { increment: 1 }, updatedAt: new Date() },
       });
       await this.store.trail(tx, c.actorId, dsaved, 'EXCEPTION_ACTION', move, null, { itemId: di!.id });
-      if (day.publishedAt) {
+      if (day.publishedAt && !keepVisitId) {
         await this.generation.createVisitsFor(tx, c.tenantId, [day.id], c.actorId);
         visitId = (await tx.planItem.findUnique({ where: { id: di!.id }, select: { visitId: true } }))?.visitId ?? null;
       }
     }
-    return { weekItemId: wi!.id, dayItemId, visitId };
+    return { weekItemId: wi!.id, dayItemId, visitId: keepVisitId ?? visitId };
+  }
+
+  /**
+   * P11-C48: the live planned items of the open visits a hand-over is about to move (read before the move): the planned
+   * work itself (weekly item, or item of an own daily plan) per visit.
+   */
+  private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
+    const open = (await loadPublishedWorkflow(tx, 'visit'))?.definition.states
+      .filter((s) => s.category === 'OPEN')
+      .map((s) => s.code);
+    if (!open?.length) return [];
+    return tx.$queryRaw<HandOverItem[]>`
+      SELECT DISTINCT ON (v.id) v.id AS "visitId", v.planned_date::text AS date, w.id AS "itemId"
+        FROM visits v
+        JOIN plan_items i ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
+        JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id) AND w.deleted_at IS NULL
+                         AND w.state IN ('PLANNED', 'PENDING')
+       WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
+         AND v.planned_date >= ${dayToDate(from)}
+       ORDER BY v.id, (i.source_item_id IS NULL) DESC`;
+  }
+
+  /**
+   * P11-C48: after the hand-over moved the visits (their items are REASSIGNED): for each, a follow-up item of the new
+   * person in that week's weekly plan (and the daily plan of the day), linked to the same visit — origin chain and a
+   * REASSIGN carry-forward record as every other reassignment. Without a weekly plan the record waits as input of that
+   * week; the visit then joins the generated item when the day is published (same person, customer and day).
+   * The old items keep their state and history but no longer point at the visit.
+   */
+  private async handOverFollowUps(
+    tx: Tx,
+    ctx: { tenantId: string; actorUserId: string; reason: string },
+    fromUserId: string,
+    moved: HandOverItem[],
+    toUserId: string,
+  ): Promise<void> {
+    const c = await this.plans.systemCtx(tx, ctx.tenantId, ctx.actorUserId);
+    for (const m of moved) {
+      const item = await tx.planItem.findUniqueOrThrow({ where: { id: m.itemId } });
+      if (item.state !== 'REASSIGNED') continue; // the move did not reach it
+      const root = item.originItemId ?? item.id;
+      const fromPlan = await tx.plan.findUniqueOrThrow({ where: { id: item.planId } });
+      await tx.planItem.updateMany({
+        where: { OR: [{ id: item.id }, { sourceItemId: item.id }], visitId: m.visitId },
+        data: { visitId: null, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      const placed = await this.placeFollowUp(tx, c, item, root, 'REASSIGN', m.date, toUserId, m.visitId);
+      await tx.visit.update({
+        where: { id: m.visitId },
+        data: { planItemId: placed.dayItemId ?? placed.weekItemId, version: { increment: 1 }, updatedAt: new Date() },
+      });
+      const week = await this.periods.ensure(tx, c.tenantId, 'WEEK', m.date, c.settings.weekStart);
+      const prior = await tx.carryForwardRecord.count({ where: { originItemId: root } });
+      await tx.carryForwardRecord.create({
+        data: {
+          tenantId: c.tenantId,
+          originItemId: root,
+          fromItemId: item.id,
+          toItemId: placed.weekItemId,
+          decision: 'REASSIGN',
+          customerId: item.customerId,
+          originalUserId: item.userId ?? fromUserId,
+          originalDate: item.date ?? dayToDate(m.date),
+          originalPeriodId: fromPlan.periodId,
+          newUserId: toUserId,
+          newDate: dayToDate(m.date),
+          newPeriodId: week.id,
+          remark: ctx.reason,
+          chainCount: prior + 1,
+          actorUserId: ctx.actorUserId,
+        },
+      });
+    }
   }
 
   /**
