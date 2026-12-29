@@ -129,6 +129,13 @@ describeDb('Phase 11 — P11-C48: a hand-over of visits makes follow-up items fo
     const v2 = await visit(A.userId, cust[1]!, shift(mon, 2));
     const i2 = await item(aW1, A.userId, shift(mon, 2), cust[1]!, v2);
     await o.visit.update({ where: { id: v2 }, data: { planItemId: i2 } });
+    // the taker already has cust[0] planned that Tuesday, and duplicates are not allowed: the hand-over still goes
+    // through (the work exists already), the plan shows the duplicate
+    await o.tenant.update({
+      where: { id: tenantId },
+      data: { policyDefaults: { planning: { allowDuplicateVisits: false } } as never },
+    });
+    const own1 = await item(tW1, taker, shift(mon, 1), cust[0]!, null);
     // 3: Tuesday of week 2: the taker has no weekly plan there → the follow-up waits
     const v3 = await visit(A.userId, cust[0]!, shift(mon, 8));
     const i3 = await item(aW2, A.userId, shift(mon, 8), cust[0]!, v3);
@@ -169,6 +176,11 @@ describeDb('Phase 11 — P11-C48: a hand-over of visits makes follow-up items fo
     const f2 = await o.planItem.findFirstOrThrow({ where: { planId: tW1, originItemId: i2 } });
     expect(f2).toMatchObject({ visitId: v2, source: 'REASSIGNED' });
     expect((await o.visit.findUniqueOrThrow({ where: { id: v2 } })).planItemId).toBe(f2.id);
+    expect(
+      (await o.planItem.findMany({ where: { planId: tW1, customerId: cust[0]!, date: D(shift(mon, 1)) } }))
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([own1, f1.id].sort());
     // carry-forward records as every reassignment; week 2 waits as input of the taker's week
     const recs = await o.carryForwardRecord.findMany({
       where: { tenantId, newUserId: taker },
