@@ -621,8 +621,8 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         });
         expect(file.totals).toMatchObject({ cells: { actual: '30.00', gap: null }, hidden: true });
       } finally {
+        // the role stays (its history refers to it); without its holder it opens nothing
         await h.owner.userRole.deleteMany({ where: { roleId: exporter.id } });
-        await h.owner.role.delete({ where: { id: exporter.id } });
         await scope('REPORTING_SUBTREE', KEYS);
       }
     });

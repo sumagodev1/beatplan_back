@@ -380,7 +380,18 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
         'visit.updated',
       ]);
       expect(await actions('own')).toEqual([]);
-      expect((await run('RPT-21', {}, 'org')).rows).toHaveLength(10);
+      // the whole organization: every row of the fixture, the system's and the support staff's too
+      expect(await actions('org')).toEqual([
+        'attendance.check_in',
+        'customer.updated',
+        'user.updated',
+        'customer.updated',
+        'job.retention',
+        'support.session_started',
+        'support.settings_viewed',
+        'task.updated',
+        'visit.updated',
+      ]);
     });
 
     it('names: a person inside the openings, a shop only with its key, its scope and the module', async () => {

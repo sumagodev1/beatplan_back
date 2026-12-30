@@ -70,9 +70,10 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
     });
     // a monthly commitment of North for sales: a week has no base for it (WHOLE_MONTHS)
     const live = await h.owner.plan.findFirstOrThrow({ where: { tenantId: o.tenantId, kind: 'WEEK' } });
-    const jan = await h.owner.planningPeriod.create({
-      data: { tenantId: o.tenantId, kind: 'MONTH', startDate: D('2027-01-01'), endDate: D('2027-01-31') },
-    });
+    const month = { tenantId: o.tenantId, kind: 'MONTH', startDate: D('2027-01-01') };
+    const jan =
+      (await h.owner.planningPeriod.findFirst({ where: month })) ??
+      (await h.owner.planningPeriod.create({ data: { ...month, endDate: D('2027-01-31') } }));
     const plan = await h.owner.plan.create({
       data: {
         tenantId: o.tenantId,

@@ -177,8 +177,10 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
     const north = await parts({ by: 'PEOPLE', sort: { by: 'NAME', dir: 'ASC' } }, 'north');
     expect(file.rows.map((x) => (x.cells.person as { name: string }).name)).toEqual(north.rows.map((x) => x.key.name));
     expect(screen.rows.length).toBeGreaterThan(file.rows.length);
-    expect(CODES.map((c) => file.totals.cells[c])).toEqual(
-      CODES.map((c) => north.totals.find((v) => v.code === c)!.value),
+    // the totals line of the file is the one North's own breakdown has (a figure it has no total of stays empty)
+    const of = (c: string) => north.totals.find((v) => v.code === c);
+    expect(CODES.map((c) => [file.totals.cells[c], file.totals.reasons?.[c] ?? null])).toEqual(
+      CODES.map((c) => [of(c)?.value ?? null, of(c)?.reason ?? null]),
     );
   });
 
