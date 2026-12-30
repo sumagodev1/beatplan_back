@@ -4978,6 +4978,7 @@ model DashboardWidget {
 model UserDashboard {
   id           String   @id @default(uuid()) @db.Uuid
   tenantId     String   @map("tenant_id") @db.Uuid
+  /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (user_dashboards_user_fk)
   userId       String   @map("user_id") @db.Uuid
   templateKey  String   @map("template_key")
   hidden       String[] @default([]) @db.Uuid

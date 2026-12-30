@@ -4,12 +4,15 @@ import type { DashboardFilter } from '../../contracts/dashboards.js';
 import { type FILTER_FOR, FILTER_KINDS, type FilterKind } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import { compareGrants, type ScopeGrant } from '../../rbac/scope.js';
 import {
   alertsFor,
   cardOn,
   codesFor,
   countsFor,
+  filtersOf,
+  openingKeys,
   shows,
   surfacesOf,
   templatesFor,
@@ -109,14 +112,13 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
   const kpis = await c.definitions.load(c.tx);
   const formulas = formulasOn(kpis, c.today);
   const show = { viewer: c.viewer, surfaces, kpis, today: c.today };
-  const held = (keys: readonly string[]) => keys.filter((k) => c.authz.permissions.has(k));
   const sets: KeySet[] = [];
   for (const w of await widgetsOf(c.tx, t.id)) {
     const e = WIDGET_CATALOGUE[w.widget];
-    if (!cardOn(w, c.channel) || !shows(w, show) || !e.filters.includes(FILTER_OF[c.kind])) continue;
+    if (!cardOn(w, c.channel) || !shows(w, show) || !filtersOf(w, c.viewer).includes(FILTER_OF[c.kind])) continue;
     const add = (keys: readonly string[], direct: boolean) => {
       for (const s of surfaces) {
-        const all = [...new Set([s, ...keys])];
+        const all = [...new Set([s, ...keys, ...(c.kind === 'CUSTOMER' ? [PERM.customerView] : [])])];
         sets.push(direct ? { keys: all, direct } : all);
       }
     };
@@ -124,13 +126,13 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
     else if (w.widget === 'alerts') for (const x of alertsFor(w, show)) add([ALERT_ACCESS[x.alert].requires], true);
     else if (e.codes) {
       // people in a ranking are named: the widest of its keys has to open them too
-      const [also] = held(e.anyOf ?? []).sort((a, b) => compareGrants(c.grantOf(b), c.grantOf(a)));
+      const [also] = openingKeys(w, c.viewer).sort((a, b) => compareGrants(c.grantOf(b), c.grantOf(a)));
       for (const code of codesFor(w, show)) {
         const f = formulas.get(code)!;
         const a = kpiAccess(f, formulas, c.viewer);
         if (a.allowed) add([...keysOf(f, formulas, a.leftOut), ...(also ? [also] : [])], false);
       }
-    } else if (e.anyOf) for (const k of held(e.anyOf)) add([k], true);
+    } else if (e.anyOf) for (const k of openingKeys(w, c.viewer)) add([k], true);
     else add(e.requires, true);
   }
   return sets;

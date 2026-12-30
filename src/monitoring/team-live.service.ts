@@ -29,6 +29,8 @@ type Flag = Person['flags'][number];
 
 /** Who may open the tree at all (each block also needs its own key + module). */
 export const TEAM_LIVE_KEYS = [PERM.gpsLiveView, PERM.attendanceView, PERM.visitView] as const;
+/** The key of each block of the summary */
+export const TEAM_LIVE_BLOCKS = [...TEAM_LIVE_KEYS, PERM.taskView, PERM.exceptionView] as const;
 
 /**
  * PHASE9_CONTRACT §10.1: the reporting tree below a root (reports-to chain, ≤ 6 levels) with today's live blocks.
@@ -211,13 +213,17 @@ export class TeamLiveService {
     auth: AuthContext,
     authz: EffectiveAuthz,
     q: In<typeof TeamLiveSummaryQuery>,
-    /** A card of a dashboard: only people `id` in here, and `everybody` in the field instead of the people below me */
-    card?: { only: (id: Prisma.Sql) => Prisma.Sql; everybody: boolean },
+    /**
+     * A card of a dashboard: only people `id` in here, only the blocks of `keys`, and `everybody` in the field instead
+     * of the people below me
+     */
+    card?: { only: (id: Prisma.Sql) => Prisma.Sql; keys: ReadonlySet<string>; everybody: boolean },
   ): Promise<z.infer<typeof TeamLiveSummary>> {
     const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
-    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
+    const open = (perm: string) => !card || card.keys.has(perm);
+    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod) && open(perm);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, TEAM_LIVE_KEYS, 'any');
+      const v = this.scope.visible(auth, TEAM_LIVE_KEYS.filter(open), 'any');
       const now = new Date();
       const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
       const today = todayIn(t.timezone, now);

@@ -202,13 +202,12 @@ export class FigureCards {
   async ranking(
     c: FigureCall,
     q: ConfigOf<'ranking'>,
+    /** Keys that open names here: held, with their module on */
     names: readonly string[],
     downIsGood: boolean,
     page: number,
   ): Promise<z.output<typeof WidgetRanking>> {
-    const [also] = names
-      .filter((k) => c.authz.permissions.has(k))
-      .sort((a, b) => compareGrants(this.access.scope.grantOf(b), this.access.scope.grantOf(a)));
+    const [also] = [...names].sort((a, b) => compareGrants(this.access.scope.grantOf(b), this.access.scope.grantOf(a)));
     const filters = this.figureFilters(c.filters);
     const best = q.direction === 'FIRST';
     const data = await this.breakdown(
@@ -228,14 +227,20 @@ export class FigureCards {
   }
 
   /** People below me in the field now; for somebody whom nobody reports to, everybody in the scope of the dashboard. */
-  async teamLive(c: FigureCall, card: Pick<Card, 'people'>, depth: number): Promise<z.output<typeof TeamLiveSummary>> {
+  async teamLive(
+    c: FigureCall,
+    card: Pick<Card, 'people'>,
+    /** Keys whose scope holds the filters: a block of another one is not open, which is not 0 */
+    keys: ReadonlySet<string>,
+    depth: number,
+  ): Promise<z.output<typeof TeamLiveSummary>> {
     const reports = await this.prisma.withTenant(c.auth.tenantId, (tx) =>
       tx.user.findFirst({
         where: { reportsToUserId: c.auth.userId, status: 'ACTIVE', id: { not: c.auth.userId } },
         select: { id: true },
       }),
     );
-    return this.live.summary(c.auth, c.authz, { depth }, { only: card.people, everybody: !reports });
+    return this.live.summary(c.auth, c.authz, { depth }, { only: card.people, keys, everybody: !reports });
   }
 
   /** My targets of the week or month: a week when the period is one, else the month its last day lies in. */

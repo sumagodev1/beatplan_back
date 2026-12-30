@@ -188,6 +188,16 @@ describeDb('Phase 11 B5 — dashboards', () => {
       places: places('Region'),
       grants: [{ scope: sub, keys: [WEB, TEAM, 'gps.live.view'] }],
     };
+    // attendance and visits of everybody; customers and positions only of the own region
+    viewers.crossed = {
+      name: 'Crossed',
+      mobile: '9000007808',
+      places: places('Region'),
+      grants: [
+        { scope: 'ORG', keys: [WEB, TEAM, 'att.record.view', 'visit.record.view'] },
+        { scope: sub, keys: ['customer.record.view', 'gps.live.view'] },
+      ],
+    };
     for (const [who, v] of Object.entries(viewers)) id[who] = await addFixViewer(h, o.f, v);
     const visits = (planned: number, done: number) => ({
       ...{ plannedVisits: planned, plannedToDate: planned, completedVisits: done, completedPlannedVisits: done },
@@ -273,6 +283,21 @@ describeDb('Phase 11 B5 — dashboards', () => {
         const { data: d } = await data<Figures>('narrow', w.id, { period: WEEK });
         expect([...d.items, ...d.omitted].map((x) => x.code)).toEqual(['planned_visits', 'sales_value']);
       });
+    });
+
+    it('the type of target is in the settings only next to a figure about targets', async () => {
+      const w = await stored('MANAGER', 'kpi_row');
+      const type = async (who: string, codes: string[]) => {
+        let found: unknown;
+        await with_(w.id, { config: { codes, period: null, targetType: 'VISITS' } }, async () => {
+          found = (await card(who, 'MANAGER', 'kpi_row')).config.targetType;
+        });
+        return found;
+      };
+      const codes = ['planned_visits', 'target_achievement_pct'];
+      expect(await type('manager', codes)).toBe('VISITS');
+      expect(await type('narrow', codes)).toBeNull();
+      expect(await type('manager', ['planned_visits'])).toBeNull();
     });
 
     it('a module that is off takes its cards away', async () => {
@@ -384,10 +409,10 @@ describeDb('Phase 11 B5 — dashboards', () => {
         });
         return out;
       };
-      // the five viewers in the region have no planned visits at all
-      expect(await names({})).toEqual([['Tina', 'Uma'], 5]);
-      expect(await names({ direction: 'LAST' })).toEqual([['Uma', 'Tina'], 5]);
-      expect(await names({ minBase: 15 })).toEqual([['Uma'], 6]);
+      // the six viewers in the region have no planned visits at all
+      expect(await names({})).toEqual([['Tina', 'Uma'], 6]);
+      expect(await names({ direction: 'LAST' })).toEqual([['Uma', 'Tina'], 6]);
+      expect(await names({ minBase: 15 })).toEqual([['Uma'], 7]);
     });
 
     it('trend: a single day is shown with the six before it, a long period in weeks', async () => {
@@ -463,6 +488,23 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(d.points.map((p) => p.userId)).toEqual([o.p.Tina]);
       expect(await seen()).toEqual([{ subjectUserId: o.p.Tina }]);
       expect((await ask('manager', w.id)).status).toBe(404);
+
+      // a customer is no filter of the map: whom somebody visits today needs the key of visits
+      const visit = await h.owner.visit.create({
+        data: {
+          ...{ id: randomUUID(), tenantId: o.tenantId, userId: o.p.Tina!, customerId: customer['Cust Tina']! },
+          ...{ plannedDate: D(FIX.today), status: 'PLANNED' },
+        },
+      });
+      for (const name of ['Cust Tina', 'Cust Omar']) {
+        const r = await data<{ points: { userId: string }[] }>('mapper', w.id, { customerId: customer[name] });
+        expect([r.data.points.map((p) => p.userId), r.filterIgnored], name).toEqual([[o.p.Tina], ['customerId']]);
+      }
+      const map = await card('crossed', 'MANAGER', 'live_map');
+      expect(map.usesFilters).toEqual(['nodeId', 'territoryNodeId', 'teamId', 'userId']);
+      const q = { for: 'DASHBOARD', key: 'MANAGER', kind: 'CUSTOMER', ids: customer['Cust Tina']! };
+      expect((await get('mapper', '/insights/filter-options', q)).body.data).toMatchObject({ items: [] });
+      await h.owner.visit.delete({ where: { id: visit.id } });
       await h.owner.dashboardWidget.delete({ where: { id: w.id } });
     });
   });
@@ -569,6 +611,39 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(await of('head', 'MANAGER', 'visits_today')).toMatchObject({ done: 3 });
     });
 
+    it('a customer can be chosen only with the key of customers, and only one in its scope', async () => {
+      const [cTina, cOmar] = [customer['Cust Tina']!, customer['Cust Omar']!];
+      const w = await stored('MANAGER', 'visits_today');
+      const names = async (who: string) => {
+        const q = { for: 'DASHBOARD', key: 'MANAGER', kind: 'CUSTOMER', q: 'cust', pageSize: '50' };
+        const r = await get(who, '/insights/filter-options', q);
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        return (r.body.data as Options).items.map((x) => x.name);
+      };
+      // sees the visits, not the customers: no names, no filter, and a guessed id changes nothing
+      expect(await names('narrow')).toEqual([]);
+      expect((await layout('narrow', 'MANAGER')).filters).toEqual(['nodeId', 'territoryNodeId', 'teamId', 'userId']);
+      const all = await data('narrow', w.id);
+      for (const customerId of [cTina, cOmar, randomUUID()]) {
+        const r = await data('narrow', w.id, { customerId });
+        expect([r.data, r.filterIgnored]).toEqual([all.data, ['customerId']]);
+      }
+      // sees every visit but only the customers of the region
+      expect(await names('crossed')).toEqual(['Cust Tina']);
+      expect((await data('crossed', w.id, { customerId: cTina })).data).toMatchObject({ planned: 3, done: 2 });
+      for (const customerId of [cOmar, randomUUID()])
+        expect((await ask('crossed', w.id, { customerId })).status).toBe(404);
+    });
+
+    it('the team now: a block whose key does not reach the choice is not open, which is not 0', async () => {
+      const w = await stored('MANAGER', 'team_live');
+      const blocks = async (body: object) => (await data('crossed', w.id, body)).data;
+      const open = await blocks({ nodeId: o.n.Region });
+      expect(open).toMatchObject({ attendance: { late: 1 }, visits: { done: 2 }, tracking: expect.any(Object) });
+      const other = await blocks({ nodeId: o.n.Other });
+      expect(other).toMatchObject({ total: 1, attendance: { checkedIn: 1 }, visits: { done: 1 }, tracking: null });
+    });
+
     it('exceptions, tasks, issues and alerts: only rows of the scope, open ones, with what is late', async () => {
       const manager = (
         await h.owner.dashboardTemplate.findFirstOrThrow({ where: { tenantId: o.tenantId, key: 'MANAGER' } })
@@ -644,7 +719,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
     } as const;
     let offered = 0;
     let refused = 0;
-    for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'worker'])
+    for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'crossed', 'worker'])
       for (const key of await list(who)) {
         const { widgets } = await layout(who, key);
         for (const [kind, [filter, ids]] of Object.entries(kinds)) {
@@ -720,6 +795,17 @@ describeDb('Phase 11 B5 — dashboards', () => {
     // the whole choice is replaced
     expect((await put('manager', {})).status).toBe(200);
     expect(await layout('manager', 'MANAGER')).toEqual(before);
+  });
+
+  it('a choice belongs to a person of the same organization and goes with that person', async () => {
+    const save = (userId: string) =>
+      h.owner.userDashboard.create({
+        data: { tenantId: o.tenantId, userId, templateKey: 'MANAGER', hidden: [], order: [] },
+      });
+    await expect(save(randomUUID())).rejects.toThrow(/user_dashboards_user_fk|[Ff]oreign key/);
+    const rule = await h.owner.$queryRaw`
+      SELECT confdeltype::text AS del FROM pg_constraint WHERE conname = 'user_dashboards_user_fk'`;
+    expect(rule).toEqual([{ del: 'c' }]);
   });
 
   // ───────────────────────────── the phone ─────────────────────────────

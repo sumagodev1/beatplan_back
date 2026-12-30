@@ -5,7 +5,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import type { IsoDay } from '../../common/dates.js';
 import { kpiAccess, type Viewer } from '../kpi/catalogue.js';
 import { formulasOn, type LoadedKpi } from '../kpi/definitions.js';
-import { ALERT_ACCESS, configOf, COUNT_ACCESS, isWidget, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
+import { ALERT_ACCESS, configOf, COUNT_ACCESS, isWidget, KEY_MODULE, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 import { FALLBACK_TEMPLATE, type TemplateMatch } from './defaults.js';
 
 /** Keys that open a dashboard. */
@@ -126,7 +126,7 @@ export function shows(w: WidgetRow, c: ShowContext): boolean {
   if (e.module && !modules.has(e.module)) return false;
   if (!e.own && !c.surfaces.length) return false;
   if (!e.requires.every((k) => permissions.has(k))) return false;
-  if (e.anyOf && !e.anyOf.some((k) => permissions.has(k))) return false;
+  if (e.anyOf && !openingKeys(w, c.viewer).length) return false;
   if (w.widget === 'my_pending_work') return modules.has('visits') || modules.has('tasks');
   if (e.codes) return codesFor(w, c).length > 0;
   if (w.widget === 'alerts') return alertsFor(w, c).length > 0;
@@ -150,8 +150,27 @@ export const widgetsOf = async (tx: Tx, templateId: string): Promise<WidgetRow[]
     await tx.dashboardWidget.findMany({ where: { templateId }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] })
   ).flatMap(widgetRow);
 
-/** Filters of a card, as the person can use them: a card about figures of nobody else has none. */
-export const filtersOf = (w: Pick<WidgetRow, 'widget'>): readonly DashboardFilter[] =>
-  WIDGET_CATALOGUE[w.widget].filters;
+/** Keys of an `anyOf` card that the person holds and whose module is on. A key that the catalogue forgot opens nothing. */
+export const openingKeys = (w: Pick<WidgetRow, 'widget'>, v: Viewer): string[] =>
+  (WIDGET_CATALOGUE[w.widget].anyOf ?? []).filter((k) => {
+    const module = KEY_MODULE[k];
+    return module !== undefined && v.permissions.has(k) && (module === null || v.modules.has(module));
+  });
+
+/** Is one of the figures of the card about targets? */
+export const showsTargets = (w: Pick<WidgetRow, 'widget' | 'config'>, c: ShowContext): boolean => {
+  const formulas = formulasOn(c.kpis, c.today);
+  return codesFor(w, c).some((code) => formulas.get(code)?.kind === 'TARGET');
+};
+
+/**
+ * Filters of a card, as the person can use them: customers are only for somebody who may see customers. The same rule
+ * for the layout, the data (everything else is in `filterIgnored`) and the options of the filters.
+ */
+export const filtersOf = (w: Pick<WidgetRow, 'widget'>, v: Viewer): DashboardFilter[] => {
+  const { requires, module } = COUNT_ACCESS.CUSTOMERS;
+  const customers = v.permissions.has(requires) && (!module || v.modules.has(module));
+  return WIDGET_CATALOGUE[w.widget].filters.filter((f) => f !== 'customerId' || customers);
+};
 /** The channel a card is shown on. */
 export const cardOn = (w: WidgetRow, channel: Channel) => onSurface(w.surface, channel);

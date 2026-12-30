@@ -503,18 +503,12 @@ export class WorkCards {
 
   /** People who are tracked now, with their last position. The look is written to the location audit (§2.8b). */
   async liveMap(c: Card): Promise<Out<typeof WidgetLiveMap>> {
-    const customer = c.filters.customerId;
     const rows = await c.tx.$queryRaw<
       { id: string; name: string; code: string | null; lat: number; lng: number; at: Date }[]
     >`
       SELECT u.id::text, u.full_name AS name, u.employee_code AS code, l.lat, l.lng, l.recorded_at AS at
         FROM location_latest l JOIN users u ON u.id = l.user_id
-       WHERE u.status = 'ACTIVE' AND ${c.people(Prisma.sql`u.id`)} ${
-         customer
-           ? Prisma.sql`AND EXISTS (SELECT 1 FROM visits v WHERE v.user_id = u.id AND v.deleted_at IS NULL
-               AND v.planned_date = ${c.today}::date AND v.customer_id = ${customer}::uuid)`
-           : Prisma.empty
-       }
+       WHERE u.status = 'ACTIVE' AND ${c.people(Prisma.sql`u.id`)}
        ORDER BY u.full_name, u.id`;
     const { tenantId } = c.auth;
     const ids = rows.map((r) => r.id);

@@ -15,6 +15,7 @@ import {
   type WidgetDataRequest,
 } from '../../contracts/dashboards.js';
 import { type FigurePeriod, PERIOD_PRESETS } from '../../contracts/insights.js';
+import { TEAM_LIVE_BLOCKS } from '../../monitoring/team-live.service.js';
 import { OrgSetupService } from '../../org-setup/org-setup.service.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
@@ -35,8 +36,11 @@ import {
   type Channel,
   codesFor,
   countsFor,
+  filtersOf,
+  openingKeys,
   type ShowContext,
   shows,
+  showsTargets,
   surfacesOf,
   type TemplateRow,
   templateRow,
@@ -196,7 +200,7 @@ export class DashboardsService {
       title: textIn(t.labels, d.language, t.key),
       version: t.version,
       period: { preset: mine.period ?? DEFAULT_PERIOD },
-      filters: DASHBOARD_FILTERS.filter((f) => cards.some((w) => WIDGET_CATALOGUE[w.widget].filters.includes(f))),
+      filters: DASHBOARD_FILTERS.filter((f) => cards.some((w) => filtersOf(w, c.viewer).includes(f))),
       widgets: sorted.map((w) => {
         const e = WIDGET_CATALOGUE[w.widget];
         return {
@@ -206,7 +210,7 @@ export class DashboardsService {
           size: w.size,
           config: this.settings(w, c),
           usesPeriod: !!e.period && !w.config.period,
-          usesFilters: [...e.filters],
+          usesFilters: filtersOf(w, c.viewer),
           ...(hidden.has(w.id) ? { hidden: true as const } : {}),
         };
       }),
@@ -216,7 +220,11 @@ export class DashboardsService {
   /** The settings as the person may know them: not the name of a figure, alert or count that is closed to them. */
   private settings(w: WidgetRow, c: ShowContext): Record<string, unknown> {
     const { config } = w;
-    if ('codes' in config) return { ...config, codes: codesFor(w, c) };
+    if ('codes' in config) {
+      const codes = codesFor(w, c);
+      // the type of target says something only next to a figure about targets
+      return { ...config, codes, ...('targetType' in config && !showsTargets(w, c) ? { targetType: null } : {}) };
+    }
     if (w.widget === 'alerts') return { ...config, alerts: alertsFor(w, c) };
     if (w.widget === 'org_counts') return { ...config, counts: countsFor(w, c) };
     return config;
@@ -280,11 +288,11 @@ export class DashboardsService {
   }
 
   private async card(d: Desk, t: TemplateRow, w: WidgetRow, input: Request & { period: Period }): Promise<Data> {
-    const e = WIDGET_CATALOGUE[w.widget];
-    const given = DASHBOARD_FILTERS.filter((f) => input[f] !== undefined);
-    const used = given.filter((f) => e.filters.includes(f));
-    const filters = Object.fromEntries(used.map((f) => [f, input[f]!])) as CardFilters;
     const c = this.context(d, t);
+    const given = DASHBOARD_FILTERS.filter((f) => input[f] !== undefined);
+    const usable = filtersOf(w, c.viewer);
+    const used = given.filter((f) => usable.includes(f));
+    const filters = Object.fromEntries(used.map((f) => [f, input[f]!])) as CardFilters;
     const ignored = new Set(given.filter((f) => !used.includes(f)));
     const own = w.config.period as Preset | null | undefined;
     const period: Period = own ? { preset: own } : input.period;
@@ -378,22 +386,28 @@ export class DashboardsService {
         const q = configOf('ranking', w.config);
         const k = d.kpis.find((x) => x.code === q.code);
         const down = !!k && (versionOn(k.versions, today) ?? readMeta(k.definition)).direction === 'DOWN';
-        return only(await this.cards.ranking(await figures(), q, e.anyOf ?? [], down, page));
+        return only(await this.cards.ranking(await figures(), q, openingKeys(w, c.viewer), down, page));
       }
       case 'my_target':
         return only(await this.cards.myTarget(await figures()));
       case 'team_live': {
         const { depth } = configOf('team_live', w.config);
-        const card = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+        const opening = openingKeys(w, c.viewer);
+        const found = await this.prisma.withTenant(auth.tenantId, async (tx) => {
           const b = base(tx);
-          // each block of the card follows its own key; the choice must be open for one of them
-          for (const key of (e.anyOf ?? []).filter((k) => authz.permissions.has(k)))
-            if (await openCard(this.access, b, surfaces, [key], filters))
-              return openCard(this.access, b, surfaces, [], filters);
+          // each block of the card follows its own key; the choice must be open for one of those that open the card
+          for (const surface of surfaces) {
+            const card = await openCard(this.access, b, [surface], [], filters);
+            if (!card) continue;
+            const keys = new Set<string>();
+            for (const key of TEAM_LIVE_BLOCKS.filter((k) => authz.permissions.has(k)))
+              if (await openCard(this.access, b, [surface], [key], filters)) keys.add(key);
+            if (opening.some((k) => keys.has(k))) return { card, keys };
+          }
           return null;
         });
-        if (!card) throw notFound();
-        return only(await this.cards.teamLive(await figures(), card, depth));
+        if (!found) throw notFound();
+        return only(await this.cards.teamLive(await figures(), found.card, found.keys, depth));
       }
       case 'org_counts':
         return lines((open) => this.work.orgCounts(countsFor(w, c), open));
