@@ -8,6 +8,8 @@
  * `UNREADABLE` when the metadata can't be read for sure (unknown or damaged container, compressed metadata, an Exif item
  * stored elsewhere than in the file): the caller then gets 409 `POSITION_NOT_REMOVABLE`, never the original.
  */
+import { crc32 } from 'node:zlib';
+
 export type Stripped = { kind: 'NONE' } | { kind: 'STRIPPED'; body: Buffer } | { kind: 'UNREADABLE' };
 
 class Unreadable extends Error {}
@@ -80,13 +82,16 @@ function exifBlock(b: Buffer): boolean {
 
 /**
  * XMP (P11 review of B6d): packets are found by any of their marks, without regard to case or the prefix of the wrapper
- * (`<?xpacket`, `…:xmpmeta`, `<rdf:RDF`); every name `prefix:…gps…` in them (exif:GPSLatitude, drone-dji:GpsLatitude)
- * gets its value blanked. Every search is bounded, so the time grows with the length of the file only. A packet that is
- * not UTF-8 (UTF-16 or UTF-32), larger than `XMP_MAX`, without its end, or with a GPS name whose value can't be found
- * makes the image UNREADABLE.
+ * (`<?xpacket`, `…:xmpmeta`, `<rdf:RDF`). Every property that names a place gets its value blanked: a name with `gps`,
+ * `latitude`, `longitude` or `location` in it, `lat` / `lng` / `lon`, or a prefix `gps…` / `geo…`
+ * (exif:GPSLatitude, drone-dji:GpsLatitude, gps:latitude, geo:lat, Iptc4xmpExt:LocationShown). For an element, its
+ * attributes (rdf:value="…", in either quotes) and everything inside it; for an attribute, its value. Such a name in a
+ * text or a value is no property. Every search is bounded, so the time grows with the length of the file only. A packet
+ * that is not UTF-8 (UTF-16 or UTF-32), larger than `XMP_MAX`, without its end, or with a place whose value can't be
+ * found makes the image UNREADABLE.
  */
 const XMP_MAX = 2 * 1024 * 1024;
-/** How far a name is looked for before "gps", and a value after it */
+/** How far a name is looked for around a match, and a value after it */
 const NAME_MAX = 128;
 const VALUE_MAX = 4096;
 /** Start mark of a packet → its end mark (all lower case) */
@@ -109,6 +114,19 @@ const encodedMarks = (() => {
 const NAME_CHAR = /[a-z0-9_.-]/;
 const isName = (c: string | undefined) => !!c && NAME_CHAR.test(c);
 const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+/** Where a name of a place may be (lower case); the whole name is then decided by `placeName` */
+const PLACE_PART = /gps|lat|lon|lng|geo|location/g;
+
+/** Does this qualified XMP name (lower case, `prefix:local`) hold a place? */
+export function placeName(name: string): boolean {
+  const c = name.lastIndexOf(':');
+  if (c <= 0) return false;
+  const prefix = name.slice(0, c);
+  const local = name.slice(c + 1);
+  if (prefix === 'xmlns' || prefix === 'xml') return false;
+  if (/^(gps|geo)/.test(prefix)) return true;
+  return /gps|latitude|longitude|location|^geo|^(lat|lng|lon|long)$/.test(local);
+}
 
 /** The packets of the file: [start, end) in bytes; merged where they overlap. */
 function xmpPackets(lower: string): [number, number][] {
@@ -117,10 +135,15 @@ function xmpPackets(lower: string): [number, number][] {
   for (const [start, end] of XMP_MARKS) {
     let from = 0;
     for (;;) {
-      const at = lower.indexOf(start, from);
+      let at = lower.indexOf(start, from);
       if (at < 0) break;
       const stop = lower.indexOf(end, at + start.length);
       if (stop < 0 || stop - at > XMP_MAX) fail();
+      // `xmpmeta` is found inside its tag: the packet starts at the tag
+      if (start[0] !== '<') {
+        const lt = lower.lastIndexOf('<', at);
+        if (lt >= 0 && at - lt <= NAME_MAX) at = lt;
+      }
       found.push([at, stop + end.length]);
       from = stop + end.length;
     }
@@ -135,7 +158,7 @@ function xmpPackets(lower: string): [number, number][] {
   return merged;
 }
 
-/** GPS values of the XMP packets become spaces of the same length. */
+/** Values of the places in the XMP packets become spaces of the same length. */
 function blankXmp(b: Buffer): boolean {
   const s = b.toString('latin1');
   const lower = s.toLowerCase();
@@ -145,6 +168,38 @@ function blankXmp(b: Buffer): boolean {
     found = true;
     b.fill(0x20, from, to);
   };
+  /** The end ('>') of the tag whose inside starts at `from`, past quoted values; at most VALUE_MAX on */
+  const tagEnd = (from: number, end: number): number => {
+    let q: string | null = null;
+    for (let i = from; i < end && i - from <= VALUE_MAX; i++) {
+      const c = lower[i];
+      if (q) {
+        if (c === q) q = null;
+      } else if (c === '"' || c === "'") q = c;
+      else if (c === '>') return i;
+    }
+    return fail();
+  };
+  /** The first `c` in [from, to), -1 when there is none: never searches past `to` */
+  const find = (c: string, from: number, to: number): number => {
+    for (let i = from; i < to; i++) if (lower[i] === c) return i;
+    return -1;
+  };
+  /** Every attribute value inside a tag [from, to) blanked: `name = "…"` or `name='…'` */
+  const blankAttrs = (from: number, to: number) => {
+    let p = from;
+    for (;;) {
+      const eq = find('=', p, to);
+      if (eq < 0) return;
+      let v = eq + 1;
+      while (v < to && isSpace(lower[v])) v++;
+      const quote = lower[v] === '"' || lower[v] === "'" ? lower[v]! : fail();
+      const v1 = find(quote, v + 1, to);
+      if (v1 < 0) fail();
+      blank(v + 1, v1);
+      p = v1 + 1;
+    }
+  };
   for (const [start, end] of xmpPackets(lower)) {
     // a packet must be UTF-8 to be read here
     try {
@@ -152,64 +207,76 @@ function blankXmp(b: Buffer): boolean {
     } catch {
       fail();
     }
+    // where the reading is: in a text, in a tag (and where it began), or in a quoted value of a tag
+    let state = 'text' as 'text' | 'tag' | '"' | "'";
+    let tagStart = -1;
+    let cur = start;
+    const advance = (to: number) => {
+      for (; cur < to; cur++) {
+        const c = lower[cur];
+        if (state === 'text') {
+          if (c === '<') {
+            state = 'tag';
+            tagStart = cur;
+          }
+        } else if (state === 'tag') {
+          if (c === '"' || c === "'") state = c;
+          else if (c === '>') state = 'text';
+        } else if (c === state) state = 'tag';
+      }
+    };
     let at = start;
     for (;;) {
-      const g = lower.indexOf('gps', at);
-      if (g < 0 || g >= end) break;
-      // the whole name around "gps", at most NAME_MAX back and forth
+      PLACE_PART.lastIndex = at;
+      const m = PLACE_PART.exec(lower);
+      if (!m || m.index >= end) break;
+      const g = m.index;
+      // the whole name around the match, at most NAME_MAX back and forth
       let n0 = g;
       while (n0 > start && g - n0 < NAME_MAX && (isName(lower[n0 - 1]) || lower[n0 - 1] === ':')) n0--;
-      let n1 = g + 3;
-      while (n1 < end && n1 - g < NAME_MAX && isName(lower[n1])) n1++;
+      let n1 = g + m[0].length;
+      while (n1 < end && n1 - g < NAME_MAX && (isName(lower[n1]) || lower[n1] === ':')) n1++;
       at = n1;
+      advance(n0);
+      // a name in a text or in a value is no property; nor is a closing tag
+      if (state !== 'tag') continue;
       const name = lower.slice(n0, n1);
-      // "gps" in a value or a text, or in a prefix: no GPS field (a field is `prefix:…gps…`)
-      if (!name.includes(':') || !name.slice(name.lastIndexOf(':') + 1).includes('gps')) continue;
-      if (lower[n0 - 1] === '/' && lower[n0 - 2] === '<') continue; // a closing tag
-      if (lower.startsWith('xmlns:', n0)) {
-        // a namespace called gps: its URI is no position, nothing to do
-        continue;
-      }
-      let p = n1;
-      while (p < end && p - n1 < 16 && isSpace(lower[p])) p++;
-      if (lower[n0 - 1] === '<') {
-        // element: <prefix:GPS…  …>value</prefix:GPS…>, the value may be a structure (rdf:Seq …)
-        const close = lower.indexOf('>', p);
-        if (close < 0 || close - p > VALUE_MAX) fail();
+      if (!placeName(name)) continue;
+      if (lower[n0 - 1] === '/' && n0 - 2 === tagStart) continue;
+      if (n0 - 1 === tagStart) {
+        // element: <prefix:name attributes…>inside</prefix:name>; the inside may be a structure (rdf:Seq …)
+        const close = tagEnd(n1, end);
+        blankAttrs(n1, close);
         if (lower[close - 1] === '/') {
-          at = close;
-          continue; // empty element; its attributes are found on their own
+          at = close + 1;
+          continue;
         }
-        const endTag = lower.indexOf(`</${name}`, close);
-        if (endTag < 0 || endTag - close > VALUE_MAX) fail();
-        // every text between the tags inside
+        let endTag = lower.slice(close, Math.min(end, close + VALUE_MAX + name.length + 2)).indexOf(`</${name}`);
+        if (endTag < 0) fail();
+        endTag += close;
+        // every text between the tags, and the values of the attributes of the tags inside
         let t = close + 1;
         while (t < endTag) {
-          const lt = lower.indexOf('<', t);
-          const stop = lt < 0 || lt > endTag ? endTag : lt;
+          const lt = find('<', t, endTag);
+          const stop = lt < 0 ? endTag : lt;
           blank(t, stop);
           if (stop === endTag) break;
-          const gt = lower.indexOf('>', stop);
-          if (gt < 0 || gt > endTag) fail();
-          // attributes of an inner element (rdf:value="…"): their values too
-          const inner = lower.slice(stop, gt);
-          for (let q = inner.indexOf('="'); q >= 0; q = inner.indexOf('="', q + 2)) {
-            const v0 = stop + q + 2;
-            const v1 = lower.indexOf('"', v0);
-            if (v1 < 0 || v1 > gt) fail();
-            blank(v0, v1);
-          }
+          const gt = tagEnd(stop + 1, endTag);
+          blankAttrs(stop + 1, gt);
           t = gt + 1;
         }
         at = endTag;
         continue;
       }
-      if (lower[p] !== '=') fail(); // a GPS name that is neither an attribute nor an element: not read here
-      p++;
+      // attribute: name = "value"
+      let p = n1;
       while (p < end && p - n1 < 32 && isSpace(lower[p])) p++;
+      if (lower[p] !== '=') fail(); // a place that is neither an attribute nor an element: not read here
+      p++;
+      while (p < end && p - n1 < 64 && isSpace(lower[p])) p++;
       const quote = lower[p] === '"' || lower[p] === "'" ? lower[p]! : fail();
-      const v1 = lower.indexOf(quote, p + 1);
-      if (v1 < 0 || v1 - p > VALUE_MAX) fail();
+      const v1 = find(quote, p + 1, Math.min(end, p + 1 + VALUE_MAX));
+      if (v1 < 0) fail();
       blank(p + 1, v1);
       at = v1 + 1;
     }
@@ -217,14 +284,23 @@ function blankXmp(b: Buffer): boolean {
   return found;
 }
 
-/** The EXIF GPS blocks of the first picture emptied; returns what was found and where the first picture ends. */
-function jpeg(b: Buffer): { found: boolean; end: number } {
+/** Marker of an extended XMP segment (APP1): the long part of a packet, split over several segments */
+const XMP_EXTENSION = 'http://ns.adobe.com/xmp/extension/\0';
+
+/**
+ * The EXIF GPS blocks of the first picture emptied; returns what was found, where the first picture ends (the file's end
+ * when its end marker is missing after the picture data) and the extended XMP segments, which the copy leaves out.
+ */
+function jpeg(b: Buffer): { found: boolean; end: number; drop: [number, number][] } {
   let found = false;
+  const drop: [number, number][] = [];
+  let pictureData = false;
   let off = 2;
   for (;;) {
-    if (off + 2 > b.length || b[off] !== 0xff) fail();
+    if (off + 2 > b.length) return pictureData ? { found, end: b.length, drop } : fail();
+    if (b[off] !== 0xff) fail();
     const marker = b[off + 1]!;
-    if (marker === 0xd9) return { found, end: off + 2 };
+    if (marker === 0xd9) return { found, end: off + 2, drop };
     if (marker === 0xff) {
       off += 1; // fill byte
       continue;
@@ -234,24 +310,33 @@ function jpeg(b: Buffer): { found: boolean; end: number } {
     if (len < 2 || off + 2 + len > b.length) fail();
     if (marker === 0xe1 && b.toString('latin1', off + 4, off + 10) === 'Exif\0\0')
       found = emptyGpsIfd(b.subarray(off + 10, off + 2 + len)) || found;
+    if (marker === 0xe1 && b.toString('latin1', off + 4, off + 4 + XMP_EXTENSION.length) === XMP_EXTENSION)
+      drop.push([off, off + 2 + len]);
     off += 2 + len;
-    if (marker === 0xda) off = scanEnd(b, off); // entropy-coded data up to the next marker
+    if (marker === 0xda) {
+      // entropy-coded data up to the next marker; the end of the file is the end of a picture without its end marker
+      pictureData = true;
+      const next = scanEnd(b, off);
+      if (next < 0) return { found, end: b.length, drop };
+      off = next;
+    }
   }
 }
 
-/** The next marker after entropy-coded data: 0xFF followed by neither 0x00 (a stuffed byte) nor a restart marker. */
+/** The next marker after entropy-coded data (0xFF followed by neither 0x00, a fill byte nor a restart marker); -1: none */
 function scanEnd(b: Buffer, from: number): number {
   let i = from;
   for (;;) {
     i = b.indexOf(0xff, i);
-    if (i < 0 || i + 1 >= b.length) fail();
+    if (i < 0 || i + 1 >= b.length) return -1;
     const next = b[i + 1]!;
     if (next === 0x00 || next === 0xff || (next >= 0xd0 && next <= 0xd7)) i += next === 0xff ? 1 : 2;
     else return i;
   }
 }
 
-function png(b: Buffer): boolean {
+/** PNG: the EXIF GPS block emptied; returns what was found and where IEND ends (the copy ends there). */
+function png(b: Buffer): { found: boolean; end: number } {
   let found = false;
   let off = 8;
   while (off + 12 <= b.length) {
@@ -267,23 +352,40 @@ function png(b: Buffer): boolean {
       if (k < 0 || data[k + 1] !== 0) fail(); // compression flag
     }
     if (type === 'tEXt' && /exif/i.test(data.toString('latin1', 0, Math.max(0, data.indexOf(0))))) fail();
-    if (type === 'IEND') return found;
+    if (type === 'IEND') return { found, end: off + 12 + len };
     off += 12 + len;
   }
   return fail();
 }
 
-function webp(b: Buffer): boolean {
+/** PNG: the check sum of every chunk that was changed, written again (crc32 of type and data). */
+function pngChecksums(b: Buffer, original: Buffer) {
+  let off = 8;
+  while (off + 12 <= b.length) {
+    const len = b.readUInt32BE(off);
+    const crcAt = off + 8 + len;
+    if (crcAt + 4 > b.length) fail();
+    if (!b.subarray(off + 4, crcAt).equals(original.subarray(off + 4, crcAt)))
+      b.writeUInt32BE(crc32(b.subarray(off + 4, crcAt)), crcAt);
+    if (b.toString('latin1', off + 4, off + 8) === 'IEND') return;
+    off += 12 + len;
+  }
+}
+
+/** WebP: the EXIF GPS block emptied; the picture ends at its own length (RIFF size), the copy ends there. */
+function webp(b: Buffer): { found: boolean; end: number } {
   let found = false;
+  const total = 8 + b.readUInt32LE(4);
+  if (total > b.length || total < 12) fail();
   let off = 12;
-  while (off + 8 <= b.length) {
+  while (off + 8 <= total) {
     const type = b.toString('latin1', off, off + 4);
     const len = b.readUInt32LE(off + 4);
-    if (off + 8 + len > b.length) fail();
+    if (off + 8 + len > total) fail();
     if (type === 'EXIF') found = exifBlock(b.subarray(off + 8, off + 8 + len)) || found;
     off += 8 + len + (len & 1);
   }
-  return found;
+  return { found, end: total };
 }
 
 /** ISO base media boxes of one level: type, start of the content, end. */
@@ -305,8 +407,22 @@ function boxes(b: Buffer, from: number, to: number) {
   return out;
 }
 
+/** Top-level boxes of a HEIF picture that are kept; every other one (the video of a motion photo, `mpvd` …) is zeroed */
+const HEIF_KEPT: ReadonlySet<string> = new Set(['ftyp', 'meta', 'mdat', 'idat', 'free']);
+/** Content zeroed, length kept; returns whether it held anything */
+const zero = (b: Buffer, from: number, to: number): boolean => {
+  const had = b.subarray(from, to).some((x) => x !== 0);
+  b.fill(0, from, to);
+  return had;
+};
+
 function heif(b: Buffer): boolean {
-  const meta = boxes(b, 0, b.length).find((x) => x.type === 'meta') ?? fail();
+  const top = boxes(b, 0, b.length);
+  let found = false;
+  for (const x of top) if (!HEIF_KEPT.has(x.type)) found = zero(b, x.start, x.end) || found;
+  const last = top.at(-1)?.end ?? 0;
+  if (last < b.length) found = zero(b, last, b.length) || found; // a few bytes behind the last box
+  const meta = top.find((x) => x.type === 'meta') ?? fail();
   const inner = boxes(b, meta.start + 4, meta.end); // full box: version and flags
   const exifItems = new Set<number>();
   const iinf = inner.find((x) => x.type === 'iinf');
@@ -331,7 +447,7 @@ function heif(b: Buffer): boolean {
       }
     }
   }
-  if (!exifItems.size) return false;
+  if (!exifItems.size) return found;
   const iloc = inner.find((x) => x.type === 'iloc') ?? fail();
   const v = b[iloc.start]!;
   let p = iloc.start + 4;
@@ -357,7 +473,6 @@ function heif(b: Buffer): boolean {
     return x;
   };
   const count = v < 2 ? read(2) : read(4);
-  let found = false;
   for (let i = 0; i < count; i++) {
     const id = v < 2 ? read(2) : read(4);
     const method = v === 1 || v === 2 ? read(2) & 0xf : 0;
@@ -403,18 +518,40 @@ export function stripPositions(original: Buffer): Stripped {
   let b = Buffer.from(original);
   try {
     let found = false;
-    if (kind === 'jpeg') {
-      // only the first picture goes out: a second one (MPF) or the video of a motion photo behind it may hold positions
-      const first = jpeg(b);
-      found = first.found;
-      if (first.end < b.length) {
-        b = b.subarray(0, first.end);
+    // only the first picture goes out: a second one (MPF), the video of a motion photo or other data behind the end of
+    // the picture may hold positions
+    const cut = (end: number) => {
+      if (end < b.length) {
+        b = b.subarray(0, end);
         found = true;
       }
-    } else if (kind === 'png') found = png(b);
-    else if (kind === 'webp') found = webp(b);
-    else if (kind === 'heif') found = heif(b);
+    };
+    if (kind === 'jpeg') {
+      const first = jpeg(b);
+      found = first.found;
+      if (first.drop.length) {
+        // extended XMP left out of the copy: its packet is split over segments and can't be read in place
+        const keep: Buffer[] = [];
+        let from = 0;
+        for (const [s0, s1] of first.drop) {
+          keep.push(b.subarray(from, s0));
+          from = s1;
+        }
+        keep.push(b.subarray(from, first.end));
+        b = Buffer.concat(keep);
+        found = true;
+      } else cut(first.end);
+    } else if (kind === 'png') {
+      const r = png(b);
+      found = r.found;
+      cut(r.end);
+    } else if (kind === 'webp') {
+      const r = webp(b);
+      found = r.found;
+      cut(r.end);
+    } else if (kind === 'heif') found = heif(b);
     found = blankXmp(b) || found;
+    if (found && kind === 'png') pngChecksums(b, original);
     return found ? { kind: 'STRIPPED', body: b } : { kind: 'NONE' };
   } catch (e) {
     if (e instanceof Unreadable || e instanceof RangeError) return { kind: 'UNREADABLE' };
