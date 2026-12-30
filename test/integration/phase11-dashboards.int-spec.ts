@@ -403,6 +403,17 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect([long.length, long[0], long[1]]).toEqual([18, '2026-09-07', '2026-09-14']);
     });
 
+    it('a long period: coverage is shown without a small trend, so no card is refused; the others keep theirs', async () => {
+      const w = await stored('BUSINESS_HEAD', 'kpi_row');
+      const period = { from: '2026-01-11', to: '2027-01-10' };
+      const { data: d } = await data<Figures>('head', w.id, { period });
+      const of = (code: string) => d.items.find((i) => i.code === code)!;
+      expect(of('coverage_pct').trend ?? []).toEqual([]);
+      expect(of('productive_visit_pct').trend!.length).toBeGreaterThan(10);
+      const body = { codes: ['coverage_pct'], period, bucket: 'MONTH' };
+      expect((await o.ask(s.head as WebSession, 'values', body)).status).toBe(400);
+    });
+
     it('comparison starts below the only top node, or at my own node', async () => {
       const w = await stored('ORG_ADMIN', 'node_comparison');
       const rows = async (who: string, cardId: string) => {

@@ -5,9 +5,17 @@ import { type FieldIssue, invalid } from '../../common/errors/app-error.js';
 import type { KpiPreviewRequest, KpiValues, KpiValuesRequest } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
-import { type BucketKind, daysIn, type FigureDays, MAX_TREND_DAYS, trendDays } from './figure-period.js';
+import {
+  type BucketKind,
+  calculatedDays,
+  daysIn,
+  type FigureDays,
+  MAX_CALCULATED,
+  MAX_TREND_DAYS,
+  trendDays,
+} from './figure-period.js';
 import { TOTAL } from './figure-reader.js';
-import { type FigureContext, FiguresService, type PlanOptions } from './figures.service.js';
+import { type FigureContext, type FigurePlan, FiguresService, type PlanOptions } from './figures.service.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 
 type Input = z.output<typeof KpiValuesRequest>;
@@ -69,11 +77,13 @@ export class KpiValuesService {
         throw invalid('Too many figures for a trend', [
           { path: 'codes', code: 'OUT_OF_RANGE', params: { max: MAX_TREND_CODES } },
         ]);
-      return f.plan(tx, c, input, {
+      const plan = await f.plan(tx, c, input, {
         ...o,
         ...(bucket ? { trend: (d: FigureDays) => this.trend(d, bucket, c.today, c.weekStart) } : {}),
         ...(bucket === 'DAY' ? { noPeriods: 'bucket' } : {}),
       });
+      if (bucket && bucket !== 'DAY') await this.notTooMany(tx, plan, bucket);
+      return plan;
     };
     return f.answer(auth, authz, modules, make, async (tx, plan) => {
       const e = await f.evaluate(tx, plan, null);
@@ -86,6 +96,16 @@ export class KpiValuesService {
         ...(items.some((v) => v.hiddenPeople) ? { hiddenPeople: true as const } : {}),
       };
     });
+  }
+
+  /** After the scope: whoever may not see the subject learns nothing else about the request. */
+  private async notTooMany(tx: Tx, plan: FigurePlan, bucket: 'WEEK' | 'MONTH'): Promise<void> {
+    if ((await this.figures.toCalculate(tx, plan)) <= MAX_CALCULATED) return;
+    const steps = plan.items.map((i) => ({ ...i, trend: [] }));
+    const maxDays = calculatedDays(bucket, await this.figures.toCalculate(tx, { ...plan, items: steps }));
+    throw invalid('Too many steps of coverage that is not stored', [
+      { path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG', params: { maxDays } },
+    ]);
   }
 
   private trend(d: FigureDays, bucket: BucketKind, today: string, weekStart: number) {

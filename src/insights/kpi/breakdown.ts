@@ -322,13 +322,22 @@ export class KpiBreakdownService {
     return [...out];
   }
 
-  /** Work of people who are not in scope today, on days that count for this subject; it does not depend on `q` or page. */
+  /**
+   * Work of people who are not in scope today, on days that count for this subject; it does not depend on `q` or page.
+   * Figures with the same scope are asked together, and who is not in scope is found once, not again for every fact.
+   */
   private async hiddenPeople(tx: Tx, p: FigurePlan): Promise<boolean> {
+    const groups = new Map<string, FigurePlan['items']>();
     for (const i of p.items) {
       if (seesAll(i.opening.visible)) continue;
-      const open = this.figures.access.scope.figureUserSql(i.opening.visible, Prisma.sql`f.user_id`, p.c.today);
-      const one: FigurePlan = { ...p, items: [i] };
-      if ((await this.working(tx, one, this.figures.scopedOf(p, i), Prisma.sql`NOT ${open}`, 1)).length) return true;
+      const key = JSON.stringify(i.opening);
+      groups.set(key, [...(groups.get(key) ?? []), i]);
+    }
+    for (const items of groups.values()) {
+      const [one] = items;
+      const open = this.figures.access.scope.figureUserSql(one!.opening.visible, Prisma.sql`u.id`, p.c.today);
+      const others = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE NOT ${open})`;
+      if ((await this.working(tx, { ...p, items }, this.figures.scopedOf(p, one!), others, 1)).length) return true;
     }
     return false;
   }
