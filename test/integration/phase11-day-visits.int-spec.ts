@@ -302,4 +302,12 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
     expect(x.visits).toEqual({ planned: 5, done: 2, plannedDone: 1, unplannedDone: 1 });
     expect(x.currentVisit?.visitId).toBe(v.oldActive);
   });
+
+  it('the attendance day of the web counts as the page', async () => {
+    const day = await h.owner.attendanceDay.create({
+      data: { id: randomUUID(), tenantId: o.tenantId, userId: o.p.Tina!, date: D(FIX.today) },
+    });
+    const d = await get<{ visits: object }>(manager, `/admin/attendance/days/${day.id}`);
+    expect(d.visits).toEqual({ planned: 5, completed: 2, plannedDone: 1, unplannedDone: 1 });
+  });
 });
