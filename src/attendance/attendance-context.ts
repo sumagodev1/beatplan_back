@@ -8,6 +8,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { leaveHalves } from '../leave/leave-rules.js';
 import { computeStatus, isStatusKind, shiftWindow, type StatusKind } from './attendance-rules.js';
+import { defaultCalendarSql } from '../org-setup/default-calendar-sql.js';
 
 type Labels = Record<string, string>;
 const obj = (v: unknown): Record<string, unknown> =>
@@ -195,13 +196,10 @@ export class AttendanceContext {
     const out = new Map<string, DayClass>();
     if (!userIds.length) return out;
     const d = dayToDate(day);
-    const [def] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT c.id::text FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
-       WHERE p.effective_from <= ${d}::date AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1`;
-    const fallback =
-      def?.id ??
-      (await tx.calendar.findFirst({ where: { isDefault: true, deletedAt: null }, select: { id: true } }))?.id ??
-      null;
+    const [def] = await tx.$queryRaw<
+      { id: string | null }[]
+    >`SELECT ${defaultCalendarSql(Prisma.sql`${d}::date`)}::text AS id`;
+    const fallback = def?.id ?? null;
     const people = await tx.$queryRaw<{ user_id: string; calendar_id: string | null; node_id: string | null }[]>`
       SELECT u.id::text AS user_id,
              (SELECT ec.calendar_id::text FROM employee_calendars ec JOIN calendars c ON c.id = ec.calendar_id AND c.deleted_at IS NULL

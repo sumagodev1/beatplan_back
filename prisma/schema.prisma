@@ -1393,6 +1393,8 @@ model Visit {
   @@unique([tenantId, id])
   @@index([tenantId, userId, updatedAt, id])
   @@index([tenantId, userId, plannedDate])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, plannedDate])
   @@map("visits")
 }
 
@@ -3262,6 +3264,8 @@ model PlanItem {
   @@index([tenantId, originItemId])
   @@index([tenantId, sourceItemId])
   @@index([tenantId, originIssueId])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, date])
   @@map("plan_items")
 }
 
@@ -4422,6 +4426,8 @@ model Task {
   @@index([tenantId, assignedByUserId, createdAt])
   @@index([tenantId, batchId])
   @@index([tenantId, customerId])
+  /// B9: tasks of a due day, done ones too (tasks_tenant_id_due_at_idx is partial, raw SQL)
+  @@index([tenantId, dueAt], map: "tasks_tenant_id_due_at_any_idx")
   @@map("tasks")
 }
 
