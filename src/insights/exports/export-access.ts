@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { RequestContext } from '../../common/context/request-context.js';
 import { AppError } from '../../common/errors/app-error.js';
 import type { ErrorCode } from '../../contracts/error-codes.js';
-import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { AuthzService } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
