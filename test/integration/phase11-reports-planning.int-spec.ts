@@ -13,7 +13,13 @@ import {
 } from '../support/harness.js';
 import { reportFile } from '../support/report-file.js';
 
-type Cell = string | boolean | null | { code: string } | { id: string; name: string; node?: string };
+type Cell =
+  | string
+  | boolean
+  | null
+  | { code: string }
+  | { id: string; name: string; node?: string }
+  | { value: string; over?: true };
 type Line = { cells: Record<string, Cell>; reasons?: Record<string, string>; changedSinceClosure?: true };
 type Run = {
   subject: string;
@@ -40,6 +46,8 @@ const ist = (day: string, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
 const shown = (r: Line, k: string): string => {
   const c = r.cells[k];
   if (c === null || c === undefined) return r.reasons?.[k] ? `(${r.reasons[k]})` : '-';
+  // metres (§4.2d): the value, and `+` when the real one is more
+  if (typeof c === 'object' && 'value' in c) return `${c.value}${c.over ? '+' : ''}`;
   if (typeof c === 'object') return 'name' in c ? (c.node ? `${c.name}@${c.node}` : c.name) : c.code;
   if (/^20\d\d-\d\d-\d\dT/.test(String(c)))
     return new Date(new Date(String(c)).getTime() + 330 * 60_000).toISOString().slice(11, 16);

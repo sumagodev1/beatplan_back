@@ -2,6 +2,7 @@ import type { IsoDay } from '../../common/dates.js';
 import type { FilterKind, PERIOD_PRESETS, REPORT_COLUMN_TYPES } from '../../contracts/insights.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import type { PositionSql } from '../../rbac/position-access.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
@@ -125,6 +126,11 @@ export type ReportRun = {
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
   columnOpen: ReadonlyMap<string, readonly Visible[]>;
+  /**
+   * §4.2d (B6d): the places of other people as this caller may see them, for METERS columns: exact, or limited. null =
+   * the GPS module is not in effect: exact for everybody who may see the row.
+   */
+  positions: PositionSql | null;
   /** Columns of the answer, in its order, only those the caller may see */
   columns: ColumnDef[];
   /** Codes of master lists → texts in the caller's language, in the order of the list */

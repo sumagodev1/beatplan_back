@@ -1,3 +1,4 @@
+import { PositionAccess } from '../../rbac/position-access.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service.js';
@@ -120,6 +121,7 @@ export class ReportsService {
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly positions: PositionAccess,
   ) {}
 
   // ───────────────────────────── the catalogue ─────────────────────────────
@@ -373,6 +375,7 @@ export class ReportsService {
         open,
         file: purpose === 'EXPORT',
         fileKeys,
+        positions: await this.positions.sql(tx, c.auth),
         columnOpen: new Map(
           gates.map((x) => [
             x.key,
@@ -667,6 +670,15 @@ export class ReportsService {
         ...(r.values.__inactive === true ? { inactive: true as const } : {}),
       };
     if (c.type === 'CUSTOMER') return r.customer;
+    // §4.2d: metres as the caller may see them; `over` from the source (`__<key>_over`)
+    if (c.type === 'METERS') {
+      const m = r.values[c.key] as Num | null | undefined;
+      if (m === null || m === undefined) return null;
+      return {
+        value: decimal(c.type, m),
+        ...(r.values[`__${c.key}_over`] === true ? { over: true as const } : {}),
+      };
+    }
     const v = c.key === 'day' ? r.day : r.values[c.key];
     if (c.type === 'LABELS') return ((v as string[] | null | undefined) ?? []).map(coded);
     if (v === null || v === undefined) return null;

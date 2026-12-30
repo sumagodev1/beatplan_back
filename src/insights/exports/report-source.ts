@@ -91,6 +91,8 @@ export function figuresFollowExportKeys(report: PreparedRun): boolean {
  * The openings of a file (§6.6), once each: the rows (no columns), then every set of keys of columns of their own, by the
  * column's definition (`requires`, and `report.data.view` where it opens the column too), in the order of the columns.
  */
+/** The opening of the exact places of other people (§4.2d) in `Definition.openings`: never a column key */
+export const POSITIONS_OPENING = '@positions';
 export function openingsOfColumns(report: PreparedRun): string[][] {
   const { run } = report;
   const by = new Map<string, string[]>();
@@ -100,6 +102,8 @@ export function openingsOfColumns(report: PreparedRun): string[][] {
     by.set(id, [...(by.get(id) ?? []), c.key]);
   }
   const out = [[], ...by.values()];
+  // §4.2d: exact distances of other people are open by gps.timeline.view; the file must keep that right for them
+  if (run.positions && run.columns.some((c) => c.type === 'METERS')) out.push([POSITIONS_OPENING]);
   // one bit each in an integer
   if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
   return out;
@@ -125,6 +129,7 @@ const FILE_TYPE: Record<string, Pick<ExportColumn, 'type' | 'decimals'>> = {
   MONEY: { type: 'MONEY' },
   PERCENT: { type: 'PERCENT' },
   DISTANCE: { type: 'NUMBER', decimals: 2 },
+  METERS: { type: 'NUMBER', decimals: 2 },
   DURATION: { type: 'NUMBER', decimals: 2 },
   DATE: { type: 'DATE' },
   DATETIME: { type: 'DATETIME' },
@@ -202,7 +207,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return {
       definition,
       title: report.texts.text(def.labels, def.term) || def.code,
-      columns: report.run.columns.map((c) => this.column(report, c)),
+      columns: report.run.columns.flatMap((c) => this.columns(report, c)),
       filters: asked.filters as Prisma.InputJsonObject,
       info: [
         ...(await this.info(tx, report, run.q, locale)),
@@ -389,6 +394,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return [
       run.open,
       ...(d.openings ?? [[]]).slice(1).map((cols) => {
+        // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
+        if (cols[0] === POSITIONS_OPENING) return run.positions ? [run.positions.visible] : run.open;
         const now = cols.map((k) => run.columnOpen.get(k)).find((v) => v !== undefined);
         // a column without keys of its own now is open as far as the rows are
         return now ?? run.open;
@@ -508,18 +515,33 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return report.texts.text(c.labels, c.term) || c.key;
   }
 
-  private column(report: PreparedRun, c: ColumnDef): ExportColumn {
-    return { key: c.key, label: this.label(report, c), ...(FILE_TYPE[c.type] ?? { type: 'TEXT' as const }) };
+  /** A METERS column is two in a file: the number, and beside it "More than this distance" yes / no (§4.2d) */
+  private columns(report: PreparedRun, c: ColumnDef): ExportColumn[] {
+    const one: ExportColumn = {
+      key: c.key,
+      label: this.label(report, c),
+      ...(FILE_TYPE[c.type] ?? { type: 'TEXT' as const }),
+    };
+    if (c.type !== 'METERS') return [one];
+    return [one, { key: `${c.key}__over`, label: fileText('moreThanDistance', report.texts.language), type: 'TEXT' }];
   }
 
   /** One row of the screen as cells of the file: a value, or the sentence that says why there is none. */
   private row(report: PreparedRun, r: Row): ExportCell[] {
     const locale = report.texts.language;
-    return report.run.columns.map((c) => this.cell(c, r.cells[c.key] ?? null, r.reasons?.[c.key], locale));
+    return report.run.columns.flatMap((c) => {
+      const v = r.cells[c.key] ?? null;
+      const cell = this.cell(c, v, r.reasons?.[c.key], locale);
+      if (c.type !== 'METERS') return [cell];
+      const over = v === null ? null : fileText((v as { over?: true }).over ? 'yes' : 'no', locale);
+      return [cell, over];
+    });
   }
 
   private cell(c: ColumnDef, v: unknown, reason: string | undefined, locale: string): ExportCell {
     if (v === null || v === undefined) return reason ? this.reason(reason, locale) : null;
+    // metres as the person may see them; whether they are more is the column beside it
+    if (c.type === 'METERS') return (v as { value: string }).value;
     if (typeof v === 'boolean') return fileText(v ? 'yes' : 'no', locale);
     if (Array.isArray(v)) return (v as { label: string }[]).map((x) => x.label).join(', ');
     if (typeof v === 'object') {

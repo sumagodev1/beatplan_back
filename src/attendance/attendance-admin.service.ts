@@ -1,4 +1,11 @@
-import { ALL_EXACT, fileMetaFor, hidePositions, limitGeofence, limitRecord, PositionAccess } from '../rbac/position-access.js';
+import {
+  ALL_EXACT,
+  fileMetaFor,
+  hidePositions,
+  limitGeofence,
+  limitRecord,
+  PositionAccess,
+} from '../rbac/position-access.js';
 import type { StatusKind } from './attendance-rules.js';
 import { randomUUID } from 'node:crypto';
 import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';

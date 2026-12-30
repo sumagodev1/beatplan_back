@@ -96,7 +96,15 @@ const extra = (alias: string, key: string): Prisma.Sql => {
 };
 /** Reasons that make a sum unknown; NO_BASE of one day does not */
 const UNKNOWN = Prisma.sql`('RETENTION', 'BUILDING')`;
-const NUMBERS: ReadonlySet<ColumnType> = new Set(['COUNT', 'NUMBER', 'MONEY', 'PERCENT', 'DISTANCE', 'DURATION']);
+const NUMBERS: ReadonlySet<ColumnType> = new Set([
+  'COUNT',
+  'NUMBER',
+  'MONEY',
+  'PERCENT',
+  'DISTANCE',
+  'DURATION',
+  'METERS',
+]);
 const CAST: Partial<Record<ColumnType, string>> = { DATE: 'date', DATETIME: 'timestamptz', BOOLEAN: 'boolean' };
 const castOf = (t: ColumnType) => (NUMBERS.has(t) ? 'numeric' : (CAST[t] ?? 'text'));
 

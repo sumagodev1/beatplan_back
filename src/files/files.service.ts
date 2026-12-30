@@ -829,7 +829,10 @@ export class FilesService {
     token: string,
   ): Promise<{ stream: Readable; sizeBytes: number; mime: string; fileName: string | null }> {
     const t = verifyBlobToken(this.secret, token, 'GET');
-    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
+    // §4.2d: the copy without a position belongs to the file of its original (`positionFreeKey`)
+    const copy = FilesService.positionFreeKey('');
+    const key = t.k.endsWith(copy) ? t.k.slice(0, -copy.length) : t.k;
+    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: key } }));
     if (!f || f.status !== 'READY' || f.deletedAt || !(this.storage instanceof LocalDiskStorageAdapter))
       throw notFound();
     const o = await this.storage.open(t.k);

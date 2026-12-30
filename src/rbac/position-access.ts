@@ -6,7 +6,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from './permission-keys.js';
-import { ScopeService } from './scope.service.js';
+import { ScopeService, type Visible } from './scope.service.js';
 
 /**
  * Place of other people at check-in (PHASE11_CONTRACT §4.2d, P11-C72, P11-C73; B6d). One rule, by person, for every place
@@ -59,6 +59,12 @@ export type PositionView = {
   /** the caller sees this person's positions and exact distances */
   exact(userId: string | null | undefined): boolean;
 };
+
+/**
+ * The rule in SQL (`PositionAccess.sql`): the limit, and "the caller sees this person's places exactly" as a predicate
+ * over a column of people; `visible` is the scope of `gps.timeline.view` behind it (an opening of a report file).
+ */
+export type PositionSql = { limitM: number; visible: Visible; exact: (user: Prisma.Sql) => Prisma.Sql };
 
 /** Everything as stored: the GPS module is off, or the server itself reads (rules, jobs of the person). */
 export const ALL_EXACT: PositionView = { on: false, limitM: DISTANCE_LIMIT.default, exact: () => true };
@@ -128,12 +134,13 @@ export class PositionAccess {
    * The same rule in SQL, for answers that filter and order by the distance (RPT-12, the report builder): the value as it
    * is sent, so a filter or the order never tells the real one. `exact` is null while the module is off.
    */
-  async sql(tx: Tx, auth: AuthContext): Promise<{ limitM: number; exact: (user: Prisma.Sql) => Prisma.Sql } | null> {
+  async sql(tx: Tx, auth: AuthContext): Promise<PositionSql | null> {
     if (!(await this.on(auth.tenantId))) return null;
     const limitM = await this.limitOf(tx, auth.tenantId);
     const v = this.scope.visible(auth, [PERM.gpsTimelineView]);
     return {
       limitM,
+      visible: v,
       exact: (user) => Prisma.sql`(${user} = ${auth.userId}::uuid OR ${this.scope.sql(v, user)})`,
     };
   }
@@ -228,8 +235,7 @@ export function limitRecord<R extends Record<string, unknown>>(
     if (d.over) out.checkInDistanceOver = true;
   }
   if (kind === 'attendance')
-    for (const k of ['checkInGeofence', 'checkOutGeofence'])
-      if (k in out) out[k] = limitGeofence(out[k], pos.limitM);
+    for (const k of ['checkInGeofence', 'checkOutGeofence']) if (k in out) out[k] = limitGeofence(out[k], pos.limitM);
   if (hidden) out.positionsHidden = true;
   return out as R;
 }

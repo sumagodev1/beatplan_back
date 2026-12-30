@@ -23,3 +23,11 @@ UPDATE "tenants" t
 INSERT INTO "platform_settings" ("key", "value", "version", "updated_at")
 VALUES ('sync.positionsReloadFrom', to_jsonb(to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')), 1, CURRENT_TIMESTAMP)
 ON CONFLICT ("key") DO NOTHING;
+
+-- 4. RPT-12: the distance from the customer follows the viewer's right to exact places (§4.2d): column type METERS, cell
+--    { value, over? }. Nothing else of the definition changes.
+UPDATE "report_definitions" d
+   SET "columns" = (SELECT jsonb_agg(CASE WHEN e->>'key' = 'distance_m' THEN jsonb_set(e, '{type}', '"METERS"') ELSE e END
+                                     ORDER BY i)
+                      FROM jsonb_array_elements(d."columns") WITH ORDINALITY x(e, i))
+ WHERE d."code" = 'RPT-12' AND d."columns" @> '[{"key":"distance_m"}]'::jsonb;

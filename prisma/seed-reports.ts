@@ -656,7 +656,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       COUNTED,
       col('check_in', 'DATETIME', L('Check-in', 'चेक-इन', 'चेक-इन')),
       col('minutes', 'DURATION', MINUTES),
-      col('distance_m', 'NUMBER', L('Distance from customer (m)', 'ग्राहक से दूरी (मी)', 'ग्राहकापासून अंतर (मी)')),
+      col('distance_m', 'METERS', L('Distance from customer (m)', 'ग्राहक से दूरी (मी)', 'ग्राहकापासून अंतर (मी)')),
       col('radius', 'LABEL', L('Check-in area', 'चेक-इन क्षेत्र', 'चेक-इन क्षेत्र'), { values: RADIUS }),
       col('productive', 'BOOLEAN', L('Productive', 'उत्पादक', 'फलदायी')),
       col('outcome', 'LABEL', L('Outcome', 'परिणाम', 'निष्कर्ष'), { list: 'visit_outcome' }),

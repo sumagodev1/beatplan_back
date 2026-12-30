@@ -1,3 +1,4 @@
+import { distanceOverSql, limitedDistanceSql } from '../../../rbac/position-access.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { livePlanKeys } from '../../../planning/kpi-engine.js';
@@ -77,17 +78,25 @@ const unplanned: ReportDataset = {
     'productive',
     'outcome',
   ],
+  // §4.2d: the distance is more than the limit (a METERS cell's `over`)
+  extra: [{ key: '__distance_m_over', of: 'distance_m' }],
   filters: ['purpose', 'approval', 'radius', 'counted'],
   figures: true,
   source(run) {
     const [purpose, approval, radius] = ['purpose', 'approval', 'radius'].map((k) => codesOf(run, k));
+    // §4.2d: the distance as the caller may see it, so that the order never tells the real one
+    const [d, result] = [Prisma.sql`v.check_in_distance_m`, Prisma.sql`v.radius_result`];
+    const p = run.positions;
+    const distance = p ? limitedDistanceSql(d, result, p.exact(Prisma.sql`v.user_id`), p.limitM) : d;
+    const over = p ? distanceOverSql(d, result, p.exact(Prisma.sql`v.user_id`), p.limitM) : Prisma.sql`FALSE`;
     const counted = run.own.counted as boolean | undefined;
     return Prisma.sql`
       WITH ${countedVisitsCte(Prisma.sql`visits v`, Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}`)}
       SELECT x.* FROM (
         SELECT v.id::text AS key, v.user_id, v.planned_date AS day, v.customer_id AS customer, v.purpose_code AS purpose,
                v.status AS state, vv.id IS NOT NULL AS counted, v.check_in_at AS check_in, v.duration_min AS minutes,
-               v.check_in_distance_m AS distance_m, v.radius_result AS radius, v.productive, v.outcome,
+               ${distance} AS distance_m, ${over} AS "__distance_m_over", v.radius_result AS radius, v.productive,
+               v.outcome,
                CASE WHEN 'UNPLANNED_REJECTED' = ANY(v.flags) THEN 'REJECTED'
                     WHEN 'UNPLANNED_PENDING_APPROVAL' = ANY(v.flags) THEN 'PENDING'
                     WHEN v.unplanned_approval_request_id IS NOT NULL THEN 'APPROVED' ELSE 'NOT_NEEDED' END AS approval

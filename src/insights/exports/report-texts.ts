@@ -19,6 +19,8 @@ export const FILE_TEXTS = {
   included: t('Included', 'शामिल', 'समाविष्ट'),
   yes: t('Yes', 'हाँ', 'हो'),
   no: t('No', 'नहीं', 'नाही'),
+  // §4.2d: beside a METERS column, whether the real distance is more than the number
+  moreThanDistance: t('More than this distance', 'इस दूरी से अधिक', 'या अंतरापेक्षा जास्त'),
   order: t('Order', 'क्रम', 'क्रम'),
   reordered: t(
     'In the standard order of the report, because the period is longer than one week',
