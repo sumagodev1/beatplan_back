@@ -3,6 +3,11 @@ import { AttendanceModule } from '../attendance/attendance.module.js';
 import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { BuilderController } from './builder/builder.controller.js';
+import { BuilderService } from './builder/builder.service.js';
+import { ViewsController } from './builder/views.controller.js';
+import { ViewsLifecycle } from './builder/views-lifecycle.js';
+import { ViewsService } from './builder/views.service.js';
 import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
 import { CalendarItems } from './calendar/calendar-items.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
@@ -68,6 +73,9 @@ import { ReportsService } from './reports/reports.service.js';
     DashboardsController,
     MobileDashboardController,
     DashboardAdminController,
+    // before ReportsController: its GET /reports/:code would take /reports/datasets
+    BuilderController,
+    ViewsController,
     ReportsController,
     ReportSettingsController,
     CalendarController,
@@ -104,6 +112,9 @@ import { ReportsService } from './reports/reports.service.js';
     ReportsService,
     ReportExportSource,
     ReportSettingsService,
+    BuilderService,
+    ViewsService,
+    ViewsLifecycle,
     AttendanceReports,
     LeaveReports,
     ActivityReports,

@@ -405,7 +405,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       work: ['partitions', 'summaries'],
     });
     expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({
-      retention: ['clientRequests', 'exports', 'idempotencyKeys', 'parts', 'purge'],
+      retention: ['clientRequests', 'exports', 'idempotencyKeys', 'parts', 'purge', 'saved_views'],
       work: ['orphans'],
     });
     expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
