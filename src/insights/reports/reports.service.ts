@@ -88,6 +88,16 @@ const partsOf = (days: Days, size: number): Days[] => {
 const COMMON = ['period', 'includeInactive', ...Object.keys(PICKER_OF)];
 const notFound = () => new AppError('NOT_FOUND', 'Report not found');
 
+/** The check of the period belongs to the figures and names its fields without the `filters` of a report request. */
+function inFilters(e: unknown): never {
+  if (e instanceof AppError && e.code === 'VALIDATION_FAILED' && Array.isArray(e.details))
+    throw invalid(
+      e.message,
+      (e.details as FieldIssue[]).map((x) => ({ ...x, path: `filters.${x.path}` })),
+    );
+  throw e;
+}
+
 /** Standard reports (PHASE11_CONTRACT §4, §8.2, module B6a): the catalogue and the run. */
 @Injectable()
 export class ReportsService {
@@ -292,7 +302,7 @@ export class ReportsService {
     const narrow = { ...(customerId ? { customerId } : {}), ...(beatId ? { beatId } : {}) };
     await this.access.assertFilters(tx, c.auth, open, { ...ids, ...narrow }, c.today);
 
-    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
+    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
     const { maxDays, fileMaxDays } = report.def;
     if (daysIn(days) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
       throw invalid('The period is too long', [

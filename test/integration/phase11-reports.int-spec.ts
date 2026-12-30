@@ -899,7 +899,8 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     expect(year.totals.cells.done).toBe(String(done));
     await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
       code: 'VALIDATION_FAILED',
-      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+      // no period may be longer than this, whatever asks for it
+      details: [{ path: 'filters.period.to', code: 'OUT_OF_RANGE', params: { maxDays: 366 } }],
     });
   });
 
