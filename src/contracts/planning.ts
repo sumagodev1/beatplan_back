@@ -890,6 +890,16 @@ export const TargetAchievement = z
     actual: z.number().nullable(),
     gap: z.number().nullable(),
     achievementPct: z.number().nullable(),
+    /**
+     * (Phase 11, §2.8 / §2.8b) Why actual, gap or achievement are missing: SCOPE = the subject is not open to the caller
+     * by the rule of the figures; PARTIAL = actual and target have values, but the actual is only a part of the target's
+     * people (a depth, or hidden people); RETENTION / BUILDING / NO_BASE as in the figures.
+     */
+    reason: z.enum(['NO_BASE', 'RETENTION', 'BUILDING', 'SCOPE', 'PARTIAL']).optional(),
+    /** Only GPS measures: people the caller can't see are left out of the actual */
+    hiddenPeople: z.literal(true).optional(),
+    /** A closed week whose frozen node actual the caller may not read: the live actual within the caller's scope */
+    closedValueAvailable: z.literal(false).optional(),
   })
   .meta({ id: 'TargetAchievement' });
 

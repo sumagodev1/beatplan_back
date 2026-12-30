@@ -32,6 +32,7 @@ import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { masterValues } from './planning-masters.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
+import { type FigureCaller, TargetFigures, type TargetFigure } from './target-figures.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
 import {
   inForce,
@@ -75,6 +76,7 @@ export class TargetsService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
+    private readonly figures: TargetFigures,
   ) {}
 
   onModuleInit(): void {
@@ -133,6 +135,16 @@ export class TargetsService implements OnModuleInit {
       ) => Prisma.sql`((x.node_id IS NOT NULL AND ${this.store.scope.nodeSql(one, REPORTING_TREE, Prisma.sql`x.node_id`)})
                      OR (x.user_id IS NOT NULL AND ${this.store.scope.sql(one, Prisma.sql`x.user_id`)}))`,
     );
+  }
+
+  /**
+   * P11-C61: the target in force of a closed period never changes — its period row read under a share lock, so a week
+   * closure running now is waited for (it sets the status in its transaction).
+   */
+  private async periodClosed(tx: Tx, periodId: string): Promise<boolean> {
+    const [p] = await tx.$queryRaw<{ status: string }[]>`
+      SELECT status FROM planning_periods WHERE id = ${periodId}::uuid FOR SHARE`;
+    return p?.status === 'CLOSED';
   }
 
   private async load(tx: Tx, c: PlanCtx, id: string, lock = false): Promise<TargetWithPeriod> {
@@ -308,28 +320,48 @@ export class TargetsService implements OnModuleInit {
     });
   }
 
+  /**
+   * The target with its tree; its achievement is read after the transaction (`withAchievement`): the figures answer from
+   * one committed state of their own (FiguresService.answer), so a change of this request is in it.
+   */
   private async detailOf(tx: Tx, c: PlanCtx, t: TargetWithPeriod) {
     const [row] = await this.rows(tx, [t]);
     const types = await this.types(tx);
     const type = this.typeOf(types, t.typeCode);
-    const defs = await this.kpi.definitions(tx);
     const share = await this.shareOf(tx, c, t, type);
-    const ach = await this.achievementFor(
-      tx,
-      { kind: 'NODE', id: share?.nodeId ?? t.nodeId },
-      t.period,
-      [{ typeCode: t.typeCode, value: share ? share.value : num(t.value) }],
-      types,
-      defs,
-    );
     const allocations = await this.allocationViews(tx, c, t, type);
+    const nodeId = share?.nodeId ?? t.nodeId;
     return {
-      ...this.asShare(row!, share),
-      allocations,
-      myShare: share,
-      allocatable: await this.allocatableOf(tx, c, share?.nodeId ?? t.nodeId, share?.allocationId ?? null, allocations),
-      achievement: ach.items[0]!,
+      view: {
+        ...this.asShare(row!, share),
+        allocations,
+        myShare: share,
+        allocatable: await this.allocatableOf(tx, c, nodeId, share?.allocationId ?? null, allocations),
+      },
+      ask: {
+        subject: { kind: 'NODE' as const, id: nodeId },
+        period: t.period,
+        typeCode: t.typeCode,
+        type,
+        value: share ? share.value : num(t.value),
+        // in force: the figures' target of the node (P11-C61); else this target's value against the node's actual
+        draft: !inForce(await targetWorkflow(tx, t.workflowVersion), t.status),
+        commits: await this.commitsOf(tx, { kind: 'NODE', id: nodeId }, t.period),
+      },
     };
+  }
+
+  private async withAchievement(caller: FigureCaller, d: Awaited<ReturnType<TargetsService['detailOf']>>) {
+    const { ask } = d;
+    const [achievement] = await this.itemsOf(
+      caller,
+      ask.subject,
+      ask.period,
+      [{ typeCode: ask.typeCode, value: ask.value, draft: ask.draft }],
+      new Map([[ask.typeCode, ask.type]]),
+      ask.commits,
+    );
+    return { ...d.view, achievement: achievement! };
   }
 
   /**
@@ -476,11 +508,13 @@ export class TargetsService implements OnModuleInit {
     });
   }
 
-  async detail(auth: AuthContext, id: string) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  async detail(caller: FigureCaller, id: string) {
+    const { auth } = caller;
+    const d = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetView);
       return this.detailOf(tx, c, await this.load(tx, c, id));
     });
+    return this.withAchievement(caller, d);
   }
 
   async historyList(auth: AuthContext, id: string) {
@@ -523,8 +557,9 @@ export class TargetsService implements OnModuleInit {
 
   // ───────────────────────────── writes ─────────────────────────────
 
-  async create(auth: AuthContext, input: In<typeof TargetCreateRequest>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  async create(caller: FigureCaller, input: In<typeof TargetCreateRequest>) {
+    const { auth } = caller;
+    const d = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetEdit);
       const types = await this.types(tx);
       if (!types.has(input.typeCode))
@@ -583,10 +618,12 @@ export class TargetsService implements OnModuleInit {
       await this.history(tx, c, t, 'CREATED', null, { value: input.value, typeCode: t.typeCode, nodeId }, null);
       return this.detailOf(tx, c, { ...t, period });
     });
+    return this.withAchievement(caller, d);
   }
 
-  async update(auth: AuthContext, id: string, input: In<typeof TargetUpdateRequest>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  async update(caller: FigureCaller, id: string, input: In<typeof TargetUpdateRequest>) {
+    const { auth } = caller;
+    const d = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetEdit);
       const t = await this.load(tx, c, id, true);
       if (t.version !== input.version) throw versionConflict(t.version, 'target');
@@ -596,6 +633,9 @@ export class TargetsService implements OnModuleInit {
           reason: 'APPROVAL_PENDING',
           approvalRequestId: t.approvalRequestId,
         });
+      // P11-C61: a new value in a closed period would change the target the closure froze against (notes stay possible)
+      if (input.value !== undefined && input.value !== num(t.value) && (await this.periodClosed(tx, t.periodId)))
+        throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: t.periodId });
       // SEC8-M5: the value of a target in force is changed only through unpublish → edit → publish (approval again)
       if (
         input.value !== undefined &&
@@ -644,11 +684,13 @@ export class TargetsService implements OnModuleInit {
       );
       return this.detailOf(tx, c, { ...saved, period: t.period });
     });
+    return this.withAchievement(caller, d);
   }
 
   /** Replaces the children of one parent (target or allocation) in one step, validating the cascade. */
-  async allocate(auth: AuthContext, id: string, input: In<typeof TargetAllocateRequest>) {
-    return this.prisma.withTenant(
+  async allocate(caller: FigureCaller, id: string, input: In<typeof TargetAllocateRequest>) {
+    const { auth } = caller;
+    const d = await this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
         const c = await this.store.ctx(tx, auth, PERM.targetAllocate);
@@ -825,10 +867,12 @@ export class TargetsService implements OnModuleInit {
       },
       { timeoutMs: 60_000 },
     );
+    return this.withAchievement(caller, d);
   }
 
-  async transition(auth: AuthContext, id: string, input: In<typeof TargetTransitionRequest>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  async transition(caller: FigureCaller, id: string, input: In<typeof TargetTransitionRequest>) {
+    const { auth } = caller;
+    const d = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetPublish);
       const t = await this.load(tx, c, id, true);
       if (t.version !== input.version) throw versionConflict(t.version, 'target');
@@ -843,6 +887,9 @@ export class TargetsService implements OnModuleInit {
           allowed,
           ...(t.approvalRequestId ? { approvalRequestId: t.approvalRequestId } : {}),
         });
+      // P11-C61: publishing or unpublishing in a closed period would change the target in force of a closed week
+      if (inForce(wf, move.to) !== inForce(wf, t.status) && (await this.periodClosed(tx, t.periodId)))
+        throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: t.periodId });
       let saved: Target;
       if (inForce(wf, move.to)) {
         // going into force: through the approval engine when a rule matches (→ the workflow's `submit` state)
@@ -906,6 +953,7 @@ export class TargetsService implements OnModuleInit {
       }
       return this.detailOf(tx, c, { ...saved, period: t.period });
     });
+    return this.withAchievement(caller, d);
   }
 
   private async approvalDecided(
@@ -924,7 +972,9 @@ export class TargetsService implements OnModuleInit {
     const inactive = await tx.$queryRaw<{ user_id: string }[]>`
       SELECT x.user_id::text FROM target_allocations x JOIN users u ON u.id = x.user_id
        WHERE x.target_id = ${t.id}::uuid AND x.deleted_at IS NULL AND u.status <> 'ACTIVE'`;
-    const ok = outcome === 'APPROVED' && !!node;
+    // P11-C61: an approval decided after the period closed does not publish the target (the requester sees why)
+    const closed = outcome === 'APPROVED' && (await this.periodClosed(tx, t.periodId));
+    const ok = outcome === 'APPROVED' && !!node && !closed;
     const move = transitionOf(wf, t.status, ok ? 'approve' : 'reject');
     if (!move) return;
     const saved = await tx.target.update({
@@ -946,7 +996,7 @@ export class TargetsService implements OnModuleInit {
       {
         status: saved.status,
         outcome,
-        ...(outcome === 'APPROVED' && !node ? { blocked: 'NODE_REMOVED' } : {}),
+        ...(outcome === 'APPROVED' && !node ? { blocked: 'NODE_REMOVED' } : closed ? { blocked: 'PERIOD_CLOSED' } : {}),
         ...(inactive.length ? { inactiveUserIds: inactive.map((r) => r.user_id) } : {}),
       },
       comment,
@@ -999,8 +1049,9 @@ export class TargetsService implements OnModuleInit {
     return rows.map((r) => ({ typeCode: r.type_code, value: num(r.v) }));
   }
 
-  async achievement(auth: AuthContext, q: In<typeof AchievementQuery>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  async achievement(caller: FigureCaller, q: In<typeof AchievementQuery>) {
+    const { auth } = caller;
+    const r = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetView);
       let s: Subject;
       let name: string | null = null;
@@ -1030,52 +1081,58 @@ export class TargetsService implements OnModuleInit {
       if (!period && q.periodId) throw new AppError('NOT_FOUND', 'Period not found');
       if (!period)
         return {
-          frozen: false,
-          periodId: null,
-          periodKind: q.periodKind,
-          periodStart: b.start,
-          periodEnd: b.end,
-          periodLabel: periodLabel(q.periodKind, b.start),
-          subjectKind: s.kind,
-          subjectId: s.id,
-          subjectName: name,
-          items: [],
-          kpis: [],
-          asOf: new Date().toISOString(),
+          empty: {
+            frozen: false,
+            periodId: null,
+            periodKind: q.periodKind,
+            periodStart: b.start,
+            periodEnd: b.end,
+            periodLabel: periodLabel(q.periodKind, b.start),
+            subjectKind: s.kind,
+            subjectId: s.id,
+            subjectName: name,
+            items: [],
+            kpis: [],
+            asOf: new Date().toISOString(),
+          },
         };
-      return this.subjectAchievement(tx, s, name, period);
+      return { ask: await this.subjectAsk(tx, s, name, period) };
     });
+    if ('empty' in r) return r.empty;
+    return this.subjectAchievement(caller, r.ask, true);
   }
 
-  private async subjectAchievement(tx: Tx, s: Subject, name: string | null, period: PlanningPeriod) {
-    const types = await this.types(tx);
-    // reads never write (review H4): snapshots are written by the job / week closure only. A closed period answers
-    // from its frozen snapshots where they exist, also for a KPI that is switched off by now.
-    const frozen = await tx.kpiSnapshot.findMany({
+  /** What an achievement of a subject needs from the targets' tables (read in the transaction of the request). */
+  private async subjectAsk(tx: Tx, s: Subject, name: string | null, period: PlanningPeriod) {
+    const frozen = await tx.kpiSnapshot.count({
       where: { periodId: period.id, subjectKind: s.kind, subjectId: s.id, frozen: true },
     });
-    const defs = await this.kpi.definitions(
-      tx,
-      frozen.map((f) => f.kpiCode),
-    );
-    const targets = await this.targetsOf(tx, s, period.id);
-    const r = await this.achievementFor(tx, s, period, targets, types, defs);
-    if (frozen.length) {
-      const fm = new Map(frozen.map((f) => [f.kpiCode, f]));
-      for (const i of r.items) {
-        const f = i.type.kpiKey ? fm.get(i.type.kpiKey) : undefined;
-        if (!f) continue;
-        i.actual = f.actualValue == null ? null : num(f.actualValue);
-        Object.assign(i, achievementOf(i.target, i.actual));
-      }
-      for (const k of r.kpis) {
-        const f = fm.get(k.code);
-        if (f) k.value = f.actualValue == null ? null : num(f.actualValue);
-      }
-    }
+    return {
+      s,
+      name,
+      period,
+      frozen: frozen > 0,
+      targets: await this.targetsOf(tx, s, period.id),
+      types: await this.types(tx),
+      labels: await this.kpi.definitions(tx),
+      commits: await this.commitsOf(tx, s, period),
+    };
+  }
+
+  /**
+   * Target / Planned / Actual / Gap / % of a subject from the facts (TargetFigures, §2.5 / §2.8 / §2.8b, P11-C60/C61).
+   * A closed period answers with its frozen actual (and frozen target where its KPI has one type), never recomputed.
+   */
+  private async subjectAchievement(
+    caller: FigureCaller,
+    a: Awaited<ReturnType<TargetsService['subjectAsk']>>,
+    withKpis: boolean,
+  ) {
+    const { s, period } = a;
+    const r = await this.figuresOf(caller, s, period, a.targets, a.types, a.commits, withKpis);
     const start = dateToDay(period.startDate);
     return {
-      frozen: frozen.length > 0,
+      frozen: a.frozen,
       periodId: period.id,
       periodKind: period.kind,
       periodStart: start,
@@ -1083,11 +1140,87 @@ export class TargetsService implements OnModuleInit {
       periodLabel: periodLabel(period.kind as PeriodKind, start),
       subjectKind: s.kind,
       subjectId: s.id,
-      subjectName: name,
+      subjectName: a.name,
       items: r.items,
-      kpis: r.kpis,
+      // the subject is not open by the figures' rule: the list of KPIs is there, without values
+      kpis: r.kpis ?? a.labels.map((d) => ({ code: d.code, labels: d.labels, unit: d.unit, value: null })),
       asOf: new Date().toISOString(),
     };
+  }
+
+  private itemsOf(
+    caller: FigureCaller,
+    s: Subject,
+    period: PlanningPeriod,
+    targets: { typeCode: string; value: number; draft?: boolean }[],
+    types: Map<string, TypeInfo>,
+    commits: Map<string, number>,
+  ) {
+    return this.figuresOf(caller, s, period, targets, types, commits, false).then((r) => r.items);
+  }
+
+  private async figuresOf(
+    caller: FigureCaller,
+    s: Subject,
+    period: PlanningPeriod,
+    targets: { typeCode: string; value: number; draft?: boolean }[],
+    types: Map<string, TypeInfo>,
+    commits: Map<string, number>,
+    withKpis: boolean,
+  ) {
+    const r = await this.figures.read({
+      ...caller,
+      subject: s,
+      periodId: period.id,
+      types: targets.map((t) => ({
+        code: t.typeCode,
+        kpiKey: this.typeOf(types, t.typeCode).kpiKey,
+        ...(t.draft ? { draftValue: t.value } : {}),
+      })),
+      kpis: withKpis,
+    });
+    const items = targets.map((tg) => {
+      const type = this.typeOf(types, tg.typeCode);
+      const f: TargetFigure = r?.items.get(tg.typeCode) ?? {
+        target: null,
+        planned: null,
+        actual: null,
+        gap: null,
+        achievementPct: null,
+        ...(r ? {} : { reason: 'SCOPE' as const }),
+      };
+      const target = f.target ?? tg.value;
+      const planned = f.planned ?? commits.get(tg.typeCode) ?? null;
+      return {
+        typeCode: tg.typeCode,
+        type,
+        target,
+        planned,
+        actual: f.actual,
+        gap: f.gap,
+        achievementPct: f.achievementPct,
+        ...(f.reason ? { reason: f.reason } : {}),
+        ...(f.hiddenPeople ? { hiddenPeople: f.hiddenPeople } : {}),
+        ...(f.closedValueAvailable === false ? { closedValueAvailable: f.closedValueAvailable } : {}),
+      };
+    });
+    return { items, kpis: r ? r.kpis : null };
+  }
+
+  /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */
+  private async commitsOf(tx: Tx, s: Subject, period: PlanningPeriod): Promise<Map<string, number>> {
+    const commits = new Map<string, number>();
+    if (s.kind !== 'NODE') return commits;
+    const from = dateToDay(period.startDate);
+    const to = dateToDay(period.endDate);
+    const rows = await tx.$queryRaw<{ metric_code: string; v: Prisma.Decimal }[]>`
+      SELECT i.metric_code, sum(i.value) AS v FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
+       JOIN planning_periods pp ON pp.id = p.period_id
+       WHERE p.kind = 'MONTH' AND p.node_id = ${s.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+         AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date AND i.metric_code IS NOT NULL
+       GROUP BY i.metric_code`;
+    for (const r of rows) commits.set(r.metric_code, num(r.v));
+    return commits;
   }
 
   /** kpi_snapshots rows of one subject (one row per KPI; target types add target / planned / gap / %). */
@@ -1133,9 +1266,10 @@ export class TargetsService implements OnModuleInit {
         WHERE NOT kpi_snapshots.frozen`;
   }
 
-  /** My published targets of the current period of the kind (phone). */
-  async mine(auth: AuthContext, q: In<typeof MobileTargetsQuery>) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+  /** My published targets of the current period of the kind (phone): my own figures, no key or scope needed (§2.8). */
+  async mine(caller: FigureCaller, q: In<typeof MobileTargetsQuery>) {
+    const { auth } = caller;
+    const r = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.store.ctx(tx, auth, PERM.targetView);
       const day = q.date ?? c.today;
       const b = periodBounds(q.periodKind, day, c.settings.weekStart);
@@ -1144,25 +1278,29 @@ export class TargetsService implements OnModuleInit {
       });
       if (!period)
         return {
-          periodKind: q.periodKind,
-          periodId: null,
-          periodStart: b.start,
-          periodEnd: b.end,
-          periodLabel: periodLabel(q.periodKind, b.start),
-          items: [],
-          asOf: new Date().toISOString(),
+          empty: {
+            periodKind: q.periodKind,
+            periodId: null,
+            periodStart: b.start,
+            periodEnd: b.end,
+            periodLabel: periodLabel(q.periodKind, b.start),
+            items: [],
+            asOf: new Date().toISOString(),
+          },
         };
-      const r = await this.subjectAchievement(tx, { kind: 'USER', id: auth.userId }, null, period);
-      return {
-        periodKind: q.periodKind,
-        periodId: period.id,
-        periodStart: r.periodStart,
-        periodEnd: r.periodEnd,
-        periodLabel: r.periodLabel,
-        items: r.items,
-        asOf: r.asOf,
-      };
+      return { ask: await this.subjectAsk(tx, { kind: 'USER', id: auth.userId }, null, period) };
     });
+    if ('empty' in r) return r.empty;
+    const a = await this.subjectAchievement(caller, r.ask, false);
+    return {
+      periodKind: q.periodKind,
+      periodId: a.periodId,
+      periodStart: a.periodStart,
+      periodEnd: a.periodEnd,
+      periodLabel: a.periodLabel,
+      items: a.items,
+      asOf: a.asOf,
+    };
   }
 
   /**

@@ -15,14 +15,23 @@ import {
   TargetUpdateRequest,
 } from '../contracts/planning.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
-import { assertAnyHeld } from '../rbac/assert-permission.js';
+import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
+import type { GuardedRequest } from '../common/guards/guard-utils.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
+import type { FigureCaller } from './target-figures.js';
 import { TargetsService } from './targets.service.js';
 
 export const TARGETS_MODULE = 'targets';
+
+/** Keys and modules of the request: the values come from the figures, which check them (§2.8). */
+async function callerOf(e: EntitlementService, auth: AuthContext, req: Request): Promise<FigureCaller> {
+  const g = req as GuardedRequest;
+  return { auth, authz: authzOf(req), modules: new Set(await e.enabledModules(g.beatplan!.tenant!)) };
+}
 
 /** PHASE8_CONTRACT §4 / §11.3 — targets, allocations, achievement (module targets; KPI definitions: insights/kpi). */
 @ApiTags('admin')
@@ -31,7 +40,14 @@ export const TARGETS_MODULE = 'targets';
 @SkipDevice()
 @RequiresModule(TARGETS_MODULE)
 export class TargetsController {
-  constructor(private readonly s: TargetsService) {}
+  constructor(
+    private readonly s: TargetsService,
+    private readonly entitlements: EntitlementService,
+  ) {}
+
+  private caller(auth: AuthContext, req: Request) {
+    return callerOf(this.entitlements, auth, req);
+  }
 
   @Get('targets')
   @RequirePermissions(PERM.targetView)
@@ -49,8 +65,9 @@ export class TargetsController {
   @ApiOperation({ summary: 'Target / Planned / Actual / Gap / Achievement % of a node subtree or a person, plus KPIs' })
   @ApiZodQuery(AchievementQuery)
   @ApiEnvelope('AchievementResult')
-  achievement(@Auth() auth: AuthContext, @Query() query: unknown) {
-    return this.s.achievement(auth, parseOrThrow(AchievementQuery, query));
+  async achievement(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
+    const q = parseOrThrow(AchievementQuery, query);
+    return this.s.achievement(await this.caller(auth, req), q);
   }
 
   @Post('targets')
@@ -62,16 +79,18 @@ export class TargetsController {
   })
   @ApiZodBody('TargetCreateRequest')
   @ApiEnvelope('TargetDetail')
-  create(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.s.create(auth, parseOrThrow(TargetCreateRequest, body));
+  async create(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request) {
+    const input = parseOrThrow(TargetCreateRequest, body);
+    return this.s.create(await this.caller(auth, req), input);
   }
 
   @Get('targets/:id')
   @RequirePermissions(PERM.targetView)
   @ApiOperation({ summary: 'Target with its allocation tree (visible part), remaining per level and achievement' })
   @ApiEnvelope('TargetDetail')
-  detail(@Auth() auth: AuthContext, @Param('id') id: string) {
-    return this.s.detail(auth, uuidParam(id));
+  async detail(@Auth() auth: AuthContext, @Param('id') id: string, @Req() req: Request) {
+    const target = uuidParam(id);
+    return this.s.detail(await this.caller(auth, req), target);
   }
 
   @Patch('targets/:id')
@@ -79,8 +98,9 @@ export class TargetsController {
   @ApiOperation({ summary: 'Change the target value / notes (not below what is allocated; reason kept in history)' })
   @ApiZodBody('TargetUpdateRequest')
   @ApiEnvelope('TargetDetail')
-  update(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
-    return this.s.update(auth, uuidParam(id), parseOrThrow(TargetUpdateRequest, body));
+  async update(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    const [target, input] = [uuidParam(id), parseOrThrow(TargetUpdateRequest, body)];
+    return this.s.update(await this.caller(auth, req), target, input);
   }
 
   @Put('targets/:id/allocations')
@@ -91,8 +111,9 @@ export class TargetsController {
   })
   @ApiZodBody('TargetAllocateRequest')
   @ApiEnvelope('TargetDetail')
-  allocate(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
-    return this.s.allocate(auth, uuidParam(id), parseOrThrow(TargetAllocateRequest, body));
+  async allocate(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    const [target, input] = [uuidParam(id), parseOrThrow(TargetAllocateRequest, body)];
+    return this.s.allocate(await this.caller(auth, req), target, input);
   }
 
   @Post('targets/:id/transitions')
@@ -102,8 +123,9 @@ export class TargetsController {
   @ApiOperation({ summary: 'Publish (approval engine when a rule matches) or unpublish a target' })
   @ApiZodBody('TargetTransitionRequest')
   @ApiEnvelope('TargetDetail')
-  transition(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown) {
-    return this.s.transition(auth, uuidParam(id), parseOrThrow(TargetTransitionRequest, body));
+  async transition(@Auth() auth: AuthContext, @Param('id') id: string, @Body() body: unknown, @Req() req: Request) {
+    const [target, input] = [uuidParam(id), parseOrThrow(TargetTransitionRequest, body)];
+    return this.s.transition(await this.caller(auth, req), target, input);
   }
 
   @Get('targets/:id/history')
@@ -125,6 +147,7 @@ export class MobileTargetsController {
   constructor(
     private readonly s: TargetsService,
     private readonly gates: GatesService,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   @Get('me')
@@ -133,6 +156,7 @@ export class MobileTargetsController {
   @ApiEnvelope('MobileTargets')
   async mine(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.targets));
-    return this.s.mine(auth, parseOrThrow(MobileTargetsQuery, query));
+    const q = parseOrThrow(MobileTargetsQuery, query);
+    return this.s.mine(await callerOf(this.entitlements, auth, req), q);
   }
 }
