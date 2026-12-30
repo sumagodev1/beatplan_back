@@ -153,16 +153,16 @@ export class TrackingFacts {
     const since = performance.now();
     await lock([...new Set(due.map((d) => d.user_id))]);
     let filled = 0;
-    while (filled < due.length && (!filled || performance.now() - since < o.holdMs)) {
-      const part = due.slice(filled, filled + o.slice);
-      await this.fillDays(tx, c, part);
-      filled += part.length;
+    let done = 0;
+    while (done < due.length && (!done || performance.now() - since < o.holdMs)) {
+      filled += await this.fillDays(tx, c, due.slice(done, done + o.slice));
+      done += o.slice;
     }
-    return { filled, more: filled < due.length || due.length === o.chunk };
+    return { filled, more: done < due.length || due.length === o.chunk };
   }
 
-  /** The gaps of these person-days, whose people are locked. */
-  private async fillDays(tx: Tx, c: FactContext, due: Pair[]): Promise<void> {
+  /** The gaps of these person-days, whose people are locked; how many of them had none (others were first with the rest). */
+  private async fillDays(tx: Tx, c: FactContext, due: Pair[]): Promise<number> {
     const lost = await tx.$queryRaw<(Pair & { lost: boolean })[]>`
       SELECT f.user_id::text, f.date::text, ${LOST} AS lost
         FROM kpi_daily_facts f
@@ -182,5 +182,6 @@ export class TrackingFacts {
         UPDATE kpi_daily_facts f SET tracking_gaps = 'null'::jsonb
           FROM unnest(${gone}::uuid[], ${on}::date[]) AS x(user_id, date)
          WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'`;
+    return lost.length;
   }
 }

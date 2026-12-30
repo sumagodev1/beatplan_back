@@ -183,7 +183,12 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(before.length).toBeGreaterThan(5);
     await forget();
     await h.owner.kpiDirtyMark.createMany({
-      data: (await facts(past)).map((f) => ({ tenantId: org.tenantId, userId: f.userId, date: f.date, reason: 'test' })),
+      data: (await facts(past)).map((f) => ({
+        tenantId: org.tenantId,
+        userId: f.userId,
+        date: f.date,
+        reason: 'test',
+      })),
       skipDuplicates: true,
     });
     try {
@@ -202,6 +207,16 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(FIX.today)).toEqual([`${FIX.today.slice(5)} P3 1 120 NO_DATA`]);
     expect(await lines(FIX.today, ['NO_DATA'])).toHaveLength(1);
     expect(await lines(FIX.today, ['OFFLINE'])).toEqual([]);
+    // also when more people than the limit worked today: nothing prepares today before it is over
+    const { limits } = h.app.get(TrackingReports);
+    const max = limits.liveGaps;
+    try {
+      limits.liveGaps = 0;
+      const r = await run({ period: { from: FIX.today, to: FIX.today }, reason: ['NO_DATA'] }, COLUMNS);
+      expect([r.rows.length, r.incomplete, r.totals.reasons]).toEqual([1, undefined, undefined]);
+    } finally {
+      limits.liveGaps = max;
+    }
   });
 
   it('a closed week shows the gaps of the living row: the closed one has none', async () => {
