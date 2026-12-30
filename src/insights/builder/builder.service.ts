@@ -138,7 +138,12 @@ export class BuilderService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const c = await this.context(tx, auth, authz, modules);
       const d = await this.dataset(tx, c, key, PERM.reportBuilderUse);
-      const texts = await BuilderTexts.load(tx, c.language, [d]);
+      const all = await loadDatasets(tx);
+      const related = (d.relations ?? []).flatMap((r) => {
+        const rd = all.find((x) => x.key === r.dataset);
+        return rd && datasetOpen(rd, c.viewer, PERM.reportBuilderUse) ? [{ r, rd }] : [];
+      });
+      const texts = await BuilderTexts.load(tx, c.language, [d, ...related.map((x) => x.rd)]);
       const fields = d.fields.filter((f) => fieldOpen(f, c.viewer));
       const dateFields = [
         ...d.dateFields,
@@ -152,8 +157,14 @@ export class BuilderService {
         dateFields,
         defaultDateField: dateFields[0] ?? null,
         defaultPeriod: d.defaultPeriod,
-        relations: [],
-        ageing: false,
+        // §5.5: only relations whose records the person may open, with the fields they may use
+        relations: related.map(({ r, rd }) => ({
+          key: r.key,
+          label: texts.text(r.labels),
+          dataset: rd.key,
+          fields: rd.fields.filter((f) => fieldOpen(f, c.viewer)).map((f) => this.fieldMeta(f, texts)),
+        })),
+        ageing: d.fields.some((f) => f.key === 'days_in_state'),
       };
     });
   }
@@ -275,9 +286,45 @@ export class BuilderService {
     return this.access.visible(c.auth, [keys]);
   }
 
+  /** The plan of a query, with the datasets of its relations (§5.5) and the texts of all of them. */
+  async planOf(
+    tx: Tx,
+    c: BuilderContext,
+    d: DatasetDef,
+    q: Query,
+    mode: Mode,
+    opener: string,
+    noDefaultPeriod = false,
+  ): Promise<{ p: Plan; texts: BuilderTexts }> {
+    const all = await loadDatasets(tx);
+    const related = (d.relations ?? []).flatMap((r) => all.filter((x) => x.key === r.dataset));
+    const texts = await BuilderTexts.load(tx, c.language, [d, ...related]);
+    const p = plan(d, q, c.viewer, c.ctx, texts, mode, {
+      noDefaultPeriod,
+      related: (k) => all.find((x) => x.key === k),
+      relatedOpen: (rd) => datasetOpen(rd, c.viewer, opener),
+    });
+    return { p, texts };
+  }
+
+  /**
+   * §5.5: related records need the person's keys and scope of their own dataset. The scope of each rollup, and whether
+   * one of its filters names a person, node or customer outside it.
+   */
+  async relatedScopes(tx: Tx, c: BuilderContext, p: Plan, opener: string) {
+    const scopeOf = this.access.figures.scope;
+    const scopes: Prisma.Sql[] = [];
+    let outside = false;
+    for (const r of p.rollups) {
+      const open = this.access.visible(c.auth, [[...new Set([opener, ...r.ds.viewKeys, ...fieldKeys(r.used)])]]);
+      for (const f of r.ids) outside ||= (await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length > 0;
+      scopes.push(ownerScope(scopeOf, r.ds.owner, open, c.ctx.today));
+    }
+    return { scopes, outside };
+  }
+
   async answer(tx: Tx, c: BuilderContext, d: DatasetDef, q: Query, o: AnswerOptions): Promise<Result> {
-    const texts = await BuilderTexts.load(tx, c.language, [d]);
-    const p = plan(d, q, c.viewer, c.ctx, texts, o.mode);
+    const { p, texts } = await this.planOf(tx, c, d, q, o.mode, o.opener);
     const open = this.openings(c, d, p, o.opener);
     const scopeOf = this.access.figures.scope;
     const head = {
@@ -289,14 +336,18 @@ export class BuilderService {
       period: p.days ? { from: p.days.from, to: p.days.to } : null,
     };
     // §5.4: a person, node or customer outside the scope: 404 in an own query, no rows in a stored view
-    for (const f of p.ids) {
-      if (!(await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length) continue;
+    const related = await this.relatedScopes(tx, c, p, o.opener);
+    let outside = related.outside;
+    for (const f of p.ids) outside ||= (await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length > 0;
+    if (outside) {
       if (o.mode === 'OWN') throw notFound();
       return { ...head, rows: [], total: 0, totals: null, restricted: true, chart: null };
     }
     const scope = ownerScope(scopeOf, d.owner, open, c.ctx.today);
     const offset = (o.page - 1) * o.pageSize;
-    const rows = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset, limit: o.pageSize })));
+    const rows = await this.read(tx, () =>
+      tx.$queryRaw<Row[]>(p.sql(scope, { offset, limit: o.pageSize }, related.scopes)),
+    );
     if (p.grouped && rows.length && Number(rows[0]!.__groups ?? 0) > BUILDER_LIMITS.groups)
       throw invalid('Too many groups', [
         { path: 'groupBy', code: 'TOO_MANY_GROUPS', params: { max: BUILDER_LIMITS.groups } },
@@ -309,7 +360,7 @@ export class BuilderService {
     let total: number;
     if (!p.grouped) {
       body = rows.map((r) => ({ cells: cells(r) }));
-      total = rows.length ? Number(rows[0]!.__total) : await this.count(tx, p, scope, offset);
+      total = rows.length ? Number(rows[0]!.__total) : await this.count(tx, p, scope, offset, related.scopes);
     } else {
       const [first, ...rest] = rows;
       const groups = p.outputs.some((x) => x.kind === 'GROUP');
@@ -344,9 +395,15 @@ export class BuilderService {
   }
 
   /** A page past the end has no row to carry the count. */
-  private async count(tx: Tx, p: Plan, scope: Prisma.Sql, offset: number): Promise<number> {
+  private async count(
+    tx: Tx,
+    p: Plan,
+    scope: Prisma.Sql,
+    offset: number,
+    related: readonly Prisma.Sql[],
+  ): Promise<number> {
     if (offset === 0) return 0;
-    const [r] = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset: 0, limit: 1 })));
+    const [r] = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset: 0, limit: 1 }, related)));
     return r ? Number(r.__total) : 0;
   }
 
@@ -365,7 +422,7 @@ export class BuilderService {
     const ys = chart.y.map((y) => q.aggregates[Number(y.slice('aggregate:'.length))]!);
     const p = plan(
       d,
-      { ...q, groupBy: [group], aggregates: ys, sort: [], chart: undefined },
+      { ...q, groupBy: [group], aggregates: ys, rollups: [], sort: [], chart: undefined },
       c.viewer,
       c.ctx,
       texts,
@@ -407,7 +464,11 @@ export class BuilderService {
   private async names(tx: Tx, outputs: readonly Output[], rows: readonly Row[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     for (const type of ['user', 'customer', 'node'] as const) {
-      const keys = outputs.filter((o) => o.type === type && o.kind !== 'AGGREGATE').map((o) => o.alias);
+      const keys = outputs
+        .filter(
+          (o) => o.type === type && (o.kind === 'FIELD' || o.kind === 'GROUP' || o.fn === 'MIN' || o.fn === 'MAX'),
+        )
+        .map((o) => o.alias);
       const ids = [...new Set(rows.flatMap((r) => keys.map((k) => r[k]).filter((v): v is string => !!v)))];
       if (!ids.length) continue;
       const t = nameTable({ type })!;
@@ -423,9 +484,11 @@ export class BuilderService {
     if (v === null || v === undefined) return null;
     // what the database gives back: text, numbers, dates; never an object
     const raw = v as string | number | bigint;
-    if (o.kind === 'AGGREGATE' && (o.fn === 'COUNT' || o.fn === 'COUNT_DISTINCT')) return whole(v);
+    if ((o.kind === 'AGGREGATE' || o.kind === 'ROLLUP') && (o.fn === 'COUNT' || o.fn === 'COUNT_DISTINCT'))
+      return whole(v);
     switch (o.type) {
       case 'number':
+        return o.field?.whole && o.kind !== 'AGGREGATE' && o.kind !== 'ROLLUP' ? whole(v) : decimal(v);
       case 'money':
       case 'percent':
       case 'km':

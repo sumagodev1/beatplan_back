@@ -30,7 +30,7 @@ import { BuilderTexts } from './builder-texts.js';
 import type { DatasetDef, FieldDef } from './builder-types.js';
 import { BuilderService, type BuilderContext } from './builder.service.js';
 import { fieldOpen, loadDatasets } from './catalogue.js';
-import { plan, type Query } from './query-plan.js';
+import type { Query } from './query-plan.js';
 import { ensureSystemViews, viewName } from './system-views.js';
 
 type View = z.input<typeof SavedView>;
@@ -310,9 +310,9 @@ export class ViewsService {
     if (source === 'BUILDER') {
       const q = parse(ReportQuery, query, 'query');
       const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportBuilderUse);
-      const texts = await BuilderTexts.load(tx, m.language, [d]);
-      const p = plan(d, q, m.viewer, m.ctx, texts, 'OWN');
+      const { p } = await this.builder.planOf(tx, m, d, q, 'OWN', PERM.reportBuilderUse);
       const open = this.builder.openings(m, d, p, PERM.reportBuilderUse);
+      if ((await this.builder.relatedScopes(tx, m, p, PERM.reportBuilderUse)).outside) throw notFound();
       for (const f of p.ids)
         if ((await idsOutside(tx, this.access.figures.scope, open, f, m.ctx.today)).length) throw notFound();
       return q;

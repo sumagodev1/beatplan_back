@@ -12,6 +12,7 @@ import {
   type FieldDef,
   type FieldType,
   groupableOf,
+  type RelationDef,
   isDate,
   isNumeric,
   type Operator,
@@ -62,13 +63,18 @@ export type Plan = {
   ids: IdFilter[];
   /** The location of people is read: the answer is logged (§5.2) */
   location: boolean;
-  sql: (scope: Prisma.Sql, page: Page) => Prisma.Sql;
+  /** `related`: the scope of the related records of each rollup, in the order of `rollups` */
+  sql: (scope: Prisma.Sql, page: Page, related?: readonly Prisma.Sql[]) => Prisma.Sql;
+  /** §5.5: the related records each rollup reads; their keys, scope and ids are checked as the dataset's */
+  rollups: RollupPlan[];
   /** The people whose rows the answer reads (of the dataset's person columns): the location log names them */
   people: (scope: Prisma.Sql) => Prisma.Sql;
   /** The distinct values of the first column (`v`) of the rows in scope that pass the filters */
   values: (scope: Prisma.Sql) => Prisma.Sql;
   chart: Query['chart'] | null;
 };
+
+export type RollupPlan = { rel: RelationDef; ds: DatasetDef; used: FieldDef[]; ids: IdFilter[] };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -130,7 +136,13 @@ export function plan(
   ctx: SourceContext,
   texts: BuilderTexts,
   mode: Mode,
-  opts: { extra?: readonly FieldDef[]; noDefaultPeriod?: boolean } = {},
+  opts: {
+    extra?: readonly FieldDef[];
+    noDefaultPeriod?: boolean;
+    /** §5.5: the dataset of a relation, and whether the person may open it */
+    related?: (key: string) => DatasetDef | undefined;
+    relatedOpen?: (d: DatasetDef) => boolean;
+  } = {},
 ): Plan {
   const byKey = new Map([...ds.fields, ...(opts.extra ?? [])].map((f) => [f.key, f]));
   const issues: FieldIssue[] = [];
@@ -192,7 +204,6 @@ export function plan(
   const grouped = q.groupBy.length > 0 || q.aggregates.length > 0;
   if (grouped && q.columns.length) issue('columns', 'COLUMNS_WITH_GROUPS');
   if (!grouped && !q.columns.length) issue('columns', 'NOTHING_TO_SHOW');
-  if (q.rollups.length) issue('rollups', 'NOT_AVAILABLE_YET');
 
   const outputs: Output[] = [];
   const groups: Group[] = [];
@@ -261,6 +272,91 @@ export function plan(
     outputs.push(out);
   });
 
+  // ── rollups (§5.5) ─────────────────────────────────────
+  type Rollup = RollupPlan & { alias: string; fn: AggregateFn; value: Slot | null; conds: Prisma.Sql[]; slots: Slot[] };
+  const rollups: Rollup[] = [];
+  q.rollups.forEach((r, i) => {
+    const path = `rollups.${i}`;
+    const rel = ds.relations?.find((x) => x.key === r.relation);
+    const rd = rel ? opts.related?.(rel.dataset) : undefined;
+    if (!rel || !rd) return issue(`${path}.relation`, 'UNKNOWN_FIELD');
+    const relLabel = texts.text(rel.labels);
+    // related records need the person's keys and scope too: a column of a stored view is left out, else refused
+    const closed = (name: string) => {
+      if (mode === 'STORED') hidden.push(name);
+      else
+        throw new AppError('FORBIDDEN', 'You may not use these records', {
+          reason: 'FIELD_NOT_ALLOWED',
+          field: name === 'a field' ? null : r.relation,
+          label: name,
+          path,
+        });
+    };
+    if (!(opts.relatedOpen?.(rd) ?? false)) return closed(relLabel);
+    if (r.fn === 'COUNT_DISTINCT') return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
+    const byRel = new Map(rd.fields.map((f) => [f.key, f]));
+    const own = new Map<string, Slot>();
+    const rslot = (f: FieldDef, day = false): Slot => {
+      const x = own.get(f.key) ?? { f, alias: `f${own.size}`, day: false };
+      x.day ||= day && f.type === 'datetime';
+      own.set(f.key, x);
+      return x;
+    };
+    let value: Slot | null = null;
+    let f: FieldDef | undefined;
+    if (r.field) {
+      f = byRel.get(r.field);
+      if (!f) return issue(`${path}.field`, 'UNKNOWN_FIELD');
+      if (!fieldOpen(f, viewer)) return closed(refusedName(f));
+      if (!aggregatesOf(f).includes(r.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
+      value = rslot(f);
+    } else if (r.fn !== 'COUNT') return issue(`${path}.field`, 'REQUIRED');
+    const conds: Prisma.Sql[] = [];
+    const rids: IdFilter[] = [];
+    for (const [j, x] of (r.filters ?? []).entries()) {
+      const fp = `${path}.filters.${j}`;
+      const g = byRel.get(x.field);
+      if (!g) {
+        issue(`${fp}.field`, 'UNKNOWN_FIELD');
+        continue;
+      }
+      // a limit on a value one may not see tells something about it: refused, also in a stored view
+      if (!fieldOpen(g, viewer)) throw refuse(g, `${fp}.field`);
+      if (!operatorsOf(g.type).includes(x.op)) {
+        issue(`${fp}.op`, 'OPERATOR_NOT_ALLOWED', { op: x.op });
+        continue;
+      }
+      const cond = filterSql(g, rslot(g, isDate(g.type)), x.op, x.value, `${fp}.value`, issue, ctx);
+      if (!cond) continue;
+      conds.push(cond.sql);
+      if (cond.ids.length) rids.push({ field: g, ids: cond.ids, path: `${fp}.value` });
+    }
+    const alias = `r${i}`;
+    const fnLabel = r.fn.toLowerCase();
+    const out: Output = {
+      key: `rollup:${i}`,
+      label: r.label ?? (f ? `${relLabel}: ${label(f)} (${fnLabel})` : `${relLabel} (${fnLabel})`),
+      type: r.fn === 'COUNT' ? 'number' : f!.type,
+      kind: 'ROLLUP',
+      alias,
+      ...(f ? { field: f } : {}),
+      fn: r.fn,
+    };
+    outputs.push(out);
+    if (grouped) aggs.push({ s: null, fn: r.fn, out, rollup: alias });
+    rollups.push({
+      rel,
+      ds: rd,
+      used: [...own.values()].map((x) => x.f),
+      ids: rids,
+      alias,
+      fn: r.fn,
+      value,
+      conds,
+      slots: [...own.values()],
+    });
+  });
+
   // ── filters (AND) ──────────────────────────────────────
   const where: Prisma.Sql[] = [];
   const ids: IdFilter[] = [];
@@ -283,7 +379,8 @@ export function plan(
     const path = `sort.${i}.by`;
     const out = outputs.find((o) => o.key === x.by);
     if (out) {
-      if (out.field && out.kind !== 'AGGREGATE' && !sortableOf(out.field)) return issue(path, 'NOT_SORTABLE');
+      if (out.field && (out.kind === 'FIELD' || out.kind === 'GROUP') && !sortableOf(out.field))
+        return issue(path, 'NOT_SORTABLE');
       order.push({ out, dir: x.dir });
       return;
     }
@@ -302,7 +399,7 @@ export function plan(
     else {
       if (!groups.some((g) => g.out.key === q.chart!.x)) issue('chart.x', 'UNKNOWN_FIELD');
       q.chart.y.forEach((y, i) => {
-        if (!aggs.some((a) => a.out.key === y)) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
+        if (!aggs.some((a) => a.out.key === y && a.out.kind === 'AGGREGATE')) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
       });
     }
   }
@@ -318,31 +415,28 @@ export function plan(
   const location = !!ds.location || used.some((f) => f.sensitivity === 'LOCATION');
 
   // ── SQL ────────────────────────────────────────────────
-  const inner = (scope: Prisma.Sql) => {
-    const src = Prisma.sql`s`;
-    const cols = [...slots.values()].flatMap((s) => {
-      const value = s.f.sql(src, ctx);
-      const one = Prisma.sql`${value} AS ${Prisma.raw(s.alias)}`;
-      if (!s.day) return [one];
-      return [one, Prisma.sql`(${value} AT TIME ZONE ${ctx.timezone})::date AS ${Prisma.raw(`${s.alias}_d`)}`];
-    });
+  const inner = (scope: Prisma.Sql, related?: readonly Prisma.Sql[]) => {
+    const cols = slotColumns([...slots.values()], ctx);
+    const joins = related ? rollups.map((r, i) => rollupJoin(r, related[i] ?? Prisma.sql`FALSE`, ctx)) : [];
+    const rolled = related ? rollups.flatMap((r) => rollupColumns(r.alias, r.fn)) : [];
     const conds = [scope];
     if (days && dateSlot) {
-      const v = dateSlot.f.sql(src, ctx);
+      const v = dateSlot.f.sql(Prisma.sql`s`, ctx);
       const day = dateSlot.f.type === 'datetime' ? Prisma.sql`(${v} AT TIME ZONE ${ctx.timezone})::date` : v;
       conds.push(Prisma.sql`${day} BETWEEN ${days.from}::date AND ${days.to}::date`);
     }
     const people = persons.map((c, i) => Prisma.sql`s.${Prisma.raw(`"${c}"`)} AS ${Prisma.raw(`__p${i}`)}`);
-    return Prisma.sql`SELECT ${Prisma.join([Prisma.sql`s.__key AS __key`, ...cols, ...people], ', ')}
-        FROM (${ds.source(ctx)}) s WHERE ${Prisma.join(conds, ' AND ')}`;
+    return Prisma.sql`SELECT ${Prisma.join([Prisma.sql`s.__key AS __key`, ...cols, ...rolled, ...people], ', ')}
+        FROM (${ds.source(ctx)}) s ${joins.length ? Prisma.join(joins, ' ') : Prisma.empty} WHERE ${Prisma.join(conds, ' AND ')}`;
   };
   const persons = ds.owner.parts.flatMap((x) => ('person' in x ? [x.person] : []));
   for (const c of persons) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
   const filtered = where.length ? Prisma.sql`WHERE ${Prisma.join(where, ' AND ')}` : Prisma.empty;
 
   const sql = grouped
-    ? (scope: Prisma.Sql, page: Page) => groupedSql(inner(scope), filtered, groups, aggs, order, ctx, page)
-    : (scope: Prisma.Sql, page: Page) => {
+    ? (scope: Prisma.Sql, page: Page, related: readonly Prisma.Sql[] = []) =>
+        groupedSql(inner(scope, related), filtered, groups, aggs, order, ctx, page)
+    : (scope: Prisma.Sql, page: Page, related: readonly Prisma.Sql[] = []) => {
         const by = [
           ...order.map((o) => Prisma.sql`b.${Prisma.raw(o.out.alias)} ${Prisma.raw(o.dir)} NULLS LAST`),
           ...sortSlots.map((o) => Prisma.sql`b.${Prisma.raw(o.s.alias)} ${Prisma.raw(o.dir)} NULLS LAST`),
@@ -353,7 +447,7 @@ export function plan(
         ];
         const shown = outputs.map((o) => Prisma.sql`b.${Prisma.raw(o.alias)}`);
         return Prisma.sql`SELECT ${Prisma.join(shown, ', ')}, count(*) OVER () AS __total, NULL::int AS __level
-            FROM (${inner(scope)}) b ${filtered}
+            FROM (${inner(scope, related)}) b ${filtered}
            ORDER BY ${Prisma.join(by, ', ')}
            LIMIT ${page.limit} OFFSET ${page.offset}`;
       };
@@ -371,11 +465,86 @@ export function plan(
     Prisma.sql`SELECT DISTINCT b.${Prisma.raw(first.alias)} AS v FROM (${inner(scope)}) b
       ${filtered.sql ? Prisma.sql`${filtered} AND` : Prisma.sql`WHERE`} b.${Prisma.raw(first.alias)} IS NOT NULL`;
 
-  return { ds, used, hidden, grouped, outputs, days, ids, location, sql, people, values, chart: q.chart ?? null };
+  return {
+    ds,
+    used,
+    hidden,
+    grouped,
+    outputs,
+    days,
+    ids,
+    location,
+    sql,
+    rollups: rollups.map(({ rel, ds: d, used: u, ids: x }) => ({ rel, ds: d, used: u, ids: x })),
+    people,
+    values,
+    chart: q.chart ?? null,
+  };
 }
 
 type Group = { s: Slot; bucket?: Bucket; out: Output };
-type Agg = { s: Slot | null; fn: AggregateFn; out: Output };
+/** `rollup`: an aggregate of the per-row values of a rollup over the rows of a group */
+type Agg = { s: Slot | null; fn: AggregateFn; out: Output; rollup?: string };
+
+/** The columns of the slots, read from the source `s` (and the organization's day of a date-time) */
+function slotColumns(slots: readonly Slot[], ctx: SourceContext): Prisma.Sql[] {
+  const src = Prisma.sql`s`;
+  return slots.flatMap((s) => {
+    const value = s.f.sql(src, ctx);
+    const one = Prisma.sql`${value} AS ${Prisma.raw(s.alias)}`;
+    if (!s.day) return [one];
+    return [one, Prisma.sql`(${value} AT TIME ZONE ${ctx.timezone})::date AS ${Prisma.raw(`${s.alias}_d`)}`];
+  });
+}
+
+/**
+ * §5.5: the related records of each row, one level deep, in the person's scope of their dataset and with the rollup's
+ * filters, aggregated per parent row and joined to it (one hash join, not a query per row).
+ */
+function rollupJoin(
+  r: {
+    rel: RelationDef;
+    ds: DatasetDef;
+    alias: string;
+    fn: AggregateFn;
+    value: Slot | null;
+    conds: Prisma.Sql[];
+    slots: Slot[];
+  },
+  scope: Prisma.Sql,
+  ctx: SourceContext,
+): Prisma.Sql {
+  if (!/^__[a-z0-9_]+$/.test(r.rel.parent)) throw new Error(`bad parent column: ${r.rel.parent}`);
+  const v = r.value ? ref(r.value) : null;
+  const agg =
+    r.fn === 'COUNT'
+      ? Prisma.sql`count(${v ?? Prisma.raw('*')}) AS v`
+      : r.fn === 'AVG'
+        ? Prisma.sql`sum(${v!}) AS v, count(${v!}) AS c`
+        : Prisma.sql`${Prisma.raw(r.fn.toLowerCase())}(${v!}) AS v`;
+  const cols = [Prisma.sql`s.${Prisma.raw(`"${r.rel.parent}"`)}::text AS __parent`, ...slotColumns(r.slots, ctx)];
+  const where = r.conds.length ? Prisma.sql`WHERE ${Prisma.join(r.conds, ' AND ')}` : Prisma.empty;
+  const a = Prisma.raw(r.alias);
+  return Prisma.sql`LEFT JOIN (
+      SELECT b.__parent, ${agg}
+        FROM (SELECT ${Prisma.join(cols, ', ')} FROM (${r.ds.source(ctx)}) s WHERE ${scope}) b
+       ${where}
+       GROUP BY b.__parent
+    ) ${a} ON ${a}.__parent = s.__key`;
+}
+
+/** The value of a rollup on its row: a count or sum of no records is 0 (P11-B152) */
+function rollupColumns(alias: string, fn: AggregateFn): Prisma.Sql[] {
+  const a = Prisma.raw(alias);
+  if (fn === 'AVG')
+    return [
+      Prisma.sql`${a}.v / NULLIF(${a}.c, 0) AS ${a}`,
+      Prisma.sql`${a}.v AS ${Prisma.raw(`${alias}_s`)}`,
+      Prisma.sql`COALESCE(${a}.c, 0) AS ${Prisma.raw(`${alias}_c`)}`,
+    ];
+  if (fn === 'COUNT' || fn === 'SUM') return [Prisma.sql`COALESCE(${a}.v, 0) AS ${a}`];
+  return [Prisma.sql`${a}.v AS ${a}`];
+}
 
 /** The condition of one filter over the inner select `b`, or null (and an issue) for a wrong value. */
 function filterSql(
@@ -469,6 +638,13 @@ function groupValue(g: Group, ctx: SourceContext): Prisma.Sql {
 }
 
 function aggregateSql(a: Agg): Prisma.Sql {
+  if (a.rollup) {
+    const r = (x = '') => Prisma.raw(`b.${a.rollup!}${x}`);
+    if (a.fn === 'AVG') return Prisma.sql`sum(${r('_s')}) / NULLIF(sum(${r('_c')}), 0)`;
+    if (a.fn === 'MIN') return Prisma.sql`min(${r()})`;
+    if (a.fn === 'MAX') return Prisma.sql`max(${r()})`;
+    return Prisma.sql`sum(${r()})`;
+  }
   if (!a.s) return Prisma.sql`count(*)`;
   const v = ref(a.s);
   switch (a.fn) {
@@ -520,7 +696,7 @@ function groupedSql(
     ? Prisma.sql`(SELECT b.*, ${Prisma.join(values, ', ')} FROM (${inner}) b ${filtered})`
     : Prisma.sql`(SELECT b.* FROM (${inner}) b ${filtered})`;
   // the order of each level: its own value, or an aggregate of the subtotal row of that level
-  const byAgg = order.find((o) => o.out.kind === 'AGGREGATE');
+  const byAgg = order.find((o) => o.out.kind === 'AGGREGATE' || o.out.kind === 'ROLLUP');
   const keys = groups.flatMap((g, i) => {
     if (order.some((o) => o.out.key === g.out.key) || !byAgg) return [];
     const partition = Prisma.join(
