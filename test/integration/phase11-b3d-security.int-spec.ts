@@ -8,6 +8,7 @@ import { FactsService, setAsideSql } from '../../src/insights/facts/facts.servic
 import { FactsRetention, monthsBefore, RETENTION } from '../../src/insights/facts/retention.js';
 import { InProcessJobScheduler } from '../../src/jobs/in-process-scheduler.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import type { StepTx } from '../../src/jobs/tenant-steps.job.js';
 import { PlatformAuditService } from '../../src/platform/platform-audit.service.js';
 import { PolicyService } from '../../src/policy/policy.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -720,7 +721,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
   }, 240_000);
 
   it('M1 (third look) a part that throws after the budget is spent still records where the round stopped; retention before backfill', async () => {
-    const steps = (h.app.get(InsightsFactsJob) as unknown as { steps: { key: string; order: number }[] }).steps;
+    const steps = Reflect.get(h.app.get(InsightsFactsJob), 'steps') as { key: string; order: number }[];
     const order = (k: string) => steps.find((x) => x.key === k)!.order;
     expect(order('retention')).toBeLessThan(order('backfill'));
     const X = await seedTestTenant(h, 'B3TM');
@@ -729,7 +730,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     const ret = h.app.get(FactsRetention);
     const was = [back.limits.budgetMs, ret.limits.budgetMs] as const;
     const fresh = () => ({ startedMs: performance.now(), worked: false as boolean });
-    const tx = <R>(fn: (t: never) => Promise<R>) => h.app.get(PrismaService).withTenant(T, fn as never) as Promise<R>;
+    const tx: StepTx = (fn) => h.app.get(PrismaService).withTenant(T, fn);
     try {
       back.limits.budgetMs = 50;
       ret.limits.budgetMs = 50;
@@ -741,13 +742,13 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       };
       vi.spyOn(back as unknown as { productive: () => Promise<unknown> }, 'productive').mockImplementation(slow);
       const r1 = fresh();
-      await expect(back.run(tx as never, T, today, new Date(), r1)).rejects.toThrow('slow and wrong');
+      await expect(back.run(tx, T, today, new Date(), r1)).rejects.toThrow('slow and wrong');
       expect(r1).toMatchObject({ stoppedAt: T, stoppedWorked: true });
 
       await c.query(`UPDATE kpi_fact_state SET retention_day = NULL WHERE tenant_id = $1`, [T]);
       vi.spyOn(ret as unknown as { nodeMonths: () => Promise<unknown> }, 'nodeMonths').mockImplementation(slow);
       const r2 = fresh();
-      await expect(ret.run(tx as never, T, today, '03:00', r2)).rejects.toThrow('slow and wrong');
+      await expect(ret.run(tx, T, today, '03:00', r2)).rejects.toThrow('slow and wrong');
       expect(r2).toMatchObject({ stoppedAt: T, stoppedWorked: true });
     } finally {
       vi.restoreAllMocks();
