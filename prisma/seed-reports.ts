@@ -17,8 +17,12 @@ const coded = (values: Record<string, Labels>): CodedLabels =>
   Object.entries(values).map(([code, labels]) => ({ code, labels }));
 const L = (en: string, hi: string, mr: string): Labels => ({ en, hi, mr });
 type SeedColumn = ColumnDef & { hidden?: true };
-export type SeedReport = Omit<ReportDef, 'defaultColumns' | 'columns' | 'group'> & {
+/** The migration that delivers a report: what was delivered once stays as it was written then */
+export type ReportModule = 'B6a' | 'B6b';
+export type SeedReport = Omit<ReportDef, 'defaultColumns' | 'columns' | 'group' | 'detail'> & {
+  since: ReportModule;
   group: keyof typeof REPORT_GROUPS;
+  detail: (Pick<ReportDef, 'dataset' | 'defaultSort'> & { columns: SeedColumn[] }) | null;
   columns: SeedColumn[];
   available: boolean;
   sortOrder: number;
@@ -28,6 +32,8 @@ export const REPORT_GROUPS = {
   attendance: L('Attendance & leave', 'उपस्थिति और छुट्टी', 'उपस्थिती व रजा'),
   activity: L('Field activity', 'फ़ील्ड गतिविधि', 'फील्ड कामकाज'),
   tracking: L('Location & tracking', 'लोकेशन और ट्रैकिंग', 'लोकेशन व ट्रॅकिंग'),
+  planning: L('Planning & visits', 'योजना और विज़िट', 'नियोजन व भेटी'),
+  customers: L('Customers', 'ग्राहक', 'ग्राहक'),
   industry: L('Industry reports', 'उद्योग रिपोर्ट', 'उद्योग अहवाल'),
 };
 
@@ -116,6 +122,8 @@ const F = {
 } satisfies Record<string, FilterDef>;
 
 const base = (preset: Preset, days: number, chart: ChartDef | null) => ({
+  since: 'B6a' as ReportModule,
+  detail: null as SeedReport['detail'],
   descriptions: {},
   term: null,
   pickers: ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE'] as SeedReport['pickers'],
@@ -125,6 +133,85 @@ const base = (preset: Preset, days: number, chart: ChartDef | null) => ({
   settings: {},
   available: true,
 });
+
+/** A stored reason that a hand-over wrote: the text of the exit or transfer is shown to nobody (P11-C65) */
+const HANDED_OVER = coded({ HANDED_OVER: L('Handed over', 'सौंपा गया', 'हस्तांतरित') });
+const ITEM_STATES = coded({
+  PLANNED: L('Planned', 'नियोजित', 'नियोजित'),
+  EXECUTED: L('Done', 'पूर्ण', 'पूर्ण'),
+  MISSED: L('Missed', 'छूटा', 'चुकलेली'),
+  PENDING: L('Pending', 'बाकी', 'प्रलंबित'),
+  CARRIED_FORWARD: L('Carried forward', 'आगे बढ़ाया', 'पुढे नेलेली'),
+  REASSIGNED: L('Reassigned', 'दूसरे को सौंपा', 'दुसऱ्याला सोपवलेली'),
+  RESCHEDULED: L('Rescheduled', 'पुनर्निर्धारित', 'पुनर्नियोजित'),
+  CANCELLED: L('Cancelled', 'रद्द', 'रद्द'),
+});
+const MOVES = {
+  RESCHEDULE: L('Rescheduled', 'पुनर्निर्धारित', 'पुनर्नियोजित'),
+  REASSIGN: L('Reassigned', 'दूसरे को सौंपा', 'दुसऱ्याला सोपवले'),
+  CARRY_FORWARD: L('Carried forward', 'आगे बढ़ाया', 'पुढे नेले'),
+};
+const MISSED_DECISIONS = coded({
+  OPEN: L('Open', 'खुला', 'खुले'),
+  WAITING_APPROVAL: L('Waiting for approval', 'मंज़ूरी बाकी', 'मंजुरी बाकी'),
+  ...MOVES,
+  CLOSED: L('Closed without a move', 'बिना बदलाव बंद', 'बदल न करता बंद'),
+});
+const MOVE_RESULTS = coded({
+  WAITING: L('Waiting for a plan', 'योजना की प्रतीक्षा', 'नियोजनाच्या प्रतीक्षेत'),
+  PASSED_ON: L('Moved on again', 'फिर आगे भेजा', 'पुन्हा पुढे पाठवले'),
+  CLOSED: L('Closed', 'बंद', 'बंद'),
+});
+const VISIT_KINDS = coded({
+  PLANNED: L('Planned', 'नियोजित', 'नियोजित'),
+  UNPLANNED: L('Unplanned', 'अनियोजित', 'अनियोजित'),
+});
+const VISIT_APPROVAL = coded({
+  NOT_NEEDED: L('Not needed', 'ज़रूरी नहीं', 'गरज नाही'),
+  PENDING: L('Waiting for a decision', 'निर्णय बाकी', 'निर्णय बाकी'),
+  APPROVED: L('Approved', 'स्वीकृत', 'मंजूर'),
+  REJECTED: L('Rejected', 'अस्वीकृत', 'नामंजूर'),
+});
+const RADIUS = coded({
+  INSIDE: L('Inside', 'अंदर', 'आत'),
+  OUTSIDE: L('Outside', 'बाहर', 'बाहेर'),
+  NO_CUSTOMER_LOCATION: L('Customer without a position', 'ग्राहक की लोकेशन नहीं', 'ग्राहकाचे लोकेशन नाही'),
+  NO_FIX: L('No position', 'लोकेशन नहीं', 'लोकेशन नाही'),
+});
+const COVERAGE_STATES = coded({
+  DUE: L('Due', 'देय', 'देय'),
+  COVERED: L('Due and visited', 'देय और विज़िट हुई', 'देय व भेट झाली'),
+  DUE_NOT_COVERED: L('Due, not visited', 'देय, विज़िट नहीं', 'देय, भेट नाही'),
+  NOT_VISITED: L('Not visited', 'विज़िट नहीं हुई', 'भेट झाली नाही'),
+  NO_INTERVAL: L('No visit interval', 'विज़िट अंतराल नहीं', 'भेटीचा कालावधी नाही'),
+});
+const CUSTOMERS = { module: 'customers' };
+const CUSTOMER = col('customer', 'CUSTOMER', L('Customer', 'ग्राहक', 'ग्राहक'), { term: 'customer', ...CUSTOMERS });
+const BEAT = col('beat', 'TEXT', L('Beat', 'बीट', 'बीट'), { term: 'beat' });
+const COUNTED = col('counted', 'BOOLEAN', L('Counted', 'गिना गया', 'मोजली'), {
+  help: L('Counts in the KPI', 'KPI में गिना जाता है', 'KPI मध्ये मोजले जाते'),
+});
+const MISSED_REASON = { list: 'missed_reason', values: HANDED_OVER };
+const OUTCOME = {
+  list: 'visit_outcome',
+  values: coded({ '-': L('No outcome', 'कोई परिणाम नहीं', 'निष्कर्ष नाही') }),
+};
+const CLASS = { list: 'customer_class' };
+const pick = (key: string, labels: Labels, of: Partial<FilterDef>): FilterDef => ({
+  key,
+  labels,
+  kind: 'SELECT',
+  ...of,
+});
+const yesNo = (key: string, labels: Labels): FilterDef => ({ key, labels, kind: 'BOOLEAN' });
+const REASON = pick('reason', L('Reason', 'कारण', 'कारण'), MISSED_REASON);
+const ONLY_COUNTED = yesNo('counted', L('Counted', 'गिना गया', 'मोजली'));
+/** Pickers of the reports with a customer and, where the plan matters, a beat */
+const WITH_CUSTOMER: SeedReport['pickers'] = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER'];
+const WITH_BEAT: SeedReport['pickers'] = [...WITH_CUSTOMER, 'BEAT'];
+const MINUTES = L('Duration', 'अवधि', 'कालावधी');
+const SALES = col('sales', 'MONEY', L('Sales', 'बिक्री', 'विक्री'), SUM);
+const COLLECTION = col('collection', 'MONEY', L('Collection', 'वसूली', 'वसुली'), SUM);
 const byDay = { key: 'day', dir: 'ASC' as const };
 const byPerson = { key: 'person', dir: 'ASC' as const };
 
@@ -381,6 +468,285 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
     tiles: ['tracking_compliance_pct'],
     openWithDataView: false,
     sortOrder: 70,
+  },
+  {
+    ...base('THIS_MONTH', 366, { kind: 'BAR', by: 'DAY', series: ['planned', 'done'] }),
+    since: 'B6b',
+    code: 'RPT-08',
+    labels: L('Beat Plan Adherence', 'बीट प्लान पालन', 'बीट प्लॅन पालन'),
+    group: 'planning',
+    module: 'beat_planning',
+    viewKeys: ['plan.record.view'],
+    dataset: 'plans.adherence',
+    defaultSort: byDay,
+    pickers: ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'BEAT'],
+    columns: [
+      { ...DAY, labels: L('From', 'से', 'पासून') },
+      col('until', 'DATE', L('To', 'तक', 'पर्यंत'), LATE),
+      PERSON,
+      col('state', 'LABEL', L('Plan state', 'योजना की स्थिति', 'नियोजनाची स्थिती'), { workflow: 'plan' }),
+      col('planned', 'COUNT', L('Planned', 'नियोजित', 'नियोजित'), SUM),
+      col('done', 'COUNT', L('Done as planned', 'योजना अनुसार पूर्ण', 'नियोजनानुसार पूर्ण'), SUM),
+      col('missed', 'COUNT', L('Missed', 'छूटी', 'चुकलेल्या'), SUM),
+      col('pending', 'COUNT', L('Pending', 'बाकी', 'प्रलंबित'), SUM),
+      col('carried', 'COUNT', L('Carried forward', 'आगे बढ़ाई', 'पुढे नेलेल्या'), SUM),
+      col('rescheduled', 'COUNT', L('Rescheduled', 'पुनर्निर्धारित', 'पुनर्नियोजित'), SUM),
+      col('reassigned', 'COUNT', L('Reassigned', 'दूसरे को सौंपी', 'दुसऱ्याला सोपवलेल्या'), SUM),
+      col('adherence', 'PERCENT', L('Adherence %', 'पालन %', 'पालन %'), {
+        kpi: 'visit_adherence_pct',
+        total: 'OWN',
+        help: L(
+          'In a period that is still running, only the visits due so far count',
+          'चालू अवधि में केवल अब तक देय विज़िट गिनी जाती हैं',
+          'चालू कालावधीत फक्त आतापर्यंत देय असलेल्या भेटी मोजल्या जातात',
+        ),
+        ...LATE,
+      }),
+    ],
+    filters: [
+      pick('by', L('One row per', 'प्रति पंक्ति', 'प्रत्येक ओळ'), {
+        single: true,
+        values: coded({ WEEK: L('Week', 'सप्ताह', 'आठवडा'), DAY: L('Day', 'दिन', 'दिवस') }),
+      }),
+      pick('state', L('Plan state', 'योजना की स्थिति', 'नियोजनाची स्थिती'), { workflow: 'plan' }),
+    ],
+    tiles: ['planned_visits', 'visit_adherence_pct', 'missed_visits', 'carry_forward_count'],
+    openWithDataView: true,
+    sortOrder: 80,
+  },
+  {
+    ...base('THIS_WEEK', 366, null),
+    since: 'B6b',
+    code: 'RPT-09',
+    labels: L('Planned vs Actual Visits', 'नियोजित बनाम वास्तविक विज़िट', 'नियोजित विरुद्ध प्रत्यक्ष भेटी'),
+    group: 'planning',
+    module: 'beat_planning',
+    viewKeys: ['plan.record.view'],
+    dataset: 'plans.items',
+    defaultSort: byDay,
+    pickers: WITH_BEAT,
+    columns: [
+      DAY,
+      PERSON,
+      col('kind', 'LABEL', L('Kind', 'प्रकार', 'प्रकार'), { values: VISIT_KINDS }),
+      BEAT,
+      CUSTOMER,
+      COUNTED,
+      col('planned_time', 'TEXT', L('Planned time', 'नियोजित समय', 'नियोजित वेळ')),
+      col('item_state', 'LABEL', L('Plan item', 'योजना प्रविष्टि', 'नियोजन नोंद'), { values: ITEM_STATES }),
+      col('visit_state', 'LABEL', L('Visit state', 'विज़िट की स्थिति', 'भेटीची स्थिती'), { workflow: 'visit' }),
+      col('check_in', 'DATETIME', L('Check-in', 'चेक-इन', 'चेक-इन')),
+      col('check_out', 'DATETIME', L('Check-out', 'चेक-आउट', 'चेक-आउट')),
+      col('minutes', 'DURATION', MINUTES),
+      col('planned_no', 'NUMBER', L('Planned order', 'नियोजित क्रम', 'नियोजित क्रम')),
+      col('actual_no', 'NUMBER', L('Actual order', 'वास्तविक क्रम', 'प्रत्यक्ष क्रम'), LATE),
+      col('outcome', 'LABEL', L('Outcome', 'परिणाम', 'निष्कर्ष'), { list: 'visit_outcome' }),
+      col('moved_to', 'DATE', L('Moved to', 'इस दिन पर', 'या दिवशी हलवली'), { ...LATE, ...HIDDEN }),
+      col('moved_person', 'TEXT', L('Moved to person', 'इस व्यक्ति को', 'या व्यक्तीकडे'), { ...LATE, ...HIDDEN }),
+    ],
+    filters: [
+      pick('plan_state', L('Plan state', 'योजना की स्थिति', 'नियोजनाची स्थिती'), { workflow: 'plan' }),
+      pick('item_state', L('Plan item', 'योजना प्रविष्टि', 'नियोजन नोंद'), { values: ITEM_STATES }),
+      ONLY_COUNTED,
+    ],
+    tiles: ['planned_visits', 'completed_visits', 'visit_adherence_pct', 'unplanned_visits'],
+    openWithDataView: true,
+    sortOrder: 90,
+  },
+  {
+    ...base('THIS_MONTH', 366, null),
+    since: 'B6b',
+    code: 'RPT-10',
+    labels: L('Customer Coverage', 'ग्राहक कवरेज', 'ग्राहक कव्हरेज'),
+    group: 'customers',
+    module: 'customers',
+    viewKeys: ['customer.record.view'],
+    dataset: 'customers.coverage',
+    defaultSort: { key: 'territory', dir: 'ASC' },
+    pickers: WITH_BEAT,
+    columns: [
+      CUSTOMER,
+      col('class', 'LABEL', L('Class', 'श्रेणी', 'श्रेणी'), { ...CLASS, ...CUSTOMERS }),
+      col('territory', 'TEXT', L('Territory', 'क्षेत्र', 'प्रदेश'), { term: 'territory' }),
+      col('assigned', 'TEXT', L('Assigned to', 'किसे सौंपा', 'कोणाकडे')),
+      col('interval', 'NUMBER', L('Interval (days)', 'अंतराल (दिन)', 'कालावधी (दिवस)')),
+      col('last_before', 'DATE', L('Last visit before', 'पहले की अंतिम विज़िट', 'आधीची शेवटची भेट')),
+      col('due', 'BOOLEAN', L('Due', 'देय', 'देय')),
+      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), SUM),
+      col('covered', 'BOOLEAN', L('Covered', 'कवर हुआ', 'कव्हर झाले')),
+      col('coverage', 'PERCENT', L('Coverage %', 'कवरेज %', 'कव्हरेज %'), { total: 'OWN', ...LATE }),
+      col('last_visit', 'DATE', L('Last visit', 'अंतिम विज़िट', 'शेवटची भेट')),
+      col('days_since', 'NUMBER', L('Days since', 'कितने दिन पहले', 'किती दिवस झाले')),
+      col('next_due', 'DATE', L('Next due', 'अगली देय तारीख', 'पुढील देय तारीख')),
+      col('phone', 'TEXT', L('Phone', 'फ़ोन', 'फोन'), {
+        ...CUSTOMERS,
+        ...HIDDEN,
+        ...LATE,
+        requires: ['customer.record.view'],
+      }),
+    ],
+    filters: [
+      pick('state', L('State', 'स्थिति', 'स्थिती'), { values: COVERAGE_STATES }),
+      pick('class', L('Class', 'श्रेणी', 'श्रेणी'), CLASS),
+      pick('type', L('Type', 'प्रकार', 'प्रकार'), { list: 'customer_type' }),
+    ],
+    tiles: ['coverage_pct'],
+    openWithDataView: true,
+    sortOrder: 100,
+  },
+  {
+    ...base('LAST_7_DAYS', 366, { kind: 'SHARE', by: 'reason', series: ['count'] }),
+    since: 'B6b',
+    code: 'RPT-11',
+    labels: L('Missed Visits', 'छूटी हुई विज़िट', 'चुकलेल्या भेटी'),
+    group: 'planning',
+    module: 'beat_planning',
+    viewKeys: ['exception.record.view'],
+    dataset: 'visits.missed',
+    defaultSort: byDay,
+    pickers: WITH_BEAT,
+    columns: [
+      DAY,
+      PERSON,
+      CUSTOMER,
+      BEAT,
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('remark', 'TEXT', L('Remark', 'टिप्पणी', 'शेरा')),
+      col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: MISSED_DECISIONS }),
+      col('new_date', 'DATE', L('New date', 'नई तारीख', 'नवीन तारीख')),
+      col('new_person', 'TEXT', L('New person', 'नया व्यक्ति', 'नवीन व्यक्ती')),
+      col('times', 'NUMBER', L('Times moved', 'कितनी बार बदला', 'किती वेळा हलवली')),
+    ],
+    filters: [REASON, pick('decision', L('Decision', 'निर्णय', 'निर्णय'), { values: MISSED_DECISIONS })],
+    tiles: ['missed_visits', 'carry_forward_count'],
+    openWithDataView: true,
+    sortOrder: 110,
+  },
+  {
+    ...base('LAST_7_DAYS', 366, { kind: 'LINE', by: 'DAY', series: ['count'] }),
+    since: 'B6b',
+    code: 'RPT-12',
+    labels: L('Unplanned Visits', 'अनियोजित विज़िट', 'अनियोजित भेटी'),
+    group: 'planning',
+    module: 'visits',
+    viewKeys: ['visit.record.view'],
+    dataset: 'visits.unplanned',
+    defaultSort: byDay,
+    pickers: WITH_CUSTOMER,
+    columns: [
+      DAY,
+      PERSON,
+      CUSTOMER,
+      col('purpose', 'LABEL', L('Purpose', 'उद्देश्य', 'उद्देश'), { list: 'visit_purpose' }),
+      col('state', 'LABEL', L('State', 'स्थिति', 'स्थिती'), { workflow: 'visit' }),
+      col('approval', 'LABEL', L('Approval', 'मंज़ूरी', 'मंजुरी'), { values: VISIT_APPROVAL }),
+      COUNTED,
+      col('check_in', 'DATETIME', L('Check-in', 'चेक-इन', 'चेक-इन')),
+      col('minutes', 'DURATION', MINUTES),
+      col('distance_m', 'NUMBER', L('Distance from customer (m)', 'ग्राहक से दूरी (मी)', 'ग्राहकापासून अंतर (मी)')),
+      col('radius', 'LABEL', L('Check-in area', 'चेक-इन क्षेत्र', 'चेक-इन क्षेत्र'), { values: RADIUS }),
+      col('productive', 'BOOLEAN', L('Productive', 'उत्पादक', 'फलदायी')),
+      col('outcome', 'LABEL', L('Outcome', 'परिणाम', 'निष्कर्ष'), { list: 'visit_outcome' }),
+    ],
+    filters: [
+      pick('purpose', L('Purpose', 'उद्देश्य', 'उद्देश'), { list: 'visit_purpose' }),
+      pick('approval', L('Approval', 'मंज़ूरी', 'मंजुरी'), { values: VISIT_APPROVAL }),
+      pick('radius', L('Check-in area', 'चेक-इन क्षेत्र', 'चेक-इन क्षेत्र'), { values: RADIUS }),
+      ONLY_COUNTED,
+    ],
+    tiles: ['unplanned_visits'],
+    openWithDataView: true,
+    sortOrder: 120,
+  },
+  {
+    ...base('THIS_MONTH', 366, { kind: 'SHARE', by: 'outcome', series: ['visits'] }),
+    since: 'B6b',
+    code: 'RPT-13',
+    labels: L('Visit Outcome Analysis', 'विज़िट परिणाम विश्लेषण', 'भेट निष्कर्ष विश्लेषण'),
+    group: 'planning',
+    module: 'visits',
+    viewKeys: ['visit.record.view'],
+    dataset: 'visits.outcomes',
+    defaultSort: { key: 'visits', dir: 'DESC' },
+    pickers: WITH_CUSTOMER,
+    columns: [
+      col('outcome', 'LABEL', L('Outcome', 'परिणाम', 'निष्कर्ष'), OUTCOME),
+      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), SUM),
+      col('share', 'PERCENT', L('Share %', 'हिस्सा %', 'वाटा %'), { total: 'OWN' }),
+      col('productive', 'COUNT', L('Productive', 'उत्पादक', 'फलदायी'), SUM),
+      col('unproductive', 'COUNT', L('Unproductive', 'अनुत्पादक', 'निष्फळ'), SUM),
+      col('follow_ups', 'COUNT', L('With follow-up', 'फ़ॉलो-अप के साथ', 'फॉलो-अपसह'), SUM),
+      SALES,
+      COLLECTION,
+      col('average', 'DURATION', L('Average duration', 'औसत अवधि', 'सरासरी कालावधी'), { total: 'OWN' }),
+    ],
+    filters: [
+      pick('outcome', L('Outcome', 'परिणाम', 'निष्कर्ष'), OUTCOME),
+      yesNo('productive', L('Productive', 'उत्पादक', 'फलदायी')),
+      yesNo('follow_up', L('With follow-up', 'फ़ॉलो-अप के साथ', 'फॉलो-अपसह')),
+      pick('class', L('Customer class', 'ग्राहक श्रेणी', 'ग्राहक श्रेणी'), CLASS),
+    ],
+    detail: {
+      dataset: 'visits.outcomes.detail',
+      defaultSort: byDay,
+      columns: [
+        DAY,
+        PERSON,
+        CUSTOMER,
+        col('productive', 'BOOLEAN', L('Productive', 'उत्पादक', 'फलदायी')),
+        col('minutes', 'DURATION', MINUTES),
+        SALES,
+        COLLECTION,
+        col('follow_up_on', 'DATE', L('Follow-up on', 'फ़ॉलो-अप तारीख', 'फॉलो-अप तारीख')),
+      ],
+    },
+    tiles: ['completed_visits', 'productive_visit_pct', 'sales_value', 'collection_value'],
+    openWithDataView: true,
+    sortOrder: 130,
+  },
+  {
+    ...base('THIS_MONTH', 366, { kind: 'BAR', by: 'reason', series: ['count'] }),
+    since: 'B6b',
+    code: 'RPT-22',
+    labels: L('Carry-Forward', 'आगे बढ़ाया गया काम', 'पुढे नेलेले काम'),
+    group: 'planning',
+    module: 'beat_planning',
+    viewKeys: ['exception.record.view'],
+    dataset: 'plans.carry_forward',
+    defaultSort: { key: 'decided_on', dir: 'DESC' },
+    pickers: WITH_CUSTOMER,
+    columns: [
+      col('decided_on', 'DATETIME', L('Decided on', 'निर्णय की तारीख', 'निर्णयाची तारीख')),
+      col('from_date', 'DATE', L('From date', 'पुरानी तारीख', 'मूळ तारीख')),
+      { ...PERSON, labels: L('From person', 'पहले का व्यक्ति', 'मूळ व्यक्ती'), term: undefined },
+      CUSTOMER,
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: coded(MOVES) }),
+      col('to_date', 'DATE', L('To date', 'नई तारीख', 'नवीन तारीख')),
+      col('to_person', 'TEXT', L('To person', 'नया व्यक्ति', 'नवीन व्यक्ती')),
+      col('times', 'NUMBER', L('Times moved', 'कितनी बार बदला', 'किती वेळा हलवली')),
+      col('remark', 'TEXT', L('Remark', 'टिप्पणी', 'शेरा')),
+      col('decided_by', 'TEXT', L('Decided by', 'निर्णय लेने वाला', 'निर्णय घेणारा')),
+      col('result', 'LABEL', L('Result now', 'अभी का परिणाम', 'सध्याची स्थिती'), {
+        values: [...MOVE_RESULTS, ...ITEM_STATES],
+      }),
+    ],
+    filters: [
+      pick('decision', L('Decision', 'निर्णय', 'निर्णय'), { values: coded(MOVES) }),
+      REASON,
+      {
+        key: 'min_times',
+        labels: L('Moved at least times', 'कम से कम कितनी बार', 'किमान किती वेळा'),
+        kind: 'NUMBER',
+        min: 1,
+        max: 99,
+      },
+    ],
+    tiles: [],
+    /** `systemName`: who decided when nobody did */
+    settings: { systemName: L('System', 'सिस्टम', 'सिस्टम') },
+    openWithDataView: true,
+    sortOrder: 220,
   },
 ];
 
