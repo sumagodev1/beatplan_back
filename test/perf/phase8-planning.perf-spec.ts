@@ -256,7 +256,7 @@ describeDb('Phase 8 stress — daily generation and week closure at 10 000 emplo
     const svc = h.app.get(WeekClosureService);
     const plans: string[] = [];
     const stmts: Timed[] = [];
-    // PERF probe (B4b window, not committed): what the same tenant waits while the closure runs
+    // probes (B4b): what the same organization waits for while the closure runs
     const api = '/api/v1';
     const field = await login(h, A.code);
     const mgr = await webLogin(h, A.code, '9876543211');

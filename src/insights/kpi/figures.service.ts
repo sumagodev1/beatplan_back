@@ -784,8 +784,9 @@ export class FiguresService {
    * Keys (rows, or TOTAL for the subject) with the closed week (`lateKey`) whose closure did not count them, so they have
    * no closed value there; each closed week of the answer (main, previous, trend, the days of one week) by itself (§2.7, P11-B111): a node made after the closure (a back-dated restructure can put it into the week, but
    * no stored path holds it), and a person without any frozen fact with a place in that week (created later, placed
-   * later, back-dated). Whoever was counted keeps the closed value, also a real 0. Both times are of the database clock:
-   * the node's `created_at` against the moment the CLOSED rows were written.
+   * later, back-dated). Whoever was counted keeps the closed value, also a real 0. The node's `created_at` (written by
+   * the application's clock: Prisma fills the default) is compared with the moment the CLOSED rows were written (the
+   * database clock); only a node made within the difference of the two clocks around a closure can fall on the wrong side.
    */
   private async madeAfterClosure(
     tx: Tx,
