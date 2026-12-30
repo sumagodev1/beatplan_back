@@ -409,6 +409,7 @@ export class ReportReader {
       // coverage goes by the territory of the customer, as its figure does (P11-C32)
       territory: ds.subject === 'CUSTOMER' ? Prisma.sql`s."__territory"` : placeOn('s', TERRITORY_TREE),
       day: Prisma.sql`s.day`,
+      lookedUp: ds.subject === 'CUSTOMER' ? [REPORTING_TREE] : [REPORTING_TREE, TERRITORY_TREE],
     });
   }
 
@@ -420,7 +421,7 @@ export class ReportReader {
     );
   }
 
-  /** The nodes of the places that the run asks for, and of a limit in depth, read once for all its statements. */
+  /** The nodes of the places that the run asks for, and of a limit in depth, with their people: read once for all its statements. */
   async areas(
     tx: Tx,
     run: Pick<ReportRun, 'filters' | 'days' | 'areas'>,
@@ -428,7 +429,7 @@ export class ReportReader {
     limit: Scoped['limit'] = null,
   ) {
     const s: Scoped = { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas };
-    return (await this.figures.withAreas(tx, s, run.days.from, run.days.to, today)).areas;
+    return (await this.figures.withAreas(tx, s, run.days.from, run.days.to, today, { people: true })).areas;
   }
 
   /**
@@ -461,6 +462,7 @@ export class ReportReader {
       ...f,
       org: placeOn('f', REPORTING_TREE),
       territory: placeOn('f', TERRITORY_TREE),
+      lookedUp: [REPORTING_TREE, TERRITORY_TREE],
     });
     const [x] = await tx.$queryRaw<{ some: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (

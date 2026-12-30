@@ -20,6 +20,7 @@ const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const LONG_RUNS = Number(process.env.PERF_LONG_RUNS ?? 5);
 const MONTH_MS = Number(process.env.PERF_REPORT_CEILING_MS ?? 2_000);
 const LONG_MS = Number(process.env.PERF_REPORT_LONG_CEILING_MS ?? 10_000);
+const LARGE_MS = Number(process.env.PERF_REPORT_LARGE_AREA_CEILING_MS ?? 5_000);
 /**
  * Building the data takes much longer than measuring. PERF_STAGE=build stops after it and writes who logs in to
  * PERF_STATE; PERF_STAGE=measure reads that file and builds nothing (with a setup that does not reset the database).
@@ -273,6 +274,47 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       const area = await measure(`${code} month area`, MONTH_MS, RUNS, () => ask(manager, {}));
       expect(area?.rows.length).toBeGreaterThan(0);
       memory(`after ${code}`);
+      expect(slow).toEqual([]);
+    },
+    1_800_000,
+  );
+
+  it.skipIf(STAGE === 'build')(
+    'a month of a large area: a tenth, a fifth and three fifths of the people, and everybody below the top node',
+    async () => {
+      slow.length = 0;
+      const top = await h.owner.hierarchyNode.findFirstOrThrow({
+        where: { treeKey: 'ORG_REPORTING', parentId: null },
+      });
+      const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
+      const nodes = [{ id: top.id, name: 'everybody' }];
+      const made: string[] = [];
+      try {
+        for (const areas of [60, 20, 10]) {
+          const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code: `PBIG-${areas}` } });
+          made.push(n.id);
+          nodes.unshift({ id: n.id, name: `${areas} areas` });
+          // as if the node stood above these areas; nothing else of the tree changes
+          await h.owner.$executeRaw`
+            INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
+            SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1, current_date - 500
+              FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
+             WHERE split_part(a.code, '-', 2)::int <= ${areas}
+             UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, current_date - 500
+              FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
+        }
+        for (const [code] of REPORTS)
+          for (const { id, name } of nodes) {
+            const page = await measure(`${code} month of ${name}`, LARGE_MS, LONG_RUNS, () =>
+              run(admin, code, { filters: { period: month, nodeId: id } }),
+            );
+            log(`${code} month of ${name}: ${page?.pagination.total} rows`);
+          }
+      } finally {
+        await h.owner
+          .$executeRaw`DELETE FROM hierarchy_closure_history WHERE descendant_id = ANY(${made}::uuid[]) OR ancestor_id = ANY(${made}::uuid[])`;
+        await h.owner.hierarchyNode.deleteMany({ where: { id: { in: made } } });
+      }
       expect(slow).toEqual([]);
     },
     1_800_000,

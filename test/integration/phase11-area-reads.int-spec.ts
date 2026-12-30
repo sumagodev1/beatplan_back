@@ -1,7 +1,9 @@
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { randomUUID } from 'node:crypto';
 import { FigureReader, type Scoped } from '../../src/insights/kpi/figure-reader.js';
-import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
+import { closureRebuildTree, REPORTING_TREE, TERRITORY_TREE } from '../../src/hierarchy/hierarchy-sql.js';
+import { placeOn } from '../../src/insights/reports/report-reader.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
@@ -124,6 +126,35 @@ describeDb('Phase 11 — one area without statistics', () => {
     await sql(`INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
       SELECT ${id}, 'ORG_REPORTING', n.id, '${moved}'::uuid, 1, '${day}'::date FROM hierarchy_nodes n
        WHERE n.tenant_id = ${id} AND n.code LIKE 'ARAREA-%' AND n.id <> '${area}'::uuid`);
+    // two people change their own place in the period: one goes to the other area, one has none from then on
+    const own = await h.owner.nodeUserAssignment.findMany({
+      where: {
+        tenantId: T.tenantId,
+        nodeId: { in: places.slice(2, 4) },
+        isPrimary: true,
+      },
+      orderBy: { nodeId: 'asc' },
+    });
+    expect(own).toHaveLength(2);
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { id: { in: own.map((x) => x.id) } },
+      data: { effectiveTo: new Date(addDays(period.from, 14)) },
+    });
+    const elsewhere = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { tenantId, code: { startsWith: 'ARAREA-' }, id: { not: area } },
+    });
+    await h.owner.nodeUserAssignment.create({
+      data: {
+        ...{
+          tenantId: T.tenantId,
+          treeKey: 'ORG_REPORTING',
+          nodeId: elsewhere.id,
+          userId: own[0]!.userId,
+          isPrimary: true,
+        },
+        effectiveFrom: new Date(addDays(period.from, 15)),
+      },
+    });
     await h.owner.nodeUserAssignment.updateMany({
       where: { tenantId: T.tenantId, userId: T.managerId },
       data: { isPrimary: false },
@@ -203,6 +234,8 @@ describeDb('Phase 11 — one area without statistics', () => {
       ['a viewer without a place', limited(nobody, 1000)],
     ];
     const seen: Record<string, number> = {};
+    /** By the place of the person on the day, as the rows of a report ask it, instead of the place that a fact keeps */
+    const byPerson: Record<string, number> = {};
     await h.app.get(PrismaService).withTenant(tenantId, async (tx) => {
       await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
       // the days that are read: all of them, a part, and none of those that are asked for
@@ -219,6 +252,21 @@ describeDb('Phase 11 — one area without statistics', () => {
                   FROM kpi_daily_facts f WHERE f.edition = 'LIVE'
                    AND f.date BETWEEN ${period.from}::date AND ${period.to}::date AND ${reader.dailyWithin(x, today, 'LIVE')}`
             )[0]!;
+          const people = async (x: Scoped) => {
+            const f = { user: Prisma.sql`f.user_id`, day: Prisma.sql`f.day` };
+            const places = { org: placeOn('f', REPORTING_TREE), territory: placeOn('f', TERRITORY_TREE) };
+            const inside = reader.within(x, today, { ...f, ...places, lookedUp: [REPORTING_TREE, TERRITORY_TREE] });
+            return (
+              await tx.$queryRaw<{ n: number; sum: string | null }[]>`
+                SELECT count(*)::int AS n, md5(string_agg(f.user_id::text || f.day, ',' ORDER BY f.user_id, f.day)) AS sum
+                  FROM (SELECT t.user_id, t.date AS day FROM kpi_daily_facts t WHERE t.edition = 'LIVE'
+                           AND t.date BETWEEN ${period.from}::date AND ${period.to}::date) f WHERE ${inside}`
+            )[0]!;
+          };
+          const known = await reader.withAreas(tx, s, from, to, today, { people: true });
+          const same = await people(s);
+          expect(await people(known), `${name}, people read for ${from}..${to}`).toEqual(same);
+          byPerson[name] = same.n;
           const listed = await reader.withAreas(tx, s, from, to, today);
           expect(listed.areas?.size, name).toBe(1);
           const want = await rows(s);
@@ -231,6 +279,13 @@ describeDb('Phase 11 — one area without statistics', () => {
     expect(seen['the area it left']! + seen['the area it came to']!).toBe(PEOPLE * DAYS);
     expect(seen['everything below']).toBe(seen['the area it left']);
     expect([seen['a node without any row'], seen['a viewer without a place']]).toEqual([0, 0]);
+    // the last 15 days of both people who left are gone from the area; one of them has them in the other one
+    expect(byPerson['the area it left']).toBe(seen['the area it left']! - 30);
+    expect(byPerson['the area it came to']).toBe(seen['the area it came to']! + 15);
+    expect(byPerson['everything below']).toBe(byPerson['the area it left']);
+    // who has no place belongs to nobody, not even to the top node
+    expect(byPerson['the whole tree']).toBe(seen['the whole tree']! - 15);
+    expect([byPerson['a node without any row'], byPerson['a viewer without a place']]).toEqual([0, 0]);
   }, 120_000);
 
   /**

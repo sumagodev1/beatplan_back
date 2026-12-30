@@ -155,6 +155,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         org: run.beatId ? placeOn('f', REPORTING_TREE) : Prisma.sql`f.org_node_id`,
         territory: run.beatId ? placeOn('f', TERRITORY_TREE) : Prisma.sql`f.territory_node_id`,
         day: Prisma.sql`f.date`,
+        ...(run.beatId ? { lookedUp: [REPORTING_TREE, TERRITORY_TREE] } : {}),
       };
       const live = run.inside!(place);
       // a frozen value belongs to the nodes it was closed with, the value of today beside it to those of today (§2.7)
@@ -173,6 +174,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         org: placeOn('p', REPORTING_TREE),
         territory: placeOn('p', TERRITORY_TREE),
         day: Prisma.sql`p.day`,
+        lookedUp: [REPORTING_TREE, TERRITORY_TREE],
       });
       // the value of today beside a frozen one; without a closed week it is the value itself
       const now = (k: string, m: string) =>

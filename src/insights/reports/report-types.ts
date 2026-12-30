@@ -149,8 +149,14 @@ export type ReportRun = {
    */
   inside?: (f: FactPlace) => Prisma.Sql;
 };
-/** `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7) */
-export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & { paths?: Paths };
+/**
+ * `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7).
+ * `lookedUp`: the trees whose place is `placeOn` for this person and day; what the run knows about people then answers it.
+ */
+export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & {
+  paths?: Paths;
+  lookedUp?: readonly string[];
+};
 /** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
 export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 

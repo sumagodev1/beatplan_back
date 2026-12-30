@@ -156,6 +156,7 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
              org: Prisma.sql`p.node_id`,
              territory: placeOn('p', TERRITORY_TREE),
              day: Prisma.sql`p.day`,
+             lookedUp: [TERRITORY_TREE],
            })}`;
     },
     daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),
