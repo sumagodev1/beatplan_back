@@ -19,12 +19,6 @@ import {
   type WebSession,
 } from '../support/harness.js';
 
-type Cell = string | boolean | null | { code: string; label: string } | { id: string; name: string } | unknown[];
-type Screen = {
-  columns: { key: string; label: string }[];
-  rows: { key: string; cells: Record<string, Cell> }[];
-  totals: { cells: Record<string, string | null> };
-};
 const WEEK = { from: RPT.from, to: RPT.to };
 const sub = 'REPORTING_SUBTREE' as const;
 const STANDARD = ['portal.org.access', 'report.standard.view'];
@@ -107,6 +101,18 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
         { scope: sub, keys: ['visit.record.view'] },
       ],
     } as never;
+    // a team lead: rows and columns of the own team
+    viewers.lead = {
+      name: 'Rev lead',
+      mobile: '9000007965',
+      places: [['ORG_REPORTING', org.n.RX1!]],
+      grants: [
+        {
+          scope: sub,
+          keys: [...cust, 'visit.record.view', 'att.record.view', 'gps.timeline.view', 'task.record.view'],
+        },
+      ],
+    } as never;
     viewers.team = {
       name: 'Rev team',
       mobile: '9000007963',
@@ -128,11 +134,6 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
       .post(`/api/v1${p}`)
       .set({ ...s[who]!.headers, 'Idempotency-Key': randomUUID() })
       .send(body);
-  const screen = async (who: string, code: string, body: object): Promise<Screen> => {
-    const r = await post(who, `/reports/${code}/run`, { ...body, pageSize: 100 });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    return r.body.data as Screen;
-  };
   const bytes = async (who: string, id: string) => {
     const link = (await post(who, `/reports/exports/${id}/download`).expect(200)).body.data.url as string;
     const r = await h
@@ -150,8 +151,6 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
   const csv = async (who: string, id: string) =>
     parseCsv((await bytes(who, id)).toString('utf8').replace(/^\ufeff/, ''), { maxRows: 5000, lowercaseHeader: false });
 
-  /** Notes of the review, kept as names of what is looked at */
-  const log = (..._x: unknown[]) => undefined;
   const raw = async (who: string, code: string, body: object) => {
     const r = await post(who, '/reports/exports', { source: { report: code }, ...body, format: 'CSV', locale: 'en' });
     if (r.status === 202) ExportJob.parse(r.body.data);
@@ -172,6 +171,25 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
   const load = async (who: string, id: string) => {
     const r = await post(who, `/reports/exports/${id}/download`);
     return { status: r.status, code: r.body.error?.code };
+  };
+
+  const shop = async (name: string, who: string) => {
+    const tenantId = org.f.tenantId;
+    const c = await h.owner.customer.create({
+      data: {
+        id: randomUUID(),
+        tenantId,
+        code: `RV-${name}`,
+        name,
+        phone: '9000000001',
+        assignedUserId: org.p[who]!,
+        createdAt: D('2026-11-01'),
+      },
+    });
+    await h.owner.customerAssignment.create({
+      data: { tenantId, customerId: c.id, userId: org.p[who]!, validFrom: D('2026-11-01') },
+    });
+    return c.id;
   };
 
   it('every common filter with a name is named in the file: reporting line, employee, customer, team', async () => {
@@ -215,16 +233,14 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
   it('a key of columns is lost while the job waits', async () => {
     const body = { filters: { period: WEEK }, columns };
     const a = await raw('two', 'RPT-10', body);
-    log('asked', [a.status, a.error]);
+    expect(a.status).toBe(202);
     const whole = await raw('two', 'RPT-10', body);
     await runner().drain();
     const w = await csv('two', whole.id);
-    log('whole', w.header, w.rows.slice(0, 4));
     const late = await raw('two', 'RPT-10', body);
     await drop('two');
     // the columns of the file are those of the request: one of them closed, the job ends, nothing under a wrong heading
     const j = await drain('two', late.id);
-    log('job', j);
     expect(j).toMatchObject({ status: 'CANCELLED', reason: 'ACCESS_LOST' });
     expect(w.header.length).toBe(columns.length);
     // a finished file with the closed columns is not given out any more
@@ -243,11 +259,18 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
     expect(j.status).not.toBe('READY');
   });
 
-  it('the scope of a column with keys of its own is compared for every file', async () => {
+  it('a column narrower than the rows: a record of the file it was open for and is not any more is refused', async () => {
+    // a customer of the reporting line: the visit columns are open for it
+    const own = await shop('CL1', 'P1');
     const body = { filters: { period: WEEK }, columns };
     const made = await raw('cols', 'RPT-10', body);
     expect((await drain('cols', made.id)).status).toBe('READY');
     expect((await load('cols', made.id)).status).toBe(200);
+    // the file says which of its customers the visit columns were open for
+    const kept = (await h.owner.exportJob.findUniqueOrThrow({ where: { id: made.id } })).definition as {
+      columnSubjects?: Record<string, string[]>;
+    };
+    expect(kept.columnSubjects?.visits).toContain(own);
     // the person moves to the other line: the customers stay open (whole organization), the visit columns do not
     await h.owner.nodeUserAssignment.updateMany({
       where: { userId: ids.cols!, effectiveTo: null },
@@ -308,33 +331,95 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
     await shop('K3', 'P2');
     const body = { filters: { period: WEEK }, columns: ['customer', 'assigned', 'phone', 'due'] };
     const a = await raw('team', 'RPT-10', body);
-    log('team file', await drain('team', a.id), (await csv('team', a.id)).rows);
+    expect((await drain('team', a.id)).status).toBe('READY');
     await o.customer.update({ where: { id: k1 }, data: { assignedUserId: org.p.P3! } });
     await o.customerAssignment.updateMany({ where: { customerId: k1 }, data: { validTo: D('2026-12-29') } });
     await o.customerAssignment.create({
       data: { tenantId, customerId: k1, userId: org.p.P3!, validFrom: D('2026-12-29') },
     });
-    log(
-      'screen now',
-      (await screen('team', 'RPT-10', body)).rows.map((r) => r.cells),
-    );
     const d = await load('team', a.id);
-    log('K1 left the team, download', d);
     // the file names its customers, not the people of their last day
     const stored = await h.owner.exportJobSubject.findUnique({ where: { jobId: a.id } });
     expect(stored?.userIds ?? []).toEqual([]);
     await shop('K2', 'P3', 'P1');
-    log(
-      'screen with K2',
-      (await screen('team', 'RPT-10', body)).rows.map((r) => r.cells),
-    );
     const b = await raw('team', 'RPT-10', body);
     const jb = await drain('team', b.id);
-    log('file with K2 (handed over to the team)', jb);
     expect(d.status).toBe(403);
     expect(jb.status).toBe('READY');
     expect((await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: b.id } })).customerIds).toContain(
       (await h.owner.customer.findFirstOrThrow({ where: { tenantId, code: 'RV-K2' } })).id,
     );
+  });
+
+  // ───────────────────────── review of 0c436cb: refused when something is lost, never when something is added
+
+  it('RPT-10 of a team lead: a new customer in the team changes nothing, before or after the file', async () => {
+    await shop('N0', 'P1');
+    const body = { filters: { period: WEEK } };
+    const a = await raw('lead', 'RPT-10', body);
+    expect((await drain('lead', a.id)).status).toBe('READY');
+    await shop('N1', 'P1');
+    expect((await load('lead', a.id)).status).toBe(200);
+    const b = await raw('lead', 'RPT-10', body);
+    await shop('N2', 'P1');
+    expect((await drain('lead', b.id)).status).toBe('READY');
+    expect((await load('lead', b.id)).status).toBe(200);
+  });
+
+  it('RPT-10 of a team lead: a new customer and a lost one at the same time is refused', async () => {
+    const lost = await shop('L0', 'P1');
+    const body = { filters: { period: WEEK } };
+    const a = await raw('lead', 'RPT-10', body);
+    expect((await drain('lead', a.id)).status).toBe('READY');
+    await shop('L1', 'P1');
+    const o = h.owner;
+    await o.customer.update({ where: { id: lost }, data: { assignedUserId: org.p.P3! } });
+    await o.customerAssignment.updateMany({ where: { customerId: lost }, data: { validTo: D('2026-12-29') } });
+    await o.customerAssignment.create({
+      data: { tenantId: org.f.tenantId, customerId: lost, userId: org.p.P3!, validFrom: D('2026-12-29') },
+    });
+    expect((await load('lead', a.id)).status).toBe(403);
+  });
+
+  it('RPT-13 of a team lead: a person behind its groups who left the team is refused', async () => {
+    const c = await raw('lead', 'RPT-13', { filters: { period: WEEK } });
+    expect((await drain('lead', c.id)).status).toBe('READY');
+    const stored = await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: c.id } });
+    expect(stored.userIds.length).toBeGreaterThan(0);
+    const who = stored.userIds[0]!;
+    const was = await h.owner.nodeUserAssignment.findMany({ where: { userId: who, treeKey: 'ORG_REPORTING' } });
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { userId: who, treeKey: 'ORG_REPORTING' },
+      data: { nodeId: org.n.RX2! },
+    });
+    await bump();
+    const d = await load('lead', c.id);
+    for (const w of was) await h.owner.nodeUserAssignment.update({ where: { id: w.id }, data: { nodeId: w.nodeId } });
+    await bump();
+    expect(d.status).toBe(403);
+  });
+
+  it('RPT-05 with distance of a team lead: somebody joins the team, before or after the file', async () => {
+    const body = { filters: { period: WEEK }, columns: ['day', 'person', 'distance'] };
+    const a = await raw('lead', 'RPT-05', body);
+    expect((await drain('lead', a.id)).status).toBe('READY');
+    const p = await raw('lead', 'RPT-01', { filters: { period: WEEK } });
+    expect((await drain('lead', p.id)).status).toBe('READY');
+    const b = await raw('lead', 'RPT-05', body);
+    await org.person('Newbie', 'RX1');
+    await bump();
+    expect((await load('lead', a.id)).status).toBe(200);
+    expect((await load('lead', p.id)).status).toBe(200);
+    expect((await drain('lead', b.id)).status).toBe('READY');
+  });
+
+  it('a beat filter is named in the file', async () => {
+    const tenantId = org.f.tenantId;
+    const beat = await h.owner.beat.create({ data: { tenantId, code: 'RVB', name: 'Rev beat' } });
+    await h.owner.beatCustomer.create({ data: { tenantId, beatId: beat.id, customerId: org.shop, sequence: 1 } });
+    const r = await raw('admin', 'RPT-10', { filters: { period: WEEK, beatId: beat.id } });
+    expect(r.status, JSON.stringify(r.error)).toBe(202);
+    expect(r.info).toContainEqual({ label: expect.any(String), value: 'Rev beat' });
+    expect((await drain('admin', r.id)).status).toBe('READY');
   });
 });

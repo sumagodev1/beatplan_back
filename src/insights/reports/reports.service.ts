@@ -804,7 +804,8 @@ function groupLineOf(def: ReportDef, texts: ReportTexts, key: string): { label: 
   return { label: texts.text(col.labels, col.term) || col.key, value: texts.values(col).get(key) ?? key };
 }
 
-const subjectOf = (ds: ReportDataset | undefined): 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD' =>
+/** Whose rows a report has: they open its rows (files are checked by them) */
+export const subjectOf = (ds: ReportDataset | undefined): 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD' =>
   ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON');
 
 /** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */

@@ -12,9 +12,9 @@ describe('narrowerThan (P11-C84): by scopes, never by rows', () => {
   it('equal scopes, also when a wider export key changes nothing', () => {
     expect(narrowerThan([open(['ORG'])], [open(['ORG'], ['ORG'])])).toBe(false);
     expect(narrowerThan([open(['REPORTING_SUBTREE'])], [open(['REPORTING_SUBTREE'], ['ORG'])])).toBe(false);
-    expect(narrowerThan([open(['TERRITORY_SUBTREE', 2])], [open(['TERRITORY_SUBTREE', 2], ['TERRITORY_SUBTREE'])])).toBe(
-      false,
-    );
+    expect(
+      narrowerThan([open(['TERRITORY_SUBTREE', 2])], [open(['TERRITORY_SUBTREE', 2], ['TERRITORY_SUBTREE'])]),
+    ).toBe(false);
   });
 
   it('a smaller scope, a smaller depth, or a second tree is narrower', () => {

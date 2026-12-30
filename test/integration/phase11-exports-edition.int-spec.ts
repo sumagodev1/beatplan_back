@@ -111,14 +111,14 @@ describeDb('Phase 11 B7b — a week closed while a report file is made', () => {
     });
     return keys;
   };
-  const ask = async () => {
+  const ask = async (period: { from: string; to: string } = OLD) => {
     const r = await h
       .http()
       .post('/api/v1/reports/exports')
       .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
       .send({
         source: { report: 'RPT-05' },
-        filters: { period: OLD, nodeId: org.n.Ed },
+        filters: { period, nodeId: org.n.Ed },
         columns: ['day', 'person', 'done'],
         format: 'CSV',
         locale: 'en',
@@ -202,6 +202,19 @@ describeDb('Phase 11 B7b — a week closed while a report file is made', () => {
     expect(j.buildingSince!.getTime()).toBeLessThanOrEqual(first);
     expect(keys).toHaveLength(1);
     expect(await objects(id)).toHaveLength(1);
+    expect(await readdir(spool)).toEqual([]);
+  });
+
+  it('a file of four weeks: a week inside it closed between two batches makes it again too', async () => {
+    await week('OPEN');
+    const calls = batches(new Map([[1, 'CLOSED']]));
+    const keys = uploads();
+    const id = await ask({ from: '2026-11-16', to: '2026-12-13' });
+    const j = await settle(id);
+    expect(j).toMatchObject({ status: 'READY', reason: null, attempt: 2 });
+    // the first attempt stopped after its first batch
+    expect(calls()).toBeGreaterThan(1);
+    expect(keys).toHaveLength(1);
     expect(await readdir(spool)).toEqual([]);
   });
 
