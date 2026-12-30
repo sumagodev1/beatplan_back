@@ -56,11 +56,6 @@ export const FILE_TEXTS = {
     'आप इस लक्ष्य के आँकड़े नहीं देख सकते',
     'या लक्ष्याचे आकडे तुम्ही पाहू शकत नाही',
   ),
-  hiddenPeople: t(
-    'Work of people who left your team is in the team figure but not in this list',
-    'आपकी टीम छोड़ चुके लोगों का काम टीम के आँकड़े में है, पर इस सूची में नहीं',
-    'तुमची टीम सोडलेल्यांचे काम टीमच्या आकड्यात आहे, पण या यादीत नाही',
-  ),
   // §13.B6a "Who opens the rows": the screen's insights.reports.hiddenWhy.* (English word for word; LEFT first)
   hiddenLeft: t(
     'Work of people who left is in the figures but not in this list.',
